@@ -99,6 +99,7 @@ from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -742,7 +743,11 @@ def create_router(server) -> APIRouter:
         enforce_character_scope(server, request, character_id)
 
     def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
+        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
+        if not (
+            is_truthy_flag(request.query_params.get("apply_tag_filter"))
+            and server.auth.is_unscoped_owner_request(request)
+        ):
             return []
         try:
             user = server.auth.get_user_for_request(request)
@@ -1331,9 +1336,12 @@ def create_router(server) -> APIRouter:
                 return {"character_assignments": {}, "pictures_with_faces": []}
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_character_membership_ids"
+            )
             rows = session.exec(
                 select(Face.character_id, Face.picture_id).where(
-                    Face.picture_id.in_(ids),
+                    Face.picture_id.in_(id_scope),
                     Face.face_index != -1,
                 )
             ).all()

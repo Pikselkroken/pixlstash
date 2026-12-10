@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sqlite3
 
 import pytest
 
@@ -1255,6 +1256,34 @@ def test_forgetting_the_source_folder_mid_move_never_unlinks_the_source(
     assert_no_dangling_rows(hub)
 
 
+@pytest.mark.parametrize(
+    "failure", [mover_module.RepointLost, sqlite3.IntegrityError], ids=["lost", "taken"]
+)
+def test_a_failed_repoint_does_not_discard_the_file_through_a_swapped_folder(
+    two_folders, cross_device, hub, monkeypatch, failure
+):
+    """Both undos remove the published copy by name. A folder on the way to it
+    swapped for a link to the source's folder by then would have the source
+    removed in its place."""
+
+    def swap_then_fail(self, move, plan, **kwargs):
+        _swap_for_a_link(two_folders["destination_dir"], two_folders["source_dir"])
+        raise failure("simulated: the repoint failed")
+
+    monkeypatch.setattr(ModelMover, "_repoint", swap_then_fail)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.exists(two_folders["source_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert "leads elsewhere" in report.outcomes[0].detail
+
+
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
 def test_a_duplicate_fold_during_the_move_does_not_fail_it(
     two_folders, hub, monkeypatch, force_copy
@@ -2153,7 +2182,50 @@ def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
 
     assert (copy / "portraits" / "unsorted").is_dir()
     assert outcome.status == STATUS_MOVED
-    assert "left there" in outcome.detail
+    assert "leads elsewhere" in outcome.detail
+
+
+def test_a_destination_swapped_for_a_link_to_the_source_is_not_compared_with_it(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The copy is compared with the source by name before the source is
+    removed. A folder on the way to the copy swapped for a link to the source's
+    folder by then compares the source with itself."""
+    repoint = dir_mover_module._repoint
+
+    def repoint_then_a_swap(hub, plan):
+        moved = repoint(hub, plan)
+        _swap_for_a_link(dir_tree["destination_dir"], dir_tree["source_dir"])
+        return moved
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", repoint_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    source = dir_tree["source_dir"] / "sdxl"
+    assert (source / "alice.safetensors").is_file()
+    assert (source / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_MOVED
+    assert "leads elsewhere" in outcome.detail
+
+
+def test_a_destination_folder_reached_through_a_link_still_moves_across_drives(
+    dir_tree, dir_cross_device, tmp_path
+):
+    """A registered folder that is itself a link was resolved when planned, so
+    the copy's path still leads where the plan found it."""
+    real = tmp_path / "big-drive" / "archive"
+    real.mkdir(parents=True)
+    linked = tmp_path / "linked-archive"
+    os.symlink(real, linked, target_is_directory=True)
+    linked_id = register_folder(dir_tree["hub"], linked)
+    plan = plan_directory_move(
+        dir_tree["hub"], dir_tree["source_id"], "sdxl", linked_id, ""
+    )
+
+    outcome = execute_directory_move(dir_tree["hub"], plan)
+
+    assert outcome.status == STATUS_MOVED, outcome.detail
+    _assert_moved_to(dir_tree, real, linked_id, "sdxl")
 
 
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
@@ -2281,6 +2353,41 @@ def test_a_failed_repoint_renames_the_directory_back(dir_tree, monkeypatch):
     assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
     assert not (dir_tree["destination_dir"] / "sdxl").exists()
     assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_failed_repoint_after_a_cross_drive_copy_discards_the_copy(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    def lost(hub, plan):
+        raise mover_module.RepointLost("simulated: the rows went away")
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", lost)
+    _, outcome = _move_sdxl(dir_tree)
+    assert outcome.status == STATUS_FAILED
+    assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
+    assert not list(dir_tree["destination_dir"].iterdir())
+    assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_failed_repoint_does_not_discard_the_folder_through_a_swapped_one(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """A failed repoint removes the published copy by name. A folder on the way
+    to it swapped for a link to the source's folder by then would have the
+    source removed in its place."""
+
+    def swap_then_lost(hub, plan):
+        _swap_for_a_link(dir_tree["destination_dir"], dir_tree["source_dir"])
+        raise mover_module.RepointLost("simulated: the rows went away")
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", swap_then_lost)
+    _, outcome = _move_sdxl(dir_tree)
+
+    source = dir_tree["source_dir"] / "sdxl"
+    assert (source / "alice.safetensors").is_file()
+    assert (source / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_FAILED
+    assert "leads elsewhere" in outcome.detail
 
 
 def test_a_row_added_after_the_plan_is_repointed_too(dir_tree):

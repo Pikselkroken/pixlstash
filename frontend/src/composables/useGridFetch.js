@@ -1497,8 +1497,24 @@ export function useGridFetch(
         // batch is rendered.  Sequential (not parallel) to avoid DB contention
         // that would slow the already-visible first-batch response.
         let bgOff = FIRST_BATCH;
+        // A removal replaces the grid with a copy that has k fewer loaded rows
+        // before `bgOff`, and the server's offsets past those rows drop by k
+        // too. When the grid has been replaced, step back over the placeholders
+        // to the first unfilled cell, so the next request starts there. A batch
+        // on its way during the removal may have been read on either side of
+        // it, so that batch is read again from the new offset.
+        let bgGrid = streamGrid;
+        const followRemovals = () => {
+          const grid = allGridImages.value;
+          if (grid === bgGrid) return false;
+          bgGrid = grid;
+          const from = bgOff;
+          while (bgOff > 0 && grid[bgOff - 1]?.id == null) bgOff -= 1;
+          return bgOff !== from;
+        };
         while (bgOff < lastBatchStart) {
           if (fetchAllGridImages.lastRequestId !== requestId) return;
+          followRemovals();
           const limit = Math.min(BG_BATCH, lastBatchStart - bgOff);
           const bgResTimed = await timeRequest(
             streamPictures(streamQuery, {
@@ -1507,6 +1523,7 @@ export function useGridFetch(
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
+          if (followRemovals()) continue;
           const bgOffset = bgOff;
           bgOff += limit;
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
@@ -1876,7 +1893,29 @@ export function useGridFetch(
     }
   }
 
-  const debouncedFetchAllGridImages = debounce(fetchAllGridImages, 1000);
+  // The calls a debounce window folds into one keep any force among them
+  // (#3417). A plain debounce runs with the last call's options, so an
+  // unforced call just after a stack dropped the stack's forced refetch.
+  let debouncedOptions = null;
+  const runDebouncedFetch = debounce(() => {
+    const options = debouncedOptions;
+    debouncedOptions = null;
+    return fetchAllGridImages(options ?? undefined);
+  }, 1000);
+  function debouncedFetchAllGridImages(options) {
+    if (options) {
+      debouncedOptions = {
+        ...debouncedOptions,
+        ...options,
+        force: debouncedOptions?.force === true || options.force === true,
+      };
+    }
+    runDebouncedFetch();
+  }
+  debouncedFetchAllGridImages.cancel = () => {
+    debouncedOptions = null;
+    runDebouncedFetch.cancel();
+  };
 
   return {
     imagesLoading,

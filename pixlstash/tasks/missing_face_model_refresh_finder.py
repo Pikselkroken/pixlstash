@@ -76,7 +76,7 @@ class MissingFaceModelRefreshFinder(BaseTaskFinder):
 
     @staticmethod
     def _fetch_stale_pack_pictures(
-        session: Session, current_pack: str, suppressed_ids=None
+        session: Session, current_pack: str, suppressed_ids: set[int] | None = None
     ):
         # A picture is stale if any of its faces *carries an embedding* produced by
         # a different pack (or has no recorded pack - defensive; the 0053 migration

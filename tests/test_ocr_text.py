@@ -163,6 +163,9 @@ def server():
                     TaskType.COLOUR_SHARES,
                     TaskType.DRAWN_FACES,
                     TaskType.PIXEL_SHA,
+                    TaskType.FACE_EXTRACTION,
+                    TaskType.COMFYUI_EXTRACTION,
+                    TaskType.ORIENTATION,
                 ]
             )
             yield srv
@@ -523,6 +526,7 @@ def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(
 ):
     lines = _lines("OPEN 8-18")
     shop = str(tmp_path / "shop.png")
+    Path(shop).write_bytes(b"a picture")
     # In a folder that is there: one on an unplugged drive is held instead.
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"not a picture")
@@ -639,6 +643,23 @@ def test_a_batch_the_reader_returns_nothing_for_stays_unread(
         return session.get(Picture, pictures["unread"]).ocr_text
 
     assert server.vault.db.run_immediate_read_task(fetch) is None
+
+
+def test_a_batch_of_only_deleted_files_is_stored_empty(server, pictures, tmp_path):
+    class Engine:
+        def read_text(self, paths):
+            # The reader leaves out every file it cannot open.
+            return {path: [] for path in paths if Path(path).exists()}
+
+    # The folder is there and lists a file, so the picture's file was deleted.
+    (tmp_path / "kept.png").write_bytes(b"a picture")
+    pics = _set_files(server, {pictures["unread"]: str(tmp_path / "gone.png")})
+    OcrTask(server.vault.db, Engine(), list(pics)).run()
+
+    def fetch(session: Session):
+        return session.get(Picture, pictures["unread"]).ocr_text
+
+    assert server.vault.db.run_immediate_read_task(fetch) == ""
 
 
 def _token(client, scope, picture_id):

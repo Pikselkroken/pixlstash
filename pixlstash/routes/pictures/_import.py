@@ -1066,11 +1066,13 @@ def register_routes(router, server):
 
                 if all_imported_ids:
                     _mark_stage("finalizing_import_context")
-                    # Queue face extraction asynchronously - do not block on it.
-                    for pic in new_pictures:
-                        vault.get_worker_future(
-                            TaskType.FACE_EXTRACTION, Picture, pic.id, "faces"
-                        )
+                    # The workers find the new pictures themselves. A vault can
+                    # lack an engine (a library switch whose build failed keeps
+                    # the library open), and its model workers stay idle until
+                    # one is built, so an import that brought pictures in
+                    # builds it.
+                    if new_pictures:
+                        vault.ensure_ready()
 
                     def apply_import_context(
                         session,

@@ -136,7 +136,9 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         return engine is not None and getattr(engine, "keep_models_in_memory", False)
 
     @staticmethod
-    def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_features(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
         stmt = select(Picture).where(~Picture.faces.any())
         if suppressed_ids:

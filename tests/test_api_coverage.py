@@ -387,6 +387,8 @@ def _fake_vault_for_smart_score_completion(remaining_after_batch: int):
     emitted_events = []
 
     class _DB:
+        unprocessable_images = SimpleNamespace(active_suppressed_ids=lambda: set())
+
         @staticmethod
         def run_immediate_read_task(fn, *args, **kwargs):
             assert fn.__name__ == "count_remaining"

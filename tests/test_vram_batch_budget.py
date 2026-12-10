@@ -1,3 +1,5 @@
+import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -176,6 +178,30 @@ def test_a_tag_plugin_that_declares_nothing_keeps_the_default_charge(monkeypatch
 
     assert workflow.estimated_incremental_vram_mb(image_count=64) == 256
     assert workflow.estimated_vram_mb(image_count=64) == 1200
+
+
+def test_a_tag_plugin_that_exits_while_sizing_a_batch_is_skipped(monkeypatch, caplog):
+    """The tagging finders size their batches on the WorkPlanner thread, and a
+    SystemExit that got out would end that thread and all background work."""
+
+    class _ExitingTagPlugin(_StubTagPlugin):
+        supports_tags = True
+
+        def effective_batch_size(self, params):
+            sys.exit()
+
+    plugin = _ExitingTagPlugin(mb_per_image=0)
+    monkeypatch.setattr(
+        "pixlstash.tagger_plugins.registry.get_tagger_plugin_manager",
+        lambda: SimpleNamespace(get_all_plugins=lambda: [plugin]),
+    )
+    workflow = _build_workflow_for_budget_tests(
+        tagger_settings={"plugins": {plugin.name: {"enabled": True}}}
+    )
+
+    with caplog.at_level(logging.ERROR):
+        assert workflow.suggested_task_size() == 10
+    assert "'stub_tagger'" in caplog.text
 
 
 def test_missing_tags_finder_uses_suggested_task_size():

@@ -497,11 +497,13 @@ export async function getThumbnails(ids) {
  * whole request applied.
  *
  * @param {Array<number|string>} pictureIds
+ * @param {string} [batchId] - one gesture id shared across request chunks.
  * @returns {Promise<Object>} the response body, including `skipped_locked`.
  */
-export async function deletePictures(pictureIds) {
+export async function deletePictures(pictureIds, batchId) {
   return unwrap(apiClient.delete(`/pictures`, {
     data: { picture_ids: pictureIds },
+    ...operationBatchHeaders(batchId),
   }));
 }
 

@@ -7,7 +7,6 @@ import os
 import piexif
 import piexif.helper
 import re
-import shutil
 import tempfile
 import uuid
 
@@ -17,7 +16,7 @@ from fractions import Fraction
 import json
 
 from io import BytesIO
-from typing import Optional
+from typing import BinaryIO, Optional
 
 import numpy as np
 from PIL import ExifTags, Image
@@ -185,6 +184,7 @@ class ImageUtils:
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 info = img.info or {}
                 png_text = {}
@@ -260,6 +260,7 @@ class ImageUtils:
     @functools.lru_cache(maxsize=512)
     def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
         try:
+            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
@@ -291,6 +292,17 @@ class ImageUtils:
         if not image_root:
             return file_path
         return os.path.join(image_root, file_path)
+
+    @staticmethod
+    def require_readable(file_path: str) -> None:
+        """Read the first byte of *file_path*; raise `OSError` if that fails.
+
+        For a caller whose decoder returned nothing without saying why: it tells
+        a file whose bytes cannot be read from one that reads but does not
+        decode.
+        """
+        with open(file_path, "rb") as handle:
+            handle.read(1)
 
     @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:
@@ -693,11 +705,13 @@ class ImageUtils:
         if VideoUtils.is_video_file(file_path):
             return VideoUtils.read_first_video_frame_bgr(file_path)
 
-        img = cv2.imread(file_path)
-        if img is not None:
-            return img
         try:
+            # Opening reads only the header, where Pillow refuses a picture
+            # past its pixel limit. OpenCV's own limit is far higher.
             with Image.open(file_path) as pil_img:
+                img = cv2.imread(file_path)
+                if img is not None:
+                    return img
                 pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
                     pil_img = pil_img.convert("RGB")
@@ -851,6 +865,7 @@ class ImageUtils:
         loading full pixel data.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 w, h = img.size
                 mode = img.mode
@@ -883,6 +898,7 @@ class ImageUtils:
     def load_image_or_video(file_path):
         """Load an image or video (first frame) and return an RGB numpy array."""
         try:
+            require_regular_file(file_path)
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
@@ -915,6 +931,7 @@ class ImageUtils:
         The returned array has its longest side <= ``max_side``.
         """
         try:
+            require_regular_file(file_path)
             arr = None
             try:
                 with Image.open(file_path) as img:
@@ -1155,18 +1172,27 @@ class ImageUtils:
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
         require_regular_file(file_path)
-        file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
+            return ImageUtils.calculate_hash_from_file(f, file_path)
 
-            def _read_chunk(offset, size):
-                f.seek(offset)
-                return f.read(size)
+    @staticmethod
+    def calculate_hash_from_file(handle: BinaryIO, source_label: str) -> str:
+        """Compute `calculate_hash_from_file_path`'s hash from an open file.
 
-            return ImageUtils._calculate_sha256_digest(
-                file_size=file_size,
-                read_chunk=_read_chunk,
-                source_label=file_path,
-            )
+        For a reader that has checked the handle rather than the path it was
+        opened by, so that what is hashed is what was checked.
+        """
+        file_size = os.fstat(handle.fileno()).st_size
+
+        def _read_chunk(offset, size):
+            handle.seek(offset)
+            return handle.read(size)
+
+        return ImageUtils._calculate_sha256_digest(
+            file_size=file_size,
+            read_chunk=_read_chunk,
+            source_label=source_label,
+        )
 
     @staticmethod
     def calculate_full_hash_from_file_path(file_path: str) -> str:
@@ -1324,6 +1350,7 @@ class ImageUtils:
                 thumbnail storage even when ``output_dir`` is set.
             image_bytes: Raw image data to save.
             picture_uuid: Optional filename (with extension) for the saved file.
+                ``FileExistsError`` is raised when the name is already taken.
             pixel_sha: Pre-computed pixel hash; computed from bytes if omitted.
             created_at: Optional creation timestamp.
             original_file_name: Original filename to store on the Picture record.
@@ -1422,22 +1449,21 @@ class ImageUtils:
         else:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
-        wrote_file = False
-        if os.path.exists(full_path):
-            size_bytes = os.path.getsize(full_path)
-        else:
-            os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            if move_from:
-                shutil.move(move_from, full_path)
-                # Fresh, like a written file: the library root scan leaves a
-                # file younger than its settle window to the import that put
-                # it there, until the import has saved the file's row.
-                os.utime(full_path)
-            else:
-                with open(full_path, "wb") as f:
-                    f.write(image_bytes)
-            wrote_file = True
-            size_bytes = len(image_bytes)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        # "x" claims the name: a file already there, even one written a moment
+        # ago by an import given the same name, is neither overwritten nor
+        # taken as this picture's. A moved file then replaces only the claim,
+        # with os.replace: shutil.move copies over an existing file on Windows.
+        with open(full_path, "xb") as f:
+            if not move_from:
+                f.write(image_bytes)
+        if move_from:
+            os.replace(move_from, full_path)
+            # Fresh, like a written file: the library root scan leaves a
+            # file younger than its settle window to the import that put
+            # it there, until the import has saved the file's row.
+            os.utime(full_path)
+        size_bytes = len(image_bytes)
 
         if is_video:
             # The first frame comes from the library copy just written rather
@@ -1452,15 +1478,14 @@ class ImageUtils:
                     frame is not None,
                 )
                 # Leave the library as a rejected import always has: without it.
-                if wrote_file:
-                    try:
-                        os.remove(full_path)
-                    except OSError as rm_err:
-                        logger.warning(
-                            "Failed to remove unreadable video %s: %s",
-                            full_path,
-                            rm_err,
-                        )
+                try:
+                    os.remove(full_path)
+                except OSError as rm_err:
+                    logger.warning(
+                        "Failed to remove unreadable video %s: %s",
+                        full_path,
+                        rm_err,
+                    )
                 raise ValueError("Failed to read first frame from video")
             height, width = frame.shape[:2]
             thumbnail_bytes, bmp_w, bmp_h, crop = rendered
@@ -1573,6 +1598,7 @@ class ImageUtils:
         Returns ``(None, 1.0)`` on failure.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # The full-size long edge, from the header (no pixel decode). A
                 # turn keeps the long edge, so this holds whether ``img.size``

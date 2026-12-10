@@ -91,6 +91,23 @@ def inbox_cutoff(period: Optional[str]) -> Optional[datetime]:
     return None if span is None else datetime.now(timezone.utc) - span
 
 
+def inbox_character_id(inbox: Optional[str], character_id):
+    """The person filter a view reads: the Inbox reads the unassigned view.
+
+    The Inbox is the unassigned view narrowed to its period, whatever person
+    the request names. It is both halves of "unassigned", so a caller that
+    also reads ``unassigned_by`` drops it for the Inbox.
+
+    Args:
+        inbox: The request's ``inbox`` period, or ``None`` for no Inbox.
+        character_id: The person filter the request names.
+
+    Returns:
+        ``"UNASSIGNED"`` for the Inbox, else *character_id* unchanged.
+    """
+    return character_id if inbox is None else "UNASSIGNED"
+
+
 def parse_instant(name: str, raw: Optional[str]) -> Optional[datetime]:
     """An ISO 8601 date or instant from a query param, as an aware UTC datetime.
 
@@ -286,6 +303,29 @@ def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
     return tag, confidence
 
 
+# SQLite's INTEGER is 64-bit, so no row id is larger than this.
+_SQLITE_MAX_INT = 2**63 - 1
+
+
+def numeric_id(text: str) -> Optional[int]:
+    """The row id *text* names when it is a run of ASCII digits, else ``None``.
+
+    ``str.isdigit()`` alone also passes "³" and other Unicode digits, which
+    ``int()`` refuses, and a run longer than ``int()`` converts (4,300 digits
+    on Python 3.11+). A number past 64 bits fits no row and overflows the
+    SQLite bind. None of them names a row.
+    """
+    if not text.isascii() or not text.isdigit():
+        return None
+    # Leading zeros name the same id; past 19 significant digits no 64-bit id
+    # fits.
+    significant = text.lstrip("0") or "0"
+    if len(significant) > len(str(_SQLITE_MAX_INT)):
+        return None
+    value = int(significant)
+    return value if value <= _SQLITE_MAX_INT else None
+
+
 def parse_face_cluster(
     character_id, cluster_raw, threshold_raw
 ) -> tuple[int, int, Optional[float]]:
@@ -296,8 +336,8 @@ def parse_face_cluster(
     *character_id* that is not one person's id is a 422, as are a number
     below 1 and a threshold outside 0.05-0.95.
     """
-    if isinstance(character_id, str) and character_id.isdigit():
-        character_id = int(character_id)
+    if isinstance(character_id, str):
+        character_id = numeric_id(character_id)
     if not isinstance(character_id, int):
         raise HTTPException(
             status_code=422, detail="face_cluster needs one person's character_id"
@@ -348,9 +388,13 @@ def is_truthy_flag(raw) -> bool:
 # filed nowhere". Anything else stays a literal tag name, as it always was.
 GROUP_TERM_PREFIX = "__group:"
 GROUP_TERM_NONE = "__group:none"
-# SQLite's INTEGER is 64-bit; an id beyond it cannot name a group, so it binds to
-# a value no group can have (ids start at 1) rather than overflowing the driver.
-_SQLITE_MAX_INT = 2**63 - 1
+
+
+def _within_sqlite_int(value: int) -> int:
+    """``value`` held to SQLite's 64-bit INTEGER range, so binding it cannot
+    overflow the driver. No stored score lies outside it, so a score bound past
+    the range filters like the nearest one inside."""
+    return max(-_SQLITE_MAX_INT - 1, min(value, _SQLITE_MAX_INT))
 
 
 def _group_term_id(term: str) -> Optional[int]:
@@ -360,13 +404,10 @@ def _group_term_id(term: str) -> Optional[int]:
     digits = term[len(GROUP_TERM_PREFIX) :]
     if not digits or not digits.isascii() or not digits.isdigit():
         return None
-    # Leading zeros name the same id; past 19 significant digits no 64-bit id
-    # fits, and int() of a few thousand digits raises on Python 3.11+.
-    significant = digits.lstrip("0") or "0"
-    if len(significant) > len(str(_SQLITE_MAX_INT)):
-        return -1
-    value = int(significant)
-    return value if value <= _SQLITE_MAX_INT else -1
+    # An id past 64 bits cannot name a group, so it binds to a value no group
+    # can have (ids start at 1) rather than overflowing the driver.
+    value = numeric_id(digits)
+    return -1 if value is None else value
 
 
 def _group_term_clause(
@@ -673,9 +714,9 @@ class PredicateFilter(BaseModel):
 
         score_range: list[ColumnElement] = []
         if self.min_score is not None:
-            score_range.append(Picture.score >= self.min_score)
+            score_range.append(Picture.score >= _within_sqlite_int(self.min_score))
         if self.max_score is not None:
-            score_range.append(Picture.score <= self.max_score)
+            score_range.append(Picture.score <= _within_sqlite_int(self.max_score))
         if self.unscored:
             # With a range, unscored is added to it ("3-4 plus the unrated"),
             # alone it is the unrated only.

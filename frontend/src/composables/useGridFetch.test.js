@@ -723,6 +723,9 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
         refs.lastFetchedGridImages.value =
           refs.lastFetchedGridImages.value.filter(kept);
       },
+      // The batch on its way during the delete is read again one row back:
+      // the server's offsets past the deleted picture drop by one.
+      [5200, 5199, 10199, null],
     ],
     [
       "a re-score rewrites a card in the grid alone",
@@ -731,16 +734,88 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
         next[1] = { ...next[1], score: 5 };
         refs.allGridImages.value = next;
       },
+      [5200, 10200, null],
     ],
   ])(
     "keeps the fetched rows the grid's loaded rows after %s mid-stream",
-    async (_case, write) => {
+    async (_case, write, offsets) => {
       const reads = await streamReading(write);
 
-      expect(reads.map((read) => read.offset)).toEqual([5200, 10200, null]);
+      expect(reads.map((read) => read.offset)).toEqual(offsets);
       for (const { gridRows, fetchedRows } of reads) {
         expect(fetchedRows).toEqual(loaded(gridRows));
       }
     },
   );
+
+  // The server deletes picture 3 and the grid takes it out of both lists, as
+  // `removeImagesById` does after a delete; later requests read the shorter
+  // server list.
+  it.each([
+    ["while a batch the server read before it is in flight", TOTAL, "read-before"],
+    ["while a batch the server read after it is in flight", TOTAL, "read-after"],
+    ["before the background stream starts", 1_400, "before-stream"],
+  ])(
+    "keeps every later picture in its own cell after a delete %s",
+    async (_case, total, moment) => {
+      let server = Array.from({ length: total }, (_, i) => i + 1);
+      let refs = null;
+      const deletePicture3 = () => {
+        server = server.filter((id) => id !== 3);
+        const kept = (row) => row.id !== 3;
+        refs.allGridImages.value = refs.allGridImages.value.filter(kept);
+        refs.lastFetchedGridImages.value =
+          refs.lastFetchedGridImages.value.filter(kept);
+      };
+      getPictureCount.mockResolvedValue({ count: total });
+      streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+        if (moment === "read-after" && offset === 5200) deletePicture3();
+        const pictures = server
+          .slice(offset, offset + batchLimit)
+          .map((id) => ({ id }));
+        if (moment === "read-before" && offset === 5200) deletePicture3();
+        return Promise.resolve({ pictures });
+      });
+      const harness = makeHarness();
+      refs = harness.refs;
+      if (moment === "before-stream") {
+        harness.callbacks.onGridVisibleMetadataReady.mockImplementation(
+          deletePicture3,
+        );
+      }
+
+      await harness.grid.fetchAllGridImages({ force: true });
+
+      expect(refs.allGridImages.value.map((row) => row.id)).toEqual(server);
+    },
+  );
+});
+
+describe("useGridFetch debounced refetch (#3417)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps a force when a later unforced call lands in the same window", async () => {
+    vi.useFakeTimers();
+    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    grid.debouncedFetchAllGridImages({ force: true });
+    grid.debouncedFetchAllGridImages();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(callbacks.onGridFetchStart).toHaveBeenCalledTimes(1);
+    expect(callbacks.onGridFetchStart.mock.calls[0][0].force).toBe(true);
+  });
+
+  it("does not carry a force into the next window", async () => {
+    vi.useFakeTimers();
+    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    grid.debouncedFetchAllGridImages({ force: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    grid.debouncedFetchAllGridImages();
+    await vi.advanceTimersByTimeAsync(3000);
+    const forces = callbacks.onGridFetchStart.mock.calls.map((c) => c[0].force);
+    expect(forces[0]).toBe(true);
+    // The second, unforced call may be deduped; it must never run forced.
+    expect(forces.slice(1)).not.toContain(true);
+  });
 });
