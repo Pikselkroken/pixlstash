@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 
 from pixlstash.database import (
+    _HASH_SKIP_COLS,
     _compute_picture_metadata_hashes,
 )
 from pixlstash.db_models import (
@@ -1003,30 +1004,11 @@ class PreviewMixin:
         if live_pic is None:
             return ["(new)"]
 
-        _SKIP = {
-            "text_embedding",
-            "image_embedding",
-            "id",
-            "file_path",
-            "created_at",
-            # Derived/regenerable scores and internal hash - not user-controlled
-            # metadata, so they should not surface as differences in the preview.
-            "aesthetic_score",
-            "smart_score",
-            "text_score",
-            "ocr_text",
-            "ocr_words",
-            "colour_shares",
-            "full_sha",
-            "full_sha_stat",
-            "drawn_faces_checked",
-            "likeness_parameters",
-            "size_bin_index",
-            "metadata_hash",
-        }
+        # The metadata hash's skip set, so the preview lists a field as changed
+        # exactly when the hash compare can see it change.
         changed: list[str] = []
         for col in type(snap_pic).model_fields:
-            if col in _SKIP:
+            if col in _HASH_SKIP_COLS:
                 continue
             snap_val = getattr(snap_pic, col, None)
             live_val = getattr(live_pic, col, None)

@@ -59,8 +59,9 @@ from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
 # Picture metadata-hash helpers
 # ---------------------------------------------------------------------------
 
-# Columns excluded from the metadata hash; matches _diff_picture's _SKIP set
-# in restore_service.py so that the hash detects exactly what the preview does.
+# Columns excluded from the metadata hash. The restore preview's
+# ``_diff_picture`` skips the same set, so the hash detects exactly what the
+# preview lists.
 _HASH_SKIP_COLS: frozenset = frozenset(
     {
         "id",
