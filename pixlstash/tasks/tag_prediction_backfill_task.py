@@ -1,8 +1,6 @@
-import os
 import time
 from datetime import datetime, timezone
 
-from PIL import Image
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -12,36 +10,24 @@ from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
-from pixlstash.inference.workflows.tagging import _VIDEO_EXTS, TaggingWorkflow
+from pixlstash.inference.workflows.tagging import TaggingWorkflow, tagger_items
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 
 logger = get_logger(__name__)
 
 
 def _decodes_for_the_tagger(path: str) -> bool:
-    """Whether the tagger's loader can decode *path*.
-
-    It must accept no more than `TaggingWorkflow._tag_images_custom` does: a
-    picture accepted here and refused there is never scored, so it would fail
-    every backfill that selects it.
-    """
-    if os.path.splitext(path)[1].lower() in _VIDEO_EXTS or VideoUtils.is_animated_gif(
-        path
-    ):
-        return bool(VideoUtils.extract_representative_video_frames(path, count=1))
+    """Whether the tagger's loader gets anything to score from *path*."""
     try:
-        with Image.open(path) as image:
-            image.convert("RGB")
+        return bool(tagger_items(path))
     except Exception as exc:
         logger.debug("%s does not decode for the tagger: %s", path, exc)
         return False
-    return True
 
 
 class TagPredictionBackfillTask(BaseTask):
