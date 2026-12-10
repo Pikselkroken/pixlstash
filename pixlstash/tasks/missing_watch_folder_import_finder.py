@@ -48,7 +48,8 @@ def watch_folder_missing(folder: str) -> bool:
             "Watch folder %s may be there but cannot be looked at: %s", folder, exc
         )
         return False
-    except OSError:
+    except OSError as exc:
+        logger.debug("Watch folder %s reads as missing: %s", folder, exc)
         return True
 
 

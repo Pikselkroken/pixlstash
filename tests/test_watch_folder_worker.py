@@ -1430,11 +1430,12 @@ def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
 
 
 def test_a_watch_folder_on_a_mount_that_stopped_answering_reads_as_missing(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     """A dropped network share or FUSE mount fails ``stat`` with an error that
     is not a refusal. Wrong if such a folder reads as there, which sends it on
-    to the refusal and its advice about permissions."""
+    to the refusal and its advice about permissions, or if the log does not
+    keep the error."""
     folder = tmp_path / "share"
     folder.mkdir()
     real_stat = os.stat
@@ -1445,7 +1446,10 @@ def test_a_watch_folder_on_a_mount_that_stopped_answering_reads_as_missing(
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", stat)
-    assert missing_watch_folder_import_finder.watch_folder_missing(str(folder))
+    logger_name = missing_watch_folder_import_finder.logger.name
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        assert missing_watch_folder_import_finder.watch_folder_missing(str(folder))
+    assert any(os.strerror(errno.ENOTCONN) in r.getMessage() for r in caplog.records)
 
 
 def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be_read(
