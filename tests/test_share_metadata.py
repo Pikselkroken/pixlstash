@@ -219,6 +219,13 @@ def test_new_share_links_strip_and_the_owner_can_change_one(env):
     )
     assert r.json()["strip_metadata"] is False
 
+    # Asked for outright, it is refused on create as on update, not dropped.
+    r = env.client.post(
+        f"{API_PREFIX}/users/me/token",
+        json={"description": "full strip", "scope": "ALL", "strip_metadata": True},
+    )
+    assert r.status_code == 400, r.text
+
     r = env.client.patch(
         f"{API_PREFIX}/users/me/token/{token_id}", json={"strip_metadata": False}
     )
@@ -267,6 +274,16 @@ def test_turning_stripping_on_takes_effect_on_the_next_request(env):
     )
     assert second.status_code == 200
     assert _metadata(second.content)["model"] is None
+
+    # The stripped copy revalidates, and the 304 keeps its validator.
+    for client, url in (
+        (guest, f"{API_PREFIX}/pictures/{pid}.png"),
+        (TestClient(env.server.api), f"http://testserver/share/{tok}.png"),
+    ):
+        etag = client.get(url).headers["ETag"]
+        third = client.get(url, headers={"If-None-Match": etag})
+        assert third.status_code == 304
+        assert third.headers["ETag"] == etag
 
 
 def _set_with(env, key: str, **fields) -> int:

@@ -2875,10 +2875,15 @@ class AuthService:
         # Unset, a share link (a READ token tied to a resource) strips and a
         # general key, such as an AI agent's, does not. Only a READ token is
         # served pictures as a share; on any other the flag would read as a
-        # promise nothing keeps.
+        # promise nothing keeps, so it is refused as update_token refuses it.
         if strip_metadata is None:
             strip_metadata = resource_type is not None
-        strip_metadata = bool(strip_metadata) and scope == "READ"
+        if strip_metadata and scope != "READ":
+            raise HTTPException(
+                status_code=400,
+                detail="Only a read-only share token can remove metadata.",
+            )
+        strip_metadata = bool(strip_metadata)
 
         token_value = secrets.token_urlsafe(32)
         token_hash = bcrypt.hash(token_value)

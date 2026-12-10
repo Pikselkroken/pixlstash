@@ -200,12 +200,30 @@ def register_routes(router, server):
 
         def _stripped_file_response(path: str, media_type: str) -> Response:
             """*path* sent without its metadata, with its own ETag."""
-            stat = os.stat(path)
-            etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}{STRIPPED_ETAG_SUFFIX}"'
-            if request.headers.get("if-none-match") == etag:
-                return Response(status_code=304)
-            with open(path, "rb") as fh:
-                data = _stripped(fh.read())
+            try:
+                stat = os.stat(path)
+                etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}{STRIPPED_ETAG_SUFFIX}"'
+                if request.headers.get("if-none-match") == etag:
+                    return Response(
+                        status_code=304,
+                        headers={
+                            "ETag": etag,
+                            "Cache-Control": "no-cache, must-revalidate",
+                        },
+                    )
+                with open(path, "rb") as fh:
+                    data = _stripped(fh.read())
+            except OSError as exc:
+                logger.error(
+                    "Could not read picture id=%s from %s to remove its metadata: %s",
+                    pic.id,
+                    path,
+                    exc,
+                )
+                raise HTTPException(
+                    status_code=500,
+                    detail="The picture could not be read",
+                ) from exc
             resp = Response(content=data, media_type=media_type)
             resp.headers["ETag"] = etag
             resp.headers["Last-Modified"] = formatdate(stat.st_mtime, usegmt=True)

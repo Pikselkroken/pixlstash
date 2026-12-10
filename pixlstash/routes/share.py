@@ -201,7 +201,13 @@ def create_router(server) -> APIRouter:
                 stat = os.stat(file_path)
                 etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}{STRIPPED_ETAG_SUFFIX}"'
                 if request.headers.get("if-none-match") == etag:
-                    return Response(status_code=304)
+                    return Response(
+                        status_code=304,
+                        headers={
+                            "ETag": etag,
+                            "Cache-Control": "no-cache, must-revalidate",
+                        },
+                    )
                 with open(file_path, "rb") as fh:
                     content = strip_shared_metadata(fh.read(), what)
             except (OSError, ValueError) as exc:
