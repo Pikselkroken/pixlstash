@@ -21,6 +21,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.tasks.tag_task import _file_is_readable
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
@@ -149,6 +150,13 @@ class ImageEmbeddingTask(BaseTask):
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
+                return [(pid, file_path, None, None, None)]
+            if not images:
+                # OpenCV answers a video it cannot open with no frames, not an
+                # error; a file that cannot be read just now is tried again.
+                if not _file_is_readable(full_path):
+                    return []
+                logger.debug("EmbedPreload: no frames read from %s", file_path)
                 return [(pid, file_path, None, None, None)]
             # Hashed from the full frame, then dropped (#2748): the original
             # held to the end of the batch, beside its tensor, is what kept
