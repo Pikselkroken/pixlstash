@@ -293,6 +293,48 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("asks for thumbnails while a scroll is still going", async () => {
+    // A scroll moves the window every frame for as long as it lasts, far more
+    // often than the fetch delay.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vm.allGridImages = Array.from({ length: 2000 }, (_, i) => ({
+        id: i + 1,
+        idx: i,
+        format: "jpg",
+        imported_at: "2026-08-01T10:00:00",
+        thumbnail: null,
+        tags: [],
+      }));
+      await vi.advanceTimersByTimeAsync(400);
+      apiPost.mockClear();
+      const askedIds = () =>
+        apiPost.mock.calls
+          .filter(([url]) => String(url).includes("/pictures/thumbnails"))
+          .flatMap(([, body]) => body.ids);
+
+      for (let step = 1; step <= 8; step++) {
+        vm.visibleStart = step * 50;
+        vm.visibleEnd = step * 50 + 50;
+        await vm.$nextTick();
+        vm.updateVisibleThumbnails();
+        await vi.advanceTimersByTimeAsync(16);
+      }
+      expect(askedIds().length).toBeGreaterThan(0);
+
+      // Once it stops, the window it stopped on is asked for too. Picture ids
+      // are slot + 1, so the window's last slot is id renderEnd.
+      await vi.advanceTimersByTimeAsync(150);
+      expect(askedIds()).toContain(String(vm.renderEnd));
+    } finally {
+      vi.useRealTimers();
+    }
+    wrapper.unmount();
+  });
+
   it("does not re-fetch a range it has already loaded", async () => {
     // Applying the server URL changes `allGridImages`, and the range bookkeeping
     // must not read that as work still outstanding.

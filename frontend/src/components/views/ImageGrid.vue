@@ -7842,7 +7842,7 @@ watch(
 // ============================================================
 // THUMBNAIL TRACKING STATE
 // ============================================================
-// Debounce timer for scroll-triggered fetches
+// Pending timer for scroll-triggered fetches
 let thumbFetchTimeout = null;
 const thumbnailRequestEpoch = ref(0);
 const suppressVisibleThumbFetch = ref({
@@ -8511,13 +8511,31 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
 // ============================================================
 // SCROLL + VIEWPORT UPDATE
 // ============================================================
+/**
+ * The part of the render window still to ask for, as `[start, end)`, or null.
+ *
+ * It runs from the first to the last slot no loaded range covers. A scroll
+ * step moves the window a row or two, so the window as a whole is never inside
+ * one loaded range and would otherwise be asked for again in full.
+ */
+function unloadedRenderWindow() {
+  let start = Math.max(0, renderStart.value);
+  let end = Math.min(allGridImages.value.length, renderEnd.value);
+  const loadedAt = (slot) =>
+    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
+  while (start < end && loadedAt(start)) start++;
+  while (end > start && loadedAt(end - 1)) end--;
+  if (start >= end || rangeCovers(pendingRanges, start, end)) return null;
+  return [start, end];
+}
+
 function updateVisibleThumbnails() {
   // Fetch exactly the render window. In square mode renderStart/renderEnd are
   // identical to visibleStart/End ± renderBuffer; in justified mode they are
   // additionally snapped outward to row boundaries, so fetching them keeps the
   // fetch window equal to what is actually painted (anti-blank-tile).
-  let start = Math.max(0, renderStart.value);
-  let end = Math.min(allGridImages.value.length, renderEnd.value);
+  const start = Math.max(0, renderStart.value);
+  const end = Math.min(allGridImages.value.length, renderEnd.value);
   if (shouldSuppressVisibleWindowFetch(start, end)) {
     return;
   }
@@ -8525,31 +8543,26 @@ function updateVisibleThumbnails() {
   // Lazily load members for expanded stacks that have scrolled into view.
   void loadExpandedStacksInView();
 
-  // Ask only for what lies between the first and last slot no loaded range
-  // covers. A scroll step moves the window a row or two, so the window as a
-  // whole is never inside one loaded range and would otherwise be asked for
-  // again in full.
-  const loadedAt = (slot) =>
-    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
-  while (start < end && loadedAt(start)) start++;
-  while (end > start && loadedAt(end - 1)) end--;
-  if (start >= end) return;
-  if (rangeCovers(pendingRanges, start, end)) return;
+  if (!unloadedRenderWindow()) return;
+  scheduleSharedPictureFetch();
 
-  // Debounce fetches to avoid excessive requests
-  if (thumbFetchTimeout) clearTimeout(thumbFetchTimeout);
-
+  // A pending fetch is kept, not restarted: a scroll calls this at every step
+  // for as long as it lasts, so a restarted one would not fire until it
+  // stopped. The window is read when the timer fires, so the fetch asks for
+  // wherever the grid is by then.
+  if (thumbFetchTimeout) return;
   const requestEpoch = thumbnailRequestEpoch.value;
   thumbFetchTimeout = setTimeout(async () => {
     thumbFetchTimeout = null;
     if (requestEpoch !== thumbnailRequestEpoch.value) {
       return;
     }
-    await fetchThumbnailsBatch(start, end, {
+    const range = unloadedRenderWindow();
+    if (!range) return;
+    await fetchThumbnailsBatch(range[0], range[1], {
       reason: "visible-window",
     });
   }, 80);
-  scheduleSharedPictureFetch();
 }
 
 // ============================================================
