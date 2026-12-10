@@ -2342,7 +2342,17 @@ class Vault:
                 # have character_id=None so no character sidebar data changes.
                 # _process_pending_character_assignments fires CHANGED_FACES
                 # itself only when it actually assigns a face to a character.
-                self._process_pending_character_assignments(picture_ids)
+                # Matched once every deferred face write has landed: ahead of
+                # them the match finds no face and drops the person.
+                def _match_once_written(writes):
+                    if writes:
+                        writes[0].add_done_callback(
+                            lambda _future: _match_once_written(writes[1:])
+                        )
+                    else:
+                        self._process_pending_character_assignments(picture_ids)
+
+                _match_once_written(getattr(task, "pending_writes", None) or [])
             return
 
         if task.type == "DescriptionTask":
@@ -2487,11 +2497,10 @@ class Vault:
                 self.notify(EventType.CHANGED_CHARACTERS)
                 self.notify(EventType.CHANGED_FACES)
 
-        # Queued, not awaited: this runs in a task completion callback on the
-        # GPU worker thread. HIGH, not IMMEDIATE: FaceExtractionTask completes
-        # before its face rows are written, and they wait in the writer's queue
-        # at HIGH. Queued at the same priority, this runs after them; ahead of
-        # them it found no face and dropped the person.
+        # Queued, not awaited: the completion hook calls this on the GPU worker
+        # thread, or on the writer thread as the task's last face write lands,
+        # where waiting would deadlock. HIGH, so other stages' LOW writes do
+        # not hold it up.
         future = self.db.submit_task(_assign_if_pending, priority=DBPriority.HIGH)
         future.add_done_callback(_notify_if_assigned)
         return future

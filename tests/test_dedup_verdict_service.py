@@ -55,7 +55,6 @@ from pixlstash.services import set_lock_service as set_locks
 from pixlstash.services.dedup_tier_service import TierPolicy
 from pixlstash.services.dedup_verdict_service import DedupVerdictError
 from pixlstash.tasks.base_task import TaskStatus
-from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 
 
 @pytest.fixture
@@ -594,7 +593,8 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
 ):
     """Face extraction finishes before its face rows are written: they wait in
     the writer's queue. A stack's person waiting on the copy gets the face once
-    it is written, even when another write holds the database meanwhile."""
+    it is written, even when another write holds the database meanwhile and
+    the rows wait at a lower priority than the match."""
     ids = _seed_person_pair(server, second_has_face=False)
     _scan(server)
     verdicts.apply_stack_verdict(server.vault, _one_signature(server))
@@ -610,7 +610,7 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
 
     def submit_and_tell(func, *args, **kwargs):
         future = submit(func, *args, **kwargs)
-        if threading.current_thread().name == "face-extraction-done":
+        if func.__name__ == "_assign_if_pending":
             matches.append(future)
             matching.set()
         return future
@@ -624,11 +624,14 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
             select(Face.id).where(Face.picture_id == ids["other"])
         ).one()
 
+    def write_face(session):
+        session.add(Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30]))
+        session.commit()
+
     monkeypatch.setattr(db, "submit_task", submit_and_tell)
     held = db.submit_task(hold, priority=DBPriority.LOW)
     assert holding.wait(timeout=10)
-    face = Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30])
-    face_write = FaceExtractionTask._flush_to_db(SimpleNamespace(_db=db), [face], [])
+    face_write = db.submit_task(write_face, priority=DBPriority.LOW)
     task = SimpleNamespace(
         type="FaceExtractionTask",
         status=TaskStatus.COMPLETED,
@@ -646,9 +649,8 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
     )
     done.start()
     try:
-        assert matching.wait(timeout=10)
-        # The hook runs on the GPU worker: it queues the match and returns
-        # while the writer is still held.
+        # The hook runs on the GPU worker: it returns while the writer is
+        # still held.
         done.join(timeout=10)
         assert not done.is_alive()
     finally:
@@ -656,6 +658,7 @@ def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
     held.result(timeout=10)
 
     face_write.result(timeout=10)
+    assert matching.wait(timeout=10)
     matches[0].result(timeout=10)
     ids["unnamed_face"] = _run(server, found_face)
     assert _person_state(server, ids) == (None, ids["alice"])

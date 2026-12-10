@@ -1147,8 +1147,6 @@ class FaceExtractionTask(BaseTask):
         Called AFTER releasing the inference semaphore so that the SQLite
         commit does not block the next task from starting inference. The task
         completes without waiting on the returned future - see `_run_task`.
-        It runs at HIGH: the completion hook's pending-person match is queued
-        at HIGH after it, so the match finds these rows.
         """
         if not bulk_faces and not bulk_thumbnail_crops:
             return None

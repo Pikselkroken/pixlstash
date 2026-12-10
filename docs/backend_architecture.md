@@ -3266,8 +3266,8 @@ one not yet extracted gets a `picture_pending_person` row per person (`PicturePe
 table cascading from both `picture` and `character`), which
 `Vault._process_pending_character_assignments` matches and deletes when
 `FaceExtractionTask` completes. The task completes before its face rows are
-written, so the match is queued at the writer's `HIGH`, behind them, not at
-`IMMEDIATE`, where it found no face. A duplicate keeps the people it has, as it
+written, so the match is queued once they are written; queued ahead of them,
+it found no face. A duplicate keeps the people it has, as it
 keeps its workflow, and projects are not touched: the run's destination
 decides those. **The request may name the people instead**:
 `RunRequest.character_ids` (the Run popup's *Pictures are of*), when sent, is
