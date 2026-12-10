@@ -428,17 +428,19 @@ def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
         return int(picture_set.id)
 
     original = server.library_registry.active_library()
-    other = server.library_registry.create(str(tmp_path / "other"), "Other")
     with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
         set_id = server.vault.db.run_task(add_refused_set)
         refresh_smart_sets(server, [set_id])
-        server.library_switch.switch_to(other.uuid)
+        # The module's server is shared: forget the library this test adds.
+        other = server.library_registry.create(str(tmp_path / "other"), "Other")
         try:
+            server.library_switch.switch_to(other.uuid)
             assert server.vault.db.run_task(add_refused_set, set_id) == set_id
             refresh_smart_sets(server, [set_id])
             refresh_smart_sets(server, [set_id])
         finally:
             server.library_switch.switch_to(original.uuid)
+            server.library_registry.forget(other.id)
         refresh_smart_sets(server, [set_id])
     logged = [
         r.getMessage()
