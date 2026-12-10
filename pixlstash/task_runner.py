@@ -824,7 +824,12 @@ class TaskRunner:
         self._requeue_counts.pop(task.id, None)
         if task._done_event.is_set():
             return
-        task.error = str(exc) or type(exc).__name__
+        # The same error text BaseTask.run gives a task that raised.
+        task.error = (
+            f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, SystemExit) and str(exc)
+            else str(exc) or type(exc).__name__
+        )
         task.status = TaskStatus.FAILED
         task.completed_at = datetime.now(UTC)
         task._done_event.set()

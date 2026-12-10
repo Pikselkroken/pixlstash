@@ -145,9 +145,14 @@ class BaseTask(ABC):
                         on_vram_oom(self, attempt, exc)
         except (Exception, SystemExit) as exc:
             # SystemExit too: a plugin's stray sys.exit() fails the task like
-            # any other error instead of leaving it RUNNING. A bare sys.exit()
-            # has no message, so the type stands in.
-            self.error = str(exc) or type(exc).__name__
+            # any other error instead of leaving it RUNNING. Its message is
+            # only the exit code ("3"), or empty for a bare sys.exit(), so the
+            # type name leads it.
+            self.error = (
+                f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, SystemExit) and str(exc)
+                else str(exc) or type(exc).__name__
+            )
             self.status = TaskStatus.FAILED
             raise
         finally:

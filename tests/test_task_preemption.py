@@ -710,23 +710,29 @@ class _ExitingTask(_QuickGpuTask):
     memory it needs.
     """
 
-    def __init__(self, where):
+    def __init__(self, where, exit_args):
         super().__init__()
         self._where = where
+        self._exit_args = exit_args
 
     def estimated_vram_mb(self):
         if self._where == "admission":
-            raise SystemExit
+            raise SystemExit(*self._exit_args)
         return 0
 
     def _run_task(self):
         if self._where == "work":
-            raise SystemExit
+            raise SystemExit(*self._exit_args)
         return "done"
 
 
+@pytest.mark.parametrize(
+    "exit_args, error", [((), "SystemExit"), ((3,), "SystemExit: 3")]
+)
 @pytest.mark.parametrize("where", ["work", "admission"])
-def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(where):
+def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(
+    where, exit_args, error
+):
     runner = TaskRunner(
         name="system-exit",
         resource_arbiter=ResourceArbiter(_NoCard(), usage=lambda: None),
@@ -737,14 +743,14 @@ def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(where):
     )
     runner.start()
     try:
-        exiting, after = _ExitingTask(where), _QuickGpuTask()
+        exiting, after = _ExitingTask(where, exit_args), _QuickGpuTask()
         runner.submit(exiting)
         runner.submit(after)
         assert _until(lambda: after.id in endings), "the GPU worker died with the task"
         assert exiting.status.value == "failed"
         assert len(endings[exiting.id]) == 1
         assert isinstance(endings[exiting.id][0], SystemExit)
-        assert exiting.error == "SystemExit"
+        assert exiting.error == error
         assert after.status.value == "completed"
     finally:
         runner.stop()
