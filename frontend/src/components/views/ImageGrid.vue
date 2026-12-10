@@ -3765,15 +3765,13 @@ async function removeFromGroup() {
 
     // For each collapsed stack fetch all member IDs so they can all be
     // removed from the set in one pass.
-    for (const stackId of collapsedStackIds) {
-      const cached = expandedStackMembers.value.get(stackId);
-      let memberIds;
-      if (cached?.ids?.length) {
-        memberIds = cached.ids;
-      } else {
+    const collapsedMemberIds = await Promise.all(
+      [...collapsedStackIds].map(async (stackId) => {
+        const cached = expandedStackMembers.value.get(stackId);
+        if (cached?.ids?.length) return cached.ids;
         try {
           const stack = await getStack(stackId);
-          memberIds = stack?.picture_ids ?? [];
+          return stack?.picture_ids ?? [];
         } catch (err) {
           // Fallback: only remove the originally-selected picture(s). That is a
           // narrower result than the user asked for (a collapsed stack tile
@@ -3786,12 +3784,14 @@ async function removeFromGroup() {
             "Couldn't read a stack's members, so only the selected pictures were removed from it.",
             { key: "stack-members-fetch" },
           );
-          memberIds = pictureIds.filter((id) => {
+          return pictureIds.filter((id) => {
             const img = imageById.get(String(id));
             return getPictureStackId(img) === stackId;
           });
         }
-      }
+      }),
+    );
+    for (const memberIds of collapsedMemberIds) {
       for (const id of memberIds) idsToRemoveFromSet.add(id);
     }
 
@@ -4346,25 +4346,27 @@ async function deleteSelected(
       }
     }
 
-    for (const stackId of collapsedStackIds) {
-      try {
-        const stack = await getStack(stackId);
-        const memberIds = stack?.picture_ids;
-        if (Array.isArray(memberIds) && memberIds.length) {
-          for (const mid of memberIds) resolved.add(mid);
+    await Promise.all(
+      [...collapsedStackIds].map(async (stackId) => {
+        try {
+          const stack = await getStack(stackId);
+          const memberIds = stack?.picture_ids;
+          if (Array.isArray(memberIds) && memberIds.length) {
+            for (const mid of memberIds) resolved.add(mid);
+          }
+        } catch (e) {
+          console.error(
+            "Failed to fetch stack members for delete, falling back to selected ids:",
+            e,
+          );
+          // Fallback: delete the originally-targeted picture(s) from this stack.
+          for (const id of baseIds) {
+            const img = imageById.get(String(id));
+            if (getPictureStackId(img) === stackId) resolved.add(id);
+          }
         }
-      } catch (e) {
-        console.error(
-          "Failed to fetch stack members for delete, falling back to selected ids:",
-          e,
-        );
-        // Fallback: delete the originally-targeted picture(s) from this stack.
-        for (const id of baseIds) {
-          const img = imageById.get(String(id));
-          if (getPictureStackId(img) === stackId) resolved.add(id);
-        }
-      }
-    }
+      }),
+    );
 
     idsToRemove = [...resolved];
   } else {
@@ -5113,8 +5115,12 @@ async function resolveProjectSelectionPictureIds(
     }
   }
 
-  for (const [stackId, stackCount] of stacksToExpand.entries()) {
-    await ensureStackMembersLoaded(stackId, stackCount);
+  await Promise.all(
+    [...stacksToExpand.entries()].map(([stackId, stackCount]) =>
+      ensureStackMembersLoaded(stackId, stackCount),
+    ),
+  );
+  for (const stackId of stacksToExpand.keys()) {
     const loaded = expandedStackMembers.value.get(stackId);
     const loadedImages = Array.isArray(loaded?.images) ? loaded.images : [];
     const fallbackImages = getLocalStackMembers(stackId);

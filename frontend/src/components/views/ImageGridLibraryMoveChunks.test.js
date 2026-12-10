@@ -191,3 +191,39 @@ describe("a delete spanning multiple requests", () => {
     );
   });
 });
+
+describe("a delete of collapsed stacks", () => {
+  it("reads every stack's members at once", async () => {
+    await prepareGrid();
+    const leaders = [1, 2, 3].map((id) => ({
+      id,
+      stack_id: id * 10,
+      tags: [],
+    }));
+    wrapper.vm.allGridImages = leaders;
+    wrapper.vm.$.setupState.lastFetchedGridImages = leaders;
+    wrapper.vm.selectedImageIds = [1, 2, 3];
+    const stackReads = [];
+    apiGet.mockImplementation((url) => {
+      if (!/^\/stacks\/\d+$/.test(url)) return Promise.resolve({ data: [] });
+      return new Promise((resolve) => stackReads.push({ url, resolve }));
+    });
+
+    const deleting = wrapper.vm.deleteSelected();
+    await flushPromises();
+
+    expect(stackReads.map(({ url }) => url)).toEqual([
+      "/stacks/10",
+      "/stacks/20",
+      "/stacks/30",
+    ]);
+    for (const { url, resolve } of stackReads) {
+      const leader = Number(url.split("/").at(-1)) / 10;
+      resolve({ data: { picture_ids: [leader, leader + 100] } });
+    }
+    await deleting;
+    expect(
+      apiDelete.mock.calls[0][1].data.picture_ids.sort((a, b) => a - b),
+    ).toEqual([1, 2, 3, 101, 102, 103]);
+  });
+});
