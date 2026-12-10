@@ -279,6 +279,29 @@ describe("the New pictures pill", () => {
     expect(wrapper.emitted("load-pending-imports")).toBeUndefined();
     wrapper.unmount();
   });
+
+  it("loads the new pictures when the grid shows none of them", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("id=200")
+          ? { data: [{ id: 200, created_at: "2026-01-01T00:00:00Z" }] }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([200]);
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    await wrapper.find('[data-testid="pending-imports-pill"]').trigger("click");
+
+    expect(wrapper.emitted("load-pending-imports")).toHaveLength(1);
+    expect(wrapper.emitted("load-sort-changed")).toBeUndefined();
+    wrapper.unmount();
+  });
 });
 
 describe("the View changed externally pill", () => {
