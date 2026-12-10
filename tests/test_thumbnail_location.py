@@ -5,7 +5,10 @@ and a reference-folder picture's under ``.ref_thumbs/``. Both are still found,
 moved home on first read, and deleted with their picture.
 """
 
+import io
 import os
+
+from PIL import Image
 
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
@@ -112,3 +115,27 @@ def test_write_lands_in_the_hidden_folder(tmp_path):
     assert written == ImageUtils.get_thumbnail_path(root, "Mira/d.png")
     assert os.path.isfile(written)
     assert not os.path.exists(os.path.join(root, "Mira", "d_thumb.webp"))
+
+
+def test_only_a_new_picture_s_thumbnail_skips_the_fsync(tmp_path, monkeypatch):
+    """A new picture's file is not synced, so its first thumbnail is not either.
+
+    A rebuild replaces a thumbnail that was good, so it still syncs.
+    """
+    synced = []
+    monkeypatch.setattr(os, "fsync", synced.append)
+    buffer = io.BytesIO()
+    Image.new("RGB", (800, 600), (200, 40, 40)).save(buffer, "PNG")
+
+    picture = ImageUtils.create_picture_from_bytes(
+        image_root_path=str(tmp_path),
+        image_bytes=buffer.getvalue(),
+        picture_uuid="new.png",
+    )
+
+    thumb = ImageUtils.get_thumbnail_path(str(tmp_path), picture.file_path)
+    assert os.path.getsize(thumb) > 0
+    assert synced == []
+
+    ImageUtils.write_thumbnail_bytes(str(tmp_path), picture.file_path, b"rebuilt")
+    assert len(synced) == 1
