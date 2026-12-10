@@ -678,9 +678,11 @@ def create_router(server) -> APIRouter:
                 ).first()
                 session.add(picture)
 
+            # Read before the commit, which expires every loaded set.
+            smart_set_ids = [int(s.id) for s in affected_sets if s.smart]
             session.delete(project)  # cascade-deletes ProjectAttachment rows
             session.commit()
-            return attachment_paths, [int(s.id) for s in affected_sets if s.smart]
+            return attachment_paths, smart_set_ids
 
         attachment_paths, smart_set_ids = server.vault.db.run_task(
             do_delete, project_id, priority=DBPriority.IMMEDIATE

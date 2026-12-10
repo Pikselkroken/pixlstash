@@ -18,6 +18,7 @@ import uuid
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash.db_models import (
     Face,
@@ -726,6 +727,35 @@ def test_deleting_a_sets_project_refreshes_the_set(env):
     assert r.status_code == 200, r.text
     # In no project now, the rule covers the whole library.
     assert _members(client, set_id) == {inside, outside}
+
+
+def test_deleting_a_project_does_not_load_its_sets_again(env, monkeypatch):
+    """The commit expires every set the delete loaded, so the smart set ids are
+    read before it; read after it, each set is selected again by its id."""
+    server, client = env
+    project_id = client.post("/projects", json={"name": "Read once"}).json()["id"]
+    for name in ("Read once A", "Read once B"):
+        _smart(client, name, "tag=smart-read-once", project_ids=[project_id])
+    monkeypatch.setattr(
+        "pixlstash.routes.projects.refresh_smart_sets", lambda *_args: []
+    )
+    reloads = []
+
+    def record(_conn, _cursor, statement, *_args):
+        if "from pictureset where pictureset.id = ?" in " ".join(
+            statement.lower().split()
+        ):
+            reloads.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        r = client.delete(f"/projects/{project_id}")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert r.status_code == 200, r.text
+    assert reloads == []
 
 
 def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, caplog):
