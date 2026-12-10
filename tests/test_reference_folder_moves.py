@@ -34,7 +34,10 @@ from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
 from pixlstash.services import move_reconciliation_service
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -1405,6 +1408,27 @@ def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
     assert task is not None
     task._run_task()
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+
+
+def test_the_missing_file_purge_removes_a_purged_pictures_thumbnail(server, tmp_path):
+    """Nothing collects a thumbnail that no row names. Nothing is cached beside
+    a reference-folder picture, so a file there with its render's name is the
+    owner's own and stays."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    owners = _make_image(
+        os.path.join(folder_dir, f"gone{ORIENTED_CACHE_SUFFIX}.png"), (10, 20, 30)
+    )
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (95, 1, 1))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    thumbnail = ImageUtils.get_thumbnail_path(server.vault.image_root, gone)
+    assert os.path.isfile(thumbnail)
+
+    os.remove(gone)
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(owners)
 
 
 # ---------------------------------------------------------------------------
