@@ -247,6 +247,8 @@ class FaceExtractionTask(BaseTask):
             all_changed: list = []
             pending_flushes: list = []
             for i in range(0, len(self._pictures), self._FLUSH_CHUNK_SIZE):
+                if self._stop_event.is_set():
+                    break
                 chunk = self._pictures[i : i + self._FLUSH_CHUNK_SIZE]
                 changed, bulk_faces, bulk_thumbnail_crops = self._extract_features(
                     chunk,
@@ -256,8 +258,6 @@ class FaceExtractionTask(BaseTask):
                 preload_wait_s = 0.0  # only charge it to the first chunk
                 pending_flushes.append((bulk_faces, bulk_thumbnail_crops))
                 all_changed.extend(changed or [])
-                if self._stop_event.is_set():
-                    break
 
             # Release preloaded numpy arrays immediately - each BGR image can
             # be several MB; a batch of 64 can be 500+ MB held unnecessarily.
@@ -770,7 +770,10 @@ class FaceExtractionTask(BaseTask):
                 _batch_paths.append(_p)
                 _batch_imgs.append(_bimg)
         setup_s += time.time() - _setup_start
-        if _batch_imgs:
+        # A stop that landed during init skips detection: a process's first GPU
+        # call can take a minute, and the picture loop below discards the result
+        # once the task is stopped.
+        if _batch_imgs and not self._stop_event.is_set():
             _infer_start = time.time()
             _batch_results = FaceExtractionTask.detect_faces_in_images(
                 self._insightface_app, _batch_imgs
