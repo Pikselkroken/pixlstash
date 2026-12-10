@@ -1314,6 +1314,13 @@ def register_routes(router, server):
         # that stats are restricted to the authorised resource only.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         scoped_picture_ids = list(scope_allowed) if scope_allowed is not None else None
+        face_cluster_ids = _face_cluster_ids(
+            server,
+            request,
+            character_id_raw,
+            request.query_params.get("face_cluster"),
+            request.query_params.get("face_cluster_threshold"),
+        )
         assignment_scope = (
             fetch_assignment_scope(server, request, scope_allowed)
             if character_id_raw == "UNASSIGNED"
@@ -1352,6 +1359,7 @@ def register_routes(router, server):
             penalised_tag_set=penalised_tag_set,
             penalised_cooc_both=penalised_cooc_both,
             scoped_picture_ids=scoped_picture_ids,
+            face_cluster_ids=face_cluster_ids,
             assignment_scope=assignment_scope,
         )
         return get_cached_picture_stats(server.vault, params, cache_key)

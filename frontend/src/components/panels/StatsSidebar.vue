@@ -521,6 +521,12 @@ function buildQueryParams() {
       params.append("only_deleted", "true");
     } else {
       params.append("character_id", selectionStore.selectedCharacter);
+      // The Likeness filter's cluster, as the grid sends it.
+      const pick = filterStore.faceClusterFilter;
+      if (pick) {
+        params.append("face_cluster", String(pick.cluster));
+        params.append("face_cluster_threshold", String(pick.threshold));
+      }
       if (projectStore.projectViewMode === "project") {
         params.append(
           "project_id",
