@@ -6736,8 +6736,12 @@ and updates `file_path` on the existing row instead.
   Both deleters decide from rows read before their write is queued, so each
   checks a row again before deleting it. Just before the write is queued, on
   the task's own thread, each keeps a row whose file is back at the path that
-  was read; the filesystem is never touched inside the write, where a stat on a
-  hung share would hold up every other write. On the writer, `delete_removed`
+  was read, or whose location `file_location_is_unreachable` now finds
+  unreachable (a folder or share that dropped after the walk or after the
+  purge's first location check); the filesystem is never touched inside the
+  write, where a stat on a hung share would hold up every other write. The
+  scan passes its own folder as the only root, with the mount points it
+  recorded and found. On the writer, `delete_removed`
   and `MissingFilePurgeTask._purge_pictures` keep a row whose `file_path`
   changed since the read (the move-pictures route moves the file first and
   repoints the row after). The next pass judges the row as it is then. The

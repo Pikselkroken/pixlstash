@@ -26,6 +26,7 @@ from pixlstash.db_models.tag import (
     description_caption_content,
     is_tag_sentinel,
 )
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -844,15 +845,24 @@ class ReferenceFolderScanTask(BaseTask):
                 )
                 still_missing = []
             # Each id carries the stored path the removal was decided on. The
-            # removal rests on the file being absent, and a file put back at
-            # the same path leaves the row unchanged, so the path is looked at
-            # again just before the write is queued. Here rather than inside
-            # the write: a stat on a hung share would hold up every write.
+            # removal rests on the file being absent from a folder that could
+            # be read, and either can change after the walk: a file put back
+            # at the same path leaves the row unchanged, and a share that
+            # listed a folder short and then dropped makes every file in it
+            # read as deleted. Both are looked at again just before the write
+            # is queued. Here rather than inside the write: a stat on a hung
+            # share would hold up every write.
+            mounts = tuple(
+                os.path.normpath(os.path.join(resolved, relative))
+                for relative in recorded_mounts | found_mounts
+            )
             removals: list[tuple[int, str]] = []
+            unplugged = 0
             for pic in still_missing:
+                on_disk = self._on_disk(pic.file_path)
                 # lexists, because the walk lists symlinked files, dangling
                 # ones included.
-                if os.path.lexists(self._on_disk(pic.file_path)):
+                if os.path.lexists(on_disk):
                     logger.info(
                         "Reference folder %s: not deleting picture %d - its "
                         "file is back at %s.",
@@ -861,7 +871,18 @@ class ReferenceFolderScanTask(BaseTask):
                         pic.file_path,
                     )
                     continue
+                if file_location_is_unreachable(on_disk, (resolved,), mounts):
+                    unplugged += 1
+                    continue
                 removals.append((pic.id, pic.file_path))
+            if unplugged:
+                logger.warning(
+                    "Reference folder %s: %d vanished picture(s) became "
+                    "unreachable after the scan listed the folder; keeping "
+                    "their records.",
+                    self._folder_path,
+                    unplugged,
+                )
 
             def delete_removed(
                 session: Session, decisions: list[tuple[int, str]]

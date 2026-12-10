@@ -34,6 +34,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services import move_reconciliation_service
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
@@ -466,6 +467,47 @@ def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
     rescan = _run_scan(server, folder_id, folder_dir)
     assert rescan["new_count"] == 0, rescan
     assert rescan["removed_count"] == 0, rescan
+
+
+def test_a_removal_is_not_made_in_a_folder_that_dropped_after_the_walk(
+    server, tmp_path
+):
+    """A share that drops after the walk keeps the rows of the files it did
+    not list.
+
+    A share can list a folder short without an error, so a file on it is
+    missing from the walk. When the share then drops before the delete, the
+    fresh look at the path finds nothing either; only the folder being
+    unreachable shows that the absence says nothing about the file.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, folder_dir) if p.file_path == original
+    )
+
+    # Out of the folder for the walk: the listing that came back short.
+    parked = str(tmp_path / "parked" / "mira_042.png")
+    os.makedirs(os.path.dirname(parked))
+    os.rename(original, parked)
+    away = str(tmp_path / "away")
+
+    def share_drops():
+        os.rename(parked, original)
+        os.rename(folder_dir, away)
+
+    database = _WriteBetween(server.vault.db, "_load_move_journal", share_drops)
+    result = _run_scan(server, folder_id, folder_dir, database=database)
+    os.rename(away, folder_dir)
+
+    assert database.fired, "the share must drop inside the window under test"
+    assert result["removed_count"] == 0, result
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)), (
+        "a row in a folder that dropped before the delete must be kept"
+    )
 
 
 def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
@@ -1584,6 +1626,55 @@ def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
     }, "a row whose file is back must not be purged"
     assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
     assert _ledger_rows(server, original) == [], (
+        "a purge that did not happen must not bar the path from import"
+    )
+
+
+def test_the_purge_sweep_keeps_the_rows_of_a_folder_that_dropped_before_its_write(
+    server, tmp_path, monkeypatch
+):
+    """A share that drops after the location check keeps its rows.
+
+    The sweep looks at the file, then at its folder, then queues the purge. A
+    share that is away for the first look, answers the location check and
+    drops again makes every file on it read as deleted. Purging would also
+    write a ``file_removed=True`` ledger row that keeps the file out of the
+    library once the share is back.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == on_share]
+
+    away = str(tmp_path / "away")
+    os.rename(folder_dir, away)
+    answers = []
+
+    def share_answers_once(file_path, roots, mount_points=()):
+        if answers:
+            return file_location_is_unreachable(file_path, roots, mount_points)
+        os.rename(away, folder_dir)
+        try:
+            answers.append(file_location_is_unreachable(file_path, roots, mount_points))
+        finally:
+            os.rename(folder_dir, away)
+        return answers[0]
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.missing_file_purge_task.file_location_is_unreachable",
+        share_answers_once,
+    )
+    result = _purge_with(server, server.vault.db, [pic])
+    os.rename(away, folder_dir)
+
+    assert answers == [False], "the share must answer the location check"
+    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)), (
+        "a row in a folder that dropped before the purge must be kept"
+    )
+    assert _ledger_rows(server, on_share) == [], (
         "a purge that did not happen must not bar the path from import"
     )
 

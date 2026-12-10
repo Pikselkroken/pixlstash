@@ -151,13 +151,17 @@ class MissingFilePurgeTask(BaseTask):
                 repaired,
             )
 
-        # The purge rests on the file being absent, and a file put back at its
-        # path leaves the row unchanged, so the path is looked at again just
-        # before the write is queued. Here rather than inside the write: a stat
-        # on a hung share would hold up every write.
+        # The purge rests on the file being absent and its location reachable,
+        # and either can change after the looks above: a file put back at its
+        # path leaves the row unchanged, and a folder unplugged since the
+        # location check makes every file in it read as deleted. Both are
+        # looked at again just before the write is queued. Here rather than
+        # inside the write: a stat on a hung share would hold up every write.
         still_missing = []
+        unplugged = 0
         for pic in missing:
-            if os.path.isfile(resolved_paths[pic.id]):
+            resolved = resolved_paths[pic.id]
+            if os.path.isfile(resolved):
                 logger.info(
                     "MissingFilePurgeTask: not purging picture %s - its file is "
                     "back at %s.",
@@ -165,8 +169,17 @@ class MissingFilePurgeTask(BaseTask):
                     pic.file_path,
                 )
                 continue
+            if file_location_is_unreachable(resolved, roots, mounts):
+                unplugged += 1
+                continue
             still_missing.append(pic)
         missing = still_missing
+        if unplugged:
+            logger.warning(
+                "MissingFilePurgeTask: %s picture(s) in this batch became "
+                "unreachable before the purge and were left untouched.",
+                unplugged,
+            )
 
         if not missing:
             return {"purged": 0, "repaired": repaired, "deferred": deferred}
