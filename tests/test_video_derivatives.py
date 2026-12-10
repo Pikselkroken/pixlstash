@@ -49,6 +49,7 @@ from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, reset_owner_auth
 
 API = "/api/v1"
+THUMBNAIL = API + "/pictures/thumbnails/{id}.webp"
 STORYBOARD = API + "/pictures/storyboards/{id}.webp"
 WAVEFORM = API + "/pictures/waveforms/{id}.json"
 COPY = API + "/pictures/video-copies/{id}"
@@ -430,6 +431,39 @@ def test_storyboard_route_refuses_a_still(server, owner):
     r = owner.get(STORYBOARD.format(id=_still(server)))
     assert r.status_code == 404
     assert r.json()["detail"] == "Picture is not a video"
+
+
+@pytest.mark.parametrize("route", [THUMBNAIL, STORYBOARD, WAVEFORM])
+def test_cached_media_routes_read_the_vault_off_the_event_loop(
+    server, owner, tmp_path, monkeypatch, route
+):
+    """These routes are ``async``. The picture lookup and the staleness check of
+    the cached file both read the vault, which waits for as long as a restore
+    holds it, so both run on a worker thread rather than stalling every other
+    request on the event loop."""
+    pic = _library_clip(server, tmp_path)
+    root, stored = server.vault.image_root, _file_path(server, pic)
+    ImageUtils.write_thumbnail_bytes(root, stored, b"thumb")
+    ImageUtils.write_derived_media_bytes(root, stored, "storyboard", b"sb")
+    ImageUtils.write_derived_media_bytes(
+        root, stored, "waveform", b'{"duration": null, "peaks": null}'
+    )
+    monkeypatch.setattr(_thumbnails, "ffmpeg_executable", lambda: "ffmpeg")
+    real_read = server.vault.db.run_immediate_read_task
+    on_loop = []
+
+    def spy_read(func, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real_read(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", spy_read)
+    r = owner.get(route.format(id=pic))
+    assert r.status_code == 200, r.text
+    assert on_loop and not any(on_loop), f"{route} read the vault on the event loop"
 
 
 def test_library_switch_clears_the_storyboard_locks(server):
