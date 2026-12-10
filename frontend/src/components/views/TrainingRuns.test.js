@@ -1250,6 +1250,30 @@ describe("the runs PixlStash trains (#2118)", () => {
     expect(wrapper.findAll(".tr-card-blank--live")).toHaveLength(0);
   });
 
+  it("waits for its read to answer before it reads again", async () => {
+    // A listing slower than the poll: each read answers only when released.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      // A running job keeps the live poll going.
+      listTrainingJobs.mockResolvedValue([job()]);
+      const wrapper = await openWith([run("Clementine_abcd1234")]);
+      const releases = [];
+      listRuns.mockImplementation(
+        () => new Promise((resolve) => releases.push(resolve)),
+      );
+      const before = listRuns.mock.calls.length;
+
+      vi.advanceTimersByTime(15000);
+      await settle(wrapper);
+      releases[0]([run("Clementine_abcd1234"), run("Foxglove")]);
+      await settle(wrapper);
+      expect(wrapper.findAll(".tr-card")).toHaveLength(2);
+      expect(listRuns).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("picks a live run on its own, and offers no import for it", async () => {
     listTrainingJobs.mockResolvedValue([job()]);
     const wrapper = await openWith([run("Clementine_abcd1234"), run("Foxglove")]);
