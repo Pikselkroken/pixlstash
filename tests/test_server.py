@@ -2278,6 +2278,19 @@ def test_the_assets_mount_never_resolves_a_windows_device_name(tmp_path, name):
     assert assets.lookup_path("example-asset.js")[1] is not None
 
 
+def test_the_assets_mount_lets_the_browser_keep_a_file(tmp_path):
+    """Vite names every file under ``/assets`` after a hash of its contents,
+    so the browser may keep one without asking the server again."""
+    (tmp_path / "index-example1.js").write_text("export {};")
+    client = TestClient(BuildAssets(directory=str(tmp_path)))
+
+    # request(), not get(): the suite's get() prefixes bare paths with /api/v1.
+    response = client.request("GET", "/index-example1.js")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
 def test_post_logo_identical_upload(server, client):
     server.vault.import_default_data()
 

@@ -2979,7 +2979,7 @@ Backend rule: errors must use FastAPI's `HTTPException(status_code, detail=...)`
 
 ### Serving order (in `_setup_routes`)
 
-1. `/assets/*` is mounted as `StaticFiles(directory=…/frontend/dist/assets)`.
+1. `/assets/*` is mounted as `BuildAssets(directory=…/frontend/dist/assets)`, which sends `Cache-Control: public, max-age=31536000, immutable`. That holds only while Vite names every file there after a hash of its contents.
 2. `/` returns `frontend/dist/index.html` (the SPA shell). If the dist directory is missing (e.g. a clean dev checkout), the root returns a small JSON status so the user sees a clear error.
 3. All API routers are mounted under `/api/v1/`.
 4. Other top-level routes are added explicitly for public sharing.

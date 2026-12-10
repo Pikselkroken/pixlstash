@@ -220,12 +220,21 @@ class BuildAssets(StaticFiles):
     ``StaticFiles.lookup_path`` resolves and stats the request path, and on
     Windows a device name in it (``COM1.js``, ``nul:``) opens the device. No
     build asset is named that way, so such a path is simply not found.
+
+    Vite names every file here after a hash of its contents, so a rebuilt file
+    arrives under a new name and the browser may keep each one for good. The
+    page and the build's root files keep their names and are served elsewhere.
     """
 
     def lookup_path(self, path: str) -> tuple[str, os.stat_result | None]:
         if names_windows_device(path):
             return "", None
         return super().lookup_path(path)
+
+    def file_response(self, *args, **kwargs) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 # Logging will be set up after config is loaded
