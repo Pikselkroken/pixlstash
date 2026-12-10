@@ -236,7 +236,10 @@ def test_a_watermark_token_exports_its_pictures_watermarked(picture):
         project_id = _project_holding(client, pid)
         original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
         marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
-        plain = bearer_client(server, mint_read_token(client, "plain", watermark=False))
+        plain = bearer_client(
+            server,
+            mint_read_token(client, "plain", watermark=False, strip_metadata=False),
+        )
 
         served = _pixels(marked.get(f"{API_PREFIX}/pictures/{pid}.png").content)
         assert served != _pixels(original)
@@ -322,13 +325,16 @@ def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_ava
         original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
         served = {}
         for wm in (True, False):
-            token = mint_read_token(client, f"token {wm}", watermark=wm)
+            token = mint_read_token(
+                client, f"token {wm}", watermark=wm, strip_metadata=False
+            )
             link = mint_read_token(
                 client,
                 f"link {wm}",
                 resource_type="picture",
                 resource_id=pid,
                 watermark=wm,
+                strip_metadata=False,
             )
             responses = {
                 "picture": bearer_client(server, token).get(
@@ -382,6 +388,7 @@ def test_a_share_link_sends_a_photo_stored_on_its_side_upright():
                 resource_type="picture",
                 resource_id=pid,
                 watermark=wm,
+                strip_metadata=False,
             )
             r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
             assert r.status_code == 200, r.text
@@ -410,7 +417,13 @@ def test_a_share_link_keeps_the_text_exif_chunk_of_a_png_it_turns():
         )
         assert result["status"] == "completed"
         pid = result["results"][0]["picture_id"]
-        link = mint_read_token(client, "link", resource_type="picture", resource_id=pid)
+        link = mint_read_token(
+            client,
+            "link",
+            resource_type="picture",
+            resource_id=pid,
+            strip_metadata=False,
+        )
 
         r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
         assert r.status_code == 200, r.text
