@@ -3462,10 +3462,11 @@ def test_reference_folder_reimport_flag_waits_for_a_scan_that_can_list(
                 raise PermissionError(f"listing refused: {path}")
             return scandir(path)
 
-        monkeypatch.setattr(os, "scandir", refuse_listing)
-        assert os.access(ref_dir, os.R_OK | os.X_OK)
-
-        result = _run_ref_scan(server, folder_id, ref_dir)
+        # Undone before the block ends: the folder's cleanup lists it too.
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", refuse_listing)
+            assert os.access(ref_dir, os.R_OK | os.X_OK)
+            result = _run_ref_scan(server, folder_id, ref_dir)
 
         assert result["status"] == "mount_error", result
         status = server.vault.db.run_immediate_read_task(
