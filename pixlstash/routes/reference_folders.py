@@ -4,6 +4,7 @@ import os
 import pathlib
 import shutil
 import sys
+import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -20,6 +21,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import discard_partial
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -483,9 +485,22 @@ def create_router(server) -> APIRouter:
                     destination,
                     exc,
                 )
-                # Where a rename cannot work, as across devices, shutil.move
-                # copies onto the claim and then deletes the source.
-                shutil.move(source, destination)
+                # Where a rename cannot work, as across devices, the file is
+                # copied, or a symlink made again, at an unused name beside the
+                # claim and renamed onto it: os.symlink cannot replace the
+                # claim. That name leaves out the picture's, so a long one still
+                # fits. The source goes last, once the copy holds the name.
+                staged = os.path.join(
+                    os.path.dirname(destination),
+                    f".pixlstash-{uuid.uuid4().hex}.part",
+                )
+                try:
+                    shutil.copy2(source, staged, follow_symlinks=False)
+                    os.replace(staged, destination)
+                except Exception:
+                    discard_partial(staged)
+                    raise
+                os.unlink(source)
         except Exception:
             try:
                 os.remove(destination)

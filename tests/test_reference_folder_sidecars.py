@@ -1799,6 +1799,43 @@ def test_a_failed_move_leaves_nothing_at_the_destination(server, tmp_path):
     assert (_contents(source_dir), _contents(dest_dir)) == ({"cat.png": picture}, {})
 
 
+def test_move_carries_a_symlinked_picture_to_another_filesystem(server, tmp_path):
+    """A symlinked picture moves to a folder on another filesystem as a link;
+    ``/dev/shm`` stands in for a second drive."""
+    if (
+        not os.path.isdir("/dev/shm")
+        or os.stat("/dev/shm").st_dev == os.stat(tmp_path).st_dev
+    ):
+        pytest.skip("needs /dev/shm on a filesystem apart from tmp_path")
+    client = _login_client(server)
+    other_drive = tempfile.mkdtemp(dir="/dev/shm")
+    try:
+        source_dir = os.path.join(other_drive, "source")
+        dest_dir = str(tmp_path / "dest")
+        source_folder_id = _make_folder(server, source_dir)
+        dest_folder_id = _make_folder(server, dest_dir)
+        real = _make_image(source_dir, "real.png")
+        link = os.path.join(source_dir, "cat.png")
+        os.symlink(real, link)
+        pic_id = _index_picture(server, source_folder_id, link)
+
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        moved = os.path.join(dest_dir, "cat.png")
+        assert (os.listdir(source_dir), os.listdir(dest_dir)) == (
+            ["real.png"],
+            ["cat.png"],
+        )
+        assert os.readlink(moved) == real
+        assert _picture(server, pic_id).file_path == moved
+    finally:
+        shutil.rmtree(other_drive)
+
+
 def test_scan_refuses_to_persist_unsafe_detected_suffix(server, tmp_path):
     """The scan is the second door into the folder's suffix columns.
 
