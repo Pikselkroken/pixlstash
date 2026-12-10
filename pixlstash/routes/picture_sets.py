@@ -50,6 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
     _narrow_stack_fields,
@@ -1505,6 +1506,40 @@ def create_router(server) -> APIRouter:
         picture_ids = server.vault.db.run_immediate_read_task(
             expand_with_stack_members, picture_ids
         )
+
+        # The grid's filters are the listing's: keep what it lists for the same
+        # query. The set is the path's, ``character_id`` is the likeness sort's
+        # subject and ``project_id`` is applied above, so the listing skips them;
+        # a read with no other parameter has nothing for the listing to apply.
+        not_filters = {
+            "info",
+            "sort",
+            "descending",
+            "fields",
+            "expand_stacks",
+            "reference_character_id",
+            "set_id",
+            "set_ids",
+            "set_mode",
+            "base_set_id",
+            "character_id",
+            "project_id",
+        }
+        if request.query_params.keys() - not_filters:
+            listed_ids = set(
+                select_pictures_for_listing(
+                    server=server,
+                    request=request,
+                    sort=None,
+                    descending=descending,
+                    offset=0,
+                    limit=sys.maxsize,
+                    metadata_fields=["id"],
+                    return_ids_only=True,
+                    exclude_query_params=not_filters,
+                )
+            )
+            picture_ids = [pid for pid in picture_ids if pid in listed_ids]
 
         if info:
             set_dict = picture_set.dict()

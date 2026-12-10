@@ -90,6 +90,56 @@ def test_get_picture_set_metadata_and_members():
         gc.collect()
 
 
+def test_a_set_read_applies_the_listings_filters():
+    """A set read lists what the grid's set view lists for the same filters:
+    a folder filter leaves out the member in another folder. A set named in
+    the query does not narrow the set in the path."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    try:
+        from pixlstash.db_models import Picture, PictureSet, PictureSetMember
+
+        inside = os.path.join(os.sep, "library", "inside")
+
+        def seed(session):
+            kept = Picture(file_path=os.path.join(inside, "kept.jpg"))
+            left = Picture(file_path=os.path.join(os.sep, "library", "out", "a.jpg"))
+            picture_set = PictureSet(name="Folders")
+            other_set = PictureSet(name="Other")
+            session.add_all([kept, left, picture_set, other_set])
+            session.flush()
+            for picture in (kept, left):
+                session.add(
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+                )
+            session.add(PictureSetMember(set_id=other_set.id, picture_id=left.id))
+            ids = picture_set.id, other_set.id, kept.id, left.id
+            session.commit()
+            return ids
+
+        set_id, other_set_id, kept_id, left_id = server.vault.db.run_task(seed)
+        params = {"file_path_prefix": inside}
+        listed = client.get("/pictures", params={**params, "set_id": set_id})
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [kept_id]
+
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [kept_id]
+
+        params = {
+            "stack_state": "unstacked",
+            "set_id": other_set_id,
+            "set_ids": other_set_id,
+        }
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert {p["id"] for p in resp.json()["pictures"]} == {kept_id, left_id}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_add_and_remove_picture_from_set():
     temp_dir, client, server = setup_server_with_temp_db()
     try:
