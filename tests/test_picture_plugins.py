@@ -1104,8 +1104,11 @@ class Quitter(ImagePlugin):
         manager = _manager(temp_dir)
         manager.reload()
 
-        errors = sorted(error["file"] for error in manager.list_errors())
-        assert errors == sorted([on_import, in_schema])
+        errors = {error["file"]: error["message"] for error in manager.list_errors()}
+        assert errors == {
+            on_import: "Failed to import plugin module: SystemExit: 3",
+            in_schema: "Failed to initialize plugin: SystemExit: 3",
+        }
         assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
 
 
@@ -1378,15 +1381,14 @@ def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
     events = []
     server = _leased_server(lambda event, data: events.append((event, data)))
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="^SystemExit: 3$"):
         asyncio.run(
             plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
         )
 
-    statuses = [
-        data["status"] for event, data in events if event == EventType.PLUGIN_PROGRESS
-    ]
-    assert statuses == ["started", "failed"]
+    progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
+    assert [data["status"] for data in progress] == ["started", "failed"]
+    assert progress[-1]["message"] == "SystemExit: 3"
 
 
 def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(

@@ -165,21 +165,28 @@ async def run_plugin_on_pictures(
                 stack=stack,
             )
         except (Exception, SystemExit) as exc:
+            # A SystemExit's text is only its exit code, or empty for a bare
+            # sys.exit(), so the type name leads it.
+            message = (
+                f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, SystemExit) and str(exc)
+                else str(exc) or type(exc).__name__
+            )
             if not isinstance(exc, ValueError):
-                logger.warning("Plugin run failed for %r: %s", name, exc)
+                logger.warning("Plugin run failed for %r: %s", name, message)
             vault.notify(
                 EventType.PLUGIN_PROGRESS,
                 {
                     "run_id": plugin_run_id,
                     "plugin": name,
                     "status": "failed",
-                    "message": str(exc),
+                    "message": message,
                 },
             )
             if isinstance(exc, SystemExit):
                 # Raised out of this thread, the worker task would hand a
                 # SystemExit to the event loop and stop the server.
-                raise RuntimeError(str(exc)) from exc
+                raise RuntimeError(message) from exc
             raise
 
         vault.notify(
