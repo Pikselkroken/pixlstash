@@ -704,6 +704,55 @@ def test_a_task_found_while_its_finder_was_detached_is_not_submitted():
     assert planner._finder_exhausted["ClaimingFinder"] is True
 
 
+def test_a_detach_during_submit_returns_once_the_task_is_queued():
+    """``detach_finders()`` returns only once a task its finder found is queued.
+
+    A detach that lands while the task is on its way to ``submit()`` has to
+    wait for it: returning first lets the cancel its caller runs next miss the
+    task, which is then queued and runs anyway."""
+    runner = TaskRunner(name="detach-submit-test", num_workers=1)
+    finder = _ClaimingFinder([8, 9])
+    planner = WorkPlanner(task_runner=runner, task_finders={TaskType.TAGGER: finder})
+    runner.add_task_complete_callback(planner.on_task_complete)
+    in_submit = threading.Event()
+    let_submit = threading.Event()
+    real_submit = runner.submit
+
+    def submit_once_let(task):
+        in_submit.set()
+        let_submit.wait(10)
+        return real_submit(task)
+
+    runner.submit = submit_once_let
+    cancelled = []
+
+    def detach_then_cancel():
+        planner.detach_finders([TaskType.TAGGER])
+        cancelled.append(runner.cancel_pending_tasks())
+
+    # The workers are not started, so the task can only leave the queue
+    # through the cancel.
+    cycle = threading.Thread(target=planner._run_finders_once, daemon=True)
+    detach = threading.Thread(target=detach_then_cancel, daemon=True)
+    try:
+        cycle.start()
+        assert in_submit.wait(10)
+        detach.start()
+        deadline = time.monotonic() + 10
+        while planner.has_finder(TaskType.TAGGER) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        # Time for a detach that does not wait to return and cancel.
+        detach.join(0.5)
+        let_submit.set()
+        cycle.join(10)
+        detach.join(10)
+
+        assert cancelled == [1]
+    finally:
+        let_submit.set()
+        runner.stop()
+
+
 def test_a_failed_submit_releases_the_claims():
     """The submit-raised handler unwound its own bookkeeping but not the claims."""
     finder = _ClaimingFinder([6, 7])
