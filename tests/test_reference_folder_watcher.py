@@ -172,6 +172,28 @@ def test_the_root_watch_ignores_what_pixlstash_writes_itself(tmp_path):
     assert seen == [None, 7], "a reference folder has no internal folders to skip"
 
 
+def test_a_legacy_thumbnail_moved_into_the_cache_wakes_no_rescan(tmp_path):
+    """Reading a picture moves its legacy ``<name>_thumb.webp`` from beside it
+    into ``.pixlstash-thumbnails``. Where the platform reports a move between
+    folders as a delete and a create, the delete names a file no walk
+    indexes, so it must not wake the root scan."""
+    from types import SimpleNamespace
+
+    from watchdog.events import EVENT_TYPE_DELETED
+
+    seen: list = []
+    handler = module._ChangeHandler(None, seen.append, root=str(tmp_path))
+    for name in ("p_thumb.webp", "p.webp"):
+        handler.dispatch(
+            SimpleNamespace(
+                is_directory=False,
+                src_path=str(tmp_path / "Mira" / name),
+                event_type=EVENT_TYPE_DELETED,
+            )
+        )
+    assert seen == [None], "only the picture itself wakes the scan"
+
+
 def test_reading_a_file_is_not_a_change_and_the_suffixes_are_the_callers(tmp_path):
     """watchdog reports opens and unwritten closes too. A scan reads every file
     it walks and ComfyUI reads every LoRA it loads, so counting those would make
