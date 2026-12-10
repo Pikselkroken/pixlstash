@@ -413,6 +413,40 @@ describe("useGridFetch streaming path", () => {
   });
 });
 
+describe("useGridFetch: a load the next one overtook", () => {
+  beforeEach(() => {
+    getPictureCount.mockReset();
+    streamPictures.mockReset();
+    getPictureCount.mockResolvedValue({ count: 2 });
+  });
+
+  it("never writes its rows over the next view's, even when both start in one millisecond", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      let answerFirst;
+      streamPictures
+        .mockImplementationOnce(
+          () => new Promise((resolve) => (answerFirst = resolve)),
+        )
+        .mockResolvedValueOnce({ pictures: [{ id: 101 }, { id: 102 }] });
+      const { grid, refs } = makeHarness();
+
+      const first = grid.fetchAllGridImages({ force: true });
+      await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
+      useFilterStore().favouriteOnlyFilter = true;
+      await grid.fetchAllGridImages({ force: true });
+      answerFirst({ pictures: [{ id: 1 }, { id: 2 }] });
+      await first;
+
+      expect(refs.allGridImages.value.map((row) => row.id)).toEqual([
+        101, 102,
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe("useGridFetch text search: narrowing to text matches (#1197)", () => {
   const ROWS = [
     { id: 1, text_match: true },

@@ -749,7 +749,9 @@ export function useGridFetch(
       sortedFetchStartedAt = getNowMs();
       startSmartScoreProgress(loadId, activeSortKey);
     }
-    const requestId = Date.now();
+    // The load's own number, not the clock: two loads can start in one
+    // millisecond, and the older must still see that it was overtaken.
+    const requestId = loadId;
     fetchAllGridImages.lastRequestId = requestId;
     // A suggestion search's ranked list and its picture rows, cached in
     // `cache` against the subject `id` (under `key`) so neither slider costs a
