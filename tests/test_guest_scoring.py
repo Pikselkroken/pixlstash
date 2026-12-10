@@ -20,13 +20,16 @@ Coverage
 16. AuthService.record_guest_activity / count_active_guest_sessions.
 """
 
+import asyncio
 import io
 import json
 import tempfile
+import threading
 import time
 from typing import Optional
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -624,6 +627,83 @@ def test_concurrent_limit_is_per_token():
             )
             r = _post_session(_read_client(server, other_token), "cap-b-0001")
             assert r.status_code == 200, f"other link must not be refused: {r.text}"
+        finally:
+            server.__exit__(None, None, None)
+
+
+def test_scoring_waits_for_the_vault_off_the_event_loop():
+    """The guest's write waits its turn on the database writer, and the share
+    token's scope may be read from the vault first. Neither wait may hold the
+    event loop, which serves every other request meanwhile."""
+    with tempfile.TemporaryDirectory() as tmp:
+        server, _, read_token = _setup(tmp)
+        try:
+            real_run_task = server.vault.db.run_task
+            on_loop = []
+
+            def spy_run_task(*args, **kwargs):
+                try:
+                    asyncio.get_running_loop()
+                    on_loop.append(True)
+                except RuntimeError:
+                    on_loop.append(False)
+                return real_run_task(*args, **kwargs)
+
+            server.vault.db.run_task = spy_run_task
+            r = _post_session(_read_client(server, read_token), "off-loop-0001")
+            assert r.status_code == 200, r.text
+            assert on_loop and not any(on_loop), "the write was waited on the loop"
+        finally:
+            server.vault.db.run_task = real_run_task
+            server.__exit__(None, None, None)
+
+
+def test_concurrent_new_guests_cannot_both_take_the_last_place():
+    """Two new guests arriving together on one event loop: the second must see
+    the first counted against the cap, even when the first has finished its
+    write but not yet returned. The recorder below holds the first guest
+    there until the second has been counted, or for a second if it cannot be."""
+    with tempfile.TemporaryDirectory() as tmp:
+        server, _, read_token = _setup(tmp, guest_max_concurrent_sessions=1)
+        try:
+            auth = server.auth
+            real_count = auth.count_active_guest_sessions
+            real_record = auth.record_guest_activity
+            counted = []
+            second_counted = threading.Event()
+
+            def spy_count(token_public_id):
+                counted.append(token_public_id)
+                if len(counted) == 2:
+                    second_counted.set()
+                return real_count(token_public_id)
+
+            def spy_record(session_id, token_public_id):
+                second_counted.wait(timeout=1.0)
+                real_record(session_id, token_public_id)
+
+            auth.count_active_guest_sessions = spy_count
+            auth.record_guest_activity = spy_record
+
+            async def both():
+                transport = httpx.ASGITransport(app=server.api)
+                async with httpx.AsyncClient(
+                    transport=transport,
+                    base_url="http://testserver",
+                    headers={"Authorization": f"Bearer {read_token}"},
+                ) as client:
+                    return await asyncio.gather(
+                        *(
+                            client.post(
+                                f"{API}/pictures/guest-scores",
+                                json={"session_id": sid, "scores": {}},
+                            )
+                            for sid in ("race-0001", "race-0002")
+                        )
+                    )
+
+            statuses = sorted(r.status_code for r in asyncio.run(both()))
+            assert statuses == [200, 503], statuses
         finally:
             server.__exit__(None, None, None)
 
