@@ -5,6 +5,8 @@ import pytest
 from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
+    PIXLSTASH_TAGGER_CUDA_BASE_MB,
+    PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB,
     PIXLSTASH_TAGGER_MPS_BASE_MB,
     PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,
     VramBudget,
@@ -14,8 +16,10 @@ from pixlstash.inference.vram_budget import (
 from pixlstash.inference.engine import (
     _MAX_CONCURRENT_BY_DEVICE,
     _MAX_CONCURRENT_CPU,
+    InferenceEngine,
 )
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
@@ -105,19 +109,28 @@ def test_suggested_tag_task_size_tracks_effective_batch():
     )
 
     assert workflow.effective_wd14_batch_size() == 10
-    assert workflow.effective_pixlstash_tagger_batch_size() == 10
     assert workflow.suggested_task_size() == 10
 
 
-def test_pixlstash_tagger_and_wd14_use_same_effective_batch_size():
-    workflow = _build_workflow_for_budget_tests(
-        budget_mb=4096,
-        onnx_capacity=64,
-    )
+def test_the_default_tagger_batches_while_wd14_is_not_loaded():
+    """The PixlStash tagger's batch does not depend on WD14 being loaded.
 
-    assert (
-        workflow.effective_pixlstash_tagger_batch_size()
-        == workflow.effective_wd14_batch_size()
+    WD14 does not load while another tag plugin is active, and until it loads
+    its batch capacity reads one picture.
+    """
+    budget = _budget(4096)
+    wd14 = WD14Service(device="cuda", model_dir="/nonexistent", batch_size_fn=None)
+    engine = InferenceEngine(
+        "cuda", None, None, wd14, None, None, vram_budget=budget, lifecycle=None
+    )
+    workflow = engine.tagging_workflow
+
+    assert workflow.active_plugin_name() == "pixlstash_tagger"
+    assert workflow.effective_pixlstash_tagger_batch_size() == min(
+        MAX_CONCURRENT_GPU_IMAGES,
+        budget.limited_batch_cap(
+            PIXLSTASH_TAGGER_CUDA_BASE_MB, PIXLSTASH_TAGGER_CUDA_PER_ITEM_MB
+        ),
     )
 
 
@@ -262,7 +275,6 @@ def test_larger_budget_gives_bigger_batch_than_smaller_budget():
     large_batch = large_budget.effective_wd14_batch_size()
 
     assert large_batch > small_batch
-    assert large_budget.effective_pixlstash_tagger_batch_size() == large_batch
     assert large_budget.suggested_task_size() == large_batch
 
 

@@ -720,8 +720,20 @@ class TaggingWorkflow:
         return max(1, int(wd14_batch))
 
     def effective_pixlstash_tagger_batch_size(self) -> int:
-        # WD14 is the conservative bound; both taggers share the same limit.
-        return self.effective_wd14_batch_size()
+        """Effective PixlStash tagger batch size subject to the VRAM budget.
+
+        Sized from the tagger's own memory model, as :meth:`suggested_task_size`
+        sizes its tasks, not from WD14's batch, which is one picture whenever
+        WD14 is not loaded.
+        """
+        batch = max(1, int(self._max_concurrent_images()))
+        if is_accelerated(self._engine.device):
+            base_mb, per_item_mb = self._pixlstash_tagger_memory_model()
+            batch = min(
+                batch,
+                self._vram_limited_batch_cap(base_mb=base_mb, per_item_mb=per_item_mb),
+            )
+        return batch
 
     def _pixlstash_tagger_memory_model(self) -> tuple[int, int]:
         """Return ``(base_mb, per_item_mb)`` for the tagger on this device.
