@@ -38,6 +38,7 @@ from pixlstash.stacking import (
     parse_stack_tags_from_filename,
     parse_workflow_tag_from_filename,
 )
+from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.trusted_sqlite import _win32
@@ -280,6 +281,9 @@ class WatchFolderImportTask(BaseTask):
         # They are saved after the loop, so the library lookup below cannot
         # see them.
         pass_full_shas: dict[str, str] = {}
+        # Library-file full hashes the lookup below had to read, stored after
+        # the loop so the next scan of a kept file need not read them again.
+        learned: import_dedup_service.LearnedShas = {}
 
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
@@ -349,6 +353,12 @@ class WatchFolderImportTask(BaseTask):
             with source:
                 try:
                     pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    # The sampled hash leaves most of a large file unread, so a
+                    # file is a copy of another only when their full hashes agree.
+                    source.seek(0)
+                    image_bytes = source.read()
+                    size_bytes = len(image_bytes)
+                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                 except Exception as exc:
                     logger.warning(
                         "Failed to hash watched file %s: %s (will retry on next scan)",
@@ -359,13 +369,17 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
-                def find_existing(session: Session, hash_value: str):
-                    return session.exec(
-                        select(Picture).where(Picture.pixel_sha == hash_value)
-                    ).first()
-
-                existing = self._db.run_task(find_existing, pixel_sha)
-                if existing:
+                candidates = self._db.run_task(
+                    import_dedup_service.load_match_candidates_in_session,
+                    [(pixel_sha, size_bytes)],
+                )
+                existing = import_dedup_service.confirmed_match(
+                    candidates,
+                    (pixel_sha, size_bytes, full_sha),
+                    self._db.image_root,
+                    learned,
+                )
+                if existing is not None:
                     logger.info(
                         "Not importing watched file %s: the library already has it "
                         "as picture %s",
@@ -376,12 +390,6 @@ class WatchFolderImportTask(BaseTask):
                     continue
 
                 try:
-                    # The sampled hash leaves most of a large file unread, so two
-                    # new files are the same picture only when their full hashes
-                    # agree.
-                    source.seek(0)
-                    image_bytes = source.read()
-                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                     if full_sha in pass_full_shas:
                         logger.info(
                             "Not importing watched file %s: it is a copy of %s, "
@@ -442,6 +450,8 @@ class WatchFolderImportTask(BaseTask):
                     failed_paths.append(file_path)
                 finally:
                     self._processed_count += 1
+
+        import_dedup_service.save_full_shas(self._db, learned)
 
         changed = []
         imported_ids = []
