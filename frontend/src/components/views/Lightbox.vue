@@ -1335,6 +1335,7 @@ import { withRef } from "../../utils/withRef.js";
 import {
   onMounted,
   onUnmounted,
+  onWatcherCleanup,
   ref,
   computed,
   nextTick,
@@ -5885,7 +5886,7 @@ let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
 let comfyWorkflowRequestId = 0;
 
-async function fetchComfyWorkflow(imageId) {
+async function fetchComfyWorkflow(imageId, signal) {
   if (!imageId || !backendUrl.value) return;
   // Cleared before the request, not after it. This component is not rebuilt as
   // the lightbox walks the filmstrip, so leaving the last picture's recipe in
@@ -5896,7 +5897,7 @@ async function fetchComfyWorkflow(imageId) {
   const requestId = (comfyWorkflowRequestId += 1);
   const requestedImageId = imageId;
   try {
-    const data = await getPictureRecipe(imageId, { preflight: false });
+    const data = await getPictureRecipe(imageId, { preflight: false, signal });
     if (comfyWorkflowRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) {
       // The picture went away under the read. `comfyMetadata` was cleared
@@ -5908,6 +5909,7 @@ async function fetchComfyWorkflow(imageId) {
     comfyMetadata.value = recipeForPanel(data);
     recipeTabShown.value = comfyMetadata.value !== null;
   } catch (e) {
+    if (signal?.aborted) return;
     // The recipe read answers 200 for a picture with no recipe, so a 404 here
     // means the picture or its file is gone, which is worth a line.
     console.error("Failed to fetch the picture's recipe:", e);
@@ -5917,12 +5919,13 @@ async function fetchComfyWorkflow(imageId) {
   }
 }
 
-async function fetchLightboxMetadata(imageId) {
+async function fetchLightboxMetadata(imageId, signal) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
+      signal,
     });
     if (metadataRequestId !== requestId) return;
     if (!image.value || image.value.id !== imageId) return;
@@ -6007,11 +6010,12 @@ async function fetchLightboxMetadata(imageId) {
     }
     void ensureLightboxFilmstripForImage();
   } catch (e) {
+    if (signal?.aborted) return;
     console.error("Failed to fetch lightbox metadata:", e);
   }
 }
 
-async function fetchFaceBboxes(imageId) {
+async function fetchFaceBboxes(imageId, signal) {
   if (!imageId || !backendUrl.value) {
     faceBboxes.value = [];
     return;
@@ -6019,7 +6023,7 @@ async function fetchFaceBboxes(imageId) {
   const requestId = (faceBboxesRequestId += 1);
   const requestedImageId = imageId;
   try {
-    const faces = await listPictureFaces(imageId);
+    const faces = await listPictureFaces(imageId, { signal });
     if (faceBboxesRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) return;
     const faceArray = Array.isArray(faces) ? faces : faces.faces;
@@ -6056,12 +6060,13 @@ async function fetchFaceBboxes(imageId) {
       faceBboxes.value = [...firstFrameFaces];
     });
   } catch (e) {
+    if (signal?.aborted) return;
     console.error("Error in fetchFaceBboxes:", e);
     faceBboxes.value = [];
   }
 }
 
-async function fetchDetections(imageId) {
+async function fetchDetections(imageId, signal) {
   if (!imageId || !backendUrl.value) {
     detectionBboxes.value = [];
     return;
@@ -6069,7 +6074,7 @@ async function fetchDetections(imageId) {
   const requestId = (detectionBboxesRequestId += 1);
   const requestedImageId = imageId;
   try {
-    const rows = await listPictureDetections(imageId);
+    const rows = await listPictureDetections(imageId, { signal });
     if (detectionBboxesRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) return;
     // The endpoint returns a bare array of detection rows.
@@ -6079,6 +6084,7 @@ async function fetchDetections(imageId) {
         d.frame_index === 0 && Array.isArray(d.bbox) && d.bbox.length === 4,
     );
   } catch (e) {
+    if (signal?.aborted) return;
     console.error("Error in fetchDetections:", e);
     if (detectionBboxesRequestId !== requestId) return;
     detectionBboxes.value = [];
@@ -6319,10 +6325,13 @@ watch(
       stopVideoCopy();
       fullImageErrorSrc.value = "";
       scheduleLightboxDimsUpdate();
-      fetchFaceBboxes(newId);
-      fetchDetections(newId);
-      fetchLightboxMetadata(newId);
-      fetchComfyWorkflow(newId);
+      // Stepping on, or closing, abandons this picture's reads.
+      const controller = new AbortController();
+      onWatcherCleanup(() => controller.abort());
+      fetchFaceBboxes(newId, controller.signal);
+      fetchDetections(newId, controller.signal);
+      fetchLightboxMetadata(newId, controller.signal);
+      fetchComfyWorkflow(newId, controller.signal);
       preloadAdjacentImages();
     } else {
       faceBboxes.value = [];

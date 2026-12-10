@@ -5,7 +5,7 @@
 // each other (the sidebar's word list and the boxes drawn over the picture),
 // so they live here and Lightbox hands them to both.
 
-import { computed, ref, watch } from "vue";
+import { computed, onWatcherCleanup, ref, watch } from "vue";
 import { getPictureText, readPictureText } from "../api/pictures";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorDetail } from "../utils/apiError";
@@ -146,7 +146,7 @@ export function usePictureText({ pictureId, getSearchQuery }) {
    * Read the picture's text. `landing` is a picture change: it resets the tab
    * to the remembered one, then lets a search match override it.
    */
-  async function load(id, { landing = false } = {}) {
+  async function load(id, { landing = false, signal } = {}) {
     const current = (requestId += 1);
     if (landing) {
       rereadingId.value = null;
@@ -158,9 +158,9 @@ export function usePictureText({ pictureId, getSearchQuery }) {
     const query = (getSearchQuery?.() || "").trim();
     let body;
     try {
-      body = await getPictureText(id, query ? { query } : {});
+      body = await getPictureText(id, query ? { query, signal } : { signal });
     } catch (err) {
-      if (current !== requestId) return;
+      if (signal?.aborted || current !== requestId) return;
       console.error(`Failed to read the text of picture ${id}`, err);
       text.value = NO_TEXT;
       return;
@@ -210,7 +210,16 @@ export function usePictureText({ pictureId, getSearchQuery }) {
     if (rereadingId.value === id) rereadingId.value = null;
   }
 
-  watch(pictureId, (id) => load(id, { landing: true }), { immediate: true });
+  watch(
+    pictureId,
+    (id) => {
+      // Stepping on, or closing, abandons this picture's read.
+      const controller = new AbortController();
+      onWatcherCleanup(() => controller.abort());
+      load(id, { landing: true, signal: controller.signal });
+    },
+    { immediate: true },
+  );
 
   return {
     text,

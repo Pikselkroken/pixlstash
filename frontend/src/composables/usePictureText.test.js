@@ -112,7 +112,10 @@ describe("usePictureText - landing", () => {
     getPictureText.mockResolvedValue(READ);
     const { text } = setup("coffee");
     await settle();
-    expect(getPictureText).toHaveBeenCalledWith(1, { query: "coffee" });
+    expect(getPictureText).toHaveBeenCalledWith(1, {
+      query: "coffee",
+      signal: expect.any(AbortSignal),
+    });
     expect(text.activeTab.value).toBe(TEXT_TAB);
     expect(text.selectedWords.value).toEqual([3]);
   });
@@ -121,7 +124,9 @@ describe("usePictureText - landing", () => {
     getPictureText.mockResolvedValue(PLAIN);
     setup("");
     await settle();
-    expect(getPictureText).toHaveBeenCalledWith(1, {});
+    expect(getPictureText).toHaveBeenCalledWith(1, {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("otherwise opens the last tab the user picked, picture to picture", async () => {

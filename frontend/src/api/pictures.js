@@ -412,10 +412,13 @@ export async function listPictureFaces(id, { signal } = {}) {
 /**
  * List the object detections on a picture.
  * @param {number|string} id
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Array<Object>>} the detection rows (the response body).
  */
-export async function listPictureDetections(id) {
-  return unwrap(apiClient.get(`/pictures/${id}/detections`));
+export async function listPictureDetections(id, { signal } = {}) {
+  const url = `/pictures/${id}/detections`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
@@ -424,12 +427,14 @@ export async function listPictureDetections(id) {
  * @param {Object} [options]
  * @param {string} [options.query] - the active text search; marks each word
  *   the search matched (`matched: true`). Omitted when no text search is on.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} `{ state: "none"|"pending"|"read", lines }`, where
  *   `lines` is `[[{ text, box: [x, y, w, h] as fractions, matched }]]`.
  */
-export async function getPictureText(id, { query } = {}) {
+export async function getPictureText(id, { query, signal } = {}) {
   const suffix = query ? `?query=${encodeURIComponent(query)}` : "";
-  return unwrap(apiClient.get(`/pictures/${id}/text${suffix}`));
+  const url = `/pictures/${id}/text${suffix}`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
