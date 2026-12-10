@@ -507,6 +507,42 @@ def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     assert ImageEmbeddingTask._aesthetic_model is not None, "loaded after the wait"
 
 
+_CALLS_FROM_SCORER_FILE = []
+
+
+def _call_from_scorer_file():
+    _CALLS_FROM_SCORER_FILE.append(True)
+    return torch.nn.Linear(4, 1).state_dict()
+
+
+class _ScorerFileThatCalls:
+    def __reduce__(self):
+        return (_call_from_scorer_file, ())
+
+
+def test_a_scorer_file_cannot_call_code_when_it_is_loaded(monkeypatch, tmp_path):
+    """Wrong if loading the scorer file can call any function it names."""
+    # This variable turns weights-only loading off for every torch.load call
+    # that does not pass weights_only itself.
+    monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    path = tmp_path / "scorer.pth"
+    torch.save(_ScorerFileThatCalls(), path)
+    _CALLS_FROM_SCORER_FILE.clear()
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    monkeypatch.setattr(
+        ImageEmbeddingTask,
+        "_aesthetic_config",
+        classmethod(lambda cls: {"url": "http://unused", "path": str(path), "dim": 4}),
+    )
+
+    ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+
+    assert _CALLS_FROM_SCORER_FILE == []
+    assert ImageEmbeddingTask._aesthetic_model is None
+
+
 @pytest.mark.parametrize("scorer_loaded", [False, True], ids=["waiting", "loaded"])
 def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
     monkeypatch, tmp_path, scorer_loaded

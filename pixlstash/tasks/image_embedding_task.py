@@ -457,7 +457,7 @@ class ImageEmbeddingTask(BaseTask):
                 with open(model_path, "wb") as file_handle:
                     file_handle.write(body)
 
-            state_dict = torch.load(model_path, map_location="cpu")
+            state_dict = torch.load(model_path, map_location="cpu", weights_only=True)
             model = nn.Linear(model_dim, 1)
             model.load_state_dict(state_dict)
             model.eval()
