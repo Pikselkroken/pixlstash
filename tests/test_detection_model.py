@@ -37,6 +37,7 @@ def test_detection_table_columns():
     cols = {c["name"] for c in sa.inspect(engine).get_columns("detection")}
     assert cols == {
         "id",
+        "library_id",
         "picture_id",
         "frame_index",
         "detection_index",
