@@ -31,6 +31,7 @@ from tests.utils import (
     API_PREFIX,
     bearer_client,
     mint_read_token,
+    quiesce_background_work,
     upload_pictures_and_wait,
 )
 
@@ -759,6 +760,9 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         )
         files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
         ids = [_upload_picture(client, name) for name in files]
+        # The background smart scorer would fill in the smart scores the
+        # "smart score" view relies on being unset.
+        quiesce_background_work(server)
         stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
         scored, in_person, in_library, unmatched = ids
         for pid in (scored, in_person, in_library):
@@ -779,6 +783,8 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         project_id = _project_holding(client, scored)
         resp = client.patch(f"/pictures/{scored}", json={"score": 5})
         assert resp.status_code == 200, resp.text
+        resp = client.patch(f"/pictures/{in_person}", json={"score": 2})
+        assert resp.status_code == 200, resp.text
         char_id = client.post("/characters", json={"name": "Keeper"}).json()[
             "character"
         ]["id"]
@@ -798,6 +804,12 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
 
         server.vault.db.run_task(link_face)
 
+        def score_smartly(session):
+            session.get(Picture, in_library).smart_score = 4.5
+            session.commit()
+
+        server.vault.db.run_task(score_smartly)
+
         # Each view, and what its search answers. Before #3048 the set view
         # exported the whole set and the rest exported all three matches.
         views = {
@@ -805,6 +817,15 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "person": ([("character_id", char_id)], [in_person]),
             "project": ([("project_id", project_id)], [scored]),
             "min score": ([("min_score", 3)], [scored]),
+            "max score": ([("max_score", 4)], [in_person]),
+            # With a range, unscored adds the unrated to it, also once sorted.
+            "max score or unscored, sorted": (
+                [("max_score", 4), ("unscored", 1), ("sort", "DATE")],
+                [in_person, in_library],
+            ),
+            "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
+            # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
+            "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),
         }
         for name, (view, expected) in views.items():
             params = [("query", "lighthouse")] + view
