@@ -3,7 +3,7 @@
 // thumbs around wherever the strip has been scrolled to, never around the
 // picture. The pixel rules of `reveal` are LightboxFilmstrip.test.js's.
 
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 
 vi.mock("vuetify/components", async () => {
   const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
@@ -300,5 +300,48 @@ describe("Lightbox stack chip", () => {
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(4);
+  });
+});
+
+describe("Lightbox neighbour preload", () => {
+  let RealImage;
+  let preloaded;
+
+  beforeEach(() => {
+    preloaded = [];
+    RealImage = globalThis.Image;
+    globalThis.Image = class PreloadProbe {
+      set src(url) {
+        preloaded.push(url);
+      }
+    };
+  });
+
+  afterEach(() => {
+    globalThis.Image = RealImage;
+  });
+
+  it("fetches the neighbours once the picture on screen has loaded", async () => {
+    const stills = PICTURES.map((picture) => ({ ...picture, format: "png" }));
+    const wrapper = await openLightboxOn(16, stills);
+    expect(preloaded).toEqual([]);
+
+    await wrapper.find(".lightbox-img").trigger("load");
+    expect(preloaded).toEqual([
+      "http://test/pictures/17.png",
+      "http://test/pictures/15.png",
+    ]);
+  });
+
+  it("fetches a video's neighbours straight away, having no load to wait for", async () => {
+    const pictures = PICTURES.map((picture) => ({
+      ...picture,
+      format: picture.id === 16 ? "mp4" : "png",
+    }));
+    await openLightboxOn(16, pictures);
+    expect(preloaded).toEqual([
+      "http://test/pictures/17.png",
+      "http://test/pictures/15.png",
+    ]);
   });
 });

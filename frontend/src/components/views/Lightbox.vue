@@ -5713,6 +5713,8 @@ function handleFullImageLoad(event) {
   if (mediaEventSrc(event) !== fullImageSrc.value) return;
   fullImageErrorSrc.value = "";
   updateLightboxDims();
+  // Only now, so the neighbours do not share this picture's bandwidth.
+  preloadAdjacentImages();
 }
 
 function handleFullImageError(event) {
@@ -6323,7 +6325,11 @@ watch(
       fetchDetections(newId);
       fetchLightboxMetadata(newId);
       fetchComfyWorkflow(newId);
-      preloadAdjacentImages();
+      // A still picture starts them from handleFullImageLoad; a video has no
+      // such load to wait for.
+      if (isSupportedVideoFile(getLightboxFormat(image.value))) {
+        preloadAdjacentImages();
+      }
     } else {
       faceBboxes.value = [];
       detectionBboxes.value = [];
