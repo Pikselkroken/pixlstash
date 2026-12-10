@@ -14503,7 +14503,7 @@ translates.
   person ranked by likeness to that picture's face (`ranked_by_likeness`, one
   matrix-vector product), the same member rows; 422 when the picture is not
   one of the person's faces. Nothing is stored. The route still clusters on
-  such a call, so a re-centre costs a full clustering (about 1 s at 5k faces).
+  such a call, so a re-centre costs a full clustering (about 3 s at 5k faces).
 - **Seeded from picked pictures** (#2738). `seed=<picture id>`, repeated (at
   most `MAX_SEEDS` = 500), answers `seeded`: a `FaceCluster` whose members are
   every face of the person ranked by likeness to the centroid of the seeds'
@@ -14537,7 +14537,7 @@ translates.
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
   reference, a digest of every face's picture id and embedding), because the
-  grid asks once per stream batch and the linkage is about 1 s at 5k faces.
+  grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
 
