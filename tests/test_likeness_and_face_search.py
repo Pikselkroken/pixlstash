@@ -1149,6 +1149,65 @@ def test_likeness_search_by_set_still_scope_filters_results_for_a_share_token(
     assert ids["far"] not in returned, "out-of-scope picture leaked"
 
 
+def test_likeness_search_by_set_uses_only_the_members_a_project_token_sees(set_env):
+    """A picture taken out of a project stays in the project's sets. For a
+    project token, the centroid, cohesion and signature tags come from the
+    members in the project, so ``m3`` changes nothing the link is told."""
+    client, server, ids, _sets = set_env
+    resp = client.post(f"{API_PREFIX}/projects", json={"name": "Shoot"})
+    assert resp.status_code == 200, resp.text
+    project_id = resp.json()["id"]
+    set_id = _create_set(client, "Shoot picks", [ids[k] for k in ("m1", "m2", "m3")])
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_ids": [project_id]}
+    )
+    assert resp.status_code == 200, resp.text
+    for key, mode in (("near", "add"), ("m3", "remove")):
+        resp = client.patch(
+            f"{API_PREFIX}/pictures/project",
+            json={"picture_ids": [ids[key]], "project_id": project_id, "mode": mode},
+        )
+        assert resp.status_code == 200, resp.text
+    resp = client.post(
+        f"{API_PREFIX}/users/me/token",
+        json={
+            "description": "project share",
+            "scope": "READ",
+            "resource_type": "project",
+            "resource_id": project_id,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
+
+    def near(search_client, headers=None):
+        resp = _likeness_search(
+            search_client,
+            headers,
+            source_set_id=set_id,
+            exclude_set_id=set_id,
+            include_tag_counts=True,
+            top_n=500,
+        )
+        assert resp.status_code == 200, resp.text
+        row = next(r for r in resp.json() if r["picture_id"] == ids["near"])
+        return row["likeness"], row["cohesion"], row["tags_total"]
+
+    # m1 and m2: the centroid leans towards m2, the two agree at 0.9, and
+    # `dog` is on half of them.
+    assert near(TestClient(server.api), headers) == (
+        pytest.approx(0.955, abs=1e-3),
+        pytest.approx(0.9, abs=1e-3),
+        3,
+    )
+    # All three: the centroid is +x and `dog` is on one member of three.
+    assert near(client) == (
+        pytest.approx(0.98, abs=1e-3),
+        pytest.approx(0.78, abs=1e-2),
+        2,
+    )
+
+
 def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     """A set (and a library) spanning a CLIP model change still searches: the
     odd-width member is left out of the centroid and out of the candidates."""
