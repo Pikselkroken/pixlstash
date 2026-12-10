@@ -874,8 +874,7 @@ export function useUpdatesSocket({
 
   // ImageGrid asks to raise the "view changed externally" pill for an external
   // tag change under an active tag filter (instead of reshuffling the filtered
-  // grid under the user). Skip ids already queued in the "new pictures" pill so a
-  // just-imported batch being tagged doesn't double-pill.
+  // grid under the user).
   //
   // While the tagger is running the ids are held instead: a pass over a
   // library changes tags in eight-picture batches, and raising the pill per
@@ -884,13 +883,6 @@ export function useUpdatesSocket({
   // A Set, so a long pass costs one insert per id rather than a rebuild of
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
-
-  /** Queue the pill's ids on the store, minus anything the import pill owns. */
-  function publishSortChangedIds(ids) {
-    const pending = new Set(wsStore.pendingExternalImportIds);
-    const fresh = ids.filter((id) => !pending.has(id));
-    if (fresh.length) wsStore.addSortChangedExternalIds(fresh);
-  }
 
   /** Hand whatever is held to the store. Bypasses the hold test on purpose:
    *  the two callers below release BECAUSE the reason to hold has gone (the
@@ -901,7 +893,7 @@ export function useUpdatesSocket({
     if (!heldSortChangedIds.size) return;
     const ids = Array.from(heldSortChangedIds);
     heldSortChangedIds.clear();
-    publishSortChangedIds(ids);
+    wsStore.addSortChangedExternalIds(ids);
   }
 
   function onFlagSortChanged(ids) {
@@ -910,7 +902,7 @@ export function useUpdatesSocket({
       for (const id of ids) heldSortChangedIds.add(id);
       return;
     }
-    publishSortChangedIds(ids);
+    wsStore.addSortChangedExternalIds(ids);
   }
 
   watch(
