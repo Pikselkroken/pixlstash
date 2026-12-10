@@ -2625,7 +2625,7 @@ async function confirmAutoStack(total) {
     const made = Number(result.groups ?? 0).toLocaleString();
     const detail = serverDetail(store.error);
     const because = detail ? ` ${detail}` : "";
-    announcement.value = `Created ${made} stacks before an error stopped the run. Undo reverses them in one step.`;
+    announcement.value = `Created ${made} stacks before an error stopped the run.${because} Undo reverses them in one step.`;
     noticeStore.warning(
       `Created ${made} stacks before an error stopped the run.${because} The rest stayed in the queue.`,
     );

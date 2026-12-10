@@ -2649,6 +2649,9 @@ describe("DuplicateQueue: a bulk gesture the server stops part way", () => {
     expect(useNoticeStore().warning).toHaveBeenCalledWith(
       expect.stringContaining(`${REASON}.`),
     );
+    expect(wrapper.find('[data-testid="dedup-announcement"]').text()).toContain(
+      `${REASON}.`,
+    );
     wrapper.unmount();
   });
 
