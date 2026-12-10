@@ -3502,6 +3502,9 @@ Body: `{ "scope": {…}, "dry_run": true, "batch_id": null, "limit": null, "skip
 and writes nothing. Send `dry_run: false` to apply. The dialog applies in pages of
 `limit` groups under one `cli-` `batch_id` (one undo), passing earlier pages'
 failed signatures in `skip_signatures` so a refused group is not picked again.
+A page can report fewer than `limit` groups while more remain (a skipped group,
+below, reports nothing), so the dialog stops at the first page that reports no
+group it has not seen.
 
 Dry run:
 
@@ -3521,7 +3524,10 @@ Dry run:
 `dry_run_summary` is derived from the **same** snapshot as the top-level counts in
 a single read, so the dialog's figures can never disagree with each other. The
 union is not executed to produce them and nothing is written; a cover "gains" a
-facet when some other member of its group carries something it does not.
+facet when some other member of its group carries something it does not. The
+figures follow the run's order: a group the run will skip is not counted, and a
+group applied under an earlier group's cover is measured against that cover
+(both below).
 
 **`pictures` is the distinct stack-expanded set the run would move** (design
 B4), not the groups' member counts: a group that folds an existing stack in
@@ -3546,12 +3552,20 @@ the queue no matter how confident they look. Every group in the run shares one
 `batch_id`, so N stacks reverse with a single `POST
 /operations/batches/{batch_id}/undo`.
 
-**Every group is accounted for under exactly one `outcome`** — `applied`,
-`blocked` (a guard refused it, in practice a locked picture set at 423) or
-`failed` (it could not be resolved at all). One bad group never aborts the run,
-and **the `batch_id` is returned even on a partially applied run**, so work that
-did happen always comes back with its undo handle. Show `blocked` groups to the
-user: they are still in the queue awaiting an individual decision.
+**Every group the run tries is accounted for under exactly one `outcome`** —
+`applied`, `blocked` (a guard refused it, in practice a locked picture set at
+423) or `failed` (it could not be resolved at all). One bad group never aborts
+the run, and **the `batch_id` is returned even on a partially applied run**, so
+work that did happen always comes back with its undo handle. Show `blocked`
+groups to the user: they are still in the queue awaiting an individual decision.
+
+A request plans its groups once and applies them in order. When stacking one
+group folds every stack a later group spans into one, the later group has left
+the queue, so the run skips it and reports it in neither `results` nor
+`failures`. When an earlier group under the same `batch_id`, on this page or an
+earlier one, stacked only part of a later group, so a member is still outside
+that stack, the later group is applied with that stack's current leader as its
+cover, and the cover the earlier group kept stays in front.
 
 ### Not in this API
 
