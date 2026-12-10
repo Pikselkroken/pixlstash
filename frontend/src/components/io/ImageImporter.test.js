@@ -282,6 +282,30 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("ends as cancelled when Cancel came during a commit with no answer that never started", async () => {
+    stagedWhole();
+    let loseCommit;
+    api.commitStaging.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          loseCommit = () => reject(unanswered());
+        }),
+    );
+    pollAnswers(status("staging"));
+    await startImport();
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    loseCommit();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledWith(
+      expect.objectContaining({ stagingId: "s1" }),
+    );
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-cancelled")).toHaveLength(1);
+  });
+
   it("does not discard an answered commit's session on a reply with no stage", async () => {
     stagedWhole();
     api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });

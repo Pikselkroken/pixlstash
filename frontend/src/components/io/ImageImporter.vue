@@ -679,7 +679,8 @@ async function startImport(files, options = {}) {
         cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
           console.warn("Failed to cancel staging after commit error", e),
         );
-        finalizeError(errorMessage(commitError, "Import commit failed."));
+        if (cancelImport.value) finalizeCancelled();
+        else finalizeError(errorMessage(commitError, "Import commit failed."));
         return;
       }
       if (stopPending && st.stage === "importing") {
