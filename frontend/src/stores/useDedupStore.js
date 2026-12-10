@@ -1629,10 +1629,15 @@ export const useDedupStore = defineStore("dedup", () => {
   function loadMore(options = {}) {
     if (!hasMore.value || loading.value) return Promise.resolve();
     if (pageInFlight) return pageInFlight;
-    pageInFlight = fetchNextPage(options).finally(() => {
+    // `reset()` can hand the slot to a newer request while this one is on the
+    // wire; only the request that holds the slot may free it.
+    const request = fetchNextPage(options).finally(() => {
+      if (pageInFlight !== request) return;
       pageInFlight = null;
+      loadingMore.value = false;
     });
-    return pageInFlight;
+    pageInFlight = request;
+    return request;
   }
 
   /** The page request itself. Never called directly - go through `loadMore`. */
@@ -1683,8 +1688,6 @@ export const useDedupStore = defineStore("dedup", () => {
       }
     } catch (err) {
       console.warn("[dedup] failed to page the duplicate queue", err);
-    } finally {
-      loadingMore.value = false;
     }
   }
 
@@ -1705,10 +1708,11 @@ export const useDedupStore = defineStore("dedup", () => {
   function loadPrevious(options = {}) {
     if (windowStart.value <= 0 || loading.value) return Promise.resolve();
     if (prevInFlight) return prevInFlight;
-    prevInFlight = fetchPreviousPage(options).finally(() => {
-      prevInFlight = null;
+    const request = fetchPreviousPage(options).finally(() => {
+      if (prevInFlight === request) prevInFlight = null;
     });
-    return prevInFlight;
+    prevInFlight = request;
+    return request;
   }
 
   /** The upward page itself. Never called directly - go through loadPrevious. */

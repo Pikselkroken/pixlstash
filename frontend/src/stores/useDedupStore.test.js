@@ -528,6 +528,37 @@ describe("useDedupStore - paging", () => {
     store.setFocus(2);
     expect(listGroups).toHaveBeenCalledTimes(1);
   });
+
+  // A logout or a share link resets the store under a page read. When that
+  // read lands, the page the new session has on the wire keeps its slot and
+  // its spinner.
+  it("keeps the new session's page slot when an older page lands", async () => {
+    const firstPage = {
+      groups: [group("g1")],
+      total: 3,
+      next_cursor: "c1",
+      scan: {},
+    };
+    listGroups.mockResolvedValueOnce(firstPage);
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    let answerOldPage;
+    listGroups.mockImplementationOnce(
+      () => new Promise((resolve) => (answerOldPage = resolve)),
+    );
+    const oldPage = store.loadMore();
+    store.reset();
+
+    listGroups.mockResolvedValueOnce(firstPage);
+    await store.loadFirstPage();
+    listGroups.mockImplementation(() => new Promise(() => {}));
+    store.loadMore();
+    answerOldPage({ groups: [group("g2")], total: 3, scan: {} });
+    await oldPage;
+    expect(store.loadingMore).toBe(true);
+    store.loadMore();
+    expect(listGroups).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe("useDedupStore - the focus", () => {
