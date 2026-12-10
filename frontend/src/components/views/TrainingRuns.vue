@@ -1256,13 +1256,13 @@ async function reloadByHand() {
  * Reload when the tab is looked at again.
  *
  * `visibilitychange` covers switching tabs and un-minimising; `focus` covers
- * moving between windows on one desktop, which fires no visibility change. Both
- * are cheap here because the listing walks a directory and reads nothing else,
- * and neither runs while the tab is hidden, which is what a polling timer could
- * not promise.
+ * moving between windows on one desktop, which fires no visibility change.
+ * Neither runs while the tab is hidden, which is what a polling timer could
+ * not promise. A tab switch fires both, so the second finds the first's read
+ * still out and starts none.
  */
 function onVisible() {
-  if (document.visibilityState === "visible") reload();
+  if (document.visibilityState === "visible") reloadUnprompted();
 }
 
 /**

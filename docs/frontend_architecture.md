@@ -7318,7 +7318,9 @@ then newest (`modified_at`, else the job's `created_at`). The read guards
 (generation per read, ticks reconciled to what is still listed, the old root's
 rows dropped the moment the root changes) moved from the view into the store
 unchanged; the view keeps the scroll restore, the focus and visibility
-reloads, and a 5 s reload of jobs and folder while any run is live. **Nothing
+reloads, and a 5 s reload of jobs and folder while any run is live. These
+three start no read while the last one they started is still out: a tab
+switch fires both events, and a newer read drops the older. **Nothing
 is importable until the job list has been read**: until then, or when it
 fails, a run still training reads as finished, and importing it from a folder
 set to delete what it imports would remove the folder under the trainer. The store is reset on a session change
