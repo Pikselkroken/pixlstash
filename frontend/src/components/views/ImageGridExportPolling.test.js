@@ -221,4 +221,23 @@ describe.each(kinds)("$name", (kind) => {
     kind.expectFinished(2);
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
+
+  it("stops asking a server that does not answer once the grid has closed", async () => {
+    await mountGrid();
+    exportStatus.mockRejectedValue(
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(2);
+    // Leaving for another view unmounts the grid, and Abort with it.
+    wrapper.unmount();
+    wrapper = null;
+    await advanceSeconds(2);
+    const calls = statusCalls();
+    await advanceSeconds(5);
+
+    expect(statusCalls()).toBe(calls);
+    await done;
+  });
 });

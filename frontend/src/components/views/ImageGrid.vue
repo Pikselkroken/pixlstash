@@ -1999,6 +1999,9 @@ const exportProgress = reactive({
   message: "",
   cancelRequested: false,
 });
+// Abort unmounts with the grid, so an export poll that gets no answer stops
+// retrying once this is set.
+let gridUnmounted = false;
 
 const pluginProgress = reactive({
   visible: false,
@@ -2744,6 +2747,7 @@ watch(
 );
 
 onUnmounted(() => {
+  gridUnmounted = true;
   window.removeEventListener("resize", triggerFaceOverlayRedraw);
   window.removeEventListener("drop", clearGridDragOverlay, true);
   window.removeEventListener("dragend", clearGridDragOverlay, true);
@@ -9498,8 +9502,8 @@ async function exportCurrentViewToZip(options = {}) {
     // No deadline: the server ends every export as completed or failed, and
     // answers 404 once it has lost the task. A large export can run well past
     // ten minutes. A status request with no answer is sent again, since the
-    // export runs on without the connection, and Abort ends the loop while
-    // the server stays out of reach.
+    // export runs on without the connection, and Abort or closing the grid
+    // ends the loop while the server stays out of reach.
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
@@ -9512,7 +9516,7 @@ async function exportCurrentViewToZip(options = {}) {
       try {
         statusBody = await getExportStatus(taskId);
       } catch (err) {
-        if (!noServerAnswer(err)) throw err;
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
         console.warn("[EXPORT] No answer to the status poll; retrying.", err);
         exportProgress.message = "Reconnecting to the server…";
         await sleep(1000);
@@ -9651,7 +9655,7 @@ async function exportCurrentViewToFolder(options = {}) {
       try {
         statusBody = await getExportStatus(taskId);
       } catch (err) {
-        if (!noServerAnswer(err)) throw err;
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
         console.warn("[EXPORT] No answer to the status poll; retrying.", err);
         exportProgress.message = "Reconnecting to the server…";
         await sleep(1000);
