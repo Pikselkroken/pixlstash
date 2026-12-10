@@ -1774,6 +1774,10 @@ def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
     )
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.getuid() == 0,
+    reason="Windows and root still delete files in a read-only folder",
+)
 def test_a_failed_move_leaves_nothing_at_the_destination(server, tmp_path):
     """A picture in a folder the server cannot delete from cannot be moved, and
     the move leaves no file at the name it chose."""
