@@ -153,7 +153,10 @@ import {
   __actionListeners,
 } from "../../stores/useOperationStore";
 import DuplicateQueue from "./DuplicateQueue.vue";
-import { useDedupStore } from "../../stores/useDedupStore";
+import {
+  useDedupStore,
+  VERDICT_BATCH_MAX_ACTIONS,
+} from "../../stores/useDedupStore";
 
 /** A queue group in the backend's shape, with `n` candidates. `over` is merged last. */
 function group(signature, n = 2, over = {}) {
@@ -2655,12 +2658,31 @@ describe("DuplicateQueue: a bulk gesture the server stops part way", () => {
     wrapper.unmount();
   });
 
+  /**
+   * Select one group more than a request carries, so the gesture is two
+   * requests, and refuse the second. The server never refuses the first: a
+   * batch with nothing applied yet is always accepted.
+   */
+  async function mountRefusedSecondChunk() {
+    const groups = Array.from(
+      { length: VERDICT_BATCH_MAX_ACTIONS + 1 },
+      (_, i) => group(`g${i + 1}`),
+    );
+    const mounted = await mountQueue(groups);
+    mounted.store.toggleSelected(0);
+    mounted.store.selectRange(VERDICT_BATCH_MAX_ACTIONS);
+    applyVerdictBatch
+      .mockImplementationOnce(async (actions, { batchId }) => ({
+        batch_id: batchId,
+        results: actions.map(() => ({ skipped: [] })),
+      }))
+      .mockRejectedValueOnce(refusal);
+    await flushPromises();
+    return mounted;
+  }
+
   it("says why a bulk stack stopped", async () => {
-    const { wrapper } = await mountQueue([group("g1"), group("g2")]);
-    const rows = wrapper.findAll(".grow");
-    await rows[0].trigger("click", { ctrlKey: true });
-    await rows[1].trigger("click", { ctrlKey: true });
-    applyVerdictBatch.mockRejectedValue(refusal);
+    const { wrapper } = await mountRefusedSecondChunk();
 
     await wrapper
       .findAll(".grow")[0]
@@ -2669,7 +2691,26 @@ describe("DuplicateQueue: a bulk gesture the server stops part way", () => {
     await flushPromises();
 
     expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining(`${REASON}.`),
+      expect.stringContaining(
+        `Stacked ${VERDICT_BATCH_MAX_ACTIONS} of ${VERDICT_BATCH_MAX_ACTIONS + 1} groups. ${REASON}.`,
+      ),
+    );
+    wrapper.unmount();
+  });
+
+  it("says why a bulk keep separate stopped", async () => {
+    const { wrapper } = await mountRefusedSecondChunk();
+
+    await wrapper
+      .findAll(".grow")[0]
+      .find('[data-testid="dedup-keep-separate"]')
+      .trigger("click");
+    await flushPromises();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `Kept ${VERDICT_BATCH_MAX_ACTIONS} of ${VERDICT_BATCH_MAX_ACTIONS + 1} groups separate. ${REASON}.`,
+      ),
     );
     wrapper.unmount();
   });
