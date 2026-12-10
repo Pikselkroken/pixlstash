@@ -663,9 +663,6 @@ class FaceExtractionTask(BaseTask):
         cap = VideoUtils.open_capture(file_path)
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
             frames: list[tuple[int, np.ndarray]] = []
             inv_scale = 1.0
 
@@ -683,6 +680,11 @@ class FaceExtractionTask(BaseTask):
             ret, frame = cap.read()
             if ret and frame is not None:
                 frames.append((0, reduced(frame)))
+            elif frame_count < 1:
+                # Checked after reading frame 0: a clip saved without its
+                # length reports no frame count but still has that frame.
+                logger.warning("No frames found in video: %s", file_path)
+                return [], 1.0
             step = max(1, frame_count // 3)
             for frame_index in range(step, frame_count, step):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)

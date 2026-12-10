@@ -215,14 +215,6 @@ class FaceModelRefreshTask(BaseTask):
         elif is_multiframe:
             cap = VideoUtils.open_capture(file_path)
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning(
-                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
-                    file_path,
-                    pic.id,
-                )
-                cap.release()
-                return []
             sampled = [0] + list(
                 range(max(1, frame_count // 3), frame_count, max(1, frame_count // 3))
             )
@@ -235,6 +227,14 @@ class FaceModelRefreshTask(BaseTask):
                 # bboxes are already in original-pixel space: inv_scale == 1.0.
                 units.append((frame_index, frame, 1.0))
             cap.release()
+            # Checked after reading frame 0: a clip saved without its length
+            # reports no frame count but still has that frame.
+            if frame_count < 1 and not units:
+                logger.warning(
+                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
+                    file_path,
+                    pic.id,
+                )
         else:
             logger.warning(
                 "FaceModelRefreshTask: unsupported extension for %s (picture %s).",

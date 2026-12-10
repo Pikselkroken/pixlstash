@@ -35,6 +35,8 @@ from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
@@ -294,6 +296,20 @@ def test_a_clip_that_does_not_say_how_long_it_is_samples_its_first_frame(tmp_pat
 
     frames = VideoUtils.extract_representative_video_frames(path, count=3)
     assert [frame.size for frame in frames] == [(64, 48)]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path):
+    """Face extraction and the face model refresh read its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+
+    frames, _ = FaceExtractionTask._read_video_frames(path)
+    assert [index for index, _ in frames] == [0]
+    refresh = FaceModelRefreshTask(
+        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    )
+    picture = SimpleNamespace(id=1, file_path="recorded.mkv")
+    units = refresh._load_detection_units(picture)
+    assert [index for index, _, _ in units] == [0]
 
 
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
