@@ -85,6 +85,7 @@ import { useSelectionStore } from "../stores/useSelectionStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useInboxStore } from "../stores/useInboxStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
@@ -179,6 +180,14 @@ function stubResyncReads() {
     workflows: vi.spyOn(useWorkflowsStore(), "onWorkflowsChanged"),
     snapshots: vi.spyOn(snapshots, "fetchSnapshots").mockResolvedValue(),
     snapshotStatus: vi.spyOn(snapshots, "fetchStatus").mockResolvedValue(),
+    tasks: vi.spyOn(useTasksStore(), "nudge").mockReturnValue(),
+    modelShelf: vi.spyOn(useModelShelfStore(), "fetchRows").mockResolvedValue(),
+    templates: vi
+      .spyOn(useWorkflowTemplatesStore(), "onModelsArrived")
+      .mockReturnValue(),
+    modelFolders: vi
+      .spyOn(useModelFoldersStore(), "refresh")
+      .mockResolvedValue(),
   };
 }
 
@@ -450,6 +459,9 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     // external_moves_pending frame went nowhere.
     const move = { review_id: 1, picture_id: 7 };
     getPendingMoves.mockResolvedValue({ unambiguous: [move] });
+    // The shelf and the model folders re-read only once they have been read.
+    useModelShelfStore().loaded = true;
+    useModelFoldersStore().loaded = true;
     socket.onclose({ code: 1006 });
     await vi.advanceTimersByTimeAsync(2000);
     receive({ type: "connected", epoch: "test-epoch-a" });
@@ -463,7 +475,36 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
+    expect(reads.tasks).toHaveBeenCalledOnce();
+    expect(reads.modelShelf).toHaveBeenCalledOnce();
+    expect(reads.templates).toHaveBeenCalledOnce();
+    expect(reads.modelFolders).toHaveBeenCalledWith({ quiet: true });
     expect(useWsStore().wsResync.key).toBe(1);
+    vi.useRealTimers();
+  });
+
+  // A share session is sent no events, so it has missed none.
+  it("re-reads nothing when a read-only session's socket reopens", async () => {
+    vi.useFakeTimers();
+    isReadOnly.value = true;
+    const reads = stubResyncReads();
+    const refreshSidebar = vi.fn();
+    const refetchInPlace = vi.fn();
+    connect({ refreshSidebar, gridContainer: ref({ refetchInPlace }) });
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    socket.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(2000);
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(refetchInPlace).not.toHaveBeenCalled();
+    expect(refreshSidebar).not.toHaveBeenCalled();
+    expect(getPendingMoves).not.toHaveBeenCalled();
+    expect(dedupResync).not.toHaveBeenCalled();
+    for (const read of Object.values(reads)) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(useWsStore().wsResync.key).toBe(0);
     vi.useRealTimers();
   });
 
