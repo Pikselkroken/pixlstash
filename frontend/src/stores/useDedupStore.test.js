@@ -1834,6 +1834,44 @@ describe("useDedupStore - counts", () => {
     await Promise.resolve();
     expect(store.scopeCounts).toEqual({});
   });
+
+  // The server counts each scope under the queue's tier gate and threshold,
+  // so a number read under the old gate is wrong once the gate moves.
+  it("drops the cached scope counts when the tier gate moves", async () => {
+    servePage([]);
+    getCounts.mockImplementation(async ({ policy, scopes }) => ({
+      unresolved_groups: 0,
+      scopes: scopes.map((s) => ({
+        key: scopeKey(s.scopeType, s.scopeId),
+        unresolved_groups: policy.nearEnabled ? 5 : 2,
+      })),
+    }));
+    const store = useDedupStore();
+    await store.fetchScopeCount("set", 12);
+    await store.setTierEnabled("near", true);
+    expect(await store.fetchScopeCount("set", 12)).toBe(5);
+  });
+
+  // A read already on the wire when the cache is dropped counted the old
+  // state. It must not refill the cache, and a caller after the drop gets a
+  // read of its own rather than joining the old one.
+  it("keeps a read from before the drop out of the cache", async () => {
+    const answers = [];
+    getCounts.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const store = useDedupStore();
+    const before = store.fetchScopeCount("set", 12);
+    store.invalidateScopeCounts();
+    store.fetchScopeCount("set", 12);
+    answers[0]({
+      unresolved_groups: 0,
+      scopes: [{ key: "set:12", unresolved_groups: 4 }],
+    });
+    expect(await before).toBe(null);
+    expect(store.scopeCounts[scopeKey("set", 12)]).toBeUndefined();
+    expect(getCounts).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("useDedupStore - multi-select", () => {
