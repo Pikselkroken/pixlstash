@@ -743,7 +743,11 @@ def create_router(server) -> APIRouter:
         enforce_character_scope(server, request, character_id)
 
     def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
+        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
+        if not (
+            is_truthy_flag(request.query_params.get("apply_tag_filter"))
+            and server.auth.is_unscoped_owner_request(request)
+        ):
             return []
         try:
             user = server.auth.get_user_for_request(request)

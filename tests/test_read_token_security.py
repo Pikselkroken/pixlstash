@@ -1702,6 +1702,95 @@ class TestResourceScopedReadTokenIsolation:
             "picture_sets": [48, 64],
         }
 
+    def test_the_tag_filter_applies_no_hidden_tags_under_a_token(self, env):
+        """``apply_tag_filter`` under a token answers as it does without.
+
+        The owner hides a tag that pic_a carries. GET /users/me/config keeps
+        that list from every token, so a filtered view that dropped pic_a
+        would tell the token which tags the owner hides. The owner's own
+        filtered views still drop it.
+        """
+        hidden = "owner-hidden"
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            session.add(Tag(picture_id=env.pic_a, tag=hidden))
+            for pid in (env.pic_a, env.pic_b):
+                session.add(Face(picture_id=pid, character_id=person.id))
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            session.commit()
+            return int(person.id)
+
+        person_id = env.server.vault.db.run_task(_seed)
+        tokens = {
+            "set": env.token_a,
+            "person": mint_read_token(
+                env.owner_client,
+                "person token",
+                resource_type="character",
+                resource_id=person_id,
+            ),
+            "project": mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            ),
+        }
+        views = {
+            "list": ("set", "/pictures"),
+            "set view": ("set", f"/picture_sets/{env.set_a}"),
+            "person summary": ("person", f"/characters/{person_id}/summary"),
+            "project summary": ("project", f"/projects/{env.project}/summary"),
+        }
+
+        def answer(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            if "image_count" in body:
+                return body["image_count"]
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return {row["id"] for row in rows}
+
+        def both(client, path):
+            return (
+                answer(client, path, {}),
+                answer(client, path, {"apply_tag_filter": "true"}),
+            )
+
+        config = f"{API}/users/me/config"
+        r = env.owner_client.patch(config, json={"hidden_tags": [hidden]})
+        assert r.status_code == 200, r.text
+        try:
+            owner = {
+                view: both(env.owner_client, path) for view, (_, path) in views.items()
+            }
+            visitor = {
+                view: both(bearer_client(env.server, tokens[who]), path)
+                for view, (who, path) in views.items()
+            }
+        finally:
+            env.owner_client.patch(config, json={"hidden_tags": []})
+
+        a, b = env.pic_a, env.pic_b
+        assert owner == {
+            "list": ({a, b}, {b}),
+            "set view": ({a}, set()),
+            "person summary": (2, 1),
+            "project summary": (2, 1),
+        }
+        assert visitor == {
+            "list": ({a}, {a}),
+            "set view": ({a}, {a}),
+            "person summary": (2, 2),
+            "project summary": (2, 2),
+        }
+
     def test_project_token_reads_no_character_picture_outside_its_project(self, env):
         """A character filed under the project shows a project link only its
         faces, reference pictures and counts inside the project.
