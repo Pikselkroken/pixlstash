@@ -556,6 +556,19 @@ def test_a_character_ids_value_that_is_no_person_id_is_ignored(
         assert answers[0] == answers[1], path
 
 
+@pytest.mark.parametrize("person", [pytest.param(str(2**63), id="past-64-bits"), "٣"])
+def test_the_stats_refuse_a_person_id_that_is_no_number(env, person):
+    """The stats refuse "nobody" already. The first is past what a database
+    id holds, and ``int()`` would read the second as person 3."""
+    _, client = env
+    for character_id in (person, "nobody"):
+        r = client.get("/pictures/stats", params={"character_id": character_id})
+        assert (r.status_code, r.json().get("detail")) == (
+            400,
+            "Invalid character_id",
+        ), character_id
+
+
 @pytest.mark.parametrize(
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )
