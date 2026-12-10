@@ -220,8 +220,11 @@ it("exports only the matches of a search narrowed to In text", async () => {
   const searchStore = useSearchStore();
   searchStore.searchQuery = "cat";
   await vi.advanceTimersByTimeAsync(1000);
-  searchStore.textMatchesOnly = true;
-  exportStatus.mockResolvedValue(kinds[0].completed(2));
+  wrapper.vm.$.setupState.handleTextMatchesOnly(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  // Deleting a match takes it out of the grid, not out of the cached rows.
+  wrapper.vm.removeImagesById(["1"]);
+  exportStatus.mockResolvedValue(kinds[0].completed(1));
 
   await wrapper.vm.exportCurrentViewToZip({});
 
@@ -229,6 +232,6 @@ it("exports only the matches of a search narrowed to In text", async () => {
     .map(([url]) => String(url))
     .find((url) => url.startsWith("/pictures/export?"));
   const params = new URLSearchParams(started.split("?")[1]);
-  expect(params.getAll("id")).toEqual(["1", "3"]);
+  expect(params.getAll("id")).toEqual(["3"]);
   expect(params.get("query")).toBeNull();
 });
