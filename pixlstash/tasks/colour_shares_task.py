@@ -87,10 +87,11 @@ class ColourSharesTask(BaseTask):
                 pic,
                 thumb_path,
                 f"thumbnail unreadable for its colour summary ({type(exc).__name__}: {exc})",
+                error=exc,
             )
             return None
 
-    def _mark_unreadable(self, pic, path, reason: str) -> None:
+    def _mark_unreadable(self, pic, path, reason: str, *, error=None) -> None:
         """Skip the picture until *path* changes, and say why once.
 
         A *path* whose folder is gone or empty is held until the folder is back.
@@ -98,7 +99,9 @@ class ColourSharesTask(BaseTask):
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is not None and path:
             if not registry.mark_unreachable(pic.id, str(path)):
-                registry.mark_unprocessable(pic.id, str(path), reason=reason)
+                registry.mark_unprocessable(
+                    pic.id, str(path), reason=reason, error=error
+                )
             return
         logger.warning(
             "Colour shares: picture %s (%s): %s; it will be tried again",

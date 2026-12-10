@@ -124,7 +124,12 @@ class UnprocessableImageRegistry:
         return (stat.st_mtime_ns, stat.st_size)
 
     def mark_unprocessable(
-        self, picture_id: "int | None", file_path: "str | None", *, reason: str = ""
+        self,
+        picture_id: "int | None",
+        file_path: "str | None",
+        *,
+        reason: str = "",
+        error: "BaseException | None" = None,
     ) -> bool:
         """Record *picture_id* as undecodable, pinned to *file_path*'s current signature.
 
@@ -140,6 +145,9 @@ class UnprocessableImageRegistry:
             picture_id: The picture that failed to decode.
             file_path: Absolute path to the file that could not be opened.
             reason: Short description of the failure, for the one-time log line.
+            error: What the caller's own read or decode raised, if it has one.
+                Without it the file is opened again to find the reason, and
+                that open can fail differently.
 
         Returns:
             ``True`` if a new mark (or a re-mark for a changed file) was recorded.
@@ -156,25 +164,28 @@ class UnprocessableImageRegistry:
                 file_path,
             )
             return False
-        # Most loaders return None for any failure, so the reason is read here.
-        try:
-            with open(file_path, "rb") as handle:
-                handle.read(1)
-        except OSError as exc:
-            if read_error_is_transient(exc):
+        if error is None:
+            # Most loaders return None for any failure, so the reason is read here.
+            try:
+                with open(file_path, "rb") as handle:
+                    handle.read(1)
+            except OSError as exc:
+                error = exc
+        if error is not None:
+            if read_error_is_transient(error):
                 logger.warning(
                     "UnprocessableImageRegistry: not marking picture id=%s - "
                     "%s cannot be read for now (%s); it will be retried.",
                     pid,
                     file_path,
-                    exc,
+                    error,
                 )
                 return False
             logger.debug(
                 "UnprocessableImageRegistry: %s cannot be read (%s); marking "
                 "picture id=%s.",
                 file_path,
-                exc,
+                error,
                 pid,
             )
         mtime_ns, size = signature

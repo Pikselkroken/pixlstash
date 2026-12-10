@@ -21,7 +21,6 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
-from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
@@ -66,14 +65,13 @@ class PixelShaTask(BaseTask):
                 # Held out of the finders until its folder is back or the file
                 # changes: a requested duplicate scan waits for this finder to
                 # run out of work.
-                transient = read_error_is_transient(exc)
                 registry = self._db.unprocessable_images
-                if (
-                    not registry.mark_unreachable(pic.id, str(file_path))
-                    and not transient
-                ):
+                if not registry.mark_unreachable(pic.id, str(file_path)):
                     registry.mark_unprocessable(
-                        pic.id, str(file_path), reason="file could not be read"
+                        pic.id,
+                        str(file_path),
+                        reason="file could not be read",
+                        error=exc,
                     )
                 continue
             updates.append((int(pic.id), digest))

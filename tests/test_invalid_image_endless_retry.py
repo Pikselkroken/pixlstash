@@ -684,6 +684,30 @@ def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypa
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+def test_a_refused_hash_read_is_judged_by_its_own_error(tmp_path, monkeypatch):
+    """The registry reads the reason from the hash read's error. Opening the
+    file again could fail for another reason, here for want of file handles,
+    and would leave a file the server may not read to be retried."""
+    (tmp_path / "a.jpg").write_bytes(b"a")
+
+    def _refused(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    def _no_handles(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _refused)
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _no_handles, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
+
+        MissingPixelShaFinder(vault.db).find_task().run()
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 @pytest.mark.parametrize(
     ("failure", "held"),
     [

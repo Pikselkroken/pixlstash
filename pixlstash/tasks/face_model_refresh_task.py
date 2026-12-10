@@ -52,7 +52,6 @@ from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtracti
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
-from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
@@ -357,11 +356,12 @@ class FaceModelRefreshTask(BaseTask):
                         exc,
                     )
                     registry = self._db.unprocessable_images
-                    if not registry.mark_unreachable(
-                        pic.id, file_path
-                    ) and not read_error_is_transient(exc):
+                    if not registry.mark_unreachable(pic.id, file_path):
                         registry.mark_unprocessable(
-                            pic.id, file_path, reason="the file cannot be read"
+                            pic.id,
+                            file_path,
+                            reason="the file cannot be read",
+                            error=exc,
                         )
                     continue
             loaded_picture_ids.add(pic.id)
