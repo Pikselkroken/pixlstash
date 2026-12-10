@@ -420,6 +420,48 @@ describe("the view's stats", () => {
       "17.9Tags / picture",
     ]);
   });
+
+  it("are read again one pass at a time through a tagging run, with one more owed", async () => {
+    const cooc = useSectionCollapse("cooccurrences", { scope: "rail" });
+    cooc.value = false;
+    const statsRead = getPictureStats.getMockImplementation();
+    const pending = [];
+    getPictureStats.mockImplementation(
+      (qs, options) =>
+        new Promise((resolve) =>
+          pending.push(() =>
+            options ? resolve({ top_cooccurrences: [] }) : statsRead().then(resolve),
+          ),
+        ),
+    );
+    const answerAll = async () => {
+      pending.splice(0).forEach((answer) => answer());
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mountRail();
+      await answerAll(); // the view's read
+      await answerAll(); // its co-occurrence read
+      getPictureStats.mockClear();
+      // A tagging run's batches land further apart than the 2 s debounce.
+      for (let key = 1; key <= 3; key += 1) {
+        useWsStore().wsTagUpdate = { key, pictureIds: [] };
+        await vi.advanceTimersByTimeAsync(2200);
+      }
+      expect(getPictureStats).toHaveBeenCalledTimes(1);
+      await answerAll(); // the refresh's read; its co-occurrence read starts
+      expect(getPictureStats).toHaveBeenCalledTimes(2);
+      await answerAll(); // the refresh settles; the one owed starts
+      expect(getPictureStats).toHaveBeenCalledTimes(3);
+      await answerAll();
+      await answerAll();
+      expect(getPictureStats).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      cooc.value = true;
+    }
+  });
 });
 
 describe("a refresh's section read", () => {

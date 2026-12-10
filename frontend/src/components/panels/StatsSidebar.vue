@@ -715,31 +715,48 @@ onMounted(() => {
 
 // Read every section that is showing, once the stats read before it is the
 // one on the panel: after a view change, a tag change, or a look again.
+// Resolves once every read it started has settled.
 function readShownSections() {
-  if (coocOpen.value) fetchCooc();
-  if (confHistOpen.value) fetchConf();
-  if (activeTab.value === "pictures") fetchPicStats();
+  const reads = [];
+  if (coocOpen.value) reads.push(fetchCooc());
+  if (confHistOpen.value) reads.push(fetchConf());
+  if (activeTab.value === "pictures") reads.push(fetchPicStats());
   if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-    fetchStatsPenalised();
-  if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
+    reads.push(fetchStatsPenalised());
+  if (penalisedOnlyCooc.value === 2) reads.push(fetchStatsPenalisedBoth());
   const tag = selectedConfTag.value;
-  if (!tag) return;
+  if (!tag) return Promise.all(reads);
   // After a failed read the regular tags are unknown until the confidence
   // read answers, so the chosen tag is dropped only when a known list lacks it.
   const known = stats.value?.regular_tags;
   if (known && !anomalyTagOptions.value.includes(tag) && !known.includes(tag)) {
     selectedConfTag.value = null;
   } else {
-    fetchTagConfidence(tag);
+    reads.push(fetchTagConfidence(tag));
   }
+  return Promise.all(reads);
 }
 
 // Read the view's stats again, then every section that is showing: after a
-// tag change, and from the head's refresh button.
+// tag change, and from the head's refresh button. One pass at a time, and a
+// call during a pass owes one more pass after it: a tagging run's tag changes
+// can come faster than a pass answers.
+let refreshing = false;
+let refreshOwed = false;
 function refreshStats() {
-  fetchStats().then((shown) => {
-    if (shown) readShownSections();
-  });
+  if (refreshing) {
+    refreshOwed = true;
+    return;
+  }
+  refreshing = true;
+  fetchStats()
+    .then((shown) => (shown ? readShownSections() : undefined))
+    .finally(() => {
+      refreshing = false;
+      if (!refreshOwed) return;
+      refreshOwed = false;
+      refreshStats();
+    });
 }
 
 // The failed read's Look again goes from under the spinner its read shows, so
