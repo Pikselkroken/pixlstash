@@ -151,10 +151,23 @@ class TestPictureIsVideoImport:
             )
 
 
+def test_the_bgr_loader_reads_a_picture_under_pillows_limit(tmp_path, monkeypatch):
+    """Skin detailing reads its picture through this loader."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    path = tmp_path / "picture.png"
+    Image.new("RGB", (40, 20), (255, 0, 0)).save(path)
+
+    bgr = ImageUtils.load_image_or_video_bgr(str(path))
+
+    assert bgr.shape == (20, 40, 3)
+    assert bgr[0, 0].tolist() == [0, 0, 255]
+
+
 @pytest.mark.parametrize(
     "load",
     [
         ImageUtils.load_image_or_video,
+        ImageUtils.load_image_or_video_bgr,
         lambda path: ImageUtils.load_image_reduced(path, 256),
         ImageUtils.load_metadata,
         lambda path: FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8]),
@@ -162,6 +175,7 @@ class TestPictureIsVideoImport:
     ],
     ids=[
         "load_image_or_video",
+        "load_image_or_video_bgr",
         "load_image_reduced",
         "load_metadata",
         "face_crop",
