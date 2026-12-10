@@ -14,9 +14,9 @@ made in this process blocks as well, so the ledger answers from
 ``nvidia-smi`` meanwhile (``ledger.SmiNvml``). So nothing PixlStash runs makes
 one: the arbiter refuses PixlStash's GPU leases, ``empty_accelerator_cache``
 does nothing, and the device calls made outside a lease (NVML through the
-ledger, a search's query encode, the tag model preload, the planner's
-utilisation sample) are counted in flight with :func:`enter_device_call`,
-which a suspend waits to drain and which turns them away once it has begun.
+ledger, a search's query encode, the planner's utilisation sample) are counted
+in flight with :func:`enter_device_call`, which a suspend waits to drain and
+which turns them away once it has begun.
 
 A failed restore cannot be retried: a restore into a full card fails out of
 memory, the next attempt fails with an OS error and the context never comes

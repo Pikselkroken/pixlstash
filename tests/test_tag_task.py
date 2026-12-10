@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -1047,3 +1048,71 @@ def test_a_picture_that_will_not_reduce_costs_only_its_own_preload(tmp_path, cap
     assert list(task._preloaded_images) == [pictures[1].file_path]
     assert set(task._preloaded_crops) == {1, 2}
     assert "could not reduce" in caplog.text
+
+
+# --- When the tagger loads ---------------------------------------------------
+
+
+class _LoadRecordingWorkflow(_PluginWorkflow):
+    """Records each model load and each full pass, in order."""
+
+    tagger_settings = {}
+
+    def __init__(self):
+        super().__init__()
+        self.steps = []
+
+    def ensure_active_plugin_ready(self, engine_override=None):
+        self.steps.append("load")
+
+    def tag_images(self, image_paths, out_raw_scores=None, **kwargs):
+        self.steps.append("tag")
+        return super().tag_images(image_paths, out_raw_scores=out_raw_scores, **kwargs)
+
+
+def test_a_tag_task_loads_no_model_before_the_gpu_admits_it(tmp_path, monkeypatch):
+    """Submitting a tag task loads nothing: `on_queued` runs on the submitting
+    thread (the planner's, or a request's for a retag) before admission, so a
+    load there holds that thread and lands outside any lease. A task the
+    arbiter refuses runs on the CPU and never touches the GPU's model."""
+    from pixlstash.resources.arbiter import ResourceArbiter
+    from pixlstash.task_runner import TaskRunner
+    from tests.test_task_preemption import _NoCard
+
+    class _Refusing(ResourceArbiter):
+        def try_light(self, *args, **kwargs):
+            return None
+
+    gpu_workflow = _LoadRecordingWorkflow()
+    cpu_workflow = _LoadRecordingWorkflow()
+    monkeypatch.setattr(
+        TagTask,
+        "_acquire_cpu_spillover_engine",
+        classmethod(
+            lambda cls, image_root, settings: SimpleNamespace(
+                tagging_workflow=cpu_workflow
+            )
+        ),
+    )
+    path = _png(tmp_path, "admission.png")
+    task = TagTask(
+        _PredictionDb(str(tmp_path), [1]),
+        gpu_workflow,
+        [Picture(id=1, file_path=str(path))],
+    )
+    runner = TaskRunner(
+        name="tag-admission-test",
+        resource_arbiter=_Refusing(_NoCard(), usage=lambda: None),
+    )
+    done = threading.Event()
+    runner.add_task_complete_callback(lambda _task, _error: done.set())
+    runner.start()
+    try:
+        runner.submit(task)
+        assert done.wait(10), "the refused task never ran"
+    finally:
+        runner.stop()
+
+    assert task.status.value == "completed"
+    assert gpu_workflow.steps == []
+    assert cpu_workflow.steps == ["tag"]

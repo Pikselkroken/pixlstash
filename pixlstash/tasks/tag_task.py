@@ -41,7 +41,6 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     QUALITY_CROP_TAG_WHITELIST,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 
@@ -209,12 +208,11 @@ class TagTask(BaseTask):
         self._preload_started_at: float | None = None
         self._preload_finished_at: float | None = None
         self._cpu_spillover_enabled = False
-        self._model_preload_thread: threading.Thread | None = None
-        self._model_preload_done: threading.Event = threading.Event()
-        self._model_preload_error: Exception | None = None
 
     def on_queued(self) -> None:
-        # Start image preloading immediately so it overlaps with model loading.
+        # Only the images: the tagger loads on the GPU worker once the task is
+        # admitted, so the arbiter's lease covers the load and the thread that
+        # submitted the task does not wait for it.
         if self._preload_thread is None or not self._preload_thread.is_alive():
             self._preload_cancel.clear()
             self._preload_started_at = time.perf_counter()
@@ -226,52 +224,6 @@ class TagTask(BaseTask):
             )
             self._preload_thread.start()
 
-        # Start model loading in a background thread and wait for it to finish
-        # before returning.  submit() puts the task in the GPU queue only after
-        # on_queued() returns, so the GPU worker will never block on model load.
-        if self._model_preload_thread is None:
-            self._model_preload_thread = threading.Thread(
-                target=self._preload_model,
-                name=f"TagModelPreload-{self.id[:8]}",
-                daemon=True,
-            )
-            self._model_preload_thread.start()
-        self._model_preload_done.wait()
-
-    def _preload_model(self) -> None:
-        t_start = time.perf_counter()
-        try:
-            if not cuda_checkpoint.enter_device_call():
-                # Loading onto the device would block until the training run
-                # ends, and the submitter waits on this. The task is refused
-                # the GPU and spills to the CPU, which loads its own models.
-                logger.debug(
-                    "[TAG_MODEL_PRELOAD] task_id=%s skipped: CUDA is suspended",
-                    self.id,
-                )
-                return
-            try:
-                self._tagging_workflow.ensure_active_plugin_ready(
-                    engine_override=self._engine_override,
-                )
-            finally:
-                cuda_checkpoint.leave_device_call()
-            logger.debug(
-                "[TAG_MODEL_PRELOAD] task_id=%s done in %.1fs",
-                self.id,
-                time.perf_counter() - t_start,
-            )
-        except Exception as exc:
-            logger.warning(
-                "[TAG_MODEL_PRELOAD] task_id=%s failed after %.1fs: %s",
-                self.id,
-                time.perf_counter() - t_start,
-                exc,
-            )
-            self._model_preload_error = exc
-        finally:
-            self._model_preload_done.set()
-
     def on_cancel(self) -> None:
         self._preload_cancel.set()
         if self._preload_thread is not None:
@@ -281,10 +233,6 @@ class TagTask(BaseTask):
                     "TagTask preload thread did not stop in time for task %s",
                     self.id,
                 )
-        # Model loading cannot be interrupted; just wait briefly so the event
-        # is set and any subsequent wait() calls return promptly.
-        if self._model_preload_thread is not None:
-            self._model_preload_thread.join(timeout=5)
 
     _PRELOAD_WORKERS = 4
 

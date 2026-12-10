@@ -358,8 +358,8 @@ was not established.
 
 ### The tagger preload (2026-09-27)
 
-`TagTask`'s preload thread (see "Not covered") loaded the PixlStash tagger on
-Metal while another thread ran CLIP, using the real services in a harness.
+`TagTask`'s preload thread loaded the PixlStash tagger on Metal while another
+thread ran CLIP, using the real services in a harness.
 Both threads reached Metal in 65 runs: 48 with the preload overlapping CLIP
 inference, 5 overlapping only CLIP's load, and 12 against cache flushes alone.
 None failed, and neither did 18 serial controls. Twelve of the 48 started both
@@ -588,15 +588,6 @@ crash it removes is the one the anomaly route showed (5 of 5 runs, see
 
 These do, or may do, Metal work on a thread other than the GPU worker:
 
-- **The tagger preload.** `TagTask.on_queued` runs on whichever thread submits
-  the task (the planner, or a request thread for an interactive retag) and
-  loads the active tag plugin on its own `TagModelPreload` thread. For the
-  built-in tagger that is `load_file` onto Metal, `load_state_dict` back into a
-  model built on the CPU, then `.to(mps)` and `.half()` over its 344 weights; a
-  third-party tag plugin's `setup()` and `init()` run there too. Measured on
-  2026-09-27 (see "What reproduces where"): it overlapped CLIP on the worker in
-  8 of 8 restarts with the CPU copies on, and nothing crashed. The unloads
-  queued on the worker (see "Device-cache flushes") do not wait for it.
 - **CPU-queue tasks granted GPU memory.** The runner lets a CPU-queue task ask
   for a GPU lease and flushes after it on its CPU worker; making room no longer
   waits for one. No CPU-queue task asks for GPU memory today, and one that did

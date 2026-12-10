@@ -417,10 +417,9 @@ class TaggingWorkflow:
         """Pre-load the active tag plugin without running inference.
 
         Mirrors the loading logic in :meth:`tag_images` but stops before
-        calling ``plugin.tag_images()``.  Call this from a background thread
-        before submitting a :class:`~pixlstash.tasks.tag_task.TagTask` to the
-        GPU queue so the model is warm by the time the GPU worker picks the
-        task up.
+        calling ``plugin.tag_images()``. Call it from the task that runs the
+        inference, once the GPU worker has admitted it, so the load is counted
+        in that task's lease.
 
         Args:
             engine_override: If given, pre-load this specific plugin instead
