@@ -12,6 +12,7 @@ the owner would be its own regression.
 """
 
 import asyncio
+import errno
 import functools
 import io
 import logging
@@ -31,6 +32,7 @@ from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
+from pixlstash.services import model_mover
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
@@ -206,6 +208,31 @@ def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
     published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
     assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
     assert time.time() - published.st_mtime < _ROOT_SETTLE_S
+
+
+def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
+    tmp_path, monkeypatch
+):
+    """A layout folder can be a mount inside the library root, and a rename
+    cannot cross into it: the picture is written there from its bytes."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((40, 160, 90)))
+    library = tmp_path / "library"
+    library.mkdir()
+    real_replace = os.replace
+
+    def no_rename_across_the_mount(src, dst, *args, **kwargs):
+        if os.fspath(src) == str(staged):
+            raise OSError(errno.EXDEV, "Invalid cross-device link", os.fspath(src))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: False)
+    monkeypatch.setattr(os, "replace", no_rename_across_the_mount)
+    pic = ImageUtils.create_picture_from_file(
+        str(library), str(staged), move_source=True
+    )
+
+    assert (library / pic.file_path).read_bytes() == staged.read_bytes()
 
 
 def test_staging_import_dedupes_identical_files(owner_server):

@@ -28,6 +28,7 @@ except Exception:  # pragma: no cover - optional import
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
+from pixlstash.services import model_mover
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
@@ -1368,7 +1369,8 @@ class ImageUtils:
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
             move_from: A file holding *image_bytes* to move into place instead
-                of writing them out again.
+                of writing them out again, when it is on the destination's
+                filesystem.
         """
         if not pixel_sha:
             pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
@@ -1450,14 +1452,19 @@ class ImageUtils:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        # A rename cannot cross filesystems, and a layout folder can be a mount
+        # inside the library root.
+        move = bool(move_from) and model_mover.same_device(
+            move_from, os.path.dirname(full_path)
+        )
         # "x" claims the name: a file already there, even one written a moment
         # ago by an import given the same name, is neither overwritten nor
         # taken as this picture's. A moved file then replaces only the claim,
         # with os.replace: shutil.move copies over an existing file on Windows.
         with open(full_path, "xb") as f:
-            if not move_from:
+            if not move:
                 f.write(image_bytes)
-        if move_from:
+        if move:
             os.replace(move_from, full_path)
             # Fresh, like a written file: the library root scan leaves a
             # file younger than its settle window to the import that put
