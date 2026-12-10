@@ -48,6 +48,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Character, Face, Picture, PictureStack
 from pixlstash.tasks.base_task import QueueType
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
+from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
 from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
 from pixlstash.tasks.smart_score_task import SmartScoreTask
@@ -60,6 +61,7 @@ from pixlstash.vault import Vault
 _THUMBNAIL_PROBE = "picture.thumbnail_width is null"
 _SMART_SCORE_PROBE = "picture.smart_score is null"
 _FACE_SELECTIN = "from face where face.picture_id in"
+_PURGE_BATCH = "from picture where picture.id > ?"
 
 # LargeBinary / blob columns that must never be dragged off disk by a probe.
 _BLOB_COLUMNS = (
@@ -488,6 +490,26 @@ def test_smart_score_probe_reads_only_the_id(tmp_path):
         assert selected == "select picture.id", (
             f"the smart-score probe is selecting more than the id: {selected}"
         )
+
+
+def test_missing_file_purge_batch_reads_no_blob_columns(tmp_path):
+    """The purge sweep reads every picture once per pass to look for its file.
+
+    The narrowed rows still carry what the purge reads: the task runs against
+    detached pictures, so a column left out would raise there.
+    """
+    with Vault(image_root=str(tmp_path)) as vault:
+        _seed(vault, tmp_path, count=2, with_faces=False)
+        (tmp_path / "p1.png").unlink()
+
+        with _StatementRecorder(vault.db._engine, _PURGE_BATCH) as rec:
+            task = MissingFilePurgeFinder(vault.db).find_task()
+
+        for column in _BLOB_COLUMNS:
+            assert column not in rec.only, (
+                f"the purge sweep is reading {column!r} off disk: {rec.only}"
+            )
+        assert task._run_task()["purged"] == 1
 
 
 # ── the load_only canary ────────────────────────────────────────────────────

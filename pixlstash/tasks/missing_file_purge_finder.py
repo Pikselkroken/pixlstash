@@ -1,5 +1,6 @@
 import time
 
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture
@@ -104,7 +105,14 @@ class MissingFilePurgeFinder(BaseTaskFinder):
     def _fetch_batch(
         session: Session, cursor_id: int, limit: int, skip_root_owned: bool = False
     ) -> list:
-        query = select(Picture).where(Picture.id > cursor_id)
+        # Only the columns the purge task reads; it gets the rows detached.
+        # A pass reads every picture, and the full row carries the embedding
+        # and likeness blobs.
+        query = (
+            select(Picture)
+            .where(Picture.id > cursor_id)
+            .options(load_only(Picture.id, Picture.file_path, Picture.pixel_sha))
+        )
         if skip_root_owned:
             # Left to the library-root scan; see ``is_ready``.
             query = query.where(Picture.reference_folder_id.is_not(None))
