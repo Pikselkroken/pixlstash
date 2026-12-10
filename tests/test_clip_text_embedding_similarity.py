@@ -14,6 +14,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 
 def cosine_similarity(a, b):
@@ -455,6 +456,35 @@ def test_picture_semantic_search_returns_relevant_result(test_server, caplog):
         assert "assault rifle" in top_result.description.lower(), (
             "Top result should be the most relevant by embedding similarity."
         )
+
+        # At the default level each picture's similarity is computed once: only
+        # the DEBUG breakdown selects the embedding score a second time.
+        calls = []
+
+        def counted(a, b):
+            calls.append((a, b))
+            return ImageUtils.cosine_similarity(a, b)
+
+        dbapi_connection = session.connection().connection.dbapi_connection
+        dbapi_connection.create_function("cosine_similarity", 2, counted)
+        try:
+            with caplog.at_level(logging.INFO, logger="pixlstash.db_models.picture"):
+                quiet = Picture.semantic_search(
+                    session,
+                    query=query,
+                    query_words=["Clementine", "holding", "black", "assault", "rifle"],
+                    query_embedding=dummy_text_to_embedding(query),
+                    fuzzy_weight=0.0,
+                    embedding_weight=1.0,
+                    threshold=0.0,
+                    limit=3,
+                )
+        finally:
+            dbapi_connection.create_function(
+                "cosine_similarity", 2, ImageUtils.cosine_similarity
+            )
+        assert len(calls) == 3  # the three pictures above
+        assert quiet == results
 
 
 @pytest.mark.parametrize(

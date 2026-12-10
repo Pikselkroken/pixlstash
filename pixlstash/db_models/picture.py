@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import sys
 import numpy as np
 
@@ -952,20 +953,26 @@ class Picture(LibraryScoped, table=True):
         )
 
         # Main query: join pictures with tag_subq, compute combined score
-        stmt = (
-            select(
-                cls,
-                (
-                    fuzzy_weight * fuzzy_score
-                    + embedding_weight * embedding_score
-                    + text_match_weight * text_match_score
-                ).label("combined_score"),
+        columns = [
+            cls,
+            (
+                fuzzy_weight * fuzzy_score
+                + embedding_weight * embedding_score
+                + text_match_weight * text_match_score
+            ).label("combined_score"),
+        ]
+        # SQLite evaluates each selected expression on its own, so the breakdown
+        # columns run the cosine functions a second time for every picture; they
+        # are selected only when the DEBUG breakdown below is logged.
+        breakdown = logger.isEnabledFor(logging.DEBUG)
+        if breakdown:
+            columns += [
                 fuzzy_score.label("fuzzy_score"),
                 embedding_score.label("embedding_score"),
-                tag_subq.c.min_tag_dist.label(
-                    "min_tag_dist"
-                ),  # Explicitly include min_tag_dist
-            )
+                tag_subq.c.min_tag_dist.label("min_tag_dist"),
+            ]
+        stmt = (
+            select(*columns)
             .outerjoin(tag_subq, cls.id == tag_subq.c.picture_id)
             .order_by(desc("combined_score"))
             .offset(offset)
@@ -1036,7 +1043,7 @@ class Picture(LibraryScoped, table=True):
 
         results = session.exec(stmt).all()
 
-        if results:
+        if breakdown and results:
             top_rows = results[:20]
             header = f"{'rank':>4} {'id':>6} {'combined':>9} {'fuzzy':>7} {'embed':>7} {'min_tag':>8}"
             lines = [header]
@@ -1061,12 +1068,7 @@ class Picture(LibraryScoped, table=True):
 
         output = []
         for row in results:
-            pic, combined_score, _, _ = (
-                row[0],
-                row[1],
-                row[2],
-                row[3],
-            )
+            pic, combined_score = row[0], row[1]
             if combined_score and combined_score >= threshold:
                 output.append((pic, combined_score))
         return output
