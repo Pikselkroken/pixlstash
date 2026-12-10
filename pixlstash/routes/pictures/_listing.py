@@ -50,12 +50,14 @@ from pixlstash.utils.service.filter_helpers import (
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    redact_generation_fields,
 )
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
     numeric_id,
@@ -713,6 +715,8 @@ def select_pictures_for_listing(
             if "smart_score" in d:
                 d["smartScore"] = d["smart_score"]
             result.append(d)
+        # A share link that removes metadata gets no generation data (#3143).
+        redact_generation_fields(request, result)
         return result
 
     def parse_request_params():
@@ -807,8 +811,8 @@ def select_pictures_for_listing(
     # that is not a column without a word.
     inbox_period = query_params.pop("inbox", None)
     imported_since = inbox_cutoff(inbox_period)
+    character_id = inbox_character_id(inbox_period, character_id)
     if inbox_period is not None:
-        character_id = "UNASSIGNED"
         unassigned_by = None
     _character_ids_raw = query_params.pop("character_ids", None)
     character_id_list: list[int] = []
@@ -836,10 +840,21 @@ def select_pictures_for_listing(
     set_mode_raw = query_params.pop("set_mode", "union")
     base_set_id_raw = query_params.pop("base_set_id", None)
     reference_character_id = query_params.pop("reference_character_id", None)
+    # The routes' typed int accepts text such as "1.0", which int() refuses.
     min_score_raw = query_params.pop("min_score", None)
-    min_score = int(min_score_raw) if min_score_raw is not None else None
+    try:
+        min_score = int(min_score_raw) if min_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid min_score: must be an integer"
+        ) from exc
     max_score_raw = query_params.pop("max_score", None)
-    max_score = int(max_score_raw) if max_score_raw is not None else None
+    try:
+        max_score = int(max_score_raw) if max_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid max_score: must be an integer"
+        ) from exc
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.
@@ -1362,6 +1377,33 @@ def select_pictures_for_listing(
             if not allowed:
                 return _empty_result()
             query_params["id"] = allowed
+    if set_filter_ids:
+        set_candidate_ids = server.vault.db.run_immediate_read_task(
+            _set_candidate_ids_for_session
+        )
+        if not set_candidate_ids:
+            return _empty_result()
+        existing_ids = query_params.get("id")
+        # `existing_ids` may already be `[]` -- a real "nothing matches
+        # this token's scope" result computed by scope_picture_id/
+        # shared_only/split above -- which is falsy but distinct from "no
+        # id filter was ever set" (None). `is not None` preserves that
+        # distinction; a plain truthiness check would treat the
+        # already-empty scope intersection as unset and hand back every
+        # picture in the set, discarding the scope narrowing.
+        if existing_ids is not None:
+            # existing_ids may be a list of strings (query params, or ids
+            # populated by an earlier filter such as scope_picture_id,
+            # shared_only, or split -- all of which stringify their ids),
+            # while set_candidate_ids is always set[int]. Intersecting the
+            # two directly with mismatched types silently yields an empty
+            # set every time, which is why a scoped token's ?split= query
+            # came back empty instead of narrowed. Normalize to int first.
+            existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+            query_params["id"] = list(existing_id_set & set_candidate_ids)
+        else:
+            query_params["id"] = list(set_candidate_ids)
+
     if character_id == "UNASSIGNED":
         unassigned_project_id = None
         unassigned_project_only = False
@@ -1529,33 +1571,6 @@ def select_pictures_for_listing(
         )
         pics = _record_sql_count(pics)
     else:
-        if set_filter_ids:
-            set_candidate_ids = server.vault.db.run_immediate_read_task(
-                _set_candidate_ids_for_session
-            )
-            if not set_candidate_ids:
-                return _empty_result()
-            existing_ids = query_params.get("id")
-            # `existing_ids` may already be `[]` -- a real "nothing matches
-            # this token's scope" result computed by scope_picture_id/
-            # shared_only/split above -- which is falsy but distinct from "no
-            # id filter was ever set" (None). `is not None` preserves that
-            # distinction; a plain truthiness check would treat the
-            # already-empty scope intersection as unset and hand back every
-            # picture in the set, discarding the scope narrowing.
-            if existing_ids is not None:
-                # existing_ids may be a list of strings (query params, or ids
-                # populated by an earlier filter such as scope_picture_id,
-                # shared_only, or split -- all of which stringify their ids),
-                # while set_candidate_ids is always set[int]. Intersecting the
-                # two directly with mismatched types silently yields an empty
-                # set every time, which is why a scoped token's ?split= query
-                # came back empty instead of narrowed. Normalize to int first.
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
-                query_params["id"] = list(existing_id_set & set_candidate_ids)
-            else:
-                query_params["id"] = list(set_candidate_ids)
-
         if character_id is not None and character_id != "":
 
             def get_picture_ids_for_character(session, character_id):

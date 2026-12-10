@@ -13,6 +13,7 @@ from io import BytesIO
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
@@ -30,6 +31,7 @@ from tests.utils import (
     API_PREFIX,
     bearer_client,
     mint_read_token,
+    quiesce_background_work,
     upload_pictures_and_wait,
 )
 
@@ -235,7 +237,10 @@ def test_a_watermark_token_exports_its_pictures_watermarked(picture):
         project_id = _project_holding(client, pid)
         original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
         marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
-        plain = bearer_client(server, mint_read_token(client, "plain", watermark=False))
+        plain = bearer_client(
+            server,
+            mint_read_token(client, "plain", watermark=False, strip_metadata=False),
+        )
 
         served = _pixels(marked.get(f"{API_PREFIX}/pictures/{pid}.png").content)
         assert served != _pixels(original)
@@ -321,13 +326,16 @@ def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_ava
         original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
         served = {}
         for wm in (True, False):
-            token = mint_read_token(client, f"token {wm}", watermark=wm)
+            token = mint_read_token(
+                client, f"token {wm}", watermark=wm, strip_metadata=False
+            )
             link = mint_read_token(
                 client,
                 f"link {wm}",
                 resource_type="picture",
                 resource_id=pid,
                 watermark=wm,
+                strip_metadata=False,
             )
             responses = {
                 "picture": bearer_client(server, token).get(
@@ -346,6 +354,85 @@ def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_ava
             True: {"picture": 503, "share link": 503},
             False: {"picture": True, "share link": True},
         }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_share_link_sends_a_photo_stored_on_its_side_upright():
+    """A rotate writes only the EXIF orientation, which a browser applies to a
+    JPEG and to no other format, so a link to a rotated PNG is sent turned,
+    with or without a watermark, and keeps its text chunks."""
+    temp_dir, client, server = _setup()
+    try:
+        text = PngInfo()
+        text.add_text("Description", "kept")
+        buf = BytesIO()
+        Image.new("RGB", (40, 20), (255, 0, 0)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("wide.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        r = client.post(
+            f"{API_PREFIX}/pictures/rotate",
+            json={"picture_ids": [pid], "direction": "cw"},
+        )
+        assert r.json()["rotated_picture_ids"] == [pid], r.text
+
+        served = {}
+        for wm in (False, True):
+            link = mint_read_token(
+                client,
+                f"link {wm}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=wm,
+                strip_metadata=False,
+            )
+            r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+            assert r.status_code == 200, r.text
+            with Image.open(BytesIO(r.content)) as shown:
+                served[wm] = (shown.size, shown.text.get("Description"))
+        assert served == {False: ((20, 40), "kept"), True: ((20, 40), "kept")}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_share_link_keeps_the_text_exif_chunk_of_a_png_it_turns():
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    temp_dir, client, server = _setup()
+    try:
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        text = PngInfo()
+        text.add_text("exif", exif.tobytes())
+        buf = BytesIO()
+        Image.new("RGB", (40, 20)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("exif-text.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        link = mint_read_token(
+            client,
+            "link",
+            resource_type="picture",
+            resource_id=pid,
+            strip_metadata=False,
+        )
+
+        r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+        assert r.status_code == 200, r.text
+        with Image.open(BytesIO(r.content)) as shown:
+            assert (shown.size, shown.getexif().get(0x0110)) == (
+                (20, 40),
+                "PixlCam 9000",
+            )
     finally:
         server.close()
         temp_dir.cleanup()
@@ -673,6 +760,9 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         )
         files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
         ids = [_upload_picture(client, name) for name in files]
+        # The background smart scorer would fill in the smart scores the
+        # "smart score" view relies on being unset.
+        quiesce_background_work(server)
         stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
         scored, in_person, in_library, unmatched = ids
         for pid in (scored, in_person, in_library):
@@ -693,6 +783,8 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
         project_id = _project_holding(client, scored)
         resp = client.patch(f"/pictures/{scored}", json={"score": 5})
         assert resp.status_code == 200, resp.text
+        resp = client.patch(f"/pictures/{in_person}", json={"score": 2})
+        assert resp.status_code == 200, resp.text
         char_id = client.post("/characters", json={"name": "Keeper"}).json()[
             "character"
         ]["id"]
@@ -712,6 +804,12 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
 
         server.vault.db.run_task(link_face)
 
+        def score_smartly(session):
+            session.get(Picture, in_library).smart_score = 4.5
+            session.commit()
+
+        server.vault.db.run_task(score_smartly)
+
         # Each view, and what its search answers. Before #3048 the set view
         # exported the whole set and the rest exported all three matches.
         views = {
@@ -719,6 +817,15 @@ def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_ret
             "person": ([("character_id", char_id)], [in_person]),
             "project": ([("project_id", project_id)], [scored]),
             "min score": ([("min_score", 3)], [scored]),
+            "max score": ([("max_score", 4)], [in_person]),
+            # With a range, unscored adds the unrated to it, also once sorted.
+            "max score or unscored, sorted": (
+                [("max_score", 4), ("unscored", 1), ("sort", "DATE")],
+                [in_person, in_library],
+            ),
+            "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
+            # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
+            "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),
         }
         for name, (view, expected) in views.items():
             params = [("query", "lighthouse")] + view

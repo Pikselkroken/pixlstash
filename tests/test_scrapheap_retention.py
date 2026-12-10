@@ -16,8 +16,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -50,14 +48,11 @@ from pixlstash.tasks.scrapheap_retention_purge_finder import (
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import wipe_tables
+from tests.utils import MIGRATIONS_DIR, run_alembic, wipe_tables
 
 # The SPA catch-all answers unmatched GETs with 200, so a wrong URL can make a
 # positive assertion vacuous. See tests/authz_guard.py.
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
-
-_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_MIGRATIONS_DIR = os.path.join(_PROJECT_ROOT, "pixlstash")
 
 # Auto-purge SHIPS OFF (``scrapheap_service.DEFAULT_RETENTION_DAYS is None``):
 # nothing is destroyed on a timer the user never chose. So the baseline install
@@ -305,18 +300,45 @@ def test_restore_clears_deleted_at(server, tmp_path):
     assert _get_picture(server, pic_id).deleted_at is not None
 
 
-# ── Migration backfill ────────────────────────────────────────────────────────
+def test_restore_brings_back_more_pictures_than_sqlite_binds(server):
+    """A selection larger than one SQLite statement can bind comes back whole."""
 
+    def _insert(session: Session):
+        pictures = [
+            Picture(
+                file_path=f"heap-{n}.png",
+                pixel_sha=f"heap-{n}",
+                format="PNG",
+                deleted=True,
+                deleted_at=datetime.now(timezone.utc),
+            )
+            for n in range(1000)
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [int(picture.id) for picture in pictures]
 
-def _run_alembic(args, db_url):
-    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
-        cwd=_MIGRATIONS_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
+    ids = server.vault.db.run_task(_insert)
+    client = _client(server)
+    with _sqlite_variable_limit(server):
+        resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ids})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["restored_count"] == 1000
+    still_deleted = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.deleted.is_(True))
+        ).all()
     )
+    assert still_deleted == []
+
+
+def test_restore_rejects_a_non_integer_picture_id(server):
+    client = _client(server)
+    resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ["abc"]})
+    assert resp.status_code == 400, resp.text
+
+
+# ── Migration backfill ────────────────────────────────────────────────────────
 
 
 def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
@@ -330,7 +352,7 @@ def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        up = _run_alembic(["upgrade", "head"], db_url)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, f"{up.stdout}\n{up.stderr}"
 
         # Rewind to 0078: drop deleted_at so the DB looks like a real v1.7 install.
@@ -351,7 +373,7 @@ def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
             assert "deleted_at" not in cols
 
         before = datetime.now(timezone.utc).replace(microsecond=0)
-        up = _run_alembic(["upgrade", "head"], db_url)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, f"{up.stdout}\n{up.stderr}"
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1218,6 +1240,26 @@ def test_delete_forever_still_destroys_everything_it_should(server, tmp_path):
     assert _get_picture(server, prot_id) is None
     assert not os.path.isfile(prot_path)
     assert _ledger_flags_for(server, prot_path) == [True]
+
+
+def test_delete_forever_drops_the_hold_on_a_picture_it_destroys(server, tmp_path):
+    """A picture on an unplugged drive is held while the drive is away, and
+    the next picture added can take the destroyed picture's id."""
+    client = _client(server)
+    drive = tmp_path / "drive"
+    pic_id, path = _make_reference_picture(
+        server, str(drive), "pic.png", allow_delete=True
+    )
+    delete_resp = client.delete(f"/pictures/{pic_id}")
+    assert delete_resp.status_code == 200, delete_resp.text
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+    holds = server.vault.db.unprocessable_images
+    holds.mark_unreachable(pic_id, path)
+    assert holds.is_suppressed(pic_id)
+
+    body = _delete_forever(client, False)
+    assert body["deleted_count"] == 1, body
+    assert not holds.is_suppressed(pic_id)
 
 
 # ── The server must require its own confirmation, not trust the dialog ────────
@@ -2580,6 +2622,46 @@ def test_startup_cleanup_warns_of_nothing_when_every_missing_row_is_locked(
         if r.name == "pixlstash.maintenance" and r.levelname == "WARNING"
     ] == []
     assert _get_picture(server, frozen_id) is not None
+
+
+@contextlib.contextmanager
+def _sqlite_variable_limit(server, limit: int = 999):
+    """Pin every vault connection's bound-variable limit to *limit* (999 is
+    SQLite's default before 3.32), so a thousand ids are past it."""
+    engine = server.vault.db._engine
+
+    def _set_limit(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+
+    event.listen(engine, "connect", _set_limit)
+    engine.dispose()
+    try:
+        yield
+    finally:
+        event.remove(engine, "connect", _set_limit)
+        engine.dispose()
+
+
+def test_startup_cleanup_removes_more_stale_records_than_sqlite_binds(server):
+    """``--cleanup-missing-pictures`` removes every stale record when there are
+    more of them than one SQLite statement can bind."""
+
+    def _insert(session: Session):
+        session.add_all(
+            Picture(file_path=f"gone-{n}.png", pixel_sha=f"gone-{n}", format="PNG")
+            for n in range(1000)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+
+    with _sqlite_variable_limit(server):
+        server._cleanup_missing_pictures()
+
+    remaining = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(select(Picture.id)).all()
+    )
+    assert remaining == []
 
 
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────

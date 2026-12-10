@@ -2559,6 +2559,7 @@ def _schema_and_rows(conn, known=None):
 # Set tabs on grid cards (#3320). Added on a line of its own so branches that
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
+_COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():

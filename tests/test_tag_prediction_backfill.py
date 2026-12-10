@@ -25,6 +25,7 @@ from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
 
@@ -175,6 +176,9 @@ class _RecordingWorkflow:
 class _FakeDB:
     image_root = "/images"
 
+    def __init__(self):
+        self.unprocessable_images = UnprocessableImageRegistry()
+
     def run_task(self, func, *args, priority=None, **kwargs):
         return 0
 
@@ -216,6 +220,7 @@ def test_backfill_drops_pictures_retagged_since_it_read_them(tmp_path, scored):
         pictures = [session.get(Picture, retagged), session.get(Picture, untouched)]
 
         class _Db(_FakeDB):
+            image_root = str(tmp_path)
             tag_resets = TagResetRegistry()
 
             def run_task(self, func, *args, priority=None, **kwargs):
@@ -241,6 +246,39 @@ def test_backfill_drops_pictures_retagged_since_it_read_them(tmp_path, scored):
         rows = session.exec(select(TagPrediction.picture_id)).all()
         assert untouched in rows
         assert retagged not in rows
+
+
+def test_backfill_holds_a_picture_on_an_unplugged_drive_rather_than_scoring_it_zero(
+    tmp_path, monkeypatch
+):
+    """Zero-confidence rows would keep the picture out of the finder after the
+    drive is back, so it gets none and is held until its folder returns. Its
+    file is not opened while the drive is away."""
+    opened = []
+    real_open = Image.open
+
+    def recording_open(fp, *args, **kwargs):
+        opened.append(fp)
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", recording_open)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        pic_id = _add_picture(session, "a.jpg", tags=["dog"])
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path / "unplugged")
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        db = _Db()
+        pictures = [session.get(Picture, pic_id)]
+        TagPredictionBackfillTask(db, _RecordingWorkflow(None), pictures).run()
+
+        assert session.exec(select(TagPrediction)).all() == []
+        assert db.unprocessable_images.active_suppressed_ids() == {pic_id}
+        assert opened == []
 
 
 def test_finder_captures_the_reset_generation_before_reading():

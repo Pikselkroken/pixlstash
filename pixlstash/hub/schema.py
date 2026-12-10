@@ -2503,6 +2503,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE usertoken ADD COLUMN all_libraries INTEGER NOT NULL DEFAULT 0"
         )
+    # Whether a share link sends a picture without its metadata (#3143),
+    # guarded the same way. 0, every existing token, keeps sending what it
+    # always sent: the owner changes a link, a recipient never sees it change
+    # without that.
+    if "strip_metadata" not in token_columns:
+        conn.execute(
+            "ALTER TABLE usertoken ADD COLUMN strip_metadata INTEGER NOT NULL DEFAULT 0"
+        )
     # Only the ComfyUI link sets ``bound_address``, and before #1811 it minted
     # a full-access key. Narrow those to the ComfyUI scope (``auth.COMFYUI_SCOPE``)
     # so an existing link is held to the nodes' routes without linking again.

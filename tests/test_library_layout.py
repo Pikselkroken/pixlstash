@@ -60,6 +60,7 @@ from pixlstash.utils.library_layout import (
     relocate,
     render,
 )
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
 # The library the cases below are judged against: two projects, two people, one
 # set. Names, not rows - the model never sees the database.
@@ -2995,7 +2996,7 @@ def test_a_move_that_keeps_the_file_name_keeps_the_sidecar_name(library):
 
 
 class _StubVault:
-    """Just enough vault for ``run_migration_pass``: a root and a writer.
+    """Just enough vault for ``run_migration_pass``: a root, a writer and holds.
 
     ``run_task`` runs the closure on this session rather than queueing it,
     which is the only reason this file can exercise the pass at all without a
@@ -3007,6 +3008,7 @@ class _StubVault:
     def __init__(self, session, image_root):
         self.image_root = image_root
         self.db = self
+        self.unprocessable_images = UnprocessableImageRegistry()
         self._session = session
 
     def run_task(self, fn, *args, priority=None):

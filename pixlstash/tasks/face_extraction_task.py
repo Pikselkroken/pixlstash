@@ -247,6 +247,8 @@ class FaceExtractionTask(BaseTask):
             all_changed: list = []
             pending_flushes: list = []
             for i in range(0, len(self._pictures), self._FLUSH_CHUNK_SIZE):
+                if self._stop_event.is_set():
+                    break
                 chunk = self._pictures[i : i + self._FLUSH_CHUNK_SIZE]
                 changed, bulk_faces, bulk_thumbnail_crops = self._extract_features(
                     chunk,
@@ -256,8 +258,6 @@ class FaceExtractionTask(BaseTask):
                 preload_wait_s = 0.0  # only charge it to the first chunk
                 pending_flushes.append((bulk_faces, bulk_thumbnail_crops))
                 all_changed.extend(changed or [])
-                if self._stop_event.is_set():
-                    break
 
             # Release preloaded numpy arrays immediately - each BGR image can
             # be several MB; a batch of 64 can be 500+ MB held unnecessarily.
@@ -663,9 +663,6 @@ class FaceExtractionTask(BaseTask):
         cap = VideoUtils.open_capture(file_path)
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
             frames: list[tuple[int, np.ndarray]] = []
             inv_scale = 1.0
 
@@ -683,6 +680,11 @@ class FaceExtractionTask(BaseTask):
             ret, frame = cap.read()
             if ret and frame is not None:
                 frames.append((0, reduced(frame)))
+            elif frame_count < 1:
+                # Checked after reading frame 0: a clip saved without its
+                # length reports no frame count but still has that frame.
+                logger.warning("No frames found in video: %s", file_path)
+                return [], 1.0
             step = max(1, frame_count // 3)
             for frame_index in range(step, frame_count, step):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
@@ -768,7 +770,10 @@ class FaceExtractionTask(BaseTask):
                 _batch_paths.append(_p)
                 _batch_imgs.append(_bimg)
         setup_s += time.time() - _setup_start
-        if _batch_imgs:
+        # A stop that landed during init skips detection: a process's first GPU
+        # call can take a minute, and the picture loop below discards the result
+        # once the task is stopped.
+        if _batch_imgs and not self._stop_event.is_set():
             _infer_start = time.time()
             _batch_results = FaceExtractionTask.detect_faces_in_images(
                 self._insightface_app, _batch_imgs
@@ -854,9 +859,16 @@ class FaceExtractionTask(BaseTask):
                             img.shape[0],
                             face_expand_fraction,
                         )
+                        detail_bbox = Face.widen_face_bbox(
+                            face.bbox,
+                            img.shape[1],
+                            img.shape[0],
+                            face_expand_fraction,
+                        )
                         # Scale bbox from loaded-image space to original pixel space.
                         if inv_scale != 1.0 and expanded_bbox:
                             expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                            detail_bbox = [v * inv_scale for v in detail_bbox]
                         features_bytes = None
                         if hasattr(face, "embedding") and face.embedding is not None:
                             features_bytes = face.embedding.astype("float32").tobytes()
@@ -865,6 +877,7 @@ class FaceExtractionTask(BaseTask):
                                 picture_id=pic.id,
                                 face_index=-1,
                                 bbox=expanded_bbox,
+                                detail_bbox=detail_bbox,
                                 character_id=None,
                                 frame_index=0,
                                 features=features_bytes,
@@ -941,17 +954,25 @@ class FaceExtractionTask(BaseTask):
                                     file_path,
                                     frame_index,
                                 )
+                            detail_bbox = Face.widen_face_bbox(
+                                face.bbox,
+                                frame.shape[1],
+                                frame.shape[0],
+                                face_expand_fraction,
+                            )
                             if frame_index == 0:
                                 # Loaded-frame space, matching first_frame.
                                 first_bboxes.append(expanded_bbox)
                             # Scale bbox from loaded-frame space to source pixels.
                             if inv_scale != 1.0 and expanded_bbox:
                                 expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                                detail_bbox = [v * inv_scale for v in detail_bbox]
                             face_objects.append(
                                 Face(
                                     picture_id=pic.id,
                                     face_index=-1,
                                     bbox=expanded_bbox,
+                                    detail_bbox=detail_bbox,
                                     character_id=None,
                                     frame_index=frame_index,
                                     features=features_bytes,
@@ -987,7 +1008,11 @@ class FaceExtractionTask(BaseTask):
             if need_faces:
                 # Held, not stored as having no face, while its drive is
                 # unplugged: the finder looks only for a picture with no Face
-                # row. Another stage may have held it first.
+                # row. Another stage may have held it first. `nothing_read`
+                # and the `exists` test are shortcuts, not needed for
+                # correctness: a file that was read or is there is in a folder
+                # that is not empty, which the location checks do not hold
+                # unless it cannot be listed. They save a listing per picture.
                 if (
                     nothing_read
                     and not os.path.exists(file_path)
