@@ -567,11 +567,16 @@ class ImageUtils:
         return found
 
     @staticmethod
-    def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
+    def remove_thumbnail(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+    ) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
         Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
-        renders the picture route cached beside a picture in the vault. Both
+        renders the picture route cached beside a picture in the vault, except
+        one *keep* answers ``True`` for (:meth:`remove_renders`). Both
         the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
         folder. Failures are logged, not raised: the picture is already gone
@@ -592,7 +597,7 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
-        return removed + ImageUtils.remove_renders(image_root, file_path)
+        return removed + ImageUtils.remove_renders(image_root, file_path, keep)
 
     @staticmethod
     def remove_renders(
