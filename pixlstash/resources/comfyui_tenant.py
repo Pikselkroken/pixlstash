@@ -28,6 +28,7 @@ every platform and inside Docker:
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from urllib.parse import urlparse
@@ -220,7 +221,7 @@ class ComfyUIProbe:
             # address shares this machine's one unmeasurable device.
             return UNMEASURED_DEVICE if loopback else None
         name = str(first.get("name") or "")
-        total = int(first.get("vram_total") or 0) // _MB
+        total = _mb(first.get("vram_total")) or 0
         candidates = [
             card
             for card in cards
@@ -251,7 +252,7 @@ class ComfyUIProbe:
             row = first if attempt == 0 else self._device_row(max_age_s=0.0)
             if row is None:
                 return _UNREAD
-            free = int(row.get("vram_free") or 0) // _MB
+            free = _mb(row.get("vram_free")) or 0
             readings = {card.uuid: card for card in ledger().devices(max_age_s=0.0)}
             candidates = [
                 card
@@ -279,10 +280,8 @@ class ComfyUIProbe:
         if row is None:
             return None
         held = self._process_mb()
-        if row.get("torch_vram_total") is None:
-            usage = held
-        else:
-            usage = max(int(row.get("torch_vram_total") or 0) // _MB, held or 0)
+        allocated = _mb(row.get("torch_vram_total"))
+        usage = held if allocated is None else max(allocated, held or 0)
         with self._lock:
             if usage is not None and generation == self._generation:
                 self._floor_mb = (
@@ -510,6 +509,14 @@ class ComfyUIProbe:
             last,
         )
         return max(0, before - last)
+
+
+def _mb(value) -> int | None:
+    """A ``/system_stats`` byte figure in MB, or None when it is not a finite
+    number: ComfyUI's JSON may carry NaN or Infinity, which ``int()`` refuses."""
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return int(value) // _MB
+    return None
 
 
 def _ttl(value, max_age_s: float) -> float:

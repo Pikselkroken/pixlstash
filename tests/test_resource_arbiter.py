@@ -1442,6 +1442,25 @@ def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     assert probe.device() is None
 
 
+@pytest.mark.parametrize("key", ["vram_total", "vram_free", "torch_vram_total"])
+def test_a_comfyui_figure_that_is_no_number_reads_as_missing(monkeypatch, key):
+    """ComfyUI's JSON may carry NaN, which ``int()`` refuses, and
+    GET /compute/gpus asks this probe for ComfyUI's card."""
+    fake = _ProcessLedger({CARD: {4242: 13254}})
+    monkeypatch.setattr(comfyui_tenant, "ledger", lambda: fake)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0][key] = float("nan")
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    if key == "torch_vram_total":
+        probe._mapping, probe._pid = (time.monotonic(), CARD), 4242
+        assert probe.usage_mb() == 13254, "the process's figure, as with none"
+    else:
+        assert probe.device() is None
+
+
 _BUSY_QUEUE = {
     "queue_running": [[0, "p", {}, {"client_id": "someone-else"}]],
     "queue_pending": [],
