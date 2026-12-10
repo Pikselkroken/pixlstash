@@ -301,6 +301,19 @@ describe("ImageImporter staging", () => {
     expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
   });
 
+  it("ends the import when the server answers the status poll with an error", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    pollAnswers(answered(500, "Internal Server Error"));
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.fetchStagingStatus).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Request failed with status code 500",
+    );
+  });
+
   it("sends a stop the server missed once it answers again", async () => {
     stagedWhole();
     api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
