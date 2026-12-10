@@ -75,9 +75,9 @@ class UnprocessableImageRegistry:
     MAX_ENTRIES = 100_000
 
     # How long an `active_suppressed_ids()` answer is reused before every entry
-    # is re-stat'd. The tag, face, thumbnail and embedding finders each rebuild
-    # the set on every planner sweep, and `Vault` counts with it twice more -
-    # six full walks of the map, back to back, on the planner thread. That is
+    # is re-stat'd. Every finder rebuilds the set on each planner sweep, and
+    # `Vault` counts with it as well - a full walk of the map for each caller,
+    # one after another on the planner thread. That is
     # free while the files are local and it is not free at all for an
     # *unreachable* entry, whose `_entry_is_live` waits on a dead mount for
     # every stat (#1206 item 9b): exactly the case the map fills up with. The
@@ -271,7 +271,7 @@ class UnprocessableImageRegistry:
 
         Re-validates every stored file signature; entries whose file changed or
         disappeared are dropped. The answer is then reused for
-        :attr:`ACTIVE_CACHE_TTL_S`, because six callers ask for it within one
+        :attr:`ACTIVE_CACHE_TTL_S`, because every finder asks for it within one
         planner sweep and an unreachable entry costs a mount timeout per stat.
         Any write to the map drops the cache, so a newly marked picture is
         never served from a set built before it.
