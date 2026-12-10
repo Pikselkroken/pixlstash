@@ -14,6 +14,7 @@ suffix configured, known conventions are probed and each candidate file is
 classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 """
 
+import codecs
 import os
 import re
 import tempfile
@@ -228,9 +229,7 @@ def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
         return None
     if b"\x00" in head:
         return None
-    # utf-8-sig: a BOM would otherwise survive .strip() and become part of
-    # the first tag.
-    text = head.decode("utf-8-sig", errors="replace").strip()
+    text = _decode_caption(head, path, final=len(head) < _SNIFF_BYTES).strip()
     if text[:1] in ("{", "[", "<"):
         return None
     excerpt = " ".join(text.split())[:_EXCERPT_CHARS]
@@ -414,11 +413,35 @@ def read_caption_text(path: str, folder: str) -> str | None:
     if _out_of_bounds(path, folder):
         return None
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
-            return fh.read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
+    return _decode_caption(raw, path)
+
+
+def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:
+    """The text of caption file *path* from its bytes *raw*.
+
+    UTF-8 when *raw* is valid UTF-8, a BOM dropped (it would otherwise
+    become part of the first tag); else Windows-1252; else Latin-1, which
+    decodes any byte. Never a replacement character: the text is written
+    back over the file, and one in place of a byte would lose that
+    character. Line endings read as ``\\n``, as a text-mode read gives
+    them. *final* ``False`` is for the head of a longer file: a character
+    the cut splits is left out instead of making the head read as
+    Windows-1252.
+    """
+    try:
+        text = codecs.getincrementaldecoder("utf-8-sig")().decode(raw, final)
+    except UnicodeDecodeError:
+        try:
+            text, encoding = raw.decode("cp1252"), "Windows-1252"
+        except UnicodeDecodeError:
+            text, encoding = raw.decode("latin-1"), "Latin-1"
+        logger.debug("Caption file %s is not UTF-8; read it as %s", path, encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def parse_caption_tags(raw_text: str) -> list[str]:
@@ -536,17 +559,14 @@ def write_sidecar(path: str, content: str) -> float | None:
     ``None`` on failure.  Callers should persist this so the next folder scan
     does not re-import their own write-back as an external change.
 
-    Writing is skipped when the file already holds exactly *content*, so a
-    no-op write-back (e.g. tags changed but the description did not) leaves the
-    file's mtime untouched.
+    Writing is skipped when the file's text, decoded as `read_caption_text`
+    decodes it, is already *content*, so a no-op write-back (e.g. tags changed
+    but the description did not) leaves the file and its mtime untouched.
     """
     try:
         require_regular_file(path)
-        # errors="replace" as in `read_caption_text`: a caption another tool
-        # saved in a legacy encoding must compare, not raise UnicodeDecodeError,
-        # which the OSError handler below does not catch.
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            if fh.read() == content:
+        with open(path, "rb") as fh:
+            if _decode_caption(fh.read(), path) == content:
                 return get_sidecar_mtime(path)
     except OSError as exc:
         # Missing, unreadable or not a regular file - fall through and (re)write

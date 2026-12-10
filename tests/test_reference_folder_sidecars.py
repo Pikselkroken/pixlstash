@@ -168,6 +168,31 @@ def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
     assert target.read_text(encoding="utf-8") == "cat, dog"
 
 
+def test_write_sidecar_leaves_a_cp1252_caption_that_holds_the_text(tmp_path):
+    """The compare read decodes the file as the import does, so writing the
+    text it already holds leaves it as it is."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    assert write_sidecar(str(target), "café, dog") is not None
+    assert target.read_bytes() == "café, dog".encode("cp1252")
+
+
+def test_sniff_caption_reads_a_caption_that_is_not_utf8(tmp_path):
+    """A Windows-1252 caption shows its accents, and a UTF-8 caption whose
+    read limit cuts a character in two still reads as UTF-8."""
+    legacy = tmp_path / "a_tags.txt"
+    legacy.write_bytes("café, dog".encode("cp1252"))
+    long_utf8 = tmp_path / "b_description.txt"
+    long_utf8.write_bytes(("x" + "é" * 3000).encode("utf-8"))
+
+    assert sniff_caption(str(legacy), str(tmp_path)) == ("tags", "café, dog")
+    assert sniff_caption(str(long_utf8), str(tmp_path)) == (
+        "description",
+        "x" + "é" * 99,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Sidecar suffix is a path component - it must not allow traversal (CWE-22)
 # ---------------------------------------------------------------------------
@@ -808,9 +833,6 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert os.stat(desc_path).st_mtime == desc_mtime
 
 
-@pytest.mark.xfail(
-    strict=True, reason="a cp1252 caption is read in with U+FFFD for its accents"
-)
 def test_a_tag_edit_keeps_the_accents_of_a_cp1252_tags_file(server, tmp_path):
     """A tags file another tool saved in Windows-1252 keeps its accented
     characters through a scan and a tag edit; only the encoding changes."""
