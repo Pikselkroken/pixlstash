@@ -425,6 +425,9 @@ class TaggingWorkflow:
         Args:
             engine_override: If given, pre-load this specific plugin instead
                 of the configured ``active_tag_plugin``.
+
+        Raises:
+            RuntimeError: The PixlStash tagger could not be loaded.
         """
         active = self.active_plugin_name(engine_override)
         if not active:
@@ -438,12 +441,13 @@ class TaggingWorkflow:
                 False,
             )
         elif active == "pixlstash_tagger":
-            self._engine.lifecycle.ensure_tagging_ready(
+            if not self._engine.lifecycle.ensure_tagging_ready(
                 self._engine.wd14_service,
                 self._engine.pixlstash_tagger_service,
                 False,
                 True,
-            )
+            ):
+                raise RuntimeError("The PixlStash tagger could not be loaded")
         else:
             from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 

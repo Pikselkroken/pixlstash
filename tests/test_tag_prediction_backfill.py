@@ -5,6 +5,7 @@ finder selects, the matching count, and that the task writes correct prediction
 rows while never touching the Tag table.
 """
 
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,10 @@ from pixlstash.db_models import TAG_PENDING_SENTINEL
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
 from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
@@ -261,3 +266,66 @@ def test_finder_captures_the_reset_generation_before_reading():
     task = finder.find_task()
 
     assert registry.reset_since([picture.id, 99], task._reset_generation) == {1}
+
+
+def test_a_tagger_that_cannot_load_fails_the_backfill_and_writes_nothing(tmp_path):
+    """A failed load is not a batch of undecodable files: zero-confidence rows
+    would keep every picture in it out of the finder for good."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        pic_id = _add_picture(session, "a.jpg", tags=["dog"])
+
+        class _Db(_FakeDB):
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: False, init_or_cpu_fallback=lambda: False
+        )
+        inference = SimpleNamespace(
+            lifecycle=ModelLifecycleManager("cpu"),
+            wd14_service=None,
+            pixlstash_tagger_service=tagger,
+            pixlstash_tagger_version=lambda: 7,
+        )
+        workflow = TaggingWorkflow(
+            engine=inference,
+            use_wd14=False,
+            use_pixlstash_tagger=True,
+            tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        )
+        task = TagPredictionBackfillTask(
+            _Db(), workflow, [session.get(Picture, pic_id)]
+        )
+        with contextlib.suppress(RuntimeError):
+            task.run()
+
+        rows = session.exec(select(TagPrediction)).all()
+        assert (task.status, rows) == (TaskStatus.FAILED, [])
+
+
+def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
+    """Retrying a tagger that cannot load on every planner sweep would load it
+    over and over; a stop to make room on the GPU says nothing about it."""
+    picture = SimpleNamespace(id=1, file_path="a.jpg")
+
+    class _Db:
+        tag_resets = TagResetRegistry()
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    workflow = SimpleNamespace(
+        is_pixlstash_tagger_enabled=True, suggested_task_size=lambda: 8
+    )
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=workflow,
+    )
+    finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
+
+    finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    task = finder.find_task()
+    assert task is not None
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+    assert finder.find_task() is None

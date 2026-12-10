@@ -1,3 +1,4 @@
+import time
 from typing import Callable
 
 from sqlalchemy import and_
@@ -11,6 +12,7 @@ from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
 )
 from pixlstash.pixl_logging import get_logger
+from pixlstash.task_runner import TaskCancelledError
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from .base_task_finder import SimpleMissingFinder
 from .tag_prediction_backfill_task import TagPredictionBackfillTask
@@ -18,6 +20,10 @@ from .task_type import TaskType
 
 
 logger = get_logger(__name__)
+
+# How long a failed backfill (the tagger not loading, most likely) pauses the
+# pass, so the load is not tried again on every planner sweep.
+RETRY_AFTER_FAILURE_S = 600.0
 
 
 class MissingTagPredictionFinder(SimpleMissingFinder):
@@ -36,6 +42,7 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
         super().__init__(database)
         self._engine_getter = engine_getter
         self._reset_generation = 0
+        self._paused_until = 0.0
 
     def finder_name(self) -> str:
         return "MissingTagPredictionFinder"
@@ -47,7 +54,7 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
 
     def _guard(self) -> bool:
         engine = self._engine_getter()
-        if engine is None:
+        if engine is None or time.monotonic() < self._paused_until:
             return False
         try:
             # Tagging turned off entirely (no active tag plugin) means no
@@ -87,6 +94,17 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
             pictures=pictures,
             reset_generation=self._reset_generation,
         )
+
+    def on_task_complete(self, task, error) -> None:
+        # A stop to make room on the GPU says nothing about the tagger.
+        if error is not None and not isinstance(error, TaskCancelledError):
+            self._paused_until = time.monotonic() + RETRY_AFTER_FAILURE_S
+            logger.warning(
+                "The tag prediction backfill failed (%s); pausing it for %d s.",
+                error,
+                RETRY_AFTER_FAILURE_S,
+            )
+        super().on_task_complete(task, error)
 
     def find_task(self):
         # Before the read: a retag landing between the two must make the task
