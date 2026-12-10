@@ -636,7 +636,11 @@ async function load({ append = false } = {}) {
     if (text) {
       // Search answers in one shot, so there is nothing to page through - and
       // its ceiling is the main grid's, so this list's own is applied here.
-      const rows = await searchPictures(text, { query: scopeParams().toString() });
+      const options = { query: scopeParams().toString() };
+      // A cluster is cut from the person's matches below, so its search asks
+      // for every match: one ranked past the grid's ceiling would vanish.
+      if (tiles) options.topN = Number.MAX_SAFE_INTEGER;
+      const rows = await searchPictures(text, options);
       if (seq !== loadSeq) return;
       let all = Array.isArray(rows) ? rows : [];
       if (tiles) {

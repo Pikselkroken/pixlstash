@@ -638,8 +638,9 @@ describe("a person's face clusters", () => {
     await w.find(".pp-search input").trigger("keydown", { key: "Enter" });
     await flush(w);
 
-    const [, { query }] = searchPictures.mock.calls.at(-1);
+    const [, { query, topN }] = searchPictures.mock.calls.at(-1);
     expect(new URLSearchParams(query).get("character_id")).toBe("7");
+    expect(topN).toBe(Number.MAX_SAFE_INTEGER);
     expect(tileIds(w)).toEqual([32, 31]);
   });
 });

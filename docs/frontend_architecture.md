@@ -1538,7 +1538,9 @@ that was never imported cannot be locked.
 `Show more`. The search path inherits only the main grid's ceiling —
 `searchPictures` asks `GET /pictures/search` for at most 10,000 rows as
 `limit` — and this grid is not virtualised, so the cap is applied client-side
-and the panel says it cut the list. The browse path also asks for an explicit
+and the panel says it cut the list. A search inside a face cluster asks for
+every match instead, because the cluster's members are picked out of the
+person's matches client-side. The browse path also asks for an explicit
 `fields=id,file_path` rather than `fields=grid`, because the route reads `grid`
 as "this is the picture grid" and silently forces `stack_leaders_only`: a picker
 that could not offer a stacked variant, and whose browse and search results
