@@ -563,6 +563,32 @@ def test_the_root_scan_marks_itself_complete_when_it_finishes(server):
     assert len(seen) == 1
 
 
+def test_the_root_scan_reads_its_indexed_pictures_beside_the_writer(
+    server, monkeypatch
+):
+    """Every picture the scan has indexed, and the deletion ledger, are plain
+    reads. On the writer, every rating, tag and import waits for them."""
+    db = server.vault.db
+    calls = {"writer": [], "read": []}
+
+    def spy(queue, run):
+        def recording(fn, *args, **kwargs):
+            calls[queue].append(getattr(fn, "__name__", repr(fn)))
+            return run(fn, *args, **kwargs)
+
+        return recording
+
+    monkeypatch.setattr(db, "run_task", spy("writer", db.run_task))
+    monkeypatch.setattr(
+        db, "run_immediate_read_task", spy("read", db.run_immediate_read_task)
+    )
+    _run_root_scan(server)
+
+    snapshot = {"fetch_existing", "fetch_deleted_path_shas"}
+    assert snapshot <= set(calls["read"]), calls
+    assert snapshot.isdisjoint(calls["writer"]), calls
+
+
 def _settle_root(root):
     """Backdate every file under *root* past the settle window, so the scan's
     copy-in-flight deferral is not what a test is accidentally measuring."""
