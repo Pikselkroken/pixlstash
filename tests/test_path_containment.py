@@ -864,9 +864,10 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
 def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     server, tmp_path
 ):
-    """A video row stored with no format is served by its file's extension
-    until the quality task fills one in (the review cards ask for it so), and
-    is held to it: the same clip asked for as a PNG is not."""
+    """A video row stored with no format is served by its file's extension,
+    to its owner and through a share link, until the quality task fills one
+    in (the review cards ask for it so), and is held to it: the same clip
+    asked for as a PNG is not."""
     folder = tmp_path / "refs"
     folder.mkdir()
     clip = folder / "clip.mp4"
@@ -886,11 +887,27 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
 
         served = owner.get(f"/pictures/{pic_id}.mp4")
         as_png = owner.get(f"/pictures/{pic_id}.png")
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
     finally:
         owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        shared = visitor.get(f"http://testserver/share/{link}.mp4")
+        shared_as_png = visitor.get(f"http://testserver/share/{link}.png")
+    finally:
+        visitor.close()
 
     assert (served.status_code, served.content) == (200, clip.read_bytes())
     assert as_png.status_code == 400
+    assert (shared.status_code, shared.content) == (200, clip.read_bytes())
+    assert shared_as_png.status_code == 404
 
 
 def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
