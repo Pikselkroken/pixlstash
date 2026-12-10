@@ -1,10 +1,12 @@
 """Picture statistics aggregation utilities (/pictures/stats)."""
 
 import dataclasses
+import itertools
 import threading
 import time
 from datetime import datetime
 
+import numpy as np
 from fastapi import HTTPException
 from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_
 from sqlmodel import Session, select
@@ -40,6 +42,11 @@ _AGREEMENT_CENTS_PER_UNIT = 100
 # Below this many plottable pairs a rank coefficient is noise dressed up as a
 # finding, so the API returns null and the UI says why instead of printing it.
 AGREEMENT_MIN_PAIRS = 20
+
+# Co-occurrence: how many of the most frequent tags set the first floor, and
+# the most tags a picture's mask can hold (bits 0-62 of a signed 64-bit sum).
+_COOC_SEED_TAGS = 16
+_COOC_MASK_BITS = 63
 
 
 @dataclasses.dataclass
@@ -339,6 +346,13 @@ def _compute_cooccurrences(
 ) -> list:
     """Compute top tag co-occurrences. Returns ``[]`` if not requested.
 
+    A picture holds each tag once (``UniqueConstraint("picture_id", "tag")``),
+    so a pair occurs on at most as many pictures as its rarer tag. Once ten
+    pairs reach a count, only tags counted at least that often can rank: the
+    pairs of the most frequent tags set that floor, and only the tags at or
+    above it are paired. A scope with more such tags than ``_COOC_MASK_BITS``
+    joins every tag row instead.
+
     Args:
         session: Active database session.
         pic_subq: Subquery of filtered picture ids.
@@ -350,6 +364,100 @@ def _compute_cooccurrences(
     if "cooc" not in params.include:
         return []
 
+    either = bool(params.penalised_tag_set) and not params.penalised_cooc_both
+    if either:
+        # A pair with a penalised tag lies on a picture holding one, and the
+        # counts over those pictures alone give a tighter floor.
+        held = Tag.__table__.alias("held")
+        pic_subq = (
+            select(held.c.picture_id.label("id"))
+            .where(
+                held.c.picture_id.in_(select(pic_subq.c.id)),
+                func.lower(held.c.tag).in_(params.penalised_tag_set),
+            )
+            .subquery()
+        )
+    counts_q = select(Tag.tag, func.count()).where(
+        Tag.picture_id.in_(select(pic_subq.c.id)),
+        Tag.tag.notlike(TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR),
+    )
+    if params.penalised_tag_set:
+        is_penalised = func.lower(Tag.tag).in_(params.penalised_tag_set)
+        counts_q = counts_q.add_columns(is_penalised)
+        if params.penalised_cooc_both:
+            counts_q = counts_q.where(is_penalised)
+    rows = session.execute(counts_q.group_by(Tag.tag)).all()
+    if len(rows) < 2:
+        return []
+    tag_counts = {row[0]: row[1] for row in rows}
+    penalised = {row[0] for row in rows if row[2]} if either else None
+
+    by_count = sorted(tag_counts, key=tag_counts.get, reverse=True)
+    seed = by_count[:_COOC_SEED_TAGS]
+    if either:
+        seed += [t for t in by_count if t in penalised and t not in seed][
+            :_COOC_SEED_TAGS
+        ]
+    pairs = _count_tag_pairs(session, pic_subq, seed, penalised)
+    counted = sorted(pair[2] for pair in pairs)
+    floor = counted[-10] if len(counted) >= 10 else 1
+    eligible = [tag for tag, n in tag_counts.items() if n >= floor]
+    if not set(eligible) <= set(seed):
+        if len(eligible) > _COOC_MASK_BITS:
+            return _pair_every_tag(session, pic_subq, params)
+        pairs = _count_tag_pairs(session, pic_subq, eligible, penalised)
+    top = sorted(pairs, key=lambda pair: pair[2], reverse=True)[:10]
+    return [{"tags": [a, b], "count": n} for a, b, n in top]
+
+
+def _count_tag_pairs(
+    session: Session, pic_subq, tags: list[str], penalised: set[str] | None
+) -> list[tuple[str, str, int]]:
+    """Count the scope's pictures holding each pair of ``tags``.
+
+    Each picture's ``tags`` sum to one integer, bit ``i`` for ``tags[i]``, and
+    pictures are grouped by that mask, so Python reads one row per distinct
+    combination instead of one per tag row.
+
+    Args:
+        session: Active database session.
+        pic_subq: Subquery of filtered picture ids.
+        tags: At most ``_COOC_MASK_BITS`` tags to pair.
+        penalised: When set, only pairs with a tag in it are returned.
+
+    Returns:
+        ``(tag_a, tag_b, count)`` for every pair that occurs, ``tag_a < tag_b``.
+    """
+    # sorted() orders str by code point, which is SQLite's BINARY order for
+    # UTF-8, so each pair reads (lesser, greater) as the self-join gives it.
+    tags = sorted(tags)
+    bit = case({tag: 1 << i for i, tag in enumerate(tags)}, value=Tag.tag)
+    per_picture = (
+        select(func.sum(bit).label("mask"))
+        .where(Tag.picture_id.in_(select(pic_subq.c.id)), Tag.tag.in_(tags))
+        .group_by(Tag.picture_id)
+        .subquery()
+    )
+    rows = session.execute(
+        select(per_picture.c.mask, func.count()).group_by(per_picture.c.mask)
+    ).all()
+    masks = np.array([row[0] for row in rows], dtype=np.int64)
+    weights = np.array([row[1] for row in rows], dtype=np.int64)
+    holds = (masks[:, None] >> np.arange(len(tags))) & 1
+    together = holds.T @ (holds * weights[:, None])
+    return [
+        (tags[i], tags[j], int(together[i, j]))
+        for i, j in itertools.combinations(range(len(tags)), 2)
+        if together[i, j]
+        and (penalised is None or tags[i] in penalised or tags[j] in penalised)
+    ]
+
+
+def _pair_every_tag(session: Session, pic_subq, params: PictureStatsParams) -> list:
+    """The ten most frequent pairs, by joining every tag row of the scope.
+
+    For scopes where more tags can rank than a mask has bits.
+    """
     t1 = Tag.__table__.alias("t1")
     t2 = Tag.__table__.alias("t2")
     cooc_base = (

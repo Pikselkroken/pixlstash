@@ -1,13 +1,17 @@
 """Tests for the GET /pictures/stats endpoint."""
 
 import gc
+import itertools
 import json
 import os
+import re
 import tempfile
 import time
+from collections import Counter
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event
+from sqlmodel import delete
 
 import pixlstash.routes.pictures as pictures_module  # noqa: F401  (kept for backward compat with other tests)
 from pixlstash.utils.service import picture_stats as picture_stats_module
@@ -16,8 +20,10 @@ from pixlstash.utils.service.picture_stats import (
     clear_stats_cache,
     get_cached_picture_stats,
 )
+from pixlstash.db_models import Tag
+from pixlstash.tasks import TaskType
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -296,6 +302,111 @@ def test_stats_include_cooc():
         pair = cooc[0]
         assert set(pair["tags"]) == {"cooc_a", "cooc_b"}
         assert pair["count"] == 1
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _assert_top_pairs(top, tags_by_picture, keep=lambda a, b: True):
+    """Assert *top* holds the ten most frequent tag pairs, ties in any order."""
+    counts = Counter(
+        pair
+        for tags in tags_by_picture.values()
+        for pair in itertools.combinations(sorted(tags), 2)
+        if keep(*pair)
+    )
+    assert [p["count"] for p in top] == sorted(counts.values(), reverse=True)[:10]
+    assert all(counts[tuple(p["tags"])] == p["count"] for p in top), top
+
+
+def test_top_cooccurrences_are_counted_without_pairing_every_tag_row():
+    """The top pairs are the most frequent, and no read joins every tag row.
+
+    s00-s15, as many tags as the first pairing takes, each sit on their own
+    three of the six pictures, so any two share at most two. z_x and z_y are
+    on three pictures too but sort after them, and their pair is the only one
+    on three. One picture holds 64 more tags than a mask has bits.
+    """
+    temp_dir, client, server = _setup()
+    clear_stats_cache()
+    try:
+        # The tagger adds its own tags beside the ones placed below.
+        server.vault._planner_work_finders.pop(TaskType.TAGGER)
+        server.vault._work_planner.detach_finders([TaskType.TAGGER])
+        pictures = [
+            _upload_picture(client, name)
+            for name in (
+                "Bad1.png",
+                "Bad2.png",
+                "Changed1.png",
+                "Reference1.png",
+                "TaggerTest.png",
+                "TaggerTest2.png",
+            )
+        ]
+        quiesce_background_work(server)
+        tags = {pid: set() for pid in pictures}
+        trios = itertools.combinations(pictures, 3)
+        for n, trio in enumerate(itertools.islice(trios, 16)):
+            for pid in trio:
+                tags[pid].add(f"s{n:02d}")
+        for pid in pictures[:2]:
+            tags[pid] |= {"a_x", "a_y"}
+        for pid in pictures[3:]:
+            tags[pid] |= {"z_x", "z_y"}
+        tags[pictures[5]] |= {f"m{n:02d}" for n in range(64)}
+
+        def replace(session):
+            session.exec(delete(Tag).where(Tag.picture_id.in_(pictures)))
+            session.add_all(
+                Tag(picture_id=pid, tag=tag) for pid in pictures for tag in tags[pid]
+            )
+            session.commit()
+
+        server.vault.db.run_task(replace)
+        engine = server.vault.db._engine
+
+        def read(query=""):
+            """The top pairs of one stats read, and its reads joining tag rows."""
+            joined = []
+
+            def watch(_conn, _cursor, statement, _params, _context, _many):
+                if re.search(r"\w+\.tag < \w+\.tag", statement):
+                    joined.append(statement)
+
+            clear_stats_cache()
+            event.listen(engine, "before_cursor_execute", watch)
+            try:
+                data = client.get(f"/pictures/stats?include=cooc{query}").json()
+            finally:
+                event.remove(engine, "before_cursor_execute", watch)
+            return data["top_cooccurrences"], joined
+
+        top, joined = read()
+        assert joined == []
+        _assert_top_pairs(top, tags)
+
+        # m00's picture alone: every tag can rank, more than a mask has bits.
+        top, _ = read("&tag=m00")
+        _assert_top_pairs(top, {pictures[5]: tags[pictures[5]]})
+
+        def penalise(*names):
+            resp = client.patch(
+                "/users/me/config", json={"smart_score_penalised_tags": list(names)}
+            )
+            assert resp.status_code == 200, resp.text
+
+        penalise("a_y", "s05")
+        top, _ = read("&only_penalised=1")
+        _assert_top_pairs(top, tags, lambda a, b: {a, b} & {"a_y", "s05"})
+        top, _ = read("&only_penalised=both")
+        _assert_top_pairs(top, tags, lambda a, b: {a, b} <= {"a_y", "s05"})
+
+        # Only a_x's two pictures can hold a pair with a_x.
+        penalise("a_x")
+        _, joined = read("&only_penalised=1")
+        assert joined == []
     finally:
         server.close()
         temp_dir.cleanup()
