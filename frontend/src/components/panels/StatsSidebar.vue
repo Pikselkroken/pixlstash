@@ -755,7 +755,8 @@ function refreshStats() {
       refreshing = false;
       if (!refreshOwed) return;
       refreshOwed = false;
-      refreshStats();
+      // A shut rail reads its stats afresh when it opens again.
+      if (sidebarStore.statsOpen) refreshStats();
     });
 }
 
@@ -783,6 +784,7 @@ watch(
 );
 onUnmounted(() => {
   clearTimeout(_wsTagUpdateTimer);
+  refreshOwed = false;
 });
 
 // The one picture's tags or description changed elsewhere (a tagger run, the
