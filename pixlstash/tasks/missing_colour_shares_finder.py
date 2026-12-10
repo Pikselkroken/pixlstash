@@ -33,7 +33,9 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         )
 
     @staticmethod
-    def fetch_missing(session, limit: int, suppressed_ids=None) -> list:
+    def fetch_missing(
+        session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
         """Up to *limit* thumbnailed pictures with no colour shares, by id.
 
         *suppressed_ids*, the pictures whose thumbnail could not be read, stay

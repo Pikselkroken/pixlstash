@@ -55,7 +55,9 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
         )
 
     @staticmethod
-    def fetch_missing(session, limit: int, suppressed_ids=None) -> list:
+    def fetch_missing(
+        session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
         """Up to *limit* unchecked pictures with faces, none of *suppressed_ids*."""
         stmt = (
             select(Picture)
