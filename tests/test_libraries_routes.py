@@ -498,6 +498,51 @@ class TestSwitching:
         finally:
             client.delete(f"{API}/pictures/import/staging/{staging_id}")
 
+    def test_a_refused_switch_keeps_an_idle_upload_whose_next_files_are_in_flight(
+        self, server, spare_library, monkeypatch
+    ):
+        """An upload idle past the TTL does not hold the library, but its next
+        request may still be arriving: that request holds a lease, so the drain
+        refuses the switch. The refused switch leaves the session and its
+        files in place."""
+        from pixlstash.routes.pictures import _import as import_routes
+
+        client = _owner(server)
+        opened = client.post(f"{API}/pictures/import/staging", json={})
+        assert opened.status_code == 200, opened.text
+        staging_id = opened.json()["staging_id"]
+        encoded = io.BytesIO()
+        Image.new("RGB", (8, 8), (34, 12, 90)).save(encoded, format="PNG")
+        staged = client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files={"file": ("upload.png", encoded.getvalue(), "image/png")},
+        )
+        assert staged.status_code == 200, staged.text
+        staging_dir = server.staging_sessions[staging_id]["staging_dir"]
+        server.staging_sessions[staging_id]["last_update_epoch_ms"] -= (
+            import_routes._STAGING_SESSION_TTL_S + 60
+        ) * 1000
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        # Stands for the upload's next request, still being received.
+        lease = coordinator.acquire_read()
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    coordinator,
+                    "begin_switch",
+                    lambda timeout=30.0: real_begin_switch(timeout=0.2),
+                )
+                with pytest.raises(LibrarySwitchError):
+                    server.library_switch.switch_to(spare_library.uuid)
+        finally:
+            coordinator.release_read(lease)
+        try:
+            assert staging_id in server.staging_sessions
+            assert os.listdir(staging_dir)
+        finally:
+            client.delete(f"{API}/pictures/import/staging/{staging_id}")
+
     def test_switch_discards_private_export_artifact_and_stale_status(
         self, server, spare_library, tmp_path
     ):

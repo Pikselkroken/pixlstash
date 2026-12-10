@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
@@ -49,7 +50,7 @@ from pixlstash.hub.bootstrap import (
 )
 from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
-from pixlstash.routes.pictures._import import _reap_staging_sessions
+from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
@@ -375,9 +376,10 @@ class LibrarySwitchService:
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             if isinstance(task, dict) and task.get("status") == "in_progress":
                 return "an import is still running"
-        # An upload abandoned past the idle limit goes first, so it does not
-        # hold the library.
-        _reap_staging_sessions(self._server)
+        # An upload idle past the staging reaper's limit does not hold the
+        # library, and it is not evicted here: its next request may still be
+        # arriving, holding a lease, and the drain may refuse the switch.
+        now_ms = int(time.time() * 1000)
         for session in list(self._server.staging_sessions.values()):
             task = session.get("task")
             if task is not None and task.status in (
@@ -385,7 +387,12 @@ class LibrarySwitchService:
                 TaskStatus.RUNNING,
             ):
                 return "an import is still running"
-            if session.get("stage") == "staging" and session.get("staged_files"):
+            if (
+                session.get("stage") == "staging"
+                and session.get("staged_files")
+                and now_ms - session["last_update_epoch_ms"]
+                <= _STAGING_SESSION_TTL_S * 1000
+            ):
                 return "pictures are still being uploaded"
         return None
 
