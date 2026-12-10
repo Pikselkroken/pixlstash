@@ -3251,6 +3251,9 @@ class TestResourceScopedReadTokenIsolation:
         """
 
         def _seed(session: Session):
+            # Whether extraction left pic_b a no-face sentinel depends on
+            # timing; an unnamed face would make Q's missing references decide.
+            session.exec(delete(Face).where(Face.picture_id == env.pic_b))
             q, r = Character(name="Q"), Character(name="R")
             session.add_all([q, r])
             session.flush()
