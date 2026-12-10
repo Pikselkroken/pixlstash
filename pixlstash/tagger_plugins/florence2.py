@@ -33,7 +33,9 @@ FLORENCE_BATCH_SIZE_GPU = 32
 FLORENCE_BATCH_SIZE_CPU = 2
 FLORENCE_BASE_VRAM_MB = 900  # Florence-2-base model footprint (fp16 on GPU)
 FLORENCE_LARGE_FT_VRAM_MB = 2600  # Florence-2-large-ft footprint (0.77B, fp16 on GPU)
-FLORENCE_PER_IMAGE_VRAM_MB = 40  # Activation scratch per image in a GPU mini-batch
+FLORENCE_PER_IMAGE_VRAM_MB = (
+    200  # Activation scratch per image in a GPU mini-batch (~194 measured, base)
+)
 FLORENCE_OCR_NUM_BEAMS = (
     3  # Beams text reading decodes with; the VRAM gate charges per beam
 )

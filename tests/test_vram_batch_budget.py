@@ -14,6 +14,7 @@ from pixlstash.inference.engine import (
     _MAX_CONCURRENT_CPU,
 )
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins.florence2 import FLORENCE_BASE_VRAM_MB, Florence2Service
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.utils.accelerator import normalise_device
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
@@ -400,3 +401,20 @@ def test_the_arena_floor_never_shrinks_the_share_or_survives_an_unset_budget():
     assert "gpu_mem_limit" not in unlimited.ort_cuda_provider_options(
         ORT_ARENA_SHARE["wd14"], min_limit_mb=99_999
     ), "no budget, no invented cap - not even from the floor"
+
+
+#: Florence-2-base on CUDA (fp16, greedy, 120 new tokens): peak allocated VRAM
+#: rose by about 194 MiB per extra picture from a batch of 16 to 96. Kept apart
+#: from the charge the service makes, so a charge below it fails here.
+_FLORENCE_BASE_MEASURED_SCRATCH_MB = 194
+
+
+def test_a_florence_caption_batch_the_budget_admits_fits_inside_it():
+    budget = _budget(8192)
+    service = Florence2Service(device="cuda", vram_cap_fn=budget.limited_batch_cap)
+
+    batch = service.description_batch_size()
+
+    task_budget_mb = 8192 - max(256, int(8192 * 0.20))
+    needed_mb = FLORENCE_BASE_VRAM_MB + batch * _FLORENCE_BASE_MEASURED_SCRATCH_MB
+    assert needed_mb <= task_budget_mb, (batch, needed_mb, task_budget_mb)
