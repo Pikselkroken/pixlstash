@@ -339,10 +339,14 @@ async function fetchReferencePictures(characterId, requestId) {
     }
     // The batch thumbnail answer carries each URL's `?v=` cache-buster, so a
     // rotated picture's tile is fetched again instead of served from cache. An
-    // id it has no URL for (a per-picture read error) keeps the plain one.
+    // id it has no URL for (a per-picture read error, or the whole batch
+    // failing) keeps the plain one.
     const [rows, thumbs] = await Promise.all([
       listPicturesByIds(ids),
-      getThumbnails(ids),
+      getThumbnails(ids).catch((e) => {
+        console.warn("Couldn't read the reference thumbnails", characterId, e);
+        return {};
+      }),
     ]);
     if (superseded()) return;
     const pics = Array.isArray(rows) ? rows : [];

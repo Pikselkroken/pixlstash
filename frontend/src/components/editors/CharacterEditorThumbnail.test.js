@@ -36,6 +36,7 @@ vi.mock("../../utils/apiClient", () => ({
 }));
 
 import { patchCharacter } from "../../api/characters";
+import { getThumbnails } from "../../api/pictures";
 import CharacterEditor from "./CharacterEditor.vue";
 
 const vuetify = createVuetify({
@@ -192,5 +193,16 @@ describe("CharacterEditor - thumbnail pin", () => {
       "http://x/pictures/thumbnails/11.webp?v=64x64o3-ab",
     );
     wrapper.unmount();
+  });
+
+  it("shows the reference pictures when the thumbnail batch fails", async () => {
+    getThumbnails.mockRejectedValueOnce(new Error("thumbnail batch failed"));
+    const wrapper = await openEditor({ id: 99, name: "Alice" });
+    const tiles = wrapper.findAll(".ref-picture-thumb");
+    expect(tiles).toHaveLength(2);
+    expect(tiles[0].attributes("src")).toBe(
+      "http://x/pictures/thumbnails/11.webp",
+    );
+    expect(wrapper.find(".ref-pictures-empty").exists()).toBe(false);
   });
 });
