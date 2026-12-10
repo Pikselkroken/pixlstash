@@ -9,6 +9,7 @@ where the failures live (missing folder, corrupt database, a migration that will
 not apply), and until it succeeds nothing has been given up.
 """
 
+import gc
 import json
 import os
 import sqlite3
@@ -16,6 +17,7 @@ import tempfile
 from pathlib import Path
 import threading
 import time
+import weakref
 
 import pytest
 from PIL import Image
@@ -158,6 +160,29 @@ class TestSwitching:
             assert active.uuid == second_library.uuid
             assert server.vault.image_root == second_library.path
         finally:
+            server.library_switch.switch_to(original.uuid)
+
+    def test_a_retired_vault_from_the_frozen_startup_heap_is_collected(
+        self, server, second_library
+    ):
+        """``Server.run`` freezes the start-up heap, the open vault with it. A
+        switch retires that vault, whose reference cycles (and, on Metal, the
+        CPU query encoders its engine still holds) only a collection frees."""
+        original = server.library_registry.active_library()
+        gc.collect()
+        gc.freeze()
+        try:
+            retired = weakref.ref(server.vault)
+            server.library_switch.switch_to(second_library.uuid)
+            # Threads the retired vault started can hold it for a moment after
+            # the switch returns.
+            deadline = time.monotonic() + 10
+            while retired() is not None and time.monotonic() < deadline:
+                gc.collect()
+                time.sleep(0.05)
+            assert retired() is None, "the retired vault stayed in the frozen heap"
+        finally:
+            gc.unfreeze()
             server.library_switch.switch_to(original.uuid)
 
     def test_switching_to_the_active_library_is_a_no_op(self, server):
