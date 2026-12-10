@@ -164,7 +164,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             return session.exec(select(ImportFolder).order_by(ImportFolder.id)).all()
 
         try:
-            folders = self._db.run_task(fetch, priority=DBPriority.IMMEDIATE)
+            folders = self._db.run_immediate_read_task(fetch)
         except Exception as exc:
             logger.warning(
                 "MissingWatchFolderImportFinder: failed to read watch folders "

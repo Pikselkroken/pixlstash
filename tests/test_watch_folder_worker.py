@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from pixlstash.database import VaultDatabase
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
@@ -1148,6 +1149,33 @@ def test_a_finder_without_a_vault_says_its_scan_skips_the_overlap_check(
 
     said = [r for r in caplog.records if "path rules only" in r.getMessage()]
     assert len(said) == 1
+
+
+def test_the_finder_reads_its_folders_while_the_writer_is_busy(tmp_path):
+    """The planner asks for the folder list every cycle. Wrong if the question
+    waits for a write already running, which holds the planner, and every
+    finder after this one, until that write ends."""
+    database = VaultDatabase(str(tmp_path / "vault.db"))
+    started, release = threading.Event(), threading.Event()
+
+    def hold(_session):
+        started.set()
+        release.wait(timeout=10)
+
+    held = database.submit_task(hold)
+    finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(database)
+    planner = threading.Thread(target=finder.find_task)
+    try:
+        assert started.wait(timeout=5), "the writer never started the holding task"
+        planner.start()
+        planner.join(timeout=5)
+        assert not planner.is_alive(), "the folder list waited for the writer"
+    finally:
+        release.set()
+        held.result(timeout=10)
+        if planner.ident is not None:
+            planner.join(timeout=10)
+        database.close()
 
 
 def test_a_watch_folder_is_walked_at_the_path_that_was_checked(tmp_path, monkeypatch):
