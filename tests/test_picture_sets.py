@@ -140,6 +140,76 @@ def test_a_set_read_applies_the_listings_filters():
         gc.collect()
 
 
+def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does():
+    """With stacks collapsed, a stack matches the ComfyUI filters when its
+    members do between them, as in the grid; with a project, the stack is
+    represented by its member inside the project."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    try:
+        from pixlstash.db_models import (
+            Picture,
+            PictureProjectMember,
+            PictureSet,
+            PictureSetMember,
+            PictureStack,
+            Project,
+        )
+
+        def seed(session):
+            stack, project = PictureStack(), Project(name="Shoot")
+            picture_set = PictureSet(name="Stacked")
+            session.add_all([stack, project, picture_set])
+            session.flush()
+            cover = Picture(
+                file_path="cover.jpg",
+                stack_id=stack.id,
+                stack_position=0,
+                comfyui_models=json.dumps(["A"]),
+            )
+            # A picture with no model list is queued for ComfyUI extraction,
+            # which would write "[]" over its LoRAs.
+            second = Picture(
+                file_path="second.jpg",
+                stack_id=stack.id,
+                stack_position=1,
+                comfyui_models=json.dumps([]),
+                comfyui_loras=json.dumps(["X"]),
+            )
+            session.add_all([cover, second])
+            session.flush()
+            for picture in (cover, second):
+                session.add(
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+                )
+            session.add(
+                PictureProjectMember(picture_id=second.id, project_id=project.id)
+            )
+            ids = picture_set.id, project.id, cover.id, second.id
+            session.commit()
+            return ids
+
+        set_id, project_id, cover_id, second_id = server.vault.db.run_task(seed)
+        params = {"comfyui_model": "A", "comfyui_lora": "X"}
+        listed = client.get(
+            "/pictures", params={**params, "set_id": set_id, "fields": "grid"}
+        )
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [cover_id]
+
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [cover_id]
+
+        params = {"comfyui_lora": "X", "project_id": project_id}
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [second_id]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_add_and_remove_picture_from_set():
     temp_dir, client, server = setup_server_with_temp_db()
     try:

@@ -1508,9 +1508,10 @@ def create_router(server) -> APIRouter:
         )
 
         # The grid's filters are the listing's: keep what it lists for the same
-        # query. The set is the path's, ``character_id`` is the likeness sort's
-        # subject and ``project_id`` is applied above, so the listing skips them;
-        # a read with no other parameter has nothing for the listing to apply.
+        # query. The set is the path's and ``character_id`` is the likeness
+        # sort's subject, so the listing skips them. Collapsed, it picks each
+        # stack's leader as the grid does, inside ``project_id``; that filter
+        # alone is applied above, so a read with nothing else skips the listing.
         not_filters = {
             "info",
             "sort",
@@ -1523,9 +1524,8 @@ def create_router(server) -> APIRouter:
             "set_mode",
             "base_set_id",
             "character_id",
-            "project_id",
         }
-        if request.query_params.keys() - not_filters:
+        if request.query_params.keys() - not_filters - {"project_id"}:
             listed_ids = set(
                 select_pictures_for_listing(
                     server=server,
@@ -1537,6 +1537,7 @@ def create_router(server) -> APIRouter:
                     metadata_fields=["id"],
                     return_ids_only=True,
                     exclude_query_params=not_filters,
+                    stack_leaders_only=deduplicate_stacks,
                 )
             )
             picture_ids = [pid for pid in picture_ids if pid in listed_ids]
