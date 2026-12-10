@@ -43,6 +43,9 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
         self._engine_getter = engine_getter
         self._reset_generation = 0
         self._paused_until = 0.0
+        # Outlives each task, so a picture the tagger always fails on is given
+        # zero rows after TAGGER_FAILURE_LIMIT backfills.
+        self._tagger_failures: dict[int, int] = {}
 
     def finder_name(self) -> str:
         return "MissingTagPredictionFinder"
@@ -93,6 +96,7 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
             tagging_workflow=engine.tagging_workflow,
             pictures=pictures,
             reset_generation=self._reset_generation,
+            tagger_failures=self._tagger_failures,
         )
 
     def on_task_complete(self, task, error) -> None:
