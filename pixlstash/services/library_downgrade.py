@@ -68,6 +68,10 @@ def downgrade_vault_file(vault_path: str) -> str:
     """
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = f"{vault_path}.before-downgrade-to-{LAST_RELEASE}-{stamp}"
+    # sqlite3.connect opens an existing file and backup() overwrites it: two
+    # tries in one second would lose the first copy.
+    if os.path.exists(backup):
+        raise FileExistsError(f"A backup is already at {backup}; try again.")
     with (
         contextlib.closing(
             sqlite3.connect(sqlite_file_uri(vault_path, read_only=True), uri=True)

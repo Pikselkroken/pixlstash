@@ -43,6 +43,7 @@ from pixlstash.services.library_downgrade import (
     LAST_RELEASE,
     LAST_RELEASE_REVISION,
     downgrade_target,
+    downgrade_vault_file,
 )
 from pixlstash.services.restore.schema_upgrade import _alembic_config
 from alembic.script import ScriptDirectory
@@ -1410,6 +1411,24 @@ class TestDowngradingToTheLastRelease:
         assert server.vault is not before
         assert server.vault.db.is_open
         assert server.auth.vault_db is server.vault.db
+
+    def test_an_earlier_backup_is_never_overwritten(self, tmp_path, monkeypatch):
+        vault_path = str(tmp_path / VAULT_FILENAME)
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            conn.execute("CREATE TABLE t (x)")
+        monkeypatch.setattr(
+            "pixlstash.services.library_downgrade.time.strftime",
+            lambda _fmt: "20260101-000000",
+        )
+        earlier = Path(
+            f"{vault_path}.before-downgrade-to-{LAST_RELEASE}-20260101-000000"
+        )
+        earlier.write_bytes(b"test-earlier-backup")
+
+        with pytest.raises(FileExistsError):
+            downgrade_vault_file(vault_path)
+
+        assert earlier.read_bytes() == b"test-earlier-backup"
 
     def test_the_library_is_downgraded_backed_up_and_left_closed(self, tmp_path):
         from fastapi.testclient import TestClient
