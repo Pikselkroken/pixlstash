@@ -321,7 +321,7 @@ class VersionResponse(BaseModel):
         description=(
             "Dev and rc builds only: the last release, which "
             "`POST /libraries/active/downgrade` takes the open library down "
-            "to. Absent on a final release."
+            "to. Null on a final release."
         ),
         examples=["2.0.4"],
     )

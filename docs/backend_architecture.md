@@ -5616,7 +5616,10 @@ drains and closes the vault as a switch does, copies `vault.db` beside itself
 stays `UNAVAILABLE` with no vault: reopening would run this build's migrations
 and undo the downgrade. It is not shut down, because the desktop shell reports a
 backend that exits as a crash. A failed downgrade reopens the library, which
-upgrades whatever was left back to head. Only the active library is downgraded.
+upgrades whatever was left back to head; if that reopen fails too, the server
+shuts down as a failed switch does. Only the active library is downgraded, and
+the next start of a dev build upgrades it again. `test_library_switch.py` fails
+when `SECURITY.md`'s supported minor moves past `LAST_RELEASE`.
 
 ### The library lifecycle over HTTP
 

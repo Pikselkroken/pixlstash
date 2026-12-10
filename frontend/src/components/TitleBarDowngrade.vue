@@ -20,12 +20,14 @@ const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
 const busy = ref(false);
 const done = ref(false);
+// The file name of the copy taken before the downgrade.
+const backupName = ref("");
 
 async function downgrade() {
   const ok = await confirm({
     title: `Downgrade your library to v${props.version}?`,
     message:
-      `PixlStash v${props.version} will be able to open your library again. ` +
+      `PixlStash v${props.version} will be able to open this library again. ` +
       `Anything made with features newer than v${props.version} is removed ` +
       "from it. A copy of the library as it is now is kept beside it.",
     confirmLabel: "Downgrade",
@@ -33,7 +35,8 @@ async function downgrade() {
   if (!ok) return;
   busy.value = true;
   try {
-    await downgradeActiveLibrary();
+    const result = await downgradeActiveLibrary();
+    backupName.value = String(result?.backup ?? "").split(/[\\/]/).pop();
     done.value = true;
   } catch (err) {
     noticeStore.error(errorMessage(err, "The downgrade failed."));
@@ -67,6 +70,9 @@ async function downgrade() {
       Your library is ready. Now quit PixlStash, and then start PixlStash
       v{{ version }}.
     </p>
+    <p v-if="backupName" class="titlebar-downgrade-backup">
+      The library from before is saved beside it as {{ backupName }}.
+    </p>
   </AppDialog>
 </template>
 
@@ -75,5 +81,12 @@ async function downgrade() {
   margin: 0;
   font-size: var(--text-base);
   line-height: var(--leading-body);
+}
+
+.titlebar-downgrade-backup {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  overflow-wrap: anywhere;
 }
 </style>

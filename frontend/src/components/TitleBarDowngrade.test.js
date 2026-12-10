@@ -68,14 +68,19 @@ describe("TitleBarDowngrade", () => {
 
   it("downgrades once confirmed and says to start the old version", async () => {
     confirmMock.mockResolvedValue(true);
-    downgradeActiveLibrary.mockResolvedValue({ version: "2.0.4" });
+    downgradeActiveLibrary.mockResolvedValue({
+      version: "2.0.4",
+      backup: "/home/me/pictures/vault.db.before-downgrade-to-2.0.4-x",
+    });
     const wrapper = mountButton();
     await wrapper.get('[data-testid="titlebar-downgrade"]').trigger("click");
     await flushPromises();
     expect(downgradeActiveLibrary).toHaveBeenCalledTimes(1);
-    expect(wrapper.get(".dialog-stub").text()).toContain(
-      "start PixlStash v2.0.4",
-    );
+    const text = wrapper.get(".dialog-stub").text();
+    expect(text).toContain("start PixlStash v2.0.4");
+    // The file name only: the folder is the library's own.
+    expect(text).toContain("saved beside it as vault.db.before-downgrade-to-2.0.4-x");
+    expect(text).not.toContain("/home/me");
   });
 
   it("reports a refusal and shows no done message", async () => {

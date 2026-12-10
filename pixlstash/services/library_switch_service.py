@@ -765,13 +765,8 @@ class LibrarySwitchService:
                         "it, then downgrade."
                     ) from exc
                 raise LibrarySwitchError(str(exc)) from exc
-            clear_stats_cache()
-            clear_anomaly_region_cache()
-            clear_thumbnails = getattr(
-                self._server, "_clear_thumbnail_runtime_cache", None
-            )
-            if clear_thumbnails is not None:
-                clear_thumbnails()
+            # No cache is cleared: nothing is served again on success, and a
+            # failure reopens this same library, whose ids the caches hold.
             try:
                 self._server.vault.close()
                 backup = downgrade_vault_file(vault_path)
@@ -791,6 +786,15 @@ class LibrarySwitchService:
             self._server.vault = None
             self._server.auth.vault_db = None
             self._server.library_coordinator.mark_unavailable()
+            # They read server.vault on their own timers; with none left they
+            # would fail on every pass until the process exits.
+            watcher = getattr(self._server, "_edit_copy_watcher", None)
+            if watcher is not None:
+                self._server._edit_copy_watcher = None
+                watcher.stop()
+            refresher = getattr(self._server, "smart_set_refresher", None)
+            if refresher is not None:
+                refresher.close()
             logger.info(
                 "Library %s is downgraded for PixlStash %s and stays closed "
                 "until this server stops",

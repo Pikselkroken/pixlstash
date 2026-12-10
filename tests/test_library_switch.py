@@ -12,6 +12,7 @@ not apply), and until it succeeds nothing has been given up.
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -1380,6 +1381,19 @@ class TestDowngradingToTheLastRelease:
         ancestors = {rev.revision for rev in script.walk_revisions()}
         assert LAST_RELEASE_REVISION in ancestors
         assert LAST_RELEASE_REVISION not in script.get_heads()
+
+    def test_the_last_release_is_the_supported_minor(self):
+        """A release bot rewrites SECURITY.md's supported row; this then fails
+        until LAST_RELEASE and its revision are moved on with it. A stale
+        value would offer a downgrade below a release that shipped."""
+        security = Path(__file__).resolve().parent.parent / "SECURITY.md"
+        supported = re.search(
+            r"^\| (\d+\.\d+)\.x +\| :white_check_mark: +\|$",
+            security.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        assert supported is not None, "SECURITY.md has no supported row"
+        assert LAST_RELEASE.rsplit(".", 1)[0] == supported.group(1)
 
     def test_a_failed_downgrade_reopens_the_library(self, server, monkeypatch):
         def broken(vault_path):
