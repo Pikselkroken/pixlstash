@@ -201,6 +201,29 @@ def test_a_video_opencv_cannot_open_is_suppressed_after_one_pass(tmp_path):
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+def test_a_video_the_machine_cannot_read_just_now_is_not_marked(tmp_path, monkeypatch):
+    """OpenCV opens no frames out of file handles either, so a video with no
+    frames whose bytes cannot be read is left for the next pass."""
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    def _emfile(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr("pixlstash.tasks.tag_task.open", _emfile, raising=False)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 def test_585_suppression_lifts_when_file_is_modified(tmp_path):
     """#585 "until modified": rewriting the file makes the picture selectable again."""
     corrupt_path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
