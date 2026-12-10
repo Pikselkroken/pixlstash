@@ -7493,7 +7493,8 @@ function handleLightboxChange(payload) {
       return;
     }
     preserveScrollOnNextFetch.value = true;
-    void fetchAllGridImages();
+    // Forced like the grid's own stack writes (#3417).
+    void fetchAllGridImages({ force: true });
     return;
   }
   if (!imageId) return;

@@ -41,6 +41,7 @@ from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.query.predicate_filter import (
     inbox_cutoff,
     is_truthy_flag,
+    numeric_id,
     parse_colour_entry,
     parse_face_cluster,
     parse_instant,
@@ -118,9 +119,9 @@ def normalise_filter(query: str) -> str:
         SmartFilterError: Nothing that narrows the library is left, the
             rule is larger than :data:`MAX_FILTER_CHARS`, or it holds a value
             the listing refuses: a ``colour`` or tag confidence entry, a date
-            bound, a flag, a score, an ``inbox`` period, a ``set_mode`` or a
-            ``face_cluster`` with its person and threshold (it would fail
-            every refresh, quietly).
+            bound, a flag, a score, a ``character_ids`` person, an ``inbox``
+            period, a ``set_mode`` or a ``face_cluster`` with its person and
+            threshold (it would fail every refresh, quietly).
     """
     if not isinstance(query, str):
         raise SmartFilterError("smart_filter must be a query string")
@@ -152,6 +153,11 @@ def normalise_filter(query: str) -> str:
                     raise SmartFilterError(
                         f"Invalid {key}: must be an integer"
                     ) from exc
+            elif key == "character_ids":
+                if not numeric_id(value):
+                    raise SmartFilterError(
+                        "Invalid character_ids: must be a person's id"
+                    )
             elif key == "inbox":
                 inbox_cutoff(value)
             elif key == "set_mode":

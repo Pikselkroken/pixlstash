@@ -286,6 +286,29 @@ def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
     return tag, confidence
 
 
+# SQLite's INTEGER is 64-bit, so no row id is larger than this.
+_SQLITE_MAX_INT = 2**63 - 1
+
+
+def numeric_id(text: str) -> Optional[int]:
+    """The row id *text* names when it is a run of ASCII digits, else ``None``.
+
+    ``str.isdigit()`` alone also passes "³" and other Unicode digits, which
+    ``int()`` refuses, and a run longer than ``int()`` converts (4,300 digits
+    on Python 3.11+). A number past 64 bits fits no row and overflows the
+    SQLite bind. None of them names a row.
+    """
+    if not text.isascii() or not text.isdigit():
+        return None
+    # Leading zeros name the same id; past 19 significant digits no 64-bit id
+    # fits.
+    significant = text.lstrip("0") or "0"
+    if len(significant) > len(str(_SQLITE_MAX_INT)):
+        return None
+    value = int(significant)
+    return value if value <= _SQLITE_MAX_INT else None
+
+
 def parse_face_cluster(
     character_id, cluster_raw, threshold_raw
 ) -> tuple[int, int, Optional[float]]:
@@ -296,8 +319,8 @@ def parse_face_cluster(
     *character_id* that is not one person's id is a 422, as are a number
     below 1 and a threshold outside 0.05-0.95.
     """
-    if isinstance(character_id, str) and character_id.isdigit():
-        character_id = int(character_id)
+    if isinstance(character_id, str):
+        character_id = numeric_id(character_id)
     if not isinstance(character_id, int):
         raise HTTPException(
             status_code=422, detail="face_cluster needs one person's character_id"
@@ -348,9 +371,6 @@ def is_truthy_flag(raw) -> bool:
 # filed nowhere". Anything else stays a literal tag name, as it always was.
 GROUP_TERM_PREFIX = "__group:"
 GROUP_TERM_NONE = "__group:none"
-# SQLite's INTEGER is 64-bit; an id beyond it cannot name a group, so it binds to
-# a value no group can have (ids start at 1) rather than overflowing the driver.
-_SQLITE_MAX_INT = 2**63 - 1
 
 
 def _group_term_id(term: str) -> Optional[int]:
@@ -360,13 +380,10 @@ def _group_term_id(term: str) -> Optional[int]:
     digits = term[len(GROUP_TERM_PREFIX) :]
     if not digits or not digits.isascii() or not digits.isdigit():
         return None
-    # Leading zeros name the same id; past 19 significant digits no 64-bit id
-    # fits, and int() of a few thousand digits raises on Python 3.11+.
-    significant = digits.lstrip("0") or "0"
-    if len(significant) > len(str(_SQLITE_MAX_INT)):
-        return -1
-    value = int(significant)
-    return value if value <= _SQLITE_MAX_INT else -1
+    # An id past 64 bits cannot name a group, so it binds to a value no group
+    # can have (ids start at 1) rather than overflowing the driver.
+    value = numeric_id(digits)
+    return -1 if value is None else value
 
 
 def _group_term_clause(

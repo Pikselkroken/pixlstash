@@ -1145,9 +1145,8 @@ class FaceExtractionTask(BaseTask):
         """Submit the face rows and thumbnail crops to the writer; return the future.
 
         Called AFTER releasing the inference semaphore so that the SQLite
-        commit does not block the next task from starting inference. The
-        caller waits on the returned future before the task completes - see
-        `_run_task` for why that wait is load-bearing.
+        commit does not block the next task from starting inference. The task
+        completes without waiting on the returned future - see `_run_task`.
         """
         if not bulk_faces and not bulk_thumbnail_crops:
             return None
