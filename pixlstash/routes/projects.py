@@ -39,6 +39,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
 from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes.pictures._helpers import _get_hidden_tags_from_request
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
 from pixlstash.services.share_service import get_user_watermark_bytes
@@ -46,10 +47,8 @@ from pixlstash.services.project_membership_service import (
     character_project_ids,
     picture_set_project_ids,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_project_assignments,
@@ -760,19 +759,7 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="Invalid project_id"
                 ) from exc
 
-        hidden_tags = []
-        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
-        if is_truthy_flag(
-            request.query_params.get("apply_tag_filter")
-        ) and server.auth.is_unscoped_owner_request(request):
-            try:
-                user = server.auth.get_user_for_request(request)
-            except HTTPException:
-                user = server.auth.get_user()
-            if user:
-                hidden_tags = (
-                    normalize_hidden_tags(getattr(user, "hidden_tags", None)) or []
-                )
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(t).strip().lower() for t in hidden_tags if t}
         hidden_tag_filter = None
         if hidden_tag_set:

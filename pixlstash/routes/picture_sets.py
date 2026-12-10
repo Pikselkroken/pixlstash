@@ -52,6 +52,7 @@ from pixlstash.services.smart_sets import (
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
+    _get_hidden_tags_from_request,
     _narrow_stack_fields,
     _token_scope_clause,
 )
@@ -76,7 +77,6 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
     refusal_reason,
@@ -84,7 +84,7 @@ from pixlstash.utils.service.smart_set_refresher import (
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import PredicateFilter
 
 logger = get_logger(__name__)
 
@@ -411,22 +411,6 @@ def create_router(server) -> APIRouter:
             )
         )
 
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
-        if not (
-            is_truthy_flag(request.query_params.get("apply_tag_filter"))
-            and server.auth.is_unscoped_owner_request(request)
-        ):
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
-
     def _hidden_tag_condition(hidden_tags: list[str]):
         """SQL predicate: the correlated ``Picture`` carries no hidden tag.
 
@@ -517,7 +501,7 @@ def create_router(server) -> APIRouter:
         # A scoped token may read the set but must not learn which *other*
         # projects it belongs to (issue #125 / R1).
         visible_projects = visible_project_ids(server, request)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         project_filter = None
         set_project_id_filter = None  # filters which sets are returned
@@ -1133,7 +1117,7 @@ def create_router(server) -> APIRouter:
         thumbnail_cache_version = 17
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_key = "|".join(sorted(tag for tag in hidden_tags if tag))
         scope_clause = _token_scope_clause(request)
         # The file is streamed after this handler returns, so a share link
@@ -1478,7 +1462,7 @@ def create_router(server) -> APIRouter:
         )
         if not picture_set:
             raise HTTPException(status_code=404, detail="Picture set not found")
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         def filter_hidden_ids(session, ids):
             return _filter_hidden_picture_ids(session, ids, hidden_tags)
