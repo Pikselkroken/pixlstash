@@ -808,6 +808,33 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert os.stat(desc_path).st_mtime == desc_mtime
 
 
+@pytest.mark.xfail(
+    strict=True, reason="a cp1252 caption is read in with U+FFFD for its accents"
+)
+def test_a_tag_edit_keeps_the_accents_of_a_cp1252_tags_file(server, tmp_path):
+    """A tags file another tool saved in Windows-1252 keeps its accented
+    characters through a scan and a tag edit; only the encoding changes."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cake.png")
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    with open(tags_path, "wb") as fh:
+        fh.write("café, crème brûlée, dog".encode("cp1252"))
+    _run_scan(server, folder_id, folder_dir)
+    pic_id = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.id).where(Picture.reference_folder_id == folder_id)
+        ).first()
+    )
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "cat"})
+    assert resp.status_code == 200, resp.text
+
+    with open(tags_path, "rb") as fh:
+        assert fh.read() == "café, crème brûlée, dog, cat".encode("utf-8")
+
+
 def _changed_outside(server, folder_id, folder_dir, tags, description):
     """A picture whose sidecars were read in and then edited outside PixlStash.
 
