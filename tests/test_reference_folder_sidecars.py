@@ -14,6 +14,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -635,6 +636,42 @@ def test_scan_reads_separate_tags_and_description_sidecars(server, tmp_path):
     assert pic.description == "A black cat sitting on a windowsill."
     assert pic.tags_file.endswith("_tags.txt")
     assert pic.description_file.endswith("_description.txt")
+
+
+def test_scan_probes_no_caption_name_its_directory_does_not_hold(
+    server, tmp_path, monkeypatch
+):
+    """With no suffix set, a pass looks for a caption only under a name the
+    picture's directory holds, and still reads the captions it does."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    bare_dir = os.path.join(folder_dir, "bare")
+    captioned_dir = os.path.join(folder_dir, "captioned")
+    os.makedirs(bare_dir)
+    os.makedirs(captioned_dir)
+    bare = _make_image(bare_dir, "Plain.png")
+    tagged = _make_image(captioned_dir, "Tagged.png")
+    described = _make_image(captioned_dir, "Described.png")
+    ids = {p: _index_picture(server, folder_id, p) for p in (bare, tagged, described)}
+    _write(os.path.join(captioned_dir, "Tagged.txt"), "1girl, solo, long hair, smile")
+    _write(os.path.join(captioned_dir, "Described.caption"), "A cat on a sill.")
+    probed = []
+    real_isfile = os.path.isfile
+    scan_thread = threading.current_thread()
+
+    def recording_isfile(path):
+        # The scan runs on this thread; the planner's workers check files too.
+        if threading.current_thread() is scan_thread:
+            probed.append(str(path))
+        return real_isfile(path)
+
+    monkeypatch.setattr(os.path, "isfile", recording_isfile)
+    _run_scan(server, folder_id, folder_dir)
+    monkeypatch.undo()
+
+    assert [p for p in probed if os.path.dirname(p) == bare_dir and p != bare] == []
+    assert _picture_tags(server, ids[tagged]) == ["1girl", "long hair", "smile", "solo"]
+    assert _picture(server, ids[described]).description == "A cat on a sill."
 
 
 def test_scan_does_not_read_a_sidecar_linked_out_of_its_folder(server, tmp_path):

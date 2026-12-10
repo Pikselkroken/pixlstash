@@ -5,6 +5,7 @@ import io
 import json
 import os
 import time
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -39,6 +40,7 @@ from pixlstash.utils.caption_file_utils import (
     detect_folder_suffixes,
     get_sidecar_mtime,
     is_safe_sidecar_suffix,
+    known_sidecar_paths,
     parse_caption_tags,
     read_caption_text,
     recorded_sidecar,
@@ -118,6 +120,40 @@ def _changed_since_read(session: Session, update: dict) -> bool:
     tags = session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
     return (
         sorted(t for t in tags if t and not is_tag_sentinel(t)) != update["read_tags"]
+    )
+
+
+def _listing_key(name: str) -> str:
+    # Looser than any filesystem's rule for two names being one file (case,
+    # dotless i, NFC/NFD): a false match costs only the probes that would have
+    # run anyway, a missed one would hide a caption.
+    return unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", name).upper().casefold()
+    )
+
+
+def _may_hold_known_sidecar(
+    image_path: str, sidecar_type: str, listings: dict[str, frozenset[str] | None]
+) -> bool:
+    """Whether *image_path*'s directory holds a name a known convention gives
+    its *sidecar_type* sidecar.
+
+    Each directory is listed once per pass, into *listings*. One that cannot
+    be listed may hold any name, so its sidecars are probed as before.
+    """
+    directory = os.path.dirname(image_path)
+    if directory not in listings:
+        try:
+            listings[directory] = frozenset(
+                _listing_key(name) for name in os.listdir(directory)
+            )
+        except OSError as exc:
+            logger.debug("Could not list %s; probing its sidecars: %s", directory, exc)
+            listings[directory] = None
+    listed = listings[directory]
+    return listed is None or any(
+        _listing_key(os.path.basename(path)) in listed
+        for path in known_sidecar_paths(image_path, sidecar_type)
     )
 
 
@@ -958,6 +994,7 @@ class ReferenceFolderScanTask(BaseTask):
             if self._is_root and not (sync_tags or sync_descriptions)
             else existing_by_path.items()
         )
+        listings: dict[str, frozenset[str] | None] = {}
         for file_path, pic in sidecar_candidates:
             if file_path in removed_paths or pic.deleted:
                 # Don't touch sidecar data for removed/scrapheap pictures.
@@ -968,6 +1005,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_TAGS,
                 self._tags_suffix,
+                listings,
                 stored_path=pic.tags_file,
                 stored_mtime=pic.tags_file_mtime,
                 sync=sync_tags,
@@ -978,6 +1016,7 @@ class ReferenceFolderScanTask(BaseTask):
                 file_path,
                 SIDECAR_TYPE_DESCRIPTION,
                 self._description_suffix,
+                listings,
                 stored_path=pic.description_file,
                 stored_mtime=pic.description_file_mtime,
                 sync=sync_descriptions,
@@ -1171,6 +1210,7 @@ class ReferenceFolderScanTask(BaseTask):
         file_path: str,
         sidecar_type: str,
         suffix: str | None,
+        listings: dict[str, frozenset[str] | None],
         *,
         stored_path: str | None,
         stored_mtime: float | None,
@@ -1199,9 +1239,17 @@ class ReferenceFolderScanTask(BaseTask):
         path_key = "tags_file" if is_tags else "description_file"
         mtime_key = "tags_file_mtime" if is_tags else "description_file_mtime"
 
-        current_path = recorded_sidecar(
-            file_path, stored_path
-        ) or resolve_typed_sidecar(file_path, sidecar_type, suffix, self._resolved_path)
+        current_path = recorded_sidecar(file_path, stored_path)
+        # With no suffix set, each known name is probed, so a directory that
+        # holds none of them is not probed at all. Either kind syncing sets both
+        # suffixes, so no export follows a miss: a caption written after the
+        # listing is read next pass.
+        if current_path is None and (
+            suffix or _may_hold_known_sidecar(file_path, sidecar_type, listings)
+        ):
+            current_path = resolve_typed_sidecar(
+                file_path, sidecar_type, suffix, self._resolved_path
+            )
         if current_path is not None:
             current_mtime = get_sidecar_mtime(current_path)
             if current_path != stored_path or current_mtime != stored_mtime:
