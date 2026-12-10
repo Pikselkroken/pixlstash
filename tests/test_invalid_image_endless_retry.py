@@ -576,9 +576,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     tmp_path, size_recorded
 ):
     """Only an unplugged drive holds a picture back. A file that is there but
-    will not decode gets -1.0 from both score passes and an empty caption,
-    though a stage marked it first: the quality pass's size backfill, or
-    another stage that read it."""
+    will not decode gets -1.0 from both score passes, an empty caption,
+    orientation 1 and the "no face" row, though a stage marked it first: the
+    quality pass's size backfill, or another stage that read it."""
     path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
@@ -599,6 +599,18 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         DescriptionTask(
             vault.db, _NoCaptionWorkflow(per_picture=True), [pic]
         )._run_task()
+        OrientationTask(vault.db, [pic])._run_task()
+        faces = FaceExtractionTask(
+            vault.db,
+            SimpleNamespace(keep_models_in_memory=True),
+            [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+        )
+        # No model is loaded: a file that will not decode never reaches
+        # detection.
+        faces._init_insightface_app = lambda: None
+        faces._run_task()
+        for write in faces.pending_writes:
+            write.result()
 
         assert vault.db.run_task(
             lambda session: (
@@ -607,8 +619,12 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
                 ).first(),
                 session.get(Picture, pic_id).text_score,
                 session.get(Picture, pic_id).description,
+                session.get(Picture, pic_id).orientation,
+                session.exec(
+                    select(Face.face_index, Face.bbox_).where(Face.picture_id == pic_id)
+                ).all(),
             )
-        ) == (-1.0, -1.0, "")
+        ) == (-1.0, -1.0, "", 1, [(-1, None)])
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
