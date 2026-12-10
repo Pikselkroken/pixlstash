@@ -8,6 +8,7 @@ import gc
 import io
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -17,7 +18,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import event as sa_event
 from sqlalchemy import insert as sa_insert
-from sqlmodel import select
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import (
     Picture,
@@ -511,6 +512,52 @@ def test_tag_health_scoped_survives_large_scope():
         assert mm.get("bigtag") == 1
     finally:
         _teardown(temp_dir, server)
+
+
+def test_scoped_mismatch_reads_only_the_scoped_pictures(tmp_path):
+    """A scoped board reads the live and stacked pictures of its scope, not
+    those of the whole library."""
+    from pixlstash.services.tag_health_service import _mismatch_counts
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'vault.db'}")
+    SQLModel.metadata.create_all(engine)
+    picture_reads = []
+
+    def record(_conn, _cursor, statement, parameters, _context, _executemany):
+        if re.search(r"\bFROM picture\b", statement):
+            picture_reads.append((statement, parameters))
+
+    with Session(engine) as session:
+        session.add(PictureStack(id=1))
+        session.commit()
+        # 1, 2 and 3 are in scope; 10 (in the same stack) and 11 are not.
+        session.execute(
+            sa_insert(Picture),
+            [
+                {
+                    "id": pid,
+                    "deleted": False,
+                    "stack_id": 1 if pid in (1, 2, 10) else None,
+                    "file_path": f"/x/{pid}.png",
+                }
+                for pid in (1, 2, 3, 10, 11)
+            ],
+        )
+        session.commit()
+        sa_event.listen(engine, "before_cursor_execute", record)
+        try:
+            _mismatch_counts(session, {1, 2, 3})
+        finally:
+            sa_event.remove(engine, "before_cursor_execute", record)
+        # Each picture read again on the same connection, where the scope's
+        # temp table still exists, to see which pictures it returned.
+        connection = session.connection()
+        read = [
+            {row[0] for row in connection.exec_driver_sql(statement, parameters)}
+            for statement, parameters in picture_reads
+        ]
+    engine.dispose()
+    assert read == [{1, 2, 3}, {1, 2}]
 
 
 def test_tag_health_scoped_has_model_true_for_older_version_in_scope():

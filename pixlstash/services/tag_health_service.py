@@ -169,41 +169,36 @@ def _mismatch_counts(
     ``picture_ids`` is provided, only pairs whose BOTH pictures are in scope
     count (membership in ``alive``/``stack_of`` enforces this downstream).
     """
-    alive = {
-        int(r)
-        for r in session.exec(select(Picture.id).where(Picture.deleted.is_(False)))
-    }
+    alive_query = select(Picture.id).where(Picture.deleted.is_(False))
+    stack_query = select(Picture.id, Picture.stack_id).where(
+        Picture.stack_id.is_not(None), Picture.deleted.is_(False)
+    )
+    # Scoped board: materialise the scope into a per-connection temp table once
+    # and filter the picture, tag and likeness reads via ``IN (SELECT ...)``, so
+    # each returns the scope's rows rather than the whole library's. Binding one
+    # SQL parameter per id instead would exceed SQLite's bound-parameter ceiling
+    # for a large scope (tens of thousands of pictures) and raise
+    # OperationalError. The ``in alive`` guards below drop a deleted picture the
+    # scope names. A distinct table name keeps this from clobbering the caller's
+    # own scope table (see ``compute_tag_health_rows``).
+    scope_subq = None
     if picture_ids is not None:
-        alive &= picture_ids
+        scope_subq = scope_id_subquery(
+            session, picture_ids, name="_pixlstash_scope_ids_mismatch"
+        )
+        alive_query = alive_query.where(Picture.id.in_(scope_subq))
+        stack_query = stack_query.where(Picture.id.in_(scope_subq))
+    alive = {int(r) for r in session.exec(alive_query)}
     stack_of: dict[int, int] = {
         int(pid): int(sid)
-        for pid, sid in session.exec(
-            select(Picture.id, Picture.stack_id).where(
-                Picture.stack_id.is_not(None), Picture.deleted.is_(False)
-            )
-        )
+        for pid, sid in session.exec(stack_query)
         if int(pid) in alive
     }
     tags_of: dict[int, set[str]] = defaultdict(set)
-    # Scoped board: read only in-scope tag rows rather than the whole Tag table
-    # (``alive`` is already narrowed to the scope above). An empty scope means no
-    # rows - skip the query so an empty ``.in_(())`` never runs. Unscoped, ``alive``
+    # Scoped board: read only in-scope tag rows rather than the whole Tag table.
+    # No live picture in scope means no rows - skip the query. Unscoped, ``alive``
     # is ~every non-deleted picture, so the whole-table scan is kept (and the
     # ``pid in alive`` guard still drops tags on deleted pictures).
-    # When scoped, materialise ``alive`` into a per-connection temp table once
-    # and filter via ``IN (SELECT ...)`` rather than binding one SQL parameter
-    # per id - a large scope (tens of thousands of pictures) would otherwise
-    # exceed SQLite's bound-parameter ceiling and raise OperationalError. The
-    # subquery is result-identical to ``.in_(alive)`` and is reused for the
-    # likeness-pairs query below (which binds ``alive`` at both endpoints). A
-    # distinct table name keeps this from clobbering the caller's own scope
-    # table (see ``compute_tag_health_rows``).
-    scope_subq = None
-    if picture_ids is not None and alive:
-        scope_subq = scope_id_subquery(
-            session, alive, name="_pixlstash_scope_ids_mismatch"
-        )
-
     tag_query = select(Tag.picture_id, Tag.tag)
     if picture_ids is not None:
         if not alive:
