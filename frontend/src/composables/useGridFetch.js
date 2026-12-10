@@ -1784,11 +1784,12 @@ export function useGridFetch(
   }
 
   async function fetchAllPicturesCount() {
+    const allPicturesSummary = getCharacterSummary(
+      ALL_PICTURES_ID,
+      userPrefsStore.applyTagFilter ? { apply_tag_filter: true } : undefined,
+    );
     try {
-      const data = await getCharacterSummary(
-        ALL_PICTURES_ID,
-        userPrefsStore.applyTagFilter ? { apply_tag_filter: true } : undefined,
-      );
+      const data = await allPicturesSummary;
       totalAllPicturesCount.value = Number(data.image_count) || 0;
       totalAllPicturesCountLoaded.value = true;
     } catch (e) {
@@ -1859,16 +1860,21 @@ export function useGridFetch(
       if (userPrefsStore.applyTagFilter) summaryParams.apply_tag_filter = true;
       const hasParams = Object.keys(summaryParams).length > 0;
 
-      const scopedData =
-        summaryKind === "project"
-          ? await getProjectSummary(
-              summaryId,
-              hasParams ? summaryParams : undefined,
-            )
-          : await getCharacterSummary(
-              summaryId,
-              hasParams ? summaryParams : undefined,
-            );
+      let scopedData;
+      if (summaryKind === "project") {
+        scopedData = await getProjectSummary(
+          summaryId,
+          hasParams ? summaryParams : undefined,
+        );
+      } else if (summaryId === ALL_PICTURES_ID) {
+        // The same request as the total above, so its answer serves both.
+        scopedData = await allPicturesSummary;
+      } else {
+        scopedData = await getCharacterSummary(
+          summaryId,
+          hasParams ? summaryParams : undefined,
+        );
+      }
       totalCurrentCategoryCount.value = Number(scopedData.image_count) || 0;
     } catch (e) {
       console.warn("[ImageGrid.vue] Failed to fetch scoped category count:", e);
