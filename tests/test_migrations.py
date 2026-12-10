@@ -2717,3 +2717,29 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             "unread.tif": kept,
             "turned.jpg": kept,
         }
+
+
+def test_0164_clears_every_stored_metadata_hash():
+    """The hash leaves out the columns PixlStash recalculates, so a hash stored
+    before 0164 is cleared and computed again with the current skip set."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn, "picture", file_path="hashed.png", metadata_hash="ab" * 32
+            )
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0163_add_face_detail_bbox'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
+        assert stored == [(None,)]
