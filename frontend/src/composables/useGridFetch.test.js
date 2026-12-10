@@ -723,8 +723,9 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
         refs.lastFetchedGridImages.value =
           refs.lastFetchedGridImages.value.filter(kept);
       },
-      // The server's offsets past the deleted picture drop by one.
-      [5200, 10199, null],
+      // The batch on its way during the delete is read again one row back:
+      // the server's offsets past the deleted picture drop by one.
+      [5200, 5199, 10199, null],
     ],
     [
       "a re-score rewrites a card in the grid alone",
@@ -751,7 +752,8 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
   // `removeImagesById` does after a delete; later requests read the shorter
   // server list.
   it.each([
-    ["while a background batch is in flight", TOTAL, "in-flight"],
+    ["while a batch the server read before it is in flight", TOTAL, "read-before"],
+    ["while a batch the server read after it is in flight", TOTAL, "read-after"],
     ["before the background stream starts", 1_400, "before-stream"],
   ])(
     "keeps every later picture in its own cell after a delete %s",
@@ -767,11 +769,11 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
       };
       getPictureCount.mockResolvedValue({ count: total });
       streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+        if (moment === "read-after" && offset === 5200) deletePicture3();
         const pictures = server
           .slice(offset, offset + batchLimit)
           .map((id) => ({ id }));
-        // This batch was read before the delete.
-        if (moment === "in-flight" && offset === 5200) deletePicture3();
+        if (moment === "read-before" && offset === 5200) deletePicture3();
         return Promise.resolve({ pictures });
       });
       const harness = makeHarness();
