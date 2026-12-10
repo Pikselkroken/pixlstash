@@ -1493,6 +1493,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
     create_picture = ImageUtils.create_picture_from_bytes
     resolves_within = watch_folder_import_task._resolves_within
     checked = os.path.realpath(held)
+    refused = []
 
     def swap():
         swapped.rename(tmp_path / "scanned")
@@ -1500,7 +1501,7 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
 
     def create_then_swap(**kwargs):
         picture = create_picture(**kwargs)
-        swap()
+        _swap_unless_held_open(swap, refused)
         return picture
 
     def check_then_swap(path, folder):
@@ -1526,6 +1527,8 @@ def test_a_watch_folder_swapped_for_a_link_during_the_import_is_not_deleted_from
             )
         task.run()
 
+    if refused:
+        pytest.skip(_HELD_OPEN)
     assert (tmp_path / "scanned").exists()
     assert (led_to / "picture.png").exists()
 
@@ -1587,6 +1590,26 @@ def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
         pictures = server.vault.db.run_task(lambda session: Picture.find(session))
 
     assert [pic.original_file_name for pic in pictures] == ["checked.png"]
+
+
+_HELD_OPEN = (
+    "Windows refuses to rename or replace a file, or a folder above it, while "
+    "the import holds the file open, so this swap cannot happen there"
+)
+
+
+def _swap_unless_held_open(swap, refused):
+    """Run *swap*. On Windows, record a refusal from the open file instead.
+
+    The test then skips with `_HELD_OPEN`. Only a refusal skips it, so the
+    swap is tested again if the import stops holding the file open.
+    """
+    try:
+        swap()
+    except PermissionError as exc:
+        if os.name != "nt":
+            raise
+        refused.append(exc)
 
 
 def _run_watch_import(tmp_path, monkeypatch, watch, hook, delete_after_import=False):
@@ -1768,14 +1791,18 @@ def test_a_watch_folder_swapped_for_a_link_before_its_sidecars_are_read(
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
     swapped = []
+    refused = []
+
+    def swap():
+        watch.rename(root / "scanned")
+        watch.symlink_to(elsewhere, target_is_directory=True)
+        swapped.append(str(watch))
 
     def hook():
         attach = watch_folder_import_task.attach_sidecars
 
         def swap_then_attach(*args, **kwargs):
-            watch.rename(root / "scanned")
-            watch.symlink_to(elsewhere, target_is_directory=True)
-            swapped.append(str(watch))
+            _swap_unless_held_open(swap, refused)
             return attach(*args, **kwargs)
 
         monkeypatch.setattr(
@@ -1784,6 +1811,8 @@ def test_a_watch_folder_swapped_for_a_link_before_its_sidecars_are_read(
 
     pictures = _run_watch_import(tmp_path, monkeypatch, watch, hook)
 
+    if refused:
+        pytest.skip(_HELD_OPEN)
     assert swapped == [str(watch)], "the swap hook never ran"
     assert [(pic.original_file_name, pic.description) for pic in pictures] == [
         ("own.png", None)
@@ -1804,6 +1833,12 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
     Image.new("RGB", (8, 8), color=(0, 200, 0)).save(root / "replacement.png")
     replaced = str(watch / "replaced.png")
     replaced_with = []
+    refused = []
+
+    def replace():
+        replaced_with.append(replaced)
+        shutil.copy(root / "replacement.png", root / "incoming.png")
+        os.replace(root / "incoming.png", replaced)
 
     def hook():
         create = ImageUtils.create_picture_from_bytes
@@ -1811,9 +1846,7 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
         def create_then_replace(**kwargs):
             picture = create(**kwargs)
             if kwargs.get("original_file_name") == "replaced.png":
-                replaced_with.append(replaced)
-                shutil.copy(root / "replacement.png", root / "incoming.png")
-                os.replace(root / "incoming.png", replaced)
+                _swap_unless_held_open(replace, refused)
             return picture
 
         monkeypatch.setattr(
@@ -1824,6 +1857,8 @@ def test_delete_after_import_leaves_a_file_put_in_place_of_the_imported_one(
         tmp_path, monkeypatch, watch, hook, delete_after_import=True
     )
 
+    if refused:
+        pytest.skip(_HELD_OPEN)
     assert replaced_with == [replaced], "the replacement hook never ran"
     assert sorted(pic.original_file_name for pic in pictures) == [
         "kept.png",
