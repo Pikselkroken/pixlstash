@@ -683,7 +683,9 @@ async function startImport(files, options = {}) {
         continue;
       }
       unansweredAfterCancel = 0;
-      if (commitError && st.stage === "staging") {
+      // The server's own stage: `st.stage` reads a reply with none, such as a
+      // proxy's page, as "staging".
+      if (commitError && st.raw.stage === "staging") {
         // The commit that got no answer never started: discard the session,
         // as a refused commit does.
         cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
@@ -692,6 +694,11 @@ async function startImport(files, options = {}) {
         if (cancelImport.value) finalizeCancelled();
         else finalizeError(errorMessage(commitError, "Import commit failed."));
         return;
+      }
+      // Past "committing" the commit has started. A refused commit goes back
+      // from "committing" to "staging", so that stage settles nothing.
+      if (commitError && st.raw.stage && st.raw.stage !== "committing") {
+        commitError = null;
       }
       if (stopPending && st.stage === "importing") {
         stopPending = false;

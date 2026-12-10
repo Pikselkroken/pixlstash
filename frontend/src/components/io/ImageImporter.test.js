@@ -84,7 +84,22 @@ function unanswered() {
 }
 
 function status(stage, extra = {}) {
-  return { stage, total: 1, processed: 0, outcomes: [], ...extra };
+  return {
+    stage,
+    total: 1,
+    processed: 0,
+    outcomes: [],
+    raw: { stage },
+    ...extra,
+  };
+}
+
+/**
+ * A 200 with no stage, such as a proxy's portal page, as fetchStagingStatus
+ * reads it: "staging", with the page as `raw`.
+ */
+function noStage() {
+  return status("staging", { raw: "<html>Sign in</html>" });
 }
 
 /**
@@ -352,10 +367,9 @@ describe("ImageImporter staging", () => {
   it("does not discard an answered commit's session on a reply with no stage", async () => {
     stagedWhole();
     api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
-    // fetchStagingStatus reads a reply with no stage as "staging".
     pollAnswers(
       status("importing"),
-      status("staging"),
+      noStage(),
       status("completed", { importedCount: 1 }),
     );
     await startImport();
@@ -365,6 +379,25 @@ describe("ImageImporter staging", () => {
     expect(wrapper.emitted("import-error")).toBeUndefined();
     expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
   });
+
+  it.each([
+    ["after", [status("importing"), noStage()]],
+    ["before", [noStage(), status("importing")]],
+  ])(
+    "does not discard a lost commit's session on a reply with no stage %s one that reads importing",
+    async (_, polls) => {
+      stagedWhole();
+      api.commitStaging.mockRejectedValue(answered(504, "<html>504</html>"));
+      pollAnswers(...polls, status("completed", { importedCount: 1 }));
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(api.cancelStaging).not.toHaveBeenCalled();
+      expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(
+        1,
+      );
+    },
+  );
 
   it("keeps following an import through a dropped connection", async () => {
     stagedWhole();
