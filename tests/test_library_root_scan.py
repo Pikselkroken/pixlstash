@@ -403,6 +403,30 @@ def test_delete_forever_keeps_a_picture_renamed_to_its_render_name(server):
     assert not os.path.exists(render)
 
 
+def test_the_startup_cleanup_keeps_a_picture_renamed_to_its_render_name(server):
+    """The owner deletes one picture and renames another to its render name
+    while the server is stopped; the start-up cleanup drops both rows and
+    keeps the renamed file."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "rnd-startup")
+    a = _make_image(os.path.join(folder, "a.png"), (200, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (200, 2, 2))
+    _run_root_scan(server)
+    render = ImageUtils.render_cache_path(
+        root, "rnd-startup/a.png", WATERMARK_CACHE_SUFFIX
+    )
+    _make_image(render, (200, 9, 9))
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.remove(a)
+    os.rename(c, renamed)
+    server._cleanup_missing_pictures()
+
+    assert _managed(server, "rnd-startup/") == []
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(render)
+
+
 def test_a_freshly_written_file_is_left_to_its_writer(server):
     """PixlStash's own import writes the file, then the row. A scan in between
     must not claim the file; the owner's drop is picked up once it settles."""
