@@ -265,7 +265,7 @@ class ReferenceFolderScanTask(BaseTask):
                 rf.layout_unfiled,
             )
 
-        config = self._db.run_task(fetch_folder_config, priority=DBPriority.LOW)
+        config = self._db.run_immediate_read_task(fetch_folder_config)
         (
             self._tags_suffix,
             self._description_suffix,
@@ -1163,7 +1163,7 @@ class ReferenceFolderScanTask(BaseTask):
                     out.setdefault(pic_id, []).append(tag)
             return out
 
-        return self._db.run_task(fetch, priority=DBPriority.LOW)
+        return self._db.run_immediate_read_task(fetch)
 
     def _reconcile_sidecar(
         self,
@@ -1672,7 +1672,7 @@ class ReferenceFolderScanTask(BaseTask):
             rf = session.get(ReferenceFolder, self._folder_id)
             return rf.mount_points if rf is not None else None
 
-        return parse_mount_points(self._db.run_task(fetch, priority=DBPriority.LOW))
+        return parse_mount_points(self._db.run_immediate_read_task(fetch))
 
     def _record_mount_points(self, mounts: set[str]) -> None:
         """Store the folder's mount points.
