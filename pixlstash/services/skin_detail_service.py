@@ -11,6 +11,7 @@ checks which person, set and layer a request names.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -41,6 +42,7 @@ from pixlstash.skin_detail.layers import (
     MAX_MOLES,
     STRENGTH_LIMITS,
     freckle_dials,
+    freckle_swatches,
 )
 from pixlstash.utils import insightface_landmarks as IL
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -63,6 +65,15 @@ FIT_ERRORS = (A.NoEdgesError, ValueError, np.linalg.LinAlgError)
 
 _landmark_lock = threading.Lock()
 _landmark_app = None
+
+# Kept between requests, so that moving one slider of a preview redraws only what it changed: each layer's drawing
+# per face (keyed by the pixels and the face it was drawn on), the picture as read from disk, the landmarks of each
+# face and the freckle maps. Every key names the content or the file's size and time, so a changed picture or map
+# is read again rather than answered from here.
+DRAW_CACHE = A.ArrayCache(128 << 20)
+_pictures = A.ArrayCache(160 << 20)
+_landmarks = A.ArrayCache(1 << 20)
+_maps = A.ArrayCache(96 << 20)
 
 
 def landmark_app():
@@ -175,6 +186,8 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
     }
     if row.kind == "freckles":
         out.update(freckle_dials(layer))
+        # The colour slider's mark at each 0.01 step, from the layer's own stored rule.
+        out["colour_swatches"] = freckle_swatches(layer["draw"])
     elif row.kind == "moles":
         out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
     else:
@@ -284,9 +297,16 @@ def picture_bgr(server, picture_id: int) -> tuple[Picture, np.ndarray]:
     path = ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
     if not path or not os.path.isfile(path):
         raise ValueError("The picture's file is missing on disk.")
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size)
+    hit = _pictures.get(key)
+    if hit is not None:
+        return pic, hit[0]
     bgr = ImageUtils.load_image_or_video_bgr(path)
     if bgr is None:
         raise ValueError("The picture's file could not be read.")
+    bgr.setflags(write=False)  # shared by the requests that read it from the cache
+    _pictures.put(key, (bgr,))
     return pic, bgr
 
 
@@ -294,10 +314,35 @@ def face_landmarks(bgr: np.ndarray, face_id: int, bbox) -> A.FaceLandmarks:
     """InsightFace's points for the face in *bbox*. ValueError, in plain words, when none can be measured."""
     if not bbox:
         raise ValueError("This face has no box on the picture.")
+    digest = hashlib.blake2b(np.ascontiguousarray(bgr).data, digest_size=16)
+    key = (digest.hexdigest(), bgr.shape, tuple(float(v) for v in bbox))
+    hit = _landmarks.get(key)
+    if hit is not None:
+        lm68, lm106 = hit
+        return A.FaceLandmarks(
+            lm68=lm68, lm106=lm106, ref=face_id, bbox=[float(v) for v in bbox]
+        )
     lm = IL.face_landmarks(landmark_app(), bgr, bbox, ref=face_id)
     if lm is None:
         raise ValueError("No face was found in its box on the picture.")
+    _landmarks.put(key, (lm.lm68, lm.lm106))
     return lm
+
+
+def _load_maps(path: str, sha256: str) -> dict:
+    """A freckle layer's arrays (``apply.load_maps``), read once per file and kept while the file is unchanged."""
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size, sha256)
+    hit = _maps.get(key)
+    if hit is not None:
+        return {"lab": hit[0], "ext": hit[1]}
+    maps = A.load_maps(path, sha256)
+    for a in maps.values():
+        a.setflags(
+            write=False
+        )  # shared by every drawing that reads them from the cache
+    _maps.put(key, (maps["lab"], maps["ext"]))
+    return maps
 
 
 def fit(lm: A.FaceLandmarks) -> G.Face:
@@ -508,8 +553,8 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
 
 def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
     """The stack a person's choice draws: the named set (or the first set) at its saved strengths, with the
-    named overrides and any layer's unsaved settings (``_drafted``). ValueError when the choice names a set or a
-    layer the person does not have."""
+    named overrides and any layer's unsaved settings (``_drafted``), leaving out the layers named in ``hidden``.
+    ValueError when the choice names a set or a layer the person does not have."""
     sets = person["sets"]
     if choice is None:
         if not sets:
@@ -522,14 +567,20 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
             raise ValueError(f"Set {wanted!r} is not one of this person's sets.")
         strengths = choice.get("strengths") or {}
     drafts = {} if choice is None else (choice.get("layers") or {})
+    hidden = [] if choice is None else (choice.get("hidden") or [])
+    if not isinstance(hidden, list):
+        raise ValueError("hidden must be a list of layer ids.")
+    hidden = {str(h) for h in hidden}
     by_id = {str(lay["layer_id"]): lay for lay in chosen["layers"]}
-    unknown = sorted((set(strengths) | set(drafts)) - set(by_id))
+    unknown = sorted((set(strengths) | set(drafts) | hidden) - set(by_id))
     if unknown:
         raise ValueError(
             f"Layers {', '.join(unknown)} are not in set {chosen['set_id']}."
         )
     stack = []
     for key, lay in by_id.items():
+        if key in hidden:
+            continue
         strength = strengths.get(key, lay["strength"])
         A.check_strength(lay["kind"], strength)
         maps = None
@@ -537,7 +588,7 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
             if not lay["map_path"] or not lay["layer"].get("map"):
                 raise ValueError(f"The freckle layer {key} has no map file.")
             try:
-                maps = A.load_maps(lay["map_path"], lay["layer"]["map"]["sha256"])
+                maps = _load_maps(lay["map_path"], lay["layer"]["map"]["sha256"])
             except FileNotFoundError as exc:
                 raise ValueError(
                     f"The freckle map of layer {key} is missing from the vault."
@@ -558,8 +609,9 @@ def draw_people(
         img_bgr: BGR uint8 picture.
         people: ``picture_context(...)["people"]``.
         spec: None draws each person's first set at its saved strengths. A dict maps a character id (a string)
-            to ``{"set_id", "strengths": {layer_id: strength}, "layers": {layer_id: draft}, "avoid": [moles]}``
-            (``layers`` and ``avoid`` optional, see ``_drafted``), and draws only the people it names.
+            to ``{"set_id", "strengths": {layer_id: strength}, "layers": {layer_id: draft}, "hidden": [layer_id],
+            "avoid": [moles]}`` (``layers``, ``hidden`` and ``avoid`` optional, see ``_drafted``; a hidden layer is
+            not drawn), and draws only the people it names.
 
     Returns:
         (picture, faces drawn, plain-words messages for each face left as it was).
@@ -581,7 +633,7 @@ def draw_people(
             messages.append(f"A face of {person['name']} was left as it was: {reason}")
         if not stack or not person["faces"]:
             continue
-        out, report = A.apply(out, person["faces"], stack)
+        out, report = A.apply(out, person["faces"], stack, cache=DRAW_CACHE)
         drawn += len(report.drawn)
         for skipped in report.skipped:
             messages.append(

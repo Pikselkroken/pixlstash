@@ -350,6 +350,38 @@ describe("FilterMenu", () => {
     expect(reached).toEqual([]);
   });
 
+  it("leaves a composition's arrows and Enter in a checklist's field to the input method", async () => {
+    const store = useFilterStore();
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Workflow");
+    const field = wrapper.find(".fm-sub input");
+    const highlighted = () => wrapper.find(".fm-check--kbd .fm-check-label").text();
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    expect(highlighted()).toBe("Many");
+
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+    }
+    expect(highlighted()).toBe("Many");
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(highlighted()).toBe("Few");
+
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "ArrowUp", ...init });
+    }
+    expect(highlighted()).toBe("Few");
+    await field.trigger("keydown", { key: "ArrowUp" });
+    expect(highlighted()).toBe("Many");
+
+    // Checked after each: a second toggle would undo the first.
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "Enter", ...init });
+      expect(store.workflowFilter).toEqual([]);
+    }
+    await field.trigger("keydown", { key: "Enter" });
+    expect(store.workflowFilter.map((w) => w.id)).toEqual(["auto:many"]);
+  });
+
   it("leads with Favourites only, counted as the view plus favourite=1", async () => {
     const store = useFilterStore();
     const wrapper = await mountMenu();
@@ -590,6 +622,27 @@ describe("FilterMenu", () => {
     await field.trigger("keydown", { key: "ArrowLeft" });
     expect(wrapper.find(".fm-sub").exists()).toBe(false);
     expect(document.activeElement?.textContent).toContain("Checkpoint");
+    wrapper.unmount();
+  });
+
+  it("leaves a composition's ← to the input method, though the caret reads at the start", async () => {
+    const wrapper = mount(FilterMenu, {
+      props: { countBaseQuery: "set_id=4", open: true },
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await openKind(wrapper, "Checkpoint");
+    // The first composition in an empty field: the value is still "".
+    const field = wrapper.find(".fm-sub input");
+    field.element.setSelectionRange(0, 0);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowLeft", ...init });
+      expect(wrapper.find(".fm-sub").exists()).toBe(true);
+    }
+
+    await field.trigger("keydown", { key: "ArrowLeft" });
+    expect(wrapper.find(".fm-sub").exists()).toBe(false);
     wrapper.unmount();
   });
 

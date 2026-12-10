@@ -1,0 +1,203 @@
+// An export is followed until the server says it ended. No count of polls
+// ends it, so a large export that is still running is never reported as
+// failed. Mounts the real grid the way ImageGridLibraryMoveChunks.test.js does
+// and drives the two export entry points the selection pill calls.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { ref } from "vue";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSelectionStore } from "../../stores/useSelectionStore";
+import { useSortStore } from "../../stores/useSortStore";
+
+const apiGet = vi.fn();
+const apiPost = vi.fn();
+// What `GET /pictures/export/status` answers, per test.
+const exportStatus = vi.fn();
+
+vi.mock("../../utils/apiClient", async () => {
+  const { ref, computed } = await import("vue");
+  return {
+    apiClient: {
+      get: (...args) => apiGet(...args),
+      post: (...args) => apiPost(...args),
+      patch: vi.fn(), put: vi.fn(), delete: vi.fn(),
+    },
+    onSessionReset: () => () => {},
+    activateShareToken: vi.fn(),
+    appendShareToken: (url) => url,
+    checkLoginStatus: vi.fn(), checkSession: vi.fn(),
+    isAuthenticated: ref(true), isReadOnly: computed(() => false),
+    login: vi.fn(), logout: vi.fn(),
+    sessionContext: ref({ scope: "ALL" }),
+    setRequestClientId: vi.fn(),
+    newOperationBatchId: vi.fn(() => `cli-${crypto.randomUUID()}`),
+    operationBatchHeaders: (batchId) => ({ headers: { "X-Operation-Batch-Id": batchId } }),
+    API_BASE_URL: "/api/v1",
+  };
+});
+vi.mock("vuetify/components", async () => {
+  const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
+  return vuetifyComponentStubs();
+});
+vi.mock("vue-router", () => ({
+  useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), currentRoute: ref({ query: {} }) }),
+}));
+
+import ImageGrid from "./ImageGrid.vue";
+
+const TASK_ID = "test-task";
+const ZIP_URL = `/pictures/export/download/${TASK_ID}`;
+const DESTINATION = "/home/me/exports";
+const TOTAL = 5000;
+
+function running(processed) {
+  return { status: "in_progress", processed, total: TOTAL, progress: processed / TOTAL };
+}
+
+const kinds = [
+  {
+    name: "ZIP export",
+    start: (vm) => vm.exportCurrentViewToZip({}),
+    completed: (processed) => ({
+      status: "completed",
+      processed,
+      total: processed,
+      progress: 1,
+      download_url: ZIP_URL,
+    }),
+    expectFinished: () => {
+      expect(apiGet).toHaveBeenCalledWith(ZIP_URL, { responseType: "blob" });
+      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "folder export",
+    start: (vm) => vm.exportCurrentViewToFolder({ destination: DESTINATION }),
+    completed: (processed) => ({
+      status: "completed",
+      processed,
+      total: processed,
+      progress: 1,
+      opened: true,
+    }),
+    expectFinished: (processed) => {
+      expect(posted).toEqual([
+        {
+          level: "success",
+          key: "export-folder",
+          text: `Exported ${processed} pictures to ${DESTINATION}.`,
+        },
+      ]);
+    },
+  },
+];
+
+let wrapper;
+let noticeStore;
+// Every notice an export posted, including ones whose countdown has run out.
+let posted;
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  useSelectionStore().selectedCharacter = "ALL";
+  useSortStore().selectedSort = "DATE";
+  noticeStore = useNoticeStore();
+  posted = [];
+  noticeStore.$onAction(({ name, args: [text, options] }) => {
+    if (["info", "success", "warning", "error"].includes(name)) {
+      posted.push({ level: name, key: options?.key ?? null, text });
+    }
+  });
+  exportStatus.mockReset();
+  apiGet.mockReset().mockImplementation(async (url, config) => {
+    const path = String(url);
+    if (path === "/pictures/export/status") {
+      return { data: await exportStatus(config?.params?.task_id) };
+    }
+    if (path === "/pictures/export" || path.startsWith("/pictures/export?")) {
+      return { data: { task_id: TASK_ID } };
+    }
+    if (path === ZIP_URL) {
+      return {
+        data: new Blob(["test-zip"]),
+        headers: { "content-disposition": 'attachment; filename="test-export.zip"' },
+      };
+    }
+    return { data: path.includes("/count") ? { count: 0 } : [] };
+  });
+  apiPost.mockReset().mockImplementation(async (url) => ({
+    data: String(url).startsWith("/pictures/export/folder?")
+      ? { task_id: TASK_ID }
+      : {},
+  }));
+  // jsdom has no object URLs and would try to navigate on an anchor click.
+  URL.createObjectURL = vi.fn(() => "blob:test-export");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  wrapper?.unmount();
+  wrapper = null;
+  noticeStore.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+// The grid settles on real timers; only what the export does after this runs
+// on fake ones.
+async function mountGrid() {
+  wrapper = mount(ImageGrid, {
+    shallow: true,
+    props: { backendUrl: "/api/v1" },
+    global: {
+      stubs: { "v-icon": true, "v-snackbar": true },
+      config: { compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") } },
+    },
+  });
+  await flushPromises();
+  vi.useFakeTimers();
+}
+
+function card() {
+  return wrapper.vm.$.setupState.exportProgress;
+}
+
+function statusCalls() {
+  return exportStatus.mock.calls.length;
+}
+
+async function advanceSeconds(seconds) {
+  for (let i = 0; i < seconds; i++) await vi.advanceTimersByTimeAsync(1000);
+}
+
+describe.each(kinds)("$name", (kind) => {
+  it("follows an export that runs past ten minutes, then finishes it", async () => {
+    await mountGrid();
+    const answers = 620;
+    exportStatus.mockImplementation(async () =>
+      statusCalls() <= answers ? running(statusCalls()) : kind.completed(answers),
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(610);
+
+    // Ten minutes in and still running on the server: nothing says it failed,
+    // and it is still asked about once a second.
+    expect(posted).toEqual([]);
+    expect(card().visible).toBe(true);
+    expect(card().status).toBe("in_progress");
+    expect(card().processed).toBe(611);
+    expect(statusCalls()).toBe(611);
+
+    await advanceSeconds(15);
+    await done;
+
+    expect(statusCalls()).toBe(answers + 1);
+    kind.expectFinished(answers);
+    expect(posted.filter((n) => n.level === "error")).toEqual([]);
+  });
+});

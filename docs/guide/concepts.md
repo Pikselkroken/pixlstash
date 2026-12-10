@@ -446,8 +446,9 @@ the rule changes the task:
 - **What every workflow needs:** a save node, one positive prompt, `LoadImage`
   picture inputs (`services/workflow_io.py`); bypassed nodes are dropped.
 - **Image to image:** a picture into `VAEEncode` reads `img2img`
-  (`workflow_identity.reduced_workflow_type`); the Edit tab lists `img2img`,
-  `inpaint` and `outpaint` cards (`LightboxEditPanel.vue`).
+  (`workflow_identity.reduced_workflow_type`); the Edit tab lists the `img2img`,
+  `inpaint` and `outpaint` cards their operation menus list
+  (`LightboxEditPanel.vue`).
 - **Inpaint:** `SetLatentNoiseMask`, `VAEEncodeForInpaint` or
   `InpaintModelConditioning` reads `inpaint`; the selection is the loader's
   alpha, and a run whose MASK nothing reads is `mask_not_read`.

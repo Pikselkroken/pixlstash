@@ -43,4 +43,14 @@ describe("smartSetDescription", () => {
       "Smart set: fills itself from a saved filter. Automatic.",
     );
   });
+
+  it("says why a refused filter stopped updating", () => {
+    const smart = { summary: "Tag cat", custom: true, refused: "bad value" };
+    expect(smartSetDescription({ smart })).toBe(
+      "Smart set: fills itself with Tag cat. Not updating, so it keeps the pictures it has: its saved filter is no longer accepted (bad value). Make a new smart set from the filters you want.",
+    );
+    expect(smartSetDescription({ smart, locked: true })).toBe(
+      "Smart set: fills itself with Tag cat. Locked, so it keeps the pictures it has.",
+    );
+  });
 });

@@ -1292,6 +1292,18 @@ describe("a checkpoint that will not load", () => {
     expect(line.tooltip).toBe("SDXL/realvisXL_v5.safetensors");
   });
 
+  it("says ComfyUI alone lacks a file the shelf has", async () => {
+    preflightWorkflowRun.mockResolvedValue(
+      missingFile("realvisXL_v5.safetensors", { on_shelf: true }),
+    );
+    getWorkflowCard.mockResolvedValue(detail({ card: named }));
+    const { wrapper } = await mountWith([KEY], [named]);
+    await settle(wrapper);
+    expect(missingLine(wrapper).text).toBe(
+      "realvisXL_v5 is on your shelf, but this ComfyUI cannot load it from there.",
+    );
+  });
+
   it("offers a download beside the name only where the server can fetch it", async () => {
     // A row's picker, and the text a card with no loader row shows instead.
     for (const [shown, extra, offered] of [

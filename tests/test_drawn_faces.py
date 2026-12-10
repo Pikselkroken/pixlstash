@@ -248,6 +248,7 @@ def _state(server, picture_id):
                 {
                     "index": f.face_index,
                     "bbox": f.bbox,
+                    "detail_bbox": f.detail_bbox,
                     "character_id": f.character_id,
                     "features": f.features,
                     "pack": f.model_pack,
@@ -278,6 +279,9 @@ def test_a_cartoon_gains_its_face_and_loses_the_sentinel(server, pictures, stub)
     x1, y1, x2, y2 = face["bbox"]
     assert x1 <= 600 and y1 <= 50 and x2 >= 750 and y2 >= 200
     assert x2 <= SRC_W and y2 <= SRC_H
+    # The face detailer's box: widened 1.25x about (540, 100) without the
+    # round-up, then to source, so no detection is needed to redraw it.
+    assert face["detail_bbox"] == [581.25, 31.25, 768.75, 218.75]
     # The square crop moved toward the face on the right.
     assert after["crop"] != before["crop"]
     assert after["crop"][0] > before["crop"][0]

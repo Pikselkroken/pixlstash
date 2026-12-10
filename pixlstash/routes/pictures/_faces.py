@@ -236,6 +236,8 @@ def register_routes(router, server):
                 frame_index=frame_index,
                 face_index=next_index,
                 bbox=bbox_vals,
+                # Drawn by hand, so never rounded: the detailer redraws it as is.
+                detail_bbox=bbox_vals,
             )
             session.add(face)
             session.commit()

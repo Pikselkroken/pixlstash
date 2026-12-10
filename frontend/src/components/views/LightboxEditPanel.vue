@@ -333,7 +333,7 @@
               </div>
               <div class="ctx-sep" role="separator"></div>
               <!-- Opens the operation's page in Workflows, where the owner
-                   chooses which Inpaint or Outpaint workflows are listed. -->
+                   chooses which workflows of the mode's type are listed. -->
               <button
                 class="ctx-item edit-choose"
                 type="button"
@@ -342,7 +342,7 @@
               >
                 <v-icon size="16" aria-hidden="true">mdi-playlist-edit</v-icon>
                 <span class="ctx-label-text"
-                  >Choose {{ chooseOperation === "outpaint" ? "Outpaint" : "Inpaint" }}
+                  >Choose {{ operationById(chooseOperation).label }}
                   workflows…</span
                 >
               </button>
@@ -625,6 +625,7 @@ import { isImeKey } from "../../utils/keyboard";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { runTaskLabel } from "../../utils/runTaskLabel";
 import { withRef } from "../../utils/withRef";
+import { operationById } from "../../utils/workflowOperations";
 import { selectNewestStackMember } from "../../utils/stack";
 import { stackMemberIds } from "../../utils/stackMembers";
 import {
@@ -661,10 +662,14 @@ const emit = defineEmits([
 ]);
 const router = useRouter();
 const operations = useWorkflowOperationsStore();
-/** The operation the menu's last row opens: Outpaint while extending. */
-const chooseOperation = computed(() =>
-  extending.value ? "outpaint" : "inpaint",
-);
+/**
+ * The operation the menu's last row opens: Outpaint while extending, Inpaint
+ * with a selection, else Image to Image.
+ */
+const chooseOperation = computed(() => {
+  if (extending.value) return "outpaint";
+  return hasSelection.value ? "inpaint" : "img2img";
+});
 
 /**
  * The edit card types whose graph reads a mask (`workflow_type` says so by its nodes).
@@ -1107,18 +1112,23 @@ async function loadCards({ cached = true } = {}) {
       listWorkflowCards(),
       operations.load(),
     ]);
-    // Image to Image as before. Inpaint and Outpaint only what their
-    // operations' menus list (their pages in Workflows): each type keeps the
-    // places it has in the grid's order, filled in its menu's order.
+    // Only what each type's operation menu lists (its page in Workflows):
+    // each card is pre-flighted below, and pre-flighting every Image to Image
+    // workflow in a large library took the tab many seconds to appear. Each
+    // type keeps the places it has in the grid's order, filled in its menu's
+    // order.
     const menus = {
+      img2img: operations.menu("img2img", all),
       inpaint: operations.menu("inpaint", all),
       outpaint: operations.menu("outpaint", all),
     };
     const ticked = new Set(
-      [...menus.inpaint, ...menus.outpaint].map((card) => card.id),
+      Object.values(menus)
+        .flat()
+        .map((card) => card.id),
     );
     const edits = all
-      .filter((card) => card.type === "img2img" || ticked.has(card.id))
+      .filter((card) => ticked.has(card.id))
       .map((card) => menus[card.type]?.shift() || card);
     const landed = tasksStore.downloadsLanded;
     const runs = await Promise.all(

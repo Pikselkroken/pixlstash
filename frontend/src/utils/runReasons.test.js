@@ -127,6 +127,22 @@ describe("models_downloading refuses until the download lands", () => {
         .text,
     ).toBe("1 model is missing.");
   });
+
+  it("says a missing model is in neither PixlStash nor ComfyUI unless shelved", () => {
+    const read = readReason({
+      code: "missing_models",
+      models: [
+        { file: "gone.safetensors" },
+        { file: "shelved.safetensors", on_shelf: true },
+        { file: "coming.safetensors", downloading: true },
+      ],
+    });
+    expect(read.files.map((file) => file.reason)).toEqual([
+      "not in PixlStash or in ComfyUI",
+      "on your model shelf, but this ComfyUI cannot load it from there",
+      undefined,
+    ]);
+  });
 });
 
 describe("missing_nodes names our own pack", () => {

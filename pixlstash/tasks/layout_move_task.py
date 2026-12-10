@@ -40,6 +40,7 @@ from pixlstash.services.operation_log_service import (
     record_operation_in_session,
 )
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
 
@@ -63,22 +64,31 @@ class LayoutMoveTask(BaseTask):
         self._notifier = notifier
 
     @staticmethod
-    def find_due_pictures(session: Session, limit: int, now: float) -> list:
-        """Return pictures whose layout check has come due.
+    def find_due_pictures(
+        session: Session,
+        limit: int,
+        now: float,
+        suppressed_ids: set[int] | None = None,
+    ) -> list:
+        """Return pictures whose layout check has come due, leaving out
+        *suppressed_ids*.
 
         One indexed predicate over a column that is NULL for everything the
         owner has not just touched, which is what makes this cheap to ask on
         every planning cycle.
         """
+        stmt = (
+            select(Picture)
+            .where(Picture.layout_check_due_at.is_not(None))
+            .where(Picture.layout_check_due_at <= now)
+            .where(Picture.deleted.is_(False))
+        )
+        if suppressed_ids:
+            stmt = stmt.where(
+                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
+            )
         return list(
-            session.exec(
-                select(Picture)
-                .where(Picture.layout_check_due_at.is_not(None))
-                .where(Picture.layout_check_due_at <= now)
-                .where(Picture.deleted.is_(False))
-                .order_by(Picture.layout_check_due_at)
-                .limit(limit)
-            ).all()
+            session.exec(stmt.order_by(Picture.layout_check_due_at).limit(limit)).all()
         )
 
     def _run_task(self):

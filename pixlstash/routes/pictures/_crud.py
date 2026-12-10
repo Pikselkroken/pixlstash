@@ -631,6 +631,7 @@ def register_routes(router, server):
                                 PictureProjectMember.project_id != project_id_target,
                             )
                             .order_by(PictureProjectMember.project_id.asc())
+                            .limit(1)
                         ).first()
                         pic.project_id = (
                             int(fallback_project_id)
@@ -1507,7 +1508,13 @@ def register_routes(router, server):
                         status_code=400,
                         detail="picture_ids must be a non-empty list",
                     )
-                picture_ids = ids
+                try:
+                    picture_ids = [int(pid) for pid in ids]
+                except (TypeError, ValueError):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="picture_ids must contain valid integers",
+                    )
 
         restored_count = len(
             scrapheap_service.restore_pictures(

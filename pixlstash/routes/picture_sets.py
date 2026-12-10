@@ -77,7 +77,10 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
-from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
+from pixlstash.utils.service.smart_set_refresher import (
+    refresh_smart_sets,
+    refusal_reason,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
@@ -138,7 +141,9 @@ class PictureSetResponse(BaseModel):
             "its members come from), ``summary`` (that filter in words), "
             "``removed`` (pictures the owner took out, "
             "which the filter does not put back) and, on the set list, "
-            "``custom`` (the owner has edited its members by hand). Null for "
+            "``custom`` (the owner has edited its members by hand) and "
+            "``refused`` (why the listing refused its filter on the last "
+            "refresh, so the set no longer changes; null otherwise). Null for "
             "an ordinary set, and for a scoped caller."
         ),
     )
@@ -407,7 +412,11 @@ def create_router(server) -> APIRouter:
         )
 
     def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
+        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
+        if not (
+            is_truthy_flag(request.query_params.get("apply_tag_filter"))
+            and server.auth.is_unscoped_owner_request(request)
+        ):
             return []
         try:
             user = server.auth.get_user_for_request(request)
@@ -635,7 +644,15 @@ def create_router(server) -> APIRouter:
                 set_dict = safe_model_dict(s)
                 if s.smart:
                     # Custom: the owner's own rows or removals (#2148).
-                    set_dict["smart"] = {**s.smart, "custom": s.id in custom_ids}
+                    set_dict["smart"] = {
+                        **s.smart,
+                        "custom": s.id in custom_ids,
+                        # A rule saved before a check was added (#3190,
+                        # #3240) fails every refresh: the owner sees why.
+                        "refused": refusal_reason(
+                            server.vault.library_uuid, int(s.id), s.smart.get("filter")
+                        ),
+                    }
                 narrow_project_fields(
                     set_dict, project_ids_by_set.get(int(s.id), []), visible_projects
                 )
@@ -959,11 +976,13 @@ def create_router(server) -> APIRouter:
             select(PictureSet.set_icon)
             .where(PictureSet.set_icon.in_(_SET_ICONS))
             .order_by(PictureSet.id.desc())
+            .limit(1)
         ).first()
         last_color = session.exec(
             select(PictureSet.set_color)
             .where(PictureSet.set_color.in_(_SET_COLORS))
             .order_by(PictureSet.id.desc())
+            .limit(1)
         ).first()
         icon = _next_from_palette(
             _SET_ICONS, last_icon, {row[0] for row in siblings if row[0]}

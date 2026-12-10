@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { nextTick } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -45,6 +46,7 @@ vi.mock("../../api/config", () => ({
   patchUserConfig: (...args) => compute.patchUserConfig(...args),
 }));
 
+import { apiClient } from "../../utils/apiClient";
 import ComputeSection from "./ComputeSection.vue";
 
 function installDesktop(accelState) {
@@ -451,11 +453,41 @@ describe("Which GPU PixlStash uses", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("Failed to load the sharing settings.");
     expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
+    // The error stands alone: no 2 GB floor and no "Loading…" that never ends.
+    expect(wrapper.find(".vram-meta").text()).toBe("");
     // Nor the run-alone switch: its default is not the stored value.
     const sw = wrapper.findAllComponents({ name: "v-switch" }).find(
       (c) => c.attributes("aria-label") === "Run a workflow alone after it runs out of memory",
     );
     expect(sw.attributes("disabled")).toBe("true");
+  });
+
+  // The card's size comes from the progress poll, which can take seconds on a
+  // large library. Until it lands the row's refs hold the 2 GB floor, which is
+  // neither the stored limit nor the card's range.
+  it("shows no VRAM limit until the card's size arrives, then the stored one", async () => {
+    let answerPoll;
+    const poll = new Promise((resolve) => {
+      answerPoll = resolve;
+    });
+    apiClient.get.mockImplementation((url) =>
+      url === "/workers/progress" ? poll : Promise.resolve({ data: {} }),
+    );
+    try {
+      const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+      await flushPromises();
+      expect(wrapper.find(".vram-value").text()).toBe("—");
+      expect(wrapper.find(".vram-meta").text()).toBe("Loading…");
+      expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
+
+      answerPoll({ data: { process: { vram_total_gb: 24 } } });
+      await flushPromises();
+      expect(wrapper.find(".vram-value").text()).toBe("8 GB");
+      expect(wrapper.find(".vram-meta").text()).toBe("max 22 GB");
+      expect(compute.patchUserConfig).not.toHaveBeenCalled();
+    } finally {
+      apiClient.get.mockReset().mockResolvedValue({ data: {} });
+    }
   });
 
   it("writes the run-alone switch through the user config", async () => {
@@ -468,6 +500,24 @@ describe("Which GPU PixlStash uses", () => {
     sw.vm.$emit("update:modelValue", false);
     await flushPromises();
     expect(compute.patchUserConfig).toHaveBeenCalledWith({ auto_exclusive_after_oom: false });
+  });
+
+  // Closing Settings unmounts the pane, so a limit moved just before the
+  // close is still inside the save's debounce.
+  it("saves a VRAM limit still waiting to save when Settings closes", async () => {
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await nextTick();
+      expect(compute.patchUserConfig).not.toHaveBeenCalled();
+
+      wrapper.unmount();
+      expect(compute.patchUserConfig.mock.calls).toEqual([[{ max_vram_gb: 6 }]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

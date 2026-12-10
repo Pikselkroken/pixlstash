@@ -854,9 +854,16 @@ class FaceExtractionTask(BaseTask):
                             img.shape[0],
                             face_expand_fraction,
                         )
+                        detail_bbox = Face.widen_face_bbox(
+                            face.bbox,
+                            img.shape[1],
+                            img.shape[0],
+                            face_expand_fraction,
+                        )
                         # Scale bbox from loaded-image space to original pixel space.
                         if inv_scale != 1.0 and expanded_bbox:
                             expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                            detail_bbox = [v * inv_scale for v in detail_bbox]
                         features_bytes = None
                         if hasattr(face, "embedding") and face.embedding is not None:
                             features_bytes = face.embedding.astype("float32").tobytes()
@@ -865,6 +872,7 @@ class FaceExtractionTask(BaseTask):
                                 picture_id=pic.id,
                                 face_index=-1,
                                 bbox=expanded_bbox,
+                                detail_bbox=detail_bbox,
                                 character_id=None,
                                 frame_index=0,
                                 features=features_bytes,
@@ -941,17 +949,25 @@ class FaceExtractionTask(BaseTask):
                                     file_path,
                                     frame_index,
                                 )
+                            detail_bbox = Face.widen_face_bbox(
+                                face.bbox,
+                                frame.shape[1],
+                                frame.shape[0],
+                                face_expand_fraction,
+                            )
                             if frame_index == 0:
                                 # Loaded-frame space, matching first_frame.
                                 first_bboxes.append(expanded_bbox)
                             # Scale bbox from loaded-frame space to source pixels.
                             if inv_scale != 1.0 and expanded_bbox:
                                 expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                                detail_bbox = [v * inv_scale for v in detail_bbox]
                             face_objects.append(
                                 Face(
                                     picture_id=pic.id,
                                     face_index=-1,
                                     bbox=expanded_bbox,
+                                    detail_bbox=detail_bbox,
                                     character_id=None,
                                     frame_index=frame_index,
                                     features=features_bytes,
@@ -1145,9 +1161,8 @@ class FaceExtractionTask(BaseTask):
         """Submit the face rows and thumbnail crops to the writer; return the future.
 
         Called AFTER releasing the inference semaphore so that the SQLite
-        commit does not block the next task from starting inference. The
-        caller waits on the returned future before the task completes - see
-        `_run_task` for why that wait is load-bearing.
+        commit does not block the next task from starting inference. The task
+        completes without waiting on the returned future - see `_run_task`.
         """
         if not bulk_faces and not bulk_thumbnail_crops:
             return None

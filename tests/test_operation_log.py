@@ -22,6 +22,8 @@ Covers the three things the design rests on:
    ``anomaly_tag_uncertainty`` recomputed and the cached smart score dropped.
    A half-undo - the tag back but the rejection still on file - is the failure
    these tests exist to prevent.
+6. **Read cost** - the history lookups build only the row they act on, so undo,
+   redo and the undo state do not grow with the length of the history.
 """
 
 import gc
@@ -30,12 +32,14 @@ import json
 import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy import event
 from sqlmodel import delete, select, update
 
 from pixlstash.db_models import (
@@ -953,6 +957,41 @@ def test_undo_restores_before_state_and_redo_restores_after(client, server):
     assert _tags(server, picture_id) == ["sunset"]
 
 
+def test_redo_after_two_undos_replays_the_older_operation_first(client, server):
+    """Redo is the mirror of undo: the last one undone is the first one redone.
+
+    Undo walks history newest-first, so after two undos the most recently
+    undone operation is the OLDER one. Replaying the newer one first would lay
+    its after-state over a history that has not reached it yet, and the older
+    redo that follows would then roll the picture back to the middle state
+    while both rows read "applied".
+    """
+    picture_id = _upload(client)
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "one"})
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "two"})
+    first, second = sorted(
+        (row for row in _operations(server) if row["op_type"] == "pictures.tags.add"),
+        key=lambda row: row["id"],
+    )[-2:]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, picture_id) == []
+
+    state = client.get(f"{API}/operations/undo-state").json()
+    assert state["next_redo"]["id"] == first["id"]
+
+    redo = client.post(f"{API}/operations/redo")
+    assert redo.status_code == 200, redo.text
+    assert [op["id"] for op in redo.json()["operations"]] == [first["id"]]
+    assert _tags(server, picture_id) == ["one"]
+
+    state = client.get(f"{API}/operations/undo-state").json()
+    assert state["next_redo"]["id"] == second["id"]
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert sorted(_tags(server, picture_id)) == ["one", "two"]
+
+
 def test_undo_of_bulk_rating_reverts_every_target(client, server):
     ids = [_upload(client) for _ in range(3)]
     client.post(
@@ -1240,6 +1279,99 @@ def test_recording_a_new_operation_invalidates_the_redo_stack(client, server):
 def test_undo_with_nothing_to_undo_is_409(client, server):
     assert client.post(f"{API}/operations/undo").status_code == 409
     assert client.post(f"{API}/operations/redo").status_code == 409
+
+
+@contextmanager
+def _hydrated_operation_ids():
+    """Collect the id of every ``Operation`` the ORM builds inside the block.
+
+    The ``load`` event fires once per row a query materialises into a session,
+    so this sees every row the SQL returned, not only the one the caller kept.
+    ``reset_operation_log`` empties the table before each test, so every row
+    seen here belongs to the calling test.
+    """
+    loaded: list[int] = []
+
+    def _on_load(target, _context):
+        loaded.append(target.id)
+
+    event.listen(Operation, "load", _on_load)
+    try:
+        yield loaded
+    finally:
+        event.remove(Operation, "load", _on_load)
+
+
+def test_history_lookups_build_only_the_operation_they_act_on(client, server):
+    """Undo state, undo and redo each hydrate just the row they return.
+
+    ``Result.first()`` adds no LIMIT and an ORM result is buffered, so an
+    unlimited "newest applied" lookup builds the whole applied history to keep
+    one row. Two rows on each side of the history make that visible.
+    """
+    picture_id = _upload(client)
+    for tag in ("one", "two", "three", "four"):
+        response = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": tag})
+        assert response.status_code == 200, response.text
+    four, three, two, one = [op["id"] for op in _operations(server)]
+    for _ in range(2):
+        assert client.post(f"{API}/operations/undo").status_code == 200
+
+    with _hydrated_operation_ids() as loaded:
+        state = client.get(f"{API}/operations/undo-state").json()
+    assert state["next_undo"]["id"] == two
+    assert state["next_redo"]["id"] in (three, four)
+    assert sorted(loaded) == sorted([two, state["next_redo"]["id"]])
+
+    with _hydrated_operation_ids() as loaded:
+        response = client.post(f"{API}/operations/undo")
+    assert response.status_code == 200, response.text
+    assert [op["id"] for op in response.json()["operations"]] == [two]
+    assert loaded == [two]
+
+    next_redo = client.get(f"{API}/operations/undo-state").json()["next_redo"]["id"]
+    with _hydrated_operation_ids() as loaded:
+        response = client.post(f"{API}/operations/redo")
+    assert response.status_code == 200, response.text
+    assert [op["id"] for op in response.json()["operations"]] == [next_redo]
+    assert loaded == [next_redo]
+    assert one not in loaded
+
+
+def test_stale_batch_check_builds_only_the_newest_blocking_operation(client, server):
+    """The interleaved-batch refusal names, and builds, one blocking row."""
+    picture_id = _upload(client)
+    batch_id = operation_log_service.new_batch_id()
+
+    def add_tag(session, tag):
+        session.add(Tag(picture_id=picture_id, tag=tag))
+        session.flush()
+
+    def record(tag, op_type, batch=None):
+        _result, operation = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            add_tag,
+            tag,
+            op_type=op_type,
+            picture_ids=[picture_id],
+            batch_id=batch,
+        )
+        return operation["id"]
+
+    oldest_member = record("batched-a", "test.batch", batch_id)
+    record("unrelated-older", "test.unrelated")
+    newest_blocker = record("unrelated-newer", "test.unrelated")
+    newest_member = record("batched-b", "test.batch", batch_id)
+
+    with _hydrated_operation_ids() as loaded:
+        response = client.post(f"{API}/operations/batches/{batch_id}/undo")
+
+    assert response.status_code == 409, response.text
+    assert (
+        f"operation {newest_blocker} must be undone first"
+        in (response.json()["detail"])
+    )
+    assert sorted(loaded) == sorted([newest_member, oldest_member, newest_blocker])
 
 
 def test_batch_undo_reverts_the_whole_bulk_action_in_one_call(client, server):

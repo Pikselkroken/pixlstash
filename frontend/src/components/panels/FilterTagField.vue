@@ -370,7 +370,10 @@ function toggleGroup(item) {
 
 // → opens the highlighted group in the BY GROUP list, and a second → steps
 // into its tags. Anywhere else (a typed query, a tag row) it is the caret's.
+// An input method's → is its composition's: `query` lags the composition, so
+// the field can read empty, and look like browsing, while it is not.
 function onRight(event) {
+  if (isImeKey(event)) return;
   const item = items.value[highlight.value];
   if (!browsing.value || item?.kind !== "group") return;
   event.preventDefault();
@@ -433,8 +436,10 @@ function act(what, chip, rowId) {
   fieldRef.value?.focus();
 }
 
-function removeLast() {
-  if (query.value) return;
+// An input method's Backspace edits its composition, which `query` does not
+// hold yet: the field reads empty while it is not.
+function removeLast(event) {
+  if (query.value || isImeKey(event)) return;
   const row = [...props.rows].reverse().find((r) => r.chips.length);
   if (row) emit("remove", row.chips[row.chips.length - 1], row.id);
 }

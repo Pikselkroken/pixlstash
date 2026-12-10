@@ -42,6 +42,8 @@ const savingLabel = ref({});
 const saveLabelError = ref({});
 
 // ── Fetch on open ──────────────────────────────────────────────────────────
+// Immediate: Settings mounts its panes on each open with `open` already true,
+// so a watcher that waits for a change would never read.
 watch(
   () => props.open,
   (isOpen) => {
@@ -51,6 +53,7 @@ watch(
       store.fetchSnapshotSettings();
     }
   },
+  { immediate: true },
 );
 
 // ── Computed ──────────────────────────────────────────────────────────────

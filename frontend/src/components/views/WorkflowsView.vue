@@ -883,6 +883,19 @@ watch(
   },
   { immediate: true },
 );
+// An operation's page lists every workflow, so the sidebar's Type and Base
+// model facets do not apply there. Clear them, or their chips stay over the
+// page and come back on the grid. However the page was opened: the sidebar,
+// a link, or another screen's button. The place (Favourites) is kept.
+watch(
+  () => operations.shown,
+  (shown) => {
+    if (shown) {
+      store.setFilters({ type: null, checkpoint: null, baseModel: null });
+    }
+  },
+  { immediate: true },
+);
 // The other way round: leaving the linked page from the sidebar changes the
 // link too, or a reload, a copied link or Back would open the page that was
 // left. Another operation takes the link over; a place, a facet or Templates

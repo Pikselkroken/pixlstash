@@ -47,6 +47,7 @@ from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
 )
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.filter_helpers import (
@@ -55,6 +56,7 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_project_fields,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.export_utils import (
     _WatermarkSink,
     safe_archive_stem,
@@ -359,11 +361,14 @@ def create_router(server) -> APIRouter:
         visible_projects = visible_project_ids(server, request)
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_project_membership_ids"
+            )
             rows = session.exec(
                 select(
                     PictureProjectMember.project_id, PictureProjectMember.picture_id
                 ).where(
-                    PictureProjectMember.picture_id.in_(ids),
+                    PictureProjectMember.picture_id.in_(id_scope),
                 )
             ).all()
             assignments: dict[int, list[int]] = {}
@@ -610,7 +615,8 @@ def create_router(server) -> APIRouter:
 
         Characters and picture sets belonging to the project have their
         project_id nulled (they become unassigned).  Attachments and their
-        files are permanently removed.
+        files are permanently removed.  A smart set that was in the project
+        is refreshed for the projects it is still in.
         """
         server.auth.require_user_id(request)
 
@@ -672,14 +678,17 @@ def create_router(server) -> APIRouter:
                     select(PictureProjectMember.project_id)
                     .where(PictureProjectMember.picture_id == picture.id)
                     .order_by(PictureProjectMember.project_id.asc())
+                    .limit(1)
                 ).first()
                 session.add(picture)
 
+            # Read before the commit, which expires every loaded set.
+            smart_set_ids = [int(s.id) for s in affected_sets if s.smart]
             session.delete(project)  # cascade-deletes ProjectAttachment rows
             session.commit()
-            return attachment_paths
+            return attachment_paths, smart_set_ids
 
-        attachment_paths = server.vault.db.run_task(
+        attachment_paths, smart_set_ids = server.vault.db.run_task(
             do_delete, project_id, priority=DBPriority.IMMEDIATE
         )
         server.vault.revoke_share_links("project", [project_id])
@@ -711,6 +720,19 @@ def create_router(server) -> APIRouter:
             except OSError as exc:
                 logger.debug("Left project folder %s in place: %s", folder, exc)
 
+        # A set's projects scope its rule, so a smart set's members follow them.
+        # The delete has committed: a failed refresh is logged, not answered.
+        if smart_set_ids:
+            try:
+                refresh_smart_sets(server, smart_set_ids)
+            except Exception as exc:
+                logger.warning(
+                    "Smart sets %s were not refreshed after project %s was deleted: %s",
+                    smart_set_ids,
+                    project_id,
+                    exc,
+                    exc_info=True,
+                )
         return {"status": "deleted", "id": project_id}
 
     @router.get(
@@ -739,7 +761,10 @@ def create_router(server) -> APIRouter:
                 ) from exc
 
         hidden_tags = []
-        if is_truthy_flag(request.query_params.get("apply_tag_filter")):
+        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
+        if is_truthy_flag(
+            request.query_params.get("apply_tag_filter")
+        ) and server.auth.is_unscoped_owner_request(request):
             try:
                 user = server.auth.get_user_for_request(request)
             except HTTPException:

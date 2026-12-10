@@ -13,8 +13,9 @@ from io import BytesIO
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
-from pixlstash.db_models import Picture
+from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
 from pixlstash.services import share_service
 from pixlstash.utils.image_processing.image_utils import (
@@ -352,6 +353,78 @@ def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_ava
         gc.collect()
 
 
+def test_a_share_link_sends_a_photo_stored_on_its_side_upright():
+    """A rotate writes only the EXIF orientation, which a browser applies to a
+    JPEG and to no other format, so a link to a rotated PNG is sent turned,
+    with or without a watermark, and keeps its text chunks."""
+    temp_dir, client, server = _setup()
+    try:
+        text = PngInfo()
+        text.add_text("Description", "kept")
+        buf = BytesIO()
+        Image.new("RGB", (40, 20), (255, 0, 0)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("wide.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        r = client.post(
+            f"{API_PREFIX}/pictures/rotate",
+            json={"picture_ids": [pid], "direction": "cw"},
+        )
+        assert r.json()["rotated_picture_ids"] == [pid], r.text
+
+        served = {}
+        for wm in (False, True):
+            link = mint_read_token(
+                client,
+                f"link {wm}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=wm,
+            )
+            r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+            assert r.status_code == 200, r.text
+            with Image.open(BytesIO(r.content)) as shown:
+                served[wm] = (shown.size, shown.text.get("Description"))
+        assert served == {False: ((20, 40), "kept"), True: ((20, 40), "kept")}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_share_link_keeps_the_text_exif_chunk_of_a_png_it_turns():
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    temp_dir, client, server = _setup()
+    try:
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        text = PngInfo()
+        text.add_text("exif", exif.tobytes())
+        buf = BytesIO()
+        Image.new("RGB", (40, 20)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("exif-text.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        link = mint_read_token(client, "link", resource_type="picture", resource_id=pid)
+
+        r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+        assert r.status_code == 200, r.text
+        with Image.open(BytesIO(r.content)) as shown:
+            assert (shown.size, shown.getexif().get(0x0110)) == (
+                (20, 40),
+                "PixlCam 9000",
+            )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 @pytest.mark.parametrize("watermark", ["missing", "available"])
 def test_an_unmarked_cached_render_is_never_served_to_a_watermark_token(
     monkeypatch, watermark
@@ -624,16 +697,28 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
             stems[picture_id] for picture_id in searched
         )
 
-        # An export by ``id=`` or by search does not list, so the view's
-        # filter, sort and flags it carries are not read and not refused.
+        # An export by ``id=`` does not list, so the view's filter, sort and
+        # flags it carries are not read and not refused. A search export reads
+        # them through the search (#3048), so a malformed one is refused.
         unread = [
             ("favourite", "maybe"),
             ("set_mode", "maybe"),
             ("sort", "maybe"),
             ("descending", "maybe"),
+            ("min_score", "abc"),
         ]
         assert _exported_stems(client, [("id", lighthouse)] + unread) == ["Bad1"]
-        assert _exported_stems(client, [("query", "lighthouse")] + unread) == ["Bad1"]
+        for malformed in unread:
+            resp = client.get(
+                "/pictures/export", params=[("query", "lighthouse"), malformed]
+            )
+            assert resp.status_code in (400, 422), (malformed, resp.text)
+        # The search answers a likeness sort with no reference, unsorted, so a
+        # search export takes it too rather than refusing what the grid shows.
+        likeness = [("query", "lighthouse"), ("sort", "CHARACTER_LIKENESS")]
+        resp = client.get("/pictures/search", params=likeness)
+        assert [row["id"] for row in resp.json()] == [lighthouse], resp.text
+        assert _exported_stems(client, likeness) == ["Bad1"]
         # Every export reads only_deleted, so a malformed one is still refused.
         for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
             resp = client.get(
@@ -643,6 +728,80 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
                 422,
                 "Invalid boolean 'maybe'",
             ), scope
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_returns(
+    monkeypatch,
+):
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
+        ids = [_upload_picture(client, name) for name in files]
+        stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
+        scored, in_person, in_library, unmatched = ids
+        for pid in (scored, in_person, in_library):
+            for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+                resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+        for tag in ["whale", "ocean", "water", "splash"]:
+            resp = client.post(f"/pictures/{unmatched}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+
+        # A set of two matches and the picture that does not match.
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        for pid in (scored, in_person, unmatched):
+            resp = client.post(f"/picture_sets/{set_id}/members/{pid}")
+            assert resp.status_code == 200, resp.text
+        project_id = _project_holding(client, scored)
+        resp = client.patch(f"/pictures/{scored}", json={"score": 5})
+        assert resp.status_code == 200, resp.text
+        char_id = client.post("/characters", json={"name": "Keeper"}).json()[
+            "character"
+        ]["id"]
+
+        def link_face(session):
+            # face_index away from 0, clear of an asynchronously detected face.
+            session.add(
+                Face(
+                    picture_id=in_person,
+                    frame_index=0,
+                    face_index=5,
+                    character_id=char_id,
+                    bbox=[0, 0, 64, 64],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(link_face)
+
+        # Each view, and what its search answers. Before #3048 the set view
+        # exported the whole set and the rest exported all three matches.
+        views = {
+            "set": ([("set_id", set_id)], [scored, in_person]),
+            "person": ([("character_id", char_id)], [in_person]),
+            "project": ([("project_id", project_id)], [scored]),
+            "min score": ([("min_score", 3)], [scored]),
+        }
+        for name, (view, expected) in views.items():
+            params = [("query", "lighthouse")] + view
+            resp = client.get("/pictures/search", params=params)
+            assert resp.status_code == 200, (name, resp.text)
+            searched = sorted(row["id"] for row in resp.json())
+            assert searched == sorted(expected), name
+            assert _exported_stems(client, params) == sorted(
+                stems[pid] for pid in searched
+            ), name
     finally:
         server.close()
         temp_dir.cleanup()

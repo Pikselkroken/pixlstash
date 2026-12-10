@@ -81,6 +81,32 @@ describe("onMenuKeydown", () => {
     expect(press(menu, "Enter").defaultPrevented).toBe(false);
   });
 
+  // A find field in the menu (the Studio scene's picker) sends its arrows
+  // here. Firefox flags a composition's keys `isComposing`; others send
+  // keyCode 229. Either way the key is the input method's.
+  it("leaves a find field's composition keys to the input method", () => {
+    buildMenu(`<input id="find" />${ROWS}`);
+    const find = document.getElementById("find");
+    find.focus();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ["ArrowDown", "ArrowUp", "Home", "End"]) {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        find.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(find);
+      }
+    }
+    find.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    expect(document.activeElement.id).toBe("a");
+  });
+
   it("does nothing when the menu holds no enabled row", () => {
     const menu = buildMenu(`<button class="ctx-item" id="a" disabled>A</button>`);
     expect(press(menu, "ArrowDown").defaultPrevented).toBe(false);

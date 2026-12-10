@@ -595,7 +595,13 @@ onMounted(() => {
 onUnmounted(() => {
   if (stopProgress) stopProgress();
   if (portCheckTimer) clearTimeout(portCheckTimer);
-  if (maxVramGbSaveTimer) clearTimeout(maxVramGbSaveTimer);
+  // Closing Settings unmounts the pane: a VRAM limit still inside its
+  // debounce is saved now rather than dropped.
+  if (maxVramGbSaveTimer) {
+    clearTimeout(maxVramGbSaveTimer);
+    maxVramGbSaveTimer = null;
+    saveMaxVramGb();
+  }
   if (maxVramGbSavedTimer) clearTimeout(maxVramGbSavedTimer);
 });
 
@@ -902,7 +908,9 @@ watch(
           sub="Caps PixlStash's own tagging and search. ComfyUI and training are not limited."
         >
           <div class="vram-row">
-            <span class="vram-value">{{ maxVramGbValue }} GB</span>
+            <!-- Until the stored limit and the card's size are both read, the
+                 refs hold the 2 GB floor: show no number rather than that. -->
+            <span class="vram-value">{{ maxVramGbAutoSaveReady ? `${maxVramGbValue} GB` : "—" }}</span>
             <div class="vram-track">
               <v-slider
                 v-model="maxVramGbValue"
@@ -918,7 +926,8 @@ watch(
               />
             </div>
             <span class="vram-meta">
-              max {{ maxVramGbMax }} GB
+              <template v-if="maxVramGbAutoSaveReady">max {{ maxVramGbMax }} GB</template>
+              <template v-else-if="!sharingError">Loading…</template>
               <template v-if="maxVramGbError">
                 · <span class="vram-err">{{ maxVramGbError }}</span>
               </template>

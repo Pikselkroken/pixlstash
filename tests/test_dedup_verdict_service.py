@@ -22,6 +22,8 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -52,6 +54,7 @@ from pixlstash.services import keep_cover_only_service, operation_log_service
 from pixlstash.services import set_lock_service as set_locks
 from pixlstash.services.dedup_tier_service import TierPolicy
 from pixlstash.services.dedup_verdict_service import DedupVerdictError
+from pixlstash.tasks.base_task import TaskStatus
 
 
 @pytest.fixture
@@ -572,7 +575,9 @@ def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
 
     _run(server, extract)
     with caplog.at_level("INFO", logger="pixlstash.vault"):
-        server.vault._process_pending_character_assignments([ids["other"]])
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
 
     assert _person_state(server, ids) == (None, None)
     assert [
@@ -581,6 +586,82 @@ def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
         f"Picture {ids['other']}: no face was found, so pending person "
         f"{ids['alice']} is dropped."
     ]
+
+
+def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
+    server, monkeypatch
+):
+    """Face extraction finishes before its face rows are written: they wait in
+    the writer's queue. A stack's person waiting on the copy gets the face once
+    it is written, even when another write holds the database meanwhile and
+    the rows wait at a lower priority than the match."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (ids["alice"], None)
+
+    db = server.vault.db
+    holding = threading.Event()
+    release = threading.Event()
+    matching = threading.Event()
+    submit = db.submit_task
+
+    matches = []
+
+    def submit_and_tell(func, *args, **kwargs):
+        future = submit(func, *args, **kwargs)
+        if func.__name__ == "_assign_if_pending":
+            matches.append(future)
+            matching.set()
+        return future
+
+    def hold(_session):
+        holding.set()
+        assert release.wait(timeout=10)
+
+    def found_face(session):
+        return session.exec(
+            select(Face.id).where(Face.picture_id == ids["other"])
+        ).one()
+
+    def write_face(session):
+        session.add(Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30]))
+        session.commit()
+
+    monkeypatch.setattr(db, "submit_task", submit_and_tell)
+    held = db.submit_task(hold, priority=DBPriority.LOW)
+    assert holding.wait(timeout=10)
+    face_write = db.submit_task(write_face, priority=DBPriority.LOW)
+    task = SimpleNamespace(
+        type="FaceExtractionTask",
+        status=TaskStatus.COMPLETED,
+        result={
+            "changed": [(Picture, ids["other"], "faces", None)],
+            "picture_ids": [ids["other"]],
+        },
+        params={},
+        pending_writes=[face_write],
+    )
+    done = threading.Thread(
+        target=server.vault._on_task_completed,
+        args=(task, None),
+        name="face-extraction-done",
+    )
+    done.start()
+    try:
+        # The hook runs on the GPU worker: it returns while the writer is
+        # still held.
+        done.join(timeout=10)
+        assert not done.is_alive()
+    finally:
+        release.set()
+    held.result(timeout=10)
+
+    face_write.result(timeout=10)
+    assert matching.wait(timeout=10)
+    matches[0].result(timeout=10)
+    ids["unnamed_face"] = _run(server, found_face)
+    assert _person_state(server, ids) == (None, ids["alice"])
 
 
 def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(server):
@@ -607,7 +688,9 @@ def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(serve
     engine = server.vault.db._engine
     event.listen(engine, "checkout", reverse)
     try:
-        server.vault._process_pending_character_assignments([ids["other"]])
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
     finally:
         event.remove(engine, "checkout", reverse)
 
@@ -2668,7 +2751,10 @@ def test_the_dry_run_still_counts_a_cover_that_gains_from_an_unfrozen_twin(serve
             # The stored preselection is the frozen one, so the preview has to
             # move the cover exactly as the real run does.
             {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
-            {"pixel_sha": "aaa", "size_bytes": 100},
+            # Ranked second on smart score, so the run moves the cover here. A
+            # tag also ranks a member up, so the tagged twin must not outrank
+            # it, or the moved cover would already carry the tag.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.0},
             {"pixel_sha": "aaa", "size_bytes": 100, "tags": ["sunset"]},
         ],
     )
@@ -2680,6 +2766,150 @@ def test_the_dry_run_still_counts_a_cover_that_gains_from_an_unfrozen_twin(serve
     ]
     assert summary["pictures"] == 2
     assert summary["covers_gaining_tags"] == 1
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    # The run did move the cover to the untagged twin the preview counted.
+    assert _picture(server, ids[1]).stack_position == 0
+
+
+# ── the preview's member read ─────────────────────────────────────────────────
+
+
+def _picture_walks(plan: list[str]) -> list[str]:
+    """The plan lines that visit every live picture rather than named ones.
+
+    ``picture`` reached through ``ix_picture_deleted`` on ``deleted`` alone, or
+    scanned outright, costs the whole library; reached by ``rowid`` it costs the
+    pictures asked for.
+    """
+    return [
+        line
+        for line in plan
+        if line.startswith("SCAN picture")
+        or (line.startswith("SEARCH picture") and line.endswith("(deleted=?)"))
+    ]
+
+
+def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
+    """The preview's member read must cost the groups, not the library.
+
+    Joined to ``picture`` in one statement, SQLite (this database never runs
+    ``ANALYZE``) drove the read from ``picture`` and probed every live picture
+    once per planned group, so a library with thousands of groups outlasted the
+    client's timeout. The plan does not depend on the row counts, so a small
+    library shows it: every statement the summary runs over its own scopes is
+    explained on its own connection, while those scopes exist.
+    """
+    specs = []
+    for index in range(3):
+        specs.extend(
+            [
+                {"pixel_sha": f"sha{index}", "size_bytes": 100 + index},
+                {"pixel_sha": f"sha{index}", "size_bytes": 100 + index},
+            ]
+        )
+    _seed(server, specs)
+    _scan(server)
+
+    engine = server.vault.db._engine
+    plans: list[list[str]] = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        collapsed = " ".join(statement.split()).lower()
+        if executemany or not collapsed.startswith("select"):
+            return
+        if "_pixlstash_dry_run_" not in collapsed:
+            return
+        rows = cursor.connection.execute(
+            "EXPLAIN QUERY PLAN " + statement, parameters
+        ).fetchall()
+        plans.append([str(row[-1]) for row in rows])
+
+    event.listen(engine, "after_cursor_execute", explain)
+    try:
+        report = _run(
+            server, verdicts.bulk_auto_stack_in_session, None, None, True, None
+        )
+    finally:
+        event.remove(engine, "after_cursor_execute", explain)
+
+    assert report["dry_run_summary"]["groups"] == 3
+    assert plans, "the summary ran no statement over its scopes"
+    # Members are found through their group's index...
+    assert any(
+        line.startswith("SEARCH dedupgroupmember") and line.endswith("(group_id=?)")
+        for plan in plans
+        for line in plan
+    ), plans
+    # ...and no statement walks the library to find them.
+    assert [walk for plan in plans for walk in _picture_walks(plan)] == [], plans
+
+
+def test_the_dry_run_leaves_out_a_member_scrapheaped_after_the_scan(server):
+    """A member deleted since the scan is neither promised nor a source of tags.
+
+    The scan wrote three members; the run reads only the live ones
+    (:func:`verdicts._load_group`), so the preview must too.
+    """
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
+            {"pixel_sha": "aaa", "size_bytes": 100},
+            {"pixel_sha": "aaa", "size_bytes": 100, "tags": ["fake-portrait"]},
+        ],
+    )
+    _scan(server)
+
+    def scrapheap(session):
+        picture = session.get(Picture, ids[2])
+        picture.deleted = True
+        session.add(picture)
+        session.commit()
+
+    _run(server, scrapheap)
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)
+    summary = report["dry_run_summary"]
+    assert summary["groups"] == 1
+    assert summary["pictures"] == 2
+    assert summary["covers_gaining_tags"] == 0
+
+
+def test_the_dry_run_moves_a_frozen_cover_where_the_run_moves_it(server):
+    """The preview's fallback cover is the member the run makes the cover.
+
+    The stored preselection is frozen, so both fall back to the first stackable
+    member. The run reads a group in ``position`` (ranking) order; the preview
+    read it in whatever order its join produced, which for these ids put the
+    starred twin first and promised no score lift where the run makes one.
+    """
+    ids = _seed(
+        server,
+        [
+            # Ranked first, so the scan preselects it; then frozen.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
+            # Ranked last on smart score, but the only one the owner starred.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0, "score": 5},
+            # Ranked second: the run's fallback cover, with nothing starred.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 3.0},
+        ],
+    )
+    _lock_set(server, "Frozen", [ids[0]])
+    _scan(server)
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["pictures"] == 2
+    # The run's cover (ids[2]) gains the twin's star.
+    assert summary["covers_gaining_score"] == 1
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    assert report["dry_run"] is False
+    # The run did put ids[2] in front, so the preview described this run.
+    assert _picture(server, ids[2]).stack_position == 0
+    assert _picture(server, ids[1]).stack_position != 0
 
 
 # ── the batched lock lookup refuses to guess ──────────────────────────────────

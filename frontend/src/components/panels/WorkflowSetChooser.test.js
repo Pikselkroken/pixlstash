@@ -129,4 +129,30 @@ describe("the checklist's keys", () => {
     expect(ticked()).toBe(1);
     wrapper.unmount();
   });
+
+  it("leaves the arrows and Enter of an input method's composition to it", async () => {
+    const wrapper = mountChooser();
+    await flushPromises();
+    const field = wrapper.find("input");
+    const cursor = () => wrapper.find(".wsc__r--cur .wsc__nm");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(cursor().exists()).toBe(false);
+      await field.trigger("keydown", { key: "Enter", ...init });
+      expect(wrapper.emitted("add")).toBeUndefined();
+    }
+    await field.trigger("keydown", { key: "ArrowDown" });
+    await field.trigger("keydown", { key: "ArrowDown" });
+    const second = cursor().text();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowUp", ...init });
+      expect(cursor().text()).toBe(second);
+    }
+
+    await field.trigger("keydown", { key: "ArrowUp" });
+    expect(cursor().text()).not.toBe(second);
+    await field.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("add")).toHaveLength(1);
+    wrapper.unmount();
+  });
 });

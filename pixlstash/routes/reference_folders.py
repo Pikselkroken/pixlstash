@@ -845,19 +845,23 @@ def create_router(server) -> APIRouter:
                     missing: list[dict] = []
                     unmatched: list[dict] = []
                     rewritten = 0
+                    # The row holds host paths and the pictures container
+                    # paths, so the rewrite goes through the path map.
+                    old_root = server.path_mapper.resolve(old_folder)
+                    new_root = server.path_mapper.resolve(new_folder)
                     pictures = session.exec(
                         select(Picture).where(Picture.reference_folder_id == folder_id)
                     ).all()
                     for pic in pictures:
                         new_path, path_rewritten = _rewrite_path_under_root(
-                            pic.file_path, old_folder, new_folder
+                            pic.file_path, old_root, new_root
                         )
                         new_tags, tags_rewritten = _rewrite_path_under_root(
-                            pic.tags_file, old_folder, new_folder
+                            pic.tags_file, old_root, new_root
                         )
                         new_description, description_rewritten = (
                             _rewrite_path_under_root(
-                                pic.description_file, old_folder, new_folder
+                                pic.description_file, old_root, new_root
                             )
                         )
                         if path_rewritten:
@@ -1257,7 +1261,9 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="Destination reference folder is not active.",
                 )
-            return rf.folder
+            # Under a path map the row holds the host path; the files are at
+            # the container path.
+            return server.path_mapper.resolve(rf.folder)
 
         destination_root = server.vault.db.run_task(
             fetch_destination, priority=DBPriority.IMMEDIATE
@@ -1303,7 +1309,10 @@ def create_router(server) -> APIRouter:
                         {"picture_id": pic_id, "reason": "source_file_missing"}
                     )
                     continue
-                if not _is_within_path(pic.file_path, source_folder.folder):
+                # Pictures are stored by their container paths, so the folder's
+                # host path is compared through the path map.
+                source_root = server.path_mapper.resolve(source_folder.folder)
+                if not _is_within_path(pic.file_path, source_root):
                     failures.append(
                         {"picture_id": pic_id, "reason": "source_path_outside_root"}
                     )
@@ -1312,7 +1321,7 @@ def create_router(server) -> APIRouter:
                     {
                         "picture_id": pic.id,
                         "source_path": pic.file_path,
-                        "source_folder": source_folder.folder,
+                        "source_folder": source_root,
                         "tags_file": pic.tags_file,
                         "description_file": pic.description_file,
                     }
@@ -1763,6 +1772,8 @@ def create_router(server) -> APIRouter:
         # announces them.
         server.vault.likeness_rankings.clear()
         server.vault.revoke_share_links("picture", picture_ids)
+        for picture_id in picture_ids:
+            server.vault.db.unprocessable_images.discard(picture_id)
         logger.info("Reference folder removed: %s", folder_path)
         server.vault.unwatch_reference_folder(folder_id)
 
