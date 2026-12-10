@@ -5,6 +5,8 @@ import pytest
 from pixlstash.inference.vram_budget import (
     MAX_CONCURRENT_GPU_IMAGES,
     ORT_ARENA_SHARE,
+    PIXLSTASH_TAGGER_MPS_BASE_MB,
+    PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB,
     VramBudget,
     WD14_BASE_MB,
     WD14_PER_ITEM_MB,
@@ -130,6 +132,27 @@ def test_incremental_vram_estimate_is_below_full_estimate():
 
     assert incremental_estimate < full_estimate
     assert incremental_estimate >= 256
+
+
+def test_the_tagger_is_charged_at_its_device_figures():
+    """On Apple Silicon the tagger is charged its own figures, not CUDA's.
+
+    It costs 450 + 280n MiB there in fp16, against CUDA's 700 + 90n. The task
+    runner admits work against this charge, so the CUDA figures would let it
+    admit a batch that unified memory has no room for.
+    """
+    workflow = _build_workflow_for_budget_tests(
+        budget_mb=8192, use_wd14=False, use_pixlstash_tagger=True, device="mps"
+    )
+    batch = workflow.effective_pixlstash_tagger_batch_size()
+    assert batch > 1
+
+    assert workflow.estimated_incremental_vram_mb(image_count=64) == (
+        PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB * batch
+    )
+    assert workflow.estimated_vram_mb(image_count=64) == (
+        PIXLSTASH_TAGGER_MPS_BASE_MB + PIXLSTASH_TAGGER_MPS_PER_ITEM_FP16_MB * batch
+    )
 
 
 class _StubTagPlugin:
