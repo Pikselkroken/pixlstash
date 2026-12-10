@@ -725,6 +725,17 @@ def record_operation_in_session(
     )
 
 
+def _latest_undoable(session: Session) -> Optional[Operation]:
+    """The newest applied undoable operation, or ``None`` when there is none."""
+    return session.exec(
+        select(Operation)
+        .where(Operation.status == STATUS_APPLIED)
+        .where(Operation.undoable.is_(True))
+        .order_by(Operation.id.desc())
+        .limit(1)
+    ).first()
+
+
 def enforce_batch_is_latest(session: Session, batch_id: Optional[str]) -> None:
     """Refuse to add to a batch once another change is newer than it.
 
@@ -744,13 +755,7 @@ def enforce_batch_is_latest(session: Session, batch_id: Optional[str]) -> None:
     """
     if batch_id is None:
         return
-    latest = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    latest = _latest_undoable(session)
     if latest is None or latest.batch_id == batch_id:
         return
     joined = session.exec(
@@ -2253,13 +2258,7 @@ def _select_undo_target(session: Session, operation_id: Optional[int]) -> Operat
             )
         _enforce_latest_undo_unit(session, operation)
         return operation
-    operation = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    operation = _latest_undoable(session)
     if operation is None:
         raise OperationLogError("Nothing to undo")
     _enforce_latest_undo_unit(session, operation)
@@ -2273,13 +2272,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
     applied history. Otherwise restoring an older member can overwrite a newer,
     unrelated mutation while leaving that newer operation marked applied.
     """
-    latest = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    latest = _latest_undoable(session)
     if latest is None:
         raise OperationLogError("Nothing to undo")
 
@@ -2478,13 +2471,7 @@ def list_operations_in_session(
 
 def undo_state_in_session(session: Session) -> dict:
     """What the Ctrl+Z / Ctrl+Shift+Z affordances should show right now."""
-    next_undo = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    next_undo = _latest_undoable(session)
     next_redo = session.exec(
         select(Operation)
         .where(Operation.status == STATUS_UNDONE)
