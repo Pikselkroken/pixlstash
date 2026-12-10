@@ -657,6 +657,31 @@ def test_a_purge_whose_reference_roots_are_unreadable_deletes_only_in_root(
     assert os.path.exists(spared), "an unprovable root must not be deleted from"
 
 
+def test_a_purge_whose_database_is_unreadable_still_removes_its_files(
+    server, monkeypatch
+):
+    """The rows are purged before the files go, so a failed read must not stop
+    the removal; a file at a render's name, which cannot then be told from a
+    picture renamed there, stays."""
+    image_root = server.vault.image_root
+    doomed = os.path.join(image_root, "purge-unreadable-db.png")
+    _write_png(doomed)
+    render = ImageUtils.render_cache_path(
+        image_root, "purge-unreadable-db.png", ORIENTED_CACHE_SUFFIX
+    )
+    _write_png(render)
+
+    def _explode(_task, *args, **kwargs):
+        raise RuntimeError("test-induced database read failure")
+
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", _explode)
+    remove_picture_files_and_reconcile_ledger(
+        server.vault, [(1, "purge-unreadable-db.png", False, None)], set()
+    )
+    assert not os.path.exists(doomed), "the purged picture's file must still go"
+    assert os.path.exists(render), "an unclassified render must stay"
+
+
 # ---------------------------------------------------------------------------
 # Caption sidecar write-back
 # ---------------------------------------------------------------------------

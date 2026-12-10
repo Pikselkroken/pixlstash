@@ -1832,15 +1832,28 @@ def remove_picture_files_and_reconcile_ledger(
         reference_roots = mount_points = ()
     # A file at a render's name may be a picture the owner renamed there, and
     # stays.
-    pictures = vault.db.run_immediate_read_task(
-        pictures_at_renders, vault.image_root, [target[1] for target in targets]
-    )
+    try:
+        pictures = vault.db.run_immediate_read_task(
+            pictures_at_renders, vault.image_root, [target[1] for target in targets]
+        )
+    except Exception as exc:
+        # The rows are already purged, so the removal and the ledger correction
+        # below must still run; a render that cannot be told from a picture
+        # stays.
+        logger.warning(
+            "Purge could not tell the cached renders of %d picture(s) in %s from "
+            "pictures renamed to their names; every render is kept: %s",
+            len(targets),
+            vault.image_root,
+            exc,
+        )
+        pictures = None
     unconfirmed = remove_picture_files(
         vault.image_root,
         targets,
         reference_roots,
         mount_points,
-        lambda stored: stored.casefold() in pictures,
+        lambda stored: pictures is None or stored.casefold() in pictures,
     )
     if unconfirmed:
         vault.db.run_task(
