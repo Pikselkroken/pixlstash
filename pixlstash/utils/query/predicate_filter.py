@@ -309,6 +309,23 @@ def numeric_id(text: str) -> Optional[int]:
     return value if value <= _SQLITE_MAX_INT else None
 
 
+def json_id(value: object) -> int:
+    """The row id a JSON id-list entry names: an int, or a run of ASCII digits.
+
+    ``int()`` reads ``1.5`` and ``true`` as row 1.
+
+    Raises:
+        ValueError: For any other value, ``bool`` included.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        parsed = numeric_id(value)
+        if parsed is not None:
+            return parsed
+    raise ValueError(f"not a row id: {value!r}")
+
+
 def parse_face_cluster(
     character_id, cluster_raw, threshold_raw
 ) -> tuple[int, int, Optional[float]]:

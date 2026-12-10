@@ -61,6 +61,7 @@ from pixlstash.utils.service.filter_helpers import (
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
     is_truthy_flag,
+    json_id,
     numeric_id,
 )
 
@@ -302,7 +303,7 @@ def register_routes(router, server):
 
         try:
             picture_ids = [
-                int(pic_id) for pic_id in raw_picture_ids if pic_id is not None
+                json_id(pic_id) for pic_id in raw_picture_ids if pic_id is not None
             ]
         except (TypeError, ValueError):
             raise HTTPException(
