@@ -525,6 +525,9 @@ def _copy(
     try:
         _repoint(hub, plan)
     except (sqlite3.Error, RepointLost):
+        # The copy is removed by name: a folder on the way to it swapped for a
+        # link to the source since the publication would remove the source.
+        require_as_planned(plan.destination_path)
         logger.error(
             "Could not repoint the rows under %s; removing the copy at %s. The "
             "source is untouched.",

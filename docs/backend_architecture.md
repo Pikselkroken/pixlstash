@@ -12427,7 +12427,8 @@ names, after the only other copy was removed.
 
 - **`ModelMover._repoint` requires exactly one affected row** and raises
   `RepointLost` otherwise, inside the transaction, so it rolls back. `_rename`
-  renames the file back, `_copy_verify_repoint_unlink` discards the copy, and
+  renames the file back, `_copy_verify_repoint_unlink` discards the copy (if
+  its folder still resolves where the plan found it), and
   `_move_one` reports that file `failed`. Nothing is unlinked. **This is the
   guarantee**; everything below is defence in depth.
 - **The predicate is the source key and nothing else.** `model_file` is
@@ -13878,7 +13879,8 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   into place, the rows are repointed, and only then is the source removed. A
   cancel is checked between files by the copy function, and again before the
   publication; it removes the partial and repoints nothing. A failed check or
-  copy removes the partial; a failed repoint removes the published copy. The
+  copy removes the partial; a failed repoint removes the published copy if its
+  path still resolves where the plan found it, and otherwise leaves it. The
   source is untouched in all three. The source is removed only when every file
   in it is in the copy at the same size and none was written to after its copy
   began (its mtime, read as its copy started, so a same-size rewrite counts),
