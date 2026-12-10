@@ -95,6 +95,12 @@ class ComfyUIProbe:
         # Moved on by ``watch`` to another address: a read begun before it is
         # the old ComfyUI's, handed to its caller but never kept.
         self._generation = 0
+        # One read of each kind out at a time. A caller finding the cache stale
+        # while one is out waits for its answer: a hung ComfyUI then costs one
+        # request and one timeout, not one per caller.
+        self._stats_read = threading.Lock()
+        self._queue_read = threading.Lock()
+        self._mapping_read = threading.Lock()
 
     @property
     def base_url(self) -> str | None:
@@ -127,42 +133,51 @@ class ComfyUIProbe:
         read_at, value = self._stats
         # A failed read is cached too: a hung ComfyUI must cost one timeout
         # per TTL, not one per caller.
-        if read_at and time.monotonic() - read_at < _ttl(value, max_age_s):
+        if _stands(read_at, value, max_age_s):
             return value
-        generation = self._generation
-        try:
-            value = self._get("/system_stats")
-        except (requests.RequestException, ValueError) as exc:
-            logger.debug(
-                "ComfyUI's stats at %s cannot be read: %s", self._base_url, exc
-            )
-            value = None
-        with self._lock:
-            if generation == self._generation:
-                self._stats = (time.monotonic(), value)
-        return value
+        with self._stats_read:
+            # Again: a read out while this caller waited may have answered.
+            read_at, value = self._stats
+            if _stands(read_at, value, max_age_s):
+                return value
+            generation = self._generation
+            try:
+                value = self._get("/system_stats")
+            except (requests.RequestException, ValueError) as exc:
+                logger.debug(
+                    "ComfyUI's stats at %s cannot be read: %s", self._base_url, exc
+                )
+                value = None
+            with self._lock:
+                if generation == self._generation:
+                    self._stats = (time.monotonic(), value)
+            return value
 
-    def _queue_now(self) -> dict | None:
+    def _queue_now(self, max_age_s: float = STATS_TTL_S) -> dict | None:
         if self._base_url is None:
             return None
         read_at, value = self._queue
-        if read_at and time.monotonic() - read_at < _ttl(value, STATS_TTL_S):
+        if _stands(read_at, value, max_age_s):
             return value
-        generation = self._generation
-        try:
-            value = self._get("/queue")
-        except (requests.RequestException, ValueError) as exc:
-            logger.debug(
-                "ComfyUI's queue at %s cannot be read: %s", self._base_url, exc
-            )
-            value = None
-        with self._lock:
-            if generation == self._generation:
-                self._queue = (time.monotonic(), value)
-        return value
+        with self._queue_read:
+            read_at, value = self._queue
+            if _stands(read_at, value, max_age_s):
+                return value
+            generation = self._generation
+            try:
+                value = self._get("/queue")
+            except (requests.RequestException, ValueError) as exc:
+                logger.debug(
+                    "ComfyUI's queue at %s cannot be read: %s", self._base_url, exc
+                )
+                value = None
+            with self._lock:
+                if generation == self._generation:
+                    self._queue = (time.monotonic(), value)
+            return value
 
-    def _entries(self) -> list | None:
-        queue = self._queue_now()
+    def _entries(self, max_age_s: float = STATS_TTL_S) -> list | None:
+        queue = self._queue_now(max_age_s)
         if not isinstance(queue, dict):
             return None
         return [
@@ -183,21 +198,25 @@ class ComfyUIProbe:
         """The UUID of the card this ComfyUI runs on, or None for a remote one."""
         if self._base_url is None:
             return None
-        checked_at, mapped = self._mapping
-        if checked_at and time.monotonic() - checked_at < MAPPING_TTL_S:
-            return mapped
-        generation = self._generation
-        if self.stats() is None:
-            # Unreachable is not remote: keep the last answer and ask again,
-            # rather than admit this ComfyUI's runs unchecked for a minute.
-            return self._unread_answer(checked_at, mapped)
-        found = self._map_device()
-        if found is _UNREAD:
-            return self._unread_answer(checked_at, mapped)
-        with self._lock:
-            if generation == self._generation:
-                self._mapping = (time.monotonic(), found)
-        return found
+        # Every caller has the one TTL: none would find the match fresh while
+        # one runs, so the check can wait for the lock.
+        with self._mapping_read:
+            checked_at, mapped = self._mapping
+            if checked_at and time.monotonic() - checked_at < MAPPING_TTL_S:
+                return mapped
+            generation = self._generation
+            if self.stats() is None:
+                # Unreachable is not remote: keep the last answer and ask
+                # again, rather than admit this ComfyUI's runs unchecked for a
+                # minute.
+                return self._unread_answer(checked_at, mapped)
+            found = self._map_device()
+            if found is _UNREAD:
+                return self._unread_answer(checked_at, mapped)
+            with self._lock:
+                if generation == self._generation:
+                    self._mapping = (time.monotonic(), found)
+            return found
 
     @staticmethod
     def _unread_answer(checked_at: float, mapped: str | None) -> str | None:
@@ -319,11 +338,11 @@ class ComfyUIProbe:
             pid = self._pid
             generation = self._generation
         # Asked again now: a pid read a while ago may name another process,
-        # and a queue read a second ago may have missed a job just submitted.
+        # and a queue read a second ago, or one still out, may have missed a
+        # job just submitted. An unread queue is not idle.
         if pid is not None and self._listening_pid([pid]) is None:
             pid = None
-        self._queue = (0.0, None)
-        if pid is None or not self.idle():
+        if pid is None or self._entries(max_age_s=0.0) != []:
             logger.info(
                 "Not quitting ComfyUI at %s: %s",
                 self._base_url,
@@ -510,6 +529,11 @@ class ComfyUIProbe:
             last,
         )
         return max(0, before - last)
+
+
+def _stands(read_at: float, value, max_age_s: float) -> bool:
+    """Whether a read taken at *read_at* (0: never) still answers."""
+    return bool(read_at) and time.monotonic() - read_at < _ttl(value, max_age_s)
 
 
 def _ttl(value, max_age_s: float) -> float:

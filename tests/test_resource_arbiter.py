@@ -1147,6 +1147,87 @@ def test_a_failed_comfyui_read_stands_longer_than_a_good_one(monkeypatch):
     assert len(calls) == 2, "an explicit fresh read must still ask"
 
 
+def test_callers_finding_comfyuis_reads_stale_together_send_one_request():
+    """A hung ComfyUI answers nothing until the five-second timeout. Each
+    caller that found the reads stale meanwhile (the arbiter's poll, the
+    resources panel, a run's peak sampler, each lease) sent its own request
+    and waited out its own timeout."""
+    calls = []
+    duplicate = threading.Event()
+    release = threading.Event()
+
+    def read(path):
+        calls.append(path)
+        if len(calls) > 2:  # one request per path is all the callers need
+            duplicate.set()
+        assert release.wait(timeout=10)
+        raise requests.Timeout(f"{path} timed out")
+
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = read
+    callers = [
+        threading.Thread(target=ask, daemon=True)
+        for ask in (probe.stats, probe.busy) * 4
+    ]
+    for caller in callers:
+        caller.start()
+    try:
+        # Time for every caller to ask; none but the first of each should.
+        duplicate.wait(timeout=0.5)
+    finally:
+        release.set()
+    _join(callers)
+    assert sorted(calls) == ["/queue", "/system_stats"], (
+        f"{len(calls)} requests for two reads"
+    )
+
+
+def test_callers_finding_the_card_match_stale_together_run_it_once(monkeypatch):
+    """The card match asks ComfyUI three times. Each caller that found it
+    stale while one was out ran its own."""
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    alone = []
+    solo = ComfyUIProbe("test-client")
+    solo.watch("http://comfy.invalid")
+    solo._get = lambda path: alone.append(path) or _comfy_stats(TOTAL, TOTAL)
+    assert solo.device() == CARD
+
+    calls = []
+    duplicate = threading.Event()
+    release = threading.Event()
+
+    def read(path):
+        calls.append(path)
+        if len(calls) == 1:
+            assert release.wait(timeout=10)
+        else:
+            duplicate.set()
+        return _comfy_stats(TOTAL, TOTAL)
+
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = read
+    mapped = []
+    callers = [
+        threading.Thread(target=lambda: mapped.append(probe.device()), daemon=True)
+        for _ in range(3)
+    ]
+    for caller in callers:
+        caller.start()
+    try:
+        # Time for every caller to ask; none but the first should.
+        duplicate.wait(timeout=0.5)
+    finally:
+        release.set()
+    _join(callers)
+    assert mapped == [CARD] * 3
+    assert len(calls) == len(alone), (
+        f"{len(calls)} requests where one caller sends {len(alone)}"
+    )
+
+
 def test_a_read_failing_partway_through_the_card_match_is_not_cached_as_remote(
     monkeypatch,
 ):
@@ -1637,6 +1718,53 @@ def test_quit_never_ends_a_process_after_the_address_changed_under_it(monkeypatc
     # The new ComfyUI's own idle process, its address unchanged: ended.
     probe._pid = 4242
     assert probe.quit() and ended == [4242]
+
+
+def test_quit_asks_the_queue_itself_while_an_earlier_read_is_out(monkeypatch):
+    """A job came in while an earlier queue read was out. Waiting for that
+    read and taking its answer, the empty queue from before the job, quit
+    would end ComfyUI mid-job."""
+    ended = []
+
+    class FakeProcess:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def terminate(self):
+            ended.append(self.pid)
+
+        def wait(self, timeout=None):
+            return 0
+
+    asked = threading.Event()
+    release = threading.Event()
+
+    def read(path):
+        if not asked.is_set():
+            asked.set()
+            assert release.wait(timeout=10)
+            return _EMPTY_QUEUE  # read before the job came in
+        return _BUSY_QUEUE
+
+    monkeypatch.setattr(comfyui_tenant.psutil, "Process", FakeProcess)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid:7801")
+    probe._pid = 4242
+    probe._get = read
+    probe._listening_pid = lambda pids: 4242
+    earlier = threading.Thread(target=probe.busy, daemon=True)
+    earlier.start()
+    assert asked.wait(timeout=10)
+    quitting = []
+    asking = threading.Thread(target=lambda: quitting.append(probe.quit()), daemon=True)
+    asking.start()
+    # Time for quit to reach its queue read before the earlier one answers.
+    asking.join(timeout=0.5)
+    release.set()
+    _join([earlier, asking])
+    assert quitting == [False] and ended == [], (
+        "ComfyUI ended mid-job on a queue read from before the job"
+    )
 
 
 def test_a_granted_lease_carries_its_live_progress_in_the_snapshot():
