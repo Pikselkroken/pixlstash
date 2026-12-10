@@ -16,7 +16,7 @@ from fractions import Fraction
 import json
 
 from io import BytesIO
-from typing import Optional
+from typing import BinaryIO, Optional
 
 import numpy as np
 from PIL import ExifTags, Image
@@ -1154,18 +1154,27 @@ class ImageUtils:
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
         require_regular_file(file_path)
-        file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
+            return ImageUtils.calculate_hash_from_file(f, file_path)
 
-            def _read_chunk(offset, size):
-                f.seek(offset)
-                return f.read(size)
+    @staticmethod
+    def calculate_hash_from_file(handle: BinaryIO, source_label: str) -> str:
+        """Compute `calculate_hash_from_file_path`'s hash from an open file.
 
-            return ImageUtils._calculate_sha256_digest(
-                file_size=file_size,
-                read_chunk=_read_chunk,
-                source_label=file_path,
-            )
+        For a reader that has checked the handle rather than the path it was
+        opened by, so that what is hashed is what was checked.
+        """
+        file_size = os.fstat(handle.fileno()).st_size
+
+        def _read_chunk(offset, size):
+            handle.seek(offset)
+            return handle.read(size)
+
+        return ImageUtils._calculate_sha256_digest(
+            file_size=file_size,
+            read_chunk=_read_chunk,
+            source_label=source_label,
+        )
 
     @staticmethod
     def calculate_full_hash_from_file_path(file_path: str) -> str:
