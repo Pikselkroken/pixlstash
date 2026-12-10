@@ -7,6 +7,7 @@ import os
 import piexif
 import piexif.helper
 import re
+import shutil
 import tempfile
 import uuid
 
@@ -1273,6 +1274,7 @@ class ImageUtils:
         picture_uuid: Optional[str] = None,
         pixel_sha: Optional[str] = None,
         subfolder: Optional[str] = None,
+        move_source: bool = False,
     ) -> Picture:
         """
         Create a Picture from a file path, using metadata for created_at if available.
@@ -1281,6 +1283,8 @@ class ImageUtils:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
                 :meth:`create_picture_from_bytes`.
+            move_source: Move the source file into the library instead of
+                copying it, for a source nothing reads afterwards.
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
@@ -1297,6 +1301,7 @@ class ImageUtils:
             created_at=created_at,
             original_file_name=os.path.basename(source_file_path),
             subfolder=subfolder,
+            move_from=source_file_path if move_source else None,
         )
 
     @staticmethod
@@ -1310,6 +1315,7 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -1334,6 +1340,8 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
+            move_from: A file holding *image_bytes* to move into place instead
+                of writing them out again.
         """
         if not pixel_sha:
             pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
@@ -1419,8 +1427,11 @@ class ImageUtils:
             size_bytes = os.path.getsize(full_path)
         else:
             os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            with open(full_path, "wb") as f:
-                f.write(image_bytes)
+            if move_from:
+                shutil.move(move_from, full_path)
+            else:
+                with open(full_path, "wb") as f:
+                    f.write(image_bytes)
             wrote_file = True
             size_bytes = len(image_bytes)
 

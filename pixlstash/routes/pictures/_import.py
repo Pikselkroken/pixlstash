@@ -1868,9 +1868,10 @@ def register_routes(router, server):
                 if parsed:
                     sidecar_tags_by_key[sidecar_key] = parsed
 
-        # Guard against committing more than the vault can hold: the background
-        # import copies each staged file into the canonical vault location before
-        # the staging dir is removed, so it briefly needs room for both.
+        # Guard against committing more than the vault can hold. The background
+        # import moves each staged file into the library, so the files need no
+        # more room than they take already; the 10% is headroom for thumbnails
+        # and the database.
         try:
             staged_bytes = sum(
                 os.path.getsize(entry["file_path"])
@@ -1878,7 +1879,7 @@ def register_routes(router, server):
                 if entry.get("file_path") and os.path.isfile(entry["file_path"])
             )
             free_bytes = shutil.disk_usage(server.vault.image_root).free
-            if int(staged_bytes * 1.1) > free_bytes:
+            if int(staged_bytes * 0.1) > free_bytes:
                 raise HTTPException(
                     status_code=507,
                     detail=(

@@ -161,6 +161,47 @@ def test_staging_import_happy_path(owner_server):
     assert not os.path.isdir(staging_dir), "Staging dir must be removed after import"
 
 
+def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
+    owner_server, monkeypatch
+):
+    """A volume with room for the staged files once takes the commit, and the
+    library file is the staged file itself, moved rather than copied."""
+    srv, client = owner_server
+    r = client.post(f"{API}/pictures/import/staging", json={"total_files": 1})
+    assert r.status_code == 200, r.text
+    staging_id = r.json()["staging_id"]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("moved-in.png", _png_bytes((223, 101, 17)), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    (entry,) = srv.staging_sessions[staging_id]["staged_files"]
+    staged = os.stat(entry["file_path"])
+    real_disk_usage = import_routes.shutil.disk_usage
+
+    def room_for_one_copy(path):
+        usage = real_disk_usage(path)
+        if path != srv.vault.image_root:
+            return usage
+        return usage._replace(free=staged.st_size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_routes.shutil, "disk_usage", room_for_one_copy)
+        r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+
+    (file_path,) = srv.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.file_path).where(
+                Picture.original_file_name == "moved-in.png"
+            )
+        ).all()
+    )
+    published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
+    assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
+
+
 def test_staging_import_dedupes_identical_files(owner_server):
     """Two byte-identical staged files import once; the second is a duplicate.
 
