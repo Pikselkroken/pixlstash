@@ -1,6 +1,8 @@
+import os
 import time
 from datetime import datetime, timezone
 
+from PIL import Image
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -10,14 +12,35 @@ from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
-from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.inference.workflows.tagging import _VIDEO_EXTS, TaggingWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 
 logger = get_logger(__name__)
+
+
+def _decodes_for_the_tagger(path: str) -> bool:
+    """Whether the tagger's loader can decode *path*.
+
+    It must accept no more than `TaggingWorkflow._tag_images_custom` does: a
+    picture accepted here and refused there is never scored, so it would fail
+    every backfill that selects it.
+    """
+    if os.path.splitext(path)[1].lower() in _VIDEO_EXTS or VideoUtils.is_animated_gif(
+        path
+    ):
+        return bool(VideoUtils.extract_representative_video_frames(path, count=1))
+    try:
+        with Image.open(path) as image:
+            image.convert("RGB")
+    except Exception as exc:
+        logger.debug("%s does not decode for the tagger: %s", path, exc)
+        return False
+    return True
 
 
 class TagPredictionBackfillTask(BaseTask):
@@ -125,6 +148,17 @@ class TagPredictionBackfillTask(BaseTask):
             if pic is not None and scores:
                 label_scores_by_pic_id[pic.id] = scores
 
+        # A picture the tagger decoded and did not answer was never scored
+        # (inference failed partway), so it gets no rows and stays due, and the
+        # task fails below.
+        never_scored = {
+            pic.id
+            for path, pic in pic_by_path.items()
+            if path not in full_scores_by_path and _decodes_for_the_tagger(path)
+        }
+        attempted_pic_ids = [
+            pid for pid in attempted_pic_ids if pid not in never_scored
+        ]
         unscored = [
             pid for pid in attempted_pic_ids if pid not in label_scores_by_pic_id
         ]
@@ -161,6 +195,11 @@ class TagPredictionBackfillTask(BaseTask):
             model_version,
             inference_s,
         )
+        if never_scored:
+            raise RuntimeError(
+                f"The PixlStash tagger did not score {len(never_scored)} "
+                "picture(s) it could decode"
+            )
         return {
             "backfilled": int(written or 0),
             "pictures": len(attempted_pic_ids),

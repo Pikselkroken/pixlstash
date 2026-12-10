@@ -9,6 +9,7 @@ import contextlib
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, delete, select
@@ -302,6 +303,62 @@ def test_a_tagger_that_cannot_load_fails_the_backfill_and_writes_nothing(tmp_pat
 
         rows = session.exec(select(TagPrediction)).all()
         assert (task.status, rows) == (TaskStatus.FAILED, [])
+
+
+def test_a_tagger_that_fails_partway_gives_zero_rows_only_to_a_file_that_will_not_decode(
+    tmp_path,
+):
+    """A picture the tagger was given and never answered was not scored: zero
+    rows would keep it out of the finder for good, so it gets none and the
+    task fails, which pauses the finder."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "scored.png")
+    Image.new("RGB", (8, 8)).save(tmp_path / "unanswered.png")
+    (tmp_path / "broken.png").write_bytes(b"not a picture")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        names = ("scored.png", "unanswered.png", "broken.png")
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_the_first_only(items, **kwargs):
+            # As when inference fails on the batch after the first.
+            first = items[0][0]
+            return {first: ["dog"]}, {first: {"dog": 0.9}}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True,
+            _image_size_full=8,
+            tag_and_score_items=answer_the_first_only,
+        )
+        inference = SimpleNamespace(
+            lifecycle=ModelLifecycleManager("cpu"),
+            wd14_service=None,
+            pixlstash_tagger_service=tagger,
+            pixlstash_tagger_version=lambda: 7,
+        )
+        workflow = TaggingWorkflow(
+            engine=inference,
+            use_wd14=False,
+            use_pixlstash_tagger=True,
+            tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        )
+        pictures = [session.get(Picture, ids[name]) for name in names]
+        task = TagPredictionBackfillTask(_Db(), workflow, pictures)
+        with contextlib.suppress(RuntimeError):
+            task.run()
+
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
+        assert (task.status, sorted(rows)) == (
+            TaskStatus.FAILED,
+            [(ids["scored.png"], 0.9), (ids["broken.png"], 0.0)],
+        )
 
 
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
