@@ -96,8 +96,7 @@ def seed_workflows(server, path: str) -> None:
 
         files = []
         for name in manifest["pictures"]:
-            with open(os.path.join(path, name), "rb") as handle:
-                files.append((handle.read(), os.path.splitext(name)[1], name))
+            files.append((os.path.join(path, name), os.path.splitext(name)[1], name))
         _, _, _, new_pictures = _create_picture_imports(
             server, files, server.vault.image_root
         )

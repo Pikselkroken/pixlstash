@@ -140,14 +140,12 @@ def _read_source(session: Session, ids: list[int]):
 def _copy_into(target, source_root: str, row) -> str:
     """Put one picture into *target*. Returns ``new``, ``duplicate`` or ``scrapheaped``."""
     source_path = ImageUtils.resolve_picture_path(source_root, row.file_path)
-    with open(source_path, "rb") as handle:
-        data = handle.read()
     ext = os.path.splitext(row.file_path)[1].lower()
     # The helper checks known matches before creating any file or thumbnail;
     # only fingerprints in `created` have written artifacts to clean up.
     fingerprints, existing, scrapheaped, created = _create_picture_imports(
         SimpleNamespace(vault=target),
-        [(data, ext, row.original_file_name)],
+        [(source_path, ext, row.original_file_name)],
         target.image_root,
     )
     fingerprint = fingerprints[0]

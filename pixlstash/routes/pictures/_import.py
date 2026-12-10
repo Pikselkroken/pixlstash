@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import functools
 import os
 import posixpath
@@ -195,6 +196,14 @@ def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
             reason,
             idle_ms / 1000.0,
         )
+
+
+def _remove_import_staging_dir(staging_dir: str) -> None:
+    """Remove a one-shot import's staging dir, logging a failure."""
+    try:
+        shutil.rmtree(staging_dir)
+    except OSError as exc:
+        logger.warning("Could not remove import staging dir %s: %s", staging_dir, exc)
 
 
 def _file_failure_reason(exc: OSError | ValueError) -> str:
@@ -463,6 +472,36 @@ def register_routes(router, server):
         file: list[UploadFile] = File(None),
         project_id: int | None = Form(None),
     ):
+        # Each media file is written under .staging/<task id> as it is read, so
+        # the request never holds the batch in memory. The import thread removes
+        # the dir when it ends; a request that ends before handing it over
+        # removes it here.
+        task_id = str(uuid.uuid4())
+        staging_dir = os.path.join(_staging_base_dir(), task_id)
+        os.makedirs(staging_dir)
+        try:
+            return await _stage_and_start_import(
+                request, file, project_id, task_id, staging_dir
+            )
+        except OSError as exc:
+            _remove_import_staging_dir(staging_dir)
+            if exc.errno != errno.ENOSPC:
+                raise
+            raise HTTPException(
+                status_code=507,
+                detail="Not enough disk space to receive the upload.",
+            ) from exc
+        except BaseException:
+            _remove_import_staging_dir(staging_dir)
+            raise
+
+    async def _stage_and_start_import(
+        request: Request,
+        file: list[UploadFile] | None,
+        project_id: int | None,
+        task_id: str,
+        staging_dir: str,
+    ):
         # Capture the originating tab's client id synchronously, at request
         # entry. The import runs on a detached executor thread where the origin
         # contextvar is dead, so we stash this on the task record and carry it
@@ -508,24 +547,24 @@ def register_routes(router, server):
                 if not upload.filename:
                     continue
                 ext = os.path.splitext(upload.filename)[1].lower()
+                # Work directly from the spooled temp file to avoid loading
+                # the upload as a bytes object in memory (which would require
+                # as much RAM as the file is large, e.g. 16+ GB for a zip).
+                upload_file = upload.file
+                upload_file.seek(0, 2)
+                upload_size = upload_file.tell()
+                upload_file.seek(0)
+                if upload_size == 0:
+                    continue
+                if upload_size > _MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Uploaded file '{upload.filename}' exceeds the "
+                            f"{_MAX_UPLOAD_BYTES // 1024**3} GB limit."
+                        ),
+                    )
                 if ext == ".zip":
-                    # Work directly from the spooled temp file to avoid loading
-                    # the entire archive as a bytes object in memory (which would
-                    # require as much RAM as the zip is large, e.g. 16+ GB).
-                    upload_file = upload.file
-                    upload_file.seek(0, 2)
-                    upload_size = upload_file.tell()
-                    upload_file.seek(0)
-                    if upload_size == 0:
-                        continue
-                    if upload_size > _MAX_UPLOAD_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=(
-                                f"Uploaded file '{upload.filename}' exceeds the "
-                                f"{_MAX_UPLOAD_BYTES // 1024**3} GB limit."
-                            ),
-                        )
                     try:
                         with zipfile.ZipFile(upload_file) as zip_file:
                             entries = [i for i in zip_file.infolist() if not i.is_dir()]
@@ -570,7 +609,12 @@ def register_routes(router, server):
                                         data.decode("utf-8", errors="ignore"),
                                     )
                                     continue
-                                uploaded_files.append((data, inner_ext, base_name))
+                                path = os.path.join(
+                                    staging_dir, f"{len(uploaded_files)}{inner_ext}"
+                                )
+                                with open(path, "wb") as out:
+                                    out.write(data)
+                                uploaded_files.append((path, inner_ext, base_name))
                                 uploaded_file_keys.append(sidecar_key)
                                 added += 1
                             if added == 0:
@@ -585,19 +629,8 @@ def register_routes(router, server):
                             detail="Invalid zip file",
                         ) from exc
                 else:
-                    # Non-zip files are typically small; buffer normally.
-                    contents = await upload.read()
-                    if not contents:
-                        continue
-                    if len(contents) > _MAX_UPLOAD_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=(
-                                f"Uploaded file '{upload.filename}' exceeds the "
-                                f"{_MAX_UPLOAD_BYTES // 1024**3} GB limit."
-                            ),
-                        )
                     if ext in allowed_caption_exts:
+                        contents = await upload.read()
                         sidecar_text_by_key.setdefault(
                             ("", _normalise_sidecar_stem(upload.filename)),
                             contents.decode("utf-8", errors="ignore"),
@@ -609,7 +642,11 @@ def register_routes(router, server):
                             upload.filename,
                         )
                         continue
-                    uploaded_files.append((contents, ext, upload.filename))
+                    path = os.path.join(staging_dir, f"{len(uploaded_files)}{ext}")
+                    with open(path, "wb") as out:
+                        while chunk := await upload.read(1024 * 1024):
+                            out.write(chunk)
+                    uploaded_files.append((path, ext, upload.filename))
                     uploaded_file_keys.append(
                         ("", _normalise_sidecar_stem(upload.filename))
                     )
@@ -624,7 +661,9 @@ def register_routes(router, server):
                 detail="No valid media files found for import",
             )
 
-        total_import_bytes_log = sum(len(data) for data, *_ in uploaded_files)
+        total_import_bytes_log = sum(
+            os.path.getsize(path) for path, *_ in uploaded_files
+        )
         logger.info(
             "Import request received: files=%d, sidecar_txt=%d, project_id=%s, total_bytes=%d",
             len(uploaded_files),
@@ -645,7 +684,7 @@ def register_routes(router, server):
                 if parsed_tags:
                     sidecar_tags_by_key[sidecar_key] = parsed_tags
 
-        total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
+        total_import_bytes = sum(os.path.getsize(path) for path, *_ in uploaded_files)
         free_bytes = shutil.disk_usage(dest_folder).free
         required_bytes = int(total_import_bytes * 1.1)  # 10% headroom
         if required_bytes > free_bytes:
@@ -660,7 +699,6 @@ def register_routes(router, server):
                 ),
             )
 
-        task_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
         # This route is the only one that adds tasks, so it drops the finished
         # ones once their client has had the grace to poll a last time.
@@ -1174,6 +1212,7 @@ def register_routes(router, server):
                 if planner is not None:
                     planner.release(yield_owner)
                     logger.info("import yield: released (owner=%s)", yield_owner)
+                _remove_import_staging_dir(staging_dir)
                 server.library_coordinator.release_read(background_lease)
 
         # Schedule independently from the ASGI/event-loop lifecycle. Using
