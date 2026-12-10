@@ -372,8 +372,8 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
         r.getMessage() for r in caplog.records if r.name == smart_set_refresher.__name__
     ]
     refusal = (
-        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
-        f"{refused!r}:"
+        f"Smart set {set_id} is not refreshed in library "
+        f"{server.vault.library_uuid}: the listing refuses its filter {refused!r}:"
     )
     assert len(warnings) == 2
     assert all(warning.startswith(refusal) for warning in warnings)
@@ -412,7 +412,8 @@ def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
 
 def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
     """Set ids start again in each library, so a set with the same id and rule
-    in another library is another set: its refusal is logged there too."""
+    in another library is another set: its refusal is logged there too, and
+    each line names its library."""
     server, _ = env
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
@@ -439,12 +440,17 @@ def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
         finally:
             server.library_switch.switch_to(original.uuid)
         refresh_smart_sets(server, [set_id])
-    refusal = (
-        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
-        f"{refused!r}:"
-    )
-    logged = [r for r in caplog.records if r.getMessage().startswith(refusal)]
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(f"Smart set {set_id} is not refreshed")
+    ]
     assert len(logged) == 2
+    for message, library in zip(logged, (original, other)):
+        assert message.startswith(
+            f"Smart set {set_id} is not refreshed in library {library.uuid}: "
+            f"the listing refuses its filter {refused!r}:"
+        )
 
 
 def test_a_sets_projects_scope_its_filter(env):

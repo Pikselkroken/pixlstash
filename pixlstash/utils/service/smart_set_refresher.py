@@ -171,16 +171,18 @@ def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[in
                 if refusal_reason(vault.library_uuid, set_id, query) is None:
                     _refused[refusal_key] = (query, str(exc.detail))
                     logger.warning(
-                        "Smart set %s is not refreshed: the listing refuses its "
-                        "filter %r: %s",
+                        "Smart set %s is not refreshed in library %s: the "
+                        "listing refuses its filter %r: %s",
                         set_id,
+                        vault.library_uuid,
                         query,
                         exc.detail,
                     )
             except Exception as exc:
                 logger.warning(
-                    "Smart set %s was not refreshed (filter %r): %s",
+                    "Smart set %s was not refreshed in library %s (filter %r): %s",
                     set_id,
+                    vault.library_uuid,
                     query,
                     exc,
                     exc_info=True,
