@@ -14,7 +14,13 @@ import { useFilterStore } from "../../stores/useFilterStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { getFaceClusters } from "../../api/characters";
 import { filterChips } from "../../utils/filterChips";
-import { getPictureCount } from "../../api/pictures";
+import {
+  getPictureCount,
+  listComfyuiLoras,
+  listComfyuiModels,
+} from "../../api/pictures";
+import { listTags } from "../../api/tags";
+import { listWorkflowCards } from "../../api/workflows";
 import { getTagGroups } from "../../api/tagGroups";
 import { resetFilterCounts } from "../../composables/useFilterCounts";
 
@@ -835,5 +841,31 @@ describe("FilterMenu: Likeness, a person's face clusters", () => {
     store.faceClusterFilter = { cluster: 1, strictness: "normal" };
     selection.selectedCharacter = "8";
     expect(store.faceClusterFilter).toBeNull();
+  });
+});
+
+describe("FilterMenu: opened again", () => {
+  it("reads its lists once for two opens within 30 s", async () => {
+    const readers = [
+      listTags,
+      listComfyuiModels,
+      listComfyuiLoras,
+      listWorkflowCards,
+    ];
+    for (const read of readers) vi.mocked(read).mockClear();
+    const calls = () => readers.map((read) => vi.mocked(read).mock.calls.length);
+    const wrapper = await mountMenu();
+    expect(calls()).toEqual([1, 1, 1, 1]);
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+    expect(calls()).toEqual([1, 1, 1, 1]);
+
+    // The second open still has the tags the first one read.
+    await openKind(wrapper, "Tags");
+    const field = wrapper.find(".fm-sub input");
+    await field.setValue("hat");
+    await field.trigger("keydown", { key: "Enter" });
+    expect(useFilterStore().tagFilter).toEqual(["hat"]);
   });
 });

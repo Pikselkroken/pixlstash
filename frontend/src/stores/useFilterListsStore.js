@@ -1,9 +1,11 @@
-// useFilterListsStore.js - the names the search field and the tag rail pick
-// from: every tag with its count, the ComfyUI models and LoRAs, and (for the
-// owner) the workflows; and the tags the rail marks as anomalies.
+// useFilterListsStore.js - the names the search field, the tag rail and the
+// Filter menu pick from: every tag with its count, the ComfyUI models and
+// LoRAs, and (for the owner) the workflows; and the tags the rail marks as
+// anomalies.
 //
-// One copy, read at most every 30 s per list, so the field and a rail that
-// remounts per selection share a read instead of each keeping its own.
+// One copy, read at most every 30 s per list, so the field, a rail that
+// remounts per selection and a menu that reads on every open share a read
+// instead of each keeping its own.
 //
 // `GET /tags`, `/pictures/comfyui_models` and `/pictures/comfyui_loras` answer
 // within the calling credential's scope, and the anomaly tags are the calling

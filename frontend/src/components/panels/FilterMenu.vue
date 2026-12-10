@@ -512,15 +512,11 @@ import FilterTagField from "./FilterTagField.vue";
 import ColourSwatchPicker from "../widgets/ColourSwatchPicker.vue";
 import { colourEntry, colourSwatch } from "../../utils/colourSwatches";
 import { isReadOnly } from "../../utils/apiClient";
-import { listTags } from "../../api/tags";
 import { getFaceClusters } from "../../api/characters";
-import {
-  listComfyuiLoras,
-  listComfyuiModels,
-  pictureThumbnailUrl,
-} from "../../api/pictures";
+import { pictureThumbnailUrl } from "../../api/pictures";
 import { errorDetail } from "../../utils/apiError";
-import { listWorkflowCards, workflowCoverUrl } from "../../api/workflows";
+import { workflowCoverUrl } from "../../api/workflows";
+import { useFilterListsStore } from "../../stores/useFilterListsStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { useImportFoldersStore } from "../../stores/useImportFoldersStore";
@@ -563,6 +559,7 @@ const gridStore = useGridStore();
 const importFoldersStore = useImportFoldersStore();
 const selection = useSelectionStore();
 const tagGroups = useTagGroupsStore();
+const filterLists = useFilterListsStore();
 
 const PICTURE_KINDS = [
   { id: "media", label: "Media", icon: "mdi-image-multiple-outline" },
@@ -958,46 +955,35 @@ function clearProblems() {
 }
 
 // ── Lists: tags, models, LoRAs ───────────────────────────────────────────────
-const tagRows = ref([]);
-const modelNames = ref([]);
-const loraNames = ref([]);
+const tagRows = computed(() => filterLists.lists.tags);
 
 // /tags counts span the pictures this session may see, not the current view:
 // one request for the whole vocabulary rather than one per tag.
 const asItems = (names) =>
   names.map((m) => ({ value: m.value, label: m.name || modelLabel(m.value) }));
-const modelItems = computed(() => asItems(modelNames.value));
-const loraItems = computed(() => asItems(loraNames.value));
+const modelItems = computed(() => asItems(filterLists.lists.models));
+const loraItems = computed(() => asItems(filterLists.lists.loras));
 
+// From the store the search field shares, so an open within 30 s of the last
+// read reads none of these again.
 async function loadLists() {
   try {
-    const [tags, models, loras] = await Promise.all([
-      listTags(),
-      listComfyuiModels(),
-      listComfyuiLoras(),
-    ]);
-    tagRows.value = Array.isArray(tags) ? tags : [];
-    modelNames.value = Array.isArray(models) ? models : [];
-    loraNames.value = Array.isArray(loras) ? loras : [];
+    await Promise.all(
+      ["tags", "models", "loras"].map((kind) => filterLists.load(kind)),
+    );
   } catch (err) {
     // The lists stay as they were; the other filters still work.
     console.warn("Failed to load filter menu lists", err);
   }
-  if (isReadOnly.value) return;
   try {
-    // Hidden and one-off workflows too: their pictures are still here.
-    const body = await listWorkflowCards({
-      includeHidden: true,
-      includeOneOffs: true,
-    });
-    workflowCards.value = body.cards;
+    await filterLists.load("workflows");
   } catch (err) {
     console.warn("Failed to load the workflows for the filter menu", err);
   }
 }
 
 // ── Workflow (#1797): ticked workflows are OR'd, one chip each ──────────────
-const workflowCards = ref([]);
+const workflowCards = computed(() => filterLists.lists.workflows);
 
 // Most pictures first, as the Workflows screen opens; hidden ones after the
 // rest. A ticked row stays where it is, so it does not move from the pointer.
