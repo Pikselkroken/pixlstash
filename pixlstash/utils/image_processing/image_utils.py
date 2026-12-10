@@ -694,11 +694,13 @@ class ImageUtils:
         if VideoUtils.is_video_file(file_path):
             return VideoUtils.read_first_video_frame_bgr(file_path)
 
-        img = cv2.imread(file_path)
-        if img is not None:
-            return img
         try:
+            # Opening reads only the header, where Pillow refuses a picture
+            # past its pixel limit. OpenCV's own limit is far higher.
             with Image.open(file_path) as pil_img:
+                img = cv2.imread(file_path)
+                if img is not None:
+                    return img
                 pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
                     pil_img = pil_img.convert("RGB")
