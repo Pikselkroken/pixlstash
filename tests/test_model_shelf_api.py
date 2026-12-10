@@ -96,8 +96,10 @@ from tests.utils import (
     mint_read_token,
     quiesce_background_work,
     serve_bytes,
+    tensor_entry,
     write_adapter,
     write_checkpoint,
+    write_safetensors,
 )
 
 API = "/api/v1"
@@ -5571,16 +5573,9 @@ _IMPORT_ROUTES = (
 
 def _write_run_adapter(path, seed):
     """A header-only safetensors with LoRA markers and a distinguishing payload."""
-    import struct
-
-    header = {f"blocks.{i}.lora_A.weight": _TENSOR for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _TENSOR
-    header["__metadata__"] = {"format": "pt"}
-    blob = json.dumps(header).encode()
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob + seed)
-
-
-_TENSOR = {"dtype": "F16", "shape": [8, 16], "data_offsets": [0, 0]}
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([8, 16])
+    write_safetensors(path, header, {"format": "pt"}, payload=seed)
 
 
 @pytest.fixture
