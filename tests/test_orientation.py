@@ -21,11 +21,13 @@ from __future__ import annotations
 import io
 import os
 import struct
+import zlib
 
 import piexif
 import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
+from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
@@ -305,6 +307,51 @@ def test_png_rotated_twice_has_exactly_one_exif_chunk(png_with_comfy_metadata):
     kinds = [kind for kind, _ in _png_chunks(png_with_comfy_metadata.read_bytes())]
     assert kinds.count(b"eXIf") == 1
     assert read_orientation(png_with_comfy_metadata) == 3
+
+
+def _png_decodes(monkeypatch) -> list:
+    """Collect every PNG pixel decode Pillow starts from here on."""
+    decodes = []
+    real = PngImagePlugin.PngImageFile.load_prepare
+
+    def counting(self):
+        decodes.append(self)
+        return real(self)
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load_prepare", counting)
+    return decodes
+
+
+def test_reading_a_png_s_exif_does_not_decode_its_pixels(
+    png_with_comfy_metadata, monkeypatch
+):
+    """Pillow's PNG ``getexif`` decodes to reach chunks after the pixels; here there are none."""
+    decodes = _png_decodes(monkeypatch)
+
+    metadata = ImageUtils.extract_embedded_metadata(str(png_with_comfy_metadata))
+    orientation = read_orientation(png_with_comfy_metadata)
+    strip_generation_data(png_with_comfy_metadata.read_bytes())
+
+    assert metadata["png"]["workflow"] == COMFY_WORKFLOW
+    assert orientation == ORIENTATION_NORMAL
+    assert decodes == []
+
+
+def test_a_png_s_exif_after_its_pixels_is_still_read(png_with_comfy_metadata):
+    data = png_with_comfy_metadata.read_bytes()
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    body = exif.tobytes()[len(b"Exif\x00\x00") :]
+    chunk = (
+        struct.pack(">I", len(body))
+        + b"eXIf"
+        + body
+        + struct.pack(">I", zlib.crc32(b"eXIf" + body))
+    )
+    iend = data.rindex(b"IEND") - 4
+    png_with_comfy_metadata.write_bytes(data[:iend] + chunk + data[iend:])
+
+    assert read_orientation(png_with_comfy_metadata) == 6
 
 
 # ---------------------------------------------------------------------------

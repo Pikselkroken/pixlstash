@@ -35,6 +35,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
     ORIENTATION_TAG,
+    readable_exif,
 )
 
 logger = get_logger(__name__)
@@ -111,7 +112,7 @@ def _orientation(data: bytes) -> int:
     """The EXIF orientation of *data*, or 1 when it has none or it is unreadable."""
     try:
         with Image.open(BytesIO(data)) as img:
-            value = int(img.getexif().get(ORIENTATION_TAG, ORIENTATION_NORMAL))
+            value = int(readable_exif(img).get(ORIENTATION_TAG, ORIENTATION_NORMAL))
     except Exception as exc:
         logger.warning(
             "Could not read EXIF orientation while stripping (%s); dropping it", exc

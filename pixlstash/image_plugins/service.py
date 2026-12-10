@@ -28,6 +28,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     exif_transposed,
     png_text_after_turn,
+    readable_exif,
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
@@ -152,7 +153,7 @@ def _source_exif_bytes(source_path: str | None) -> bytes | None:
         return None
     try:
         with Image.open(source_path) as src:
-            exif = src.getexif()
+            exif = readable_exif(src)
             if not exif:
                 return None
             for tag in (_EXIF_ORIENTATION_TAG, *_EXIF_GEOMETRY_TAGS):

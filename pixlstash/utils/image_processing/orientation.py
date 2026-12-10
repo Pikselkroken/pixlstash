@@ -107,6 +107,11 @@ _IN_PLACE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8"
 
+# Chunks that Pillow adds to a PNG's ``info`` only once it has decoded the
+# pixels, when they come after them, and that ``getexif`` reads from there:
+# EXIF itself, and an orientation in a raw EXIF profile or XMP text.
+_PNG_LATE_METADATA_CHUNKS = {b"eXIf", b"tEXt", b"zTXt", b"iTXt"}
+
 # The whole file is read into memory and then copied once more into the spliced
 # output, so peak cost is ~2x the file. That runs on the single DB writer thread
 # inside the rotate's transaction, so an unbounded file does not merely use
@@ -186,7 +191,7 @@ def read_orientation(file_path: str) -> int:
     """
     try:
         with Image.open(file_path) as img:
-            value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
+            value = (readable_exif(img) or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
         logger.debug(
             "Could not read EXIF orientation from %s (%s); assuming %d",
@@ -242,8 +247,19 @@ def readable_exif(img: Image.Image) -> Image.Exif:
     """``img.getexif()``, or an empty block when its EXIF does not parse.
 
     Such a block holds no orientation, so the picture is shown as stored.
+
+    Pillow's PNG ``getexif`` decodes the pixels first, to reach any metadata
+    chunk stored after them. A PNG not decoded yet that has no such chunk is
+    read without that decode, which could not change the result.
     """
     try:
+        if (
+            isinstance(img, PngImagePlugin.PngImageFile)
+            and img.tile
+            and "exif" not in img.info
+            and not _png_has_late_metadata(img.fp)
+        ):
+            return Image.Image.getexif(img)
         return img.getexif()
     except EXIF_PARSE_ERRORS as exc:
         _warn_exif_does_not_parse(img, exc)
@@ -531,6 +547,33 @@ def _iter_png_chunks(data: bytes):
             )
         yield chunk_type, data[body_start:body_end]
         position = body_end + 4
+
+
+def _png_has_late_metadata(fp) -> bool:
+    """Whether a metadata chunk follows the first ``IDAT`` of the PNG in *fp*.
+
+    Reads only the 8-byte chunk headers, and puts *fp* back where it was. A
+    file that ends before ``IEND`` answers ``True``, so Pillow's decode handles
+    it.
+    """
+    start = fp.tell()
+    try:
+        fp.seek(len(_PNG_SIGNATURE))
+        seen_pixels = False
+        while True:
+            header = fp.read(8)
+            if len(header) < 8:
+                return True
+            length, chunk_type = struct.unpack(">I4s", header)
+            if chunk_type == b"IEND":
+                return False
+            if chunk_type == b"IDAT":
+                seen_pixels = True
+            elif seen_pixels and chunk_type in _PNG_LATE_METADATA_CHUNKS:
+                return True
+            fp.seek(length + 4, os.SEEK_CUR)
+    finally:
+        fp.seek(start)
 
 
 def _png_with_orientation(data: bytes, orientation: int) -> bytes:

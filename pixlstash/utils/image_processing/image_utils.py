@@ -195,7 +195,7 @@ class ImageUtils:
                     metadata["png"] = png_text
 
                 try:
-                    exif_data = img.getexif()
+                    exif_data = readable_exif(img)
                     if exif_data:
                         exif_map = {}
                         for tag_id, value in exif_data.items():
