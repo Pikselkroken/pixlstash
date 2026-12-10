@@ -91,6 +91,23 @@ def inbox_cutoff(period: Optional[str]) -> Optional[datetime]:
     return None if span is None else datetime.now(timezone.utc) - span
 
 
+def inbox_character_id(inbox: Optional[str], character_id):
+    """The person filter a view reads: the Inbox reads the unassigned view.
+
+    The Inbox is the unassigned view narrowed to its period, whatever person
+    the request names. It is both halves of "unassigned", so a caller that
+    also reads ``unassigned_by`` drops it for the Inbox.
+
+    Args:
+        inbox: The request's ``inbox`` period, or ``None`` for no Inbox.
+        character_id: The person filter the request names.
+
+    Returns:
+        ``"UNASSIGNED"`` for the Inbox, else *character_id* unchanged.
+    """
+    return character_id if inbox is None else "UNASSIGNED"
+
+
 def parse_instant(name: str, raw: Optional[str]) -> Optional[datetime]:
     """An ISO 8601 date or instant from a query param, as an aware UTC datetime.
 
