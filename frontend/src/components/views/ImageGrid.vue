@@ -9442,15 +9442,30 @@ function selectionCoversView() {
  * The pictures an export sends: the selected ids, or the view's own query when
  * nothing is selected or the selection is the whole view - which is what the
  * toolbar's whole-grid export sent, collapsed stack members and the unloaded
- * tail included.
+ * tail included. A search narrowed to "In text" sends the ids of the pictures
+ * the grid holds, ghosts left out: the server's search has no such filter, so
+ * the query would export every result.
+ *
+ * Null, after a notice, when that narrowed list is empty: an export naming no
+ * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
-  const selectedIds = selectedImageIds.value;
-  if (!selectedIds?.length || selectionCoversView()) {
-    return buildPictureIdsQueryParams();
+  let ids = selectedImageIds.value;
+  if (!ids?.length || selectionCoversView()) {
+    if (!searchStore.textMatchesOnly) return buildPictureIdsQueryParams();
+    const ghosts = ghostedIdSet.value;
+    ids = allGridImages.value
+      .map((img) => getPictureId(img?.id))
+      .filter((id) => id !== null && !ghosts?.has(id));
+    if (!ids.length) {
+      noticeStore.warning("Nothing to export: no pictures in view.", {
+        key: "export-empty",
+      });
+      return null;
+    }
   }
   const params = new URLSearchParams();
-  for (const id of selectedIds) params.append("id", getPictureId(id));
+  for (const id of ids) params.append("id", getPictureId(id));
   return params.toString();
 }
 
@@ -9464,6 +9479,7 @@ async function exportCurrentViewToZip(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   if (exportType) {
     extraParams.append("export_type", exportType);
@@ -9595,6 +9611,7 @@ async function exportCurrentViewToFolder(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   extraParams.append("destination", destination);
   if (exportType) {
