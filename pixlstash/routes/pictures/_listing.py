@@ -50,6 +50,7 @@ from pixlstash.utils.service.filter_helpers import (
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    redact_generation_fields,
 )
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
@@ -708,6 +709,8 @@ def select_pictures_for_listing(
             if "smart_score" in d:
                 d["smartScore"] = d["smart_score"]
             result.append(d)
+        # A share link that removes metadata gets no generation data (#3143).
+        redact_generation_fields(request, result)
         return result
 
     def parse_request_params():

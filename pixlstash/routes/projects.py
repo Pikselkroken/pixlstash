@@ -56,6 +56,7 @@ from pixlstash.utils.service.filter_helpers import (
     visible_project_ids,
 )
 from pixlstash.utils.service.export_utils import (
+    _StripGenerationDataSink,
     _WatermarkSink,
     safe_archive_stem,
 )
@@ -954,9 +955,13 @@ def create_router(server) -> APIRouter:
         # leave behind if the export fails.
         buf = tempfile.TemporaryFile()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            pictures_sink = (
-                _WatermarkSink(zf, watermark_bytes) if watermark_required else zf
-            )
+            pictures_sink = zf
+            # A share link that removes metadata (#3143) holds its export to
+            # the same. Wrapped first, so a watermarked render is stripped too.
+            if token_scope is not None and token_scope.strip_metadata:
+                pictures_sink = _StripGenerationDataSink(pictures_sink)
+            if watermark_required:
+                pictures_sink = _WatermarkSink(pictures_sink, watermark_bytes)
             # project.json
             zf.writestr(
                 f"{root}/project.json",

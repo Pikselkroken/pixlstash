@@ -1193,6 +1193,9 @@ class TestResourceScopedReadTokenIsolation:
             "set A token",
             resource_type="picture_set",
             resource_id=e.set_a,
+            # Scope, not metadata, is under test: the workflow route answers
+            # a link that removes generation data with 403 (#3143).
+            strip_metadata=False,
         )
 
         r = e.owner_client.get(f"{API}/pictures")

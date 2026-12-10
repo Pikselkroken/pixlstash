@@ -1572,6 +1572,9 @@ class ExportUtils:
         try:
             params = ExportUtils._parse_export_params(request, background_data)
             token_scope = getattr(request.state, "token_scope", None)
+            # A share link that removes metadata (#3143) cannot ask to keep it.
+            if token_scope is not None and token_scope.strip_metadata:
+                params["keep_generation_data"] = False
             if token_scope is not None and token_scope.watermark:
                 watermark_bytes = get_user_watermark_bytes(
                     server.hub_engine, request.state.auth_user_id

@@ -723,6 +723,7 @@ class TokenScope:
     expires_at: Optional[datetime]
     include_attachments: bool = False
     watermark: bool = False
+    strip_metadata: bool = False
 
 
 @dataclass(frozen=True)
@@ -2774,6 +2775,7 @@ class AuthService:
         include_attachments: bool = False,
         watermark: bool = False,
         bound_address: Optional[str] = None,
+        strip_metadata: Optional[bool] = None,
     ):
         self.ensure_secure_when_required(request)
         user_id = self.require_user_id(request)
@@ -2870,6 +2872,14 @@ class AuthService:
                     "in this library to share.",
                 )
 
+        # Unset, a share link (a READ token tied to a resource) strips and a
+        # general key, such as an AI agent's, does not. Only a READ token is
+        # served pictures as a share; on any other the flag would read as a
+        # promise nothing keeps.
+        if strip_metadata is None:
+            strip_metadata = resource_type is not None
+        strip_metadata = bool(strip_metadata) and scope == "READ"
+
         token_value = secrets.token_urlsafe(32)
         token_hash = bcrypt.hash(token_value)
         token_prefix = token_value[:8]
@@ -2887,6 +2897,7 @@ class AuthService:
             include_attachments: bool,
             watermark: bool,
             bound_address: Optional[str],
+            strip_metadata: bool,
         ):
             user = session.get(User, user_id)
             if user is None:
@@ -2905,6 +2916,7 @@ class AuthService:
                 include_attachments=include_attachments,
                 watermark=watermark,
                 bound_address=bound_address,
+                strip_metadata=strip_metadata,
             )
             session.add(token)
             session.commit()
@@ -2924,6 +2936,7 @@ class AuthService:
             include_attachments,
             watermark,
             bound_address,
+            strip_metadata,
             priority=DBPriority.IMMEDIATE,
         )
 
@@ -2937,6 +2950,7 @@ class AuthService:
             "expires_at": token.expires_at,
             "include_attachments": token.include_attachments,
             "watermark": token.watermark,
+            "strip_metadata": token.strip_metadata,
         }
 
     def list_tokens(self, request: Request):
@@ -3008,6 +3022,7 @@ class AuthService:
                 "last_used_at": token.last_used_at,
                 "include_attachments": token.include_attachments,
                 "watermark": token.watermark,
+                "strip_metadata": token.strip_metadata,
                 "all_libraries": token_follows_active_library(token),
                 "source_bound": token.bound_address is not None,
             }
@@ -3059,8 +3074,15 @@ class AuthService:
             self._close_websockets_of_ended_credentials((removed_public_id,))
         return {"status": "success", "deleted_id": token_id}
 
-    def update_token(self, request: Request, token_id: int, watermark: bool):
-        """Update mutable fields on an existing token (currently: watermark)."""
+    def update_token(
+        self,
+        request: Request,
+        token_id: int,
+        watermark: Optional[bool] = None,
+        strip_metadata: Optional[bool] = None,
+    ):
+        """Update the mutable fields of a token: ``watermark`` and
+        ``strip_metadata``. A field left ``None`` keeps its value."""
         self.ensure_secure_when_required(request)
         user_id = self.require_user_id(request)
 
@@ -3070,22 +3092,35 @@ class AuthService:
             )
         self._refuse_bound_token(request, "change tokens")
 
-        def _update(session: Session, user_id: int, token_id: int, watermark: bool):
+        def _update(session: Session, user_id: int, token_id: int):
             token = session.get(UserToken, token_id)
             if token is None or token.user_id != user_id:
                 raise HTTPException(status_code=404, detail="Token not found")
-            token.watermark = watermark
+            if watermark is not None:
+                token.watermark = watermark
+            if strip_metadata is not None:
+                if strip_metadata and token.scope != "READ":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Only a read-only share token can remove metadata.",
+                    )
+                token.strip_metadata = strip_metadata
             session.add(token)
             session.commit()
             session.refresh(token)
             return token
 
         token = self._db.run_task(
-            _update, user_id, token_id, watermark, priority=DBPriority.IMMEDIATE
+            _update, user_id, token_id, priority=DBPriority.IMMEDIATE
         )
-        # Flush the token cache so the updated watermark setting takes effect immediately.
+        # Flush the token cache so the updated settings take effect immediately.
         self._flush_token_cache()
-        return {"status": "success", "id": token.id, "watermark": token.watermark}
+        return {
+            "status": "success",
+            "id": token.id,
+            "watermark": token.watermark,
+            "strip_metadata": token.strip_metadata,
+        }
 
     def set_token_libraries(self, request: Request, token_id: int, all_libraries: bool):
         """Set whether a token covers every library or only the active one.
@@ -4040,6 +4075,9 @@ class AuthService:
                                 include_attachments=matched_token.include_attachments,
                                 watermark=bool(
                                     getattr(matched_token, "watermark", False)
+                                ),
+                                strip_metadata=bool(
+                                    getattr(matched_token, "strip_metadata", False)
                                 ),
                             )
                             request.state.token_id = matched_token.id
