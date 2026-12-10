@@ -49,7 +49,6 @@ from pixlstash.db_models.face import Face
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
-from pixlstash.tasks.pixel_sha_task import read_error_is_transient
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
@@ -322,9 +321,9 @@ class FaceModelRefreshTask(BaseTask):
         batched-detection error for its chunk), so the caller leaves its rows
         stale for the finder to retry rather than wiping faces on a blip. A file
         that cannot be read is held out of the finders until its folder is back
-        or the file changes, unless the read can succeed later as it is (the
-        machine out of file handles); one missing from a folder that is there is
-        left to the missing-file purge.
+        or the file changes, after a few tries when the read can succeed later
+        as it is (the machine out of file handles); one missing from a folder
+        that is there is left to the missing-file purge.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
@@ -362,11 +361,12 @@ class FaceModelRefreshTask(BaseTask):
                         exc,
                     )
                     registry = self._db.unprocessable_images
-                    if not registry.mark_unreachable(
-                        pic.id, file_path
-                    ) and not read_error_is_transient(exc):
+                    if not registry.mark_unreachable(pic.id, file_path):
                         registry.mark_unprocessable(
-                            pic.id, file_path, reason="the file cannot be read"
+                            pic.id,
+                            file_path,
+                            reason="the file cannot be read",
+                            error=exc,
                         )
                     continue
             loaded_picture_ids.add(pic.id)
