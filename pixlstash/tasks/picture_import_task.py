@@ -247,6 +247,23 @@ class PictureImportTask(BaseTask):
             self._yield_planner.hold(f"import:{self.id}", IMPORT_YIELD_LEASE_S)
 
     def _import_staged_files(self):
+        """Import the staged files, naming what was added if the import fails.
+
+        Batches are saved while the import runs, so an error after one leaves
+        those pictures in the library although the task fails.
+        """
+        imported_ids: list[int] = []
+        try:
+            return self._import_each_staged_file(imported_ids)
+        except Exception as exc:
+            if not imported_ids:
+                raise
+            raise RuntimeError(
+                f"The import stopped after {len(imported_ids)} new picture(s) "
+                f"were added: {exc}"
+            ) from exc
+
+    def _import_each_staged_file(self, imported_ids: list[int]):
         started = time.monotonic()
         # Seconds each new picture took to build, for the [IMPORT_TIMING] line.
         create_s: list[float] = []
@@ -255,7 +272,6 @@ class PictureImportTask(BaseTask):
         pending: list[tuple[Picture, str]] = []
         pending_since = 0.0
         built_count = 0
-        imported_ids: list[int] = []
         duplicate_count = 0
         scrapheaped_count = 0
         failed_count = 0
@@ -296,7 +312,7 @@ class PictureImportTask(BaseTask):
                 len(pending) >= _INSERT_BATCH
                 or time.monotonic() - pending_since >= _INSERT_EVERY_S
             ):
-                imported_ids.extend(self._insert_batch(pending))
+                self._insert_batch(pending, imported_ids)
                 pending = []
             if self._stop_event.is_set():
                 # Count the untouched tail explicitly. The buckets have to sum
@@ -440,7 +456,7 @@ class PictureImportTask(BaseTask):
                 self._processed_count += 1
 
         if pending:
-            imported_ids.extend(self._insert_batch(pending))
+            self._insert_batch(pending, imported_ids)
 
         import_dedup_service.save_full_shas(self._db, learned)
 
@@ -546,7 +562,9 @@ class PictureImportTask(BaseTask):
             wall_s,
         )
 
-    def _insert_batch(self, pictures: list[tuple[Picture, str]]) -> list[int]:
+    def _insert_batch(
+        self, pictures: list[tuple[Picture, str]], imported_ids: list[int]
+    ) -> None:
         """Save one batch of new pictures and give them the drop targets.
 
         A picture whose file the library scan already indexed is not saved
@@ -555,9 +573,8 @@ class PictureImportTask(BaseTask):
         Args:
             pictures: The batch's unsaved pictures, each with the folder its
                 caption is matched in.
-
-        Returns:
-            The batch's picture ids, adopted ones included.
+            imported_ids: Gets the batch's picture ids, adopted ones included,
+                once they are saved and before the drop targets are applied.
         """
         sidecar_tags_by_key = self._sidecar_tags_by_key
         folder_of = {id(pic): folder for pic, folder in pictures}
@@ -614,11 +631,11 @@ class PictureImportTask(BaseTask):
             [pic for pic, _folder in pictures],
             priority=DBPriority.IMMEDIATE,
         )
+        imported_ids.extend(ids)
         if ids:
             self._apply_project(ids)
             self._apply_set(ids)
             self._apply_character(ids)
-        return ids
 
     def _apply_project(self, imported_ids: list[int]) -> None:
         """Add imported pictures to the drop target project (mirrors the

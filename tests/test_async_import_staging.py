@@ -570,6 +570,49 @@ def _make_project(session):
     return p.id
 
 
+def test_an_import_that_fails_after_saving_says_what_it_added(
+    owner_server, monkeypatch
+):
+    """The drop target project is deleted while the files import, so linking
+    the saved picture to it fails: the failure names the picture added."""
+    from pixlstash.db_models import Project
+
+    srv, client = owner_server
+    project_id = srv.vault.db.run_task(_make_project)
+    create_picture = ImageUtils.create_picture_from_file
+
+    def delete_the_project_then_create(*args, **kwargs):
+        def delete(session):
+            session.delete(session.get(Project, project_id))
+            session.commit()
+
+        srv.vault.db.run_task(delete)
+        return create_picture(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "create_picture_from_file",
+        staticmethod(delete_the_project_then_create),
+    )
+    staging_id = client.post(
+        f"{API}/pictures/import/staging", json={"project_id": project_id}
+    ).json()["staging_id"]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes(), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    status = _wait_for_stage(client, staging_id)
+
+    added = srv.vault.db.run_task(lambda s: s.exec(select(Picture.id)).all())
+    assert (status["stage"], len(added)) == ("failed", 1), status
+    assert status["error"].startswith(
+        "The import stopped after 1 new picture(s) were added: "
+    ), status
+
+
 def test_open_with_nonexistent_set_errors(owner_server):
     _srv, client = owner_server
     r = client.post(f"{API}/pictures/import/staging", json={"set_id": 999999})
