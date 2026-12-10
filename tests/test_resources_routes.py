@@ -21,8 +21,7 @@ from pixlstash.routes import config as config_routes
 from pixlstash.resources.arbiter import LeaseKind, Tenant, arbiter
 from pixlstash.server import Server
 from tests.authz_guard import assert_real_route
-from tests.routes.test_training_api import _ReadRecorder
-from tests.utils import ensure_share_target
+from tests.utils import ReadRecorder, ensure_share_target
 
 API = "/api/v1"
 REMOTE = {"X-Forwarded-For": "8.8.8.8"}
@@ -197,7 +196,7 @@ def test_run_anyway_answers_without_reading_comfyui(env):
         Tenant.AITOOLKIT, "Training", kind=LeaseKind.EXCLUSIVE, device="GPU-x"
     )
     waiting = arbiter().request(Tenant.COMFYUI, "Second", device="GPU-x")
-    comfy = _ReadRecorder()
+    comfy = ReadRecorder()
     registered = arbiter().probe(Tenant.COMFYUI)
     arbiter().register_probe(Tenant.COMFYUI, comfy)
     try:
