@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -871,6 +872,38 @@ def test_a_face_too_small_to_judge_loses_face_tags_when_its_crop_finds_nothing(
         {"blocky": 0.1},
     )
     assert applied == {"person"}, applied
+
+
+# --- What a tag task asks the arbiter for ----------------------------------
+
+
+def test_a_cold_tagger_is_priced_with_its_weights(tmp_path):
+    """The admission gate is asked for the weights of the model the task will
+    load, and only for activations when that model is already in memory."""
+    loaded = {"pixlstash_tagger": False, "wd14": False}
+    engine = SimpleNamespace(
+        pixlstash_tagger_service=SimpleNamespace(
+            is_loaded=lambda: loaded["pixlstash_tagger"]
+        ),
+        wd14_service=SimpleNamespace(is_loaded=lambda: loaded["wd14"]),
+    )
+    workflow = TaggingWorkflow(
+        engine=engine,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+    )
+    workflow.estimated_vram_mb = lambda image_count: 1200
+    workflow.estimated_incremental_vram_mb = lambda image_count: 256
+    db = _PredictionDb(str(tmp_path), [1])
+    pictures = [Picture(id=1, file_path=str(tmp_path / "a.png"))]
+
+    assert TagTask(db, workflow, pictures).estimated_vram_mb() == 1200
+    loaded["pixlstash_tagger"] = True
+    assert TagTask(db, workflow, pictures).estimated_vram_mb() == 256
+    # An override names the model the task runs, not the resident one.
+    override = TagTask(db, workflow, pictures, engine_override="wd14")
+    assert override.estimated_vram_mb() == 1200
 
 
 # --- The preload keeps only what the taggers read (#2745) -------------------

@@ -413,6 +413,30 @@ class TaggingWorkflow:
             image_size=self.pixlstash_tagger_image_size_quality_crop(),
         )
 
+    def is_active_plugin_loaded(self, engine_override: str | None = None) -> bool:
+        """Whether the plugin :meth:`tag_images` would run is already in memory.
+
+        Args:
+            engine_override: Same meaning as in :meth:`active_plugin_name`.
+
+        Returns:
+            ``True`` when the plugin's model is loaded, or when there is
+            nothing to load (``""`` means no tagging). ``False`` when the next
+            task to run it has to load it, including a plugin that is not
+            installed.
+        """
+        active = self.active_plugin_name(engine_override)
+        if not active:
+            return True
+        if active == "wd14":
+            return self._engine.wd14_service.is_loaded()
+        if active == "pixlstash_tagger":
+            return self._engine.pixlstash_tagger_service.is_loaded()
+        from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
+
+        plugin = get_tagger_plugin_manager().get_plugin(active)
+        return plugin is not None and plugin.is_loaded()
+
     def ensure_active_plugin_ready(self, engine_override: str | None = None) -> None:
         """Pre-load the active tag plugin without running inference.
 

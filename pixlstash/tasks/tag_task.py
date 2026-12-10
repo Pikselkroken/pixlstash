@@ -667,13 +667,17 @@ class TagTask(BaseTask):
         }
 
     def estimated_vram_mb(self) -> int:
+        # A cold tagger is loaded inside this task's lease, so its weights are
+        # part of what the task asks for. A warm one costs activations only:
+        # the arbiter's free memory already excludes its weights.
+        workflow = self._tagging_workflow
+        image_count = len(self._pictures)
         try:
-            return max(
-                0,
-                self._tagging_workflow.estimated_incremental_vram_mb(
-                    len(self._pictures)
-                ),
-            )
+            if workflow.is_active_plugin_loaded(self._engine_override):
+                estimate = workflow.estimated_incremental_vram_mb(image_count)
+            else:
+                estimate = workflow.estimated_vram_mb(image_count)
+            return max(0, estimate)
         except Exception as exc:
             logger.debug(
                 "TagTask: VRAM estimate failed for %d picture(s); assuming 0: %s",
