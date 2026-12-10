@@ -21,6 +21,16 @@ const emit = defineEmits(["update:hidden-tags", "update:apply-tag-filter"]);
 // no-op on screen until the maintainer's design pass mounts the notice host.
 const noticeStore = useNoticeStore();
 
+// Edits run one at a time, in click order. Each save sends a whole list, so an
+// edit builds its list at its turn from the one the last save left, not from
+// the list on screen when it was clicked.
+let turns = Promise.resolve();
+
+function inTurn(step) {
+  turns = turns.then(step);
+  return turns;
+}
+
 // ── Tag filter (hidden tags) - moved here from Behaviour ──────────────────────
 const hiddenTags = ref([]);
 const hiddenTagInput = ref("");
@@ -73,16 +83,20 @@ async function saveHiddenTags(nextTags) {
 async function addHiddenTag() {
   const trimmed = hiddenTagInput.value.trim().toLowerCase();
   if (!trimmed) return;
-  const next = normalizeHiddenTags([...hiddenTags.value, trimmed]);
   hiddenTagInput.value = "";
-  await saveHiddenTags(next);
+  await inTurn(() => {
+    const next = normalizeHiddenTags([...hiddenTags.value, trimmed]);
+    return saveHiddenTags(next);
+  });
 }
 
 async function removeHiddenTag(tag) {
-  const next = normalizeHiddenTags(
-    hiddenTags.value.filter((entry) => entry !== tag),
-  );
-  await saveHiddenTags(next);
+  await inTurn(() => {
+    const next = normalizeHiddenTags(
+      hiddenTags.value.filter((entry) => entry !== tag),
+    );
+    return saveHiddenTags(next);
+  });
 }
 
 async function setApplyTagFilter(value) {
@@ -210,28 +224,36 @@ async function saveSmartScoreTags(nextTags) {
 async function addSmartScoreTag() {
   const trimmed = smartScoreTagInput.value.trim().toLowerCase();
   if (!trimmed) return;
-  const next = SmartScoreTags([
-    ...smartScorePenalisedTags.value,
-    { tag: trimmed, weight: 3 },
-  ]);
   smartScoreTagInput.value = "";
-  await saveSmartScoreTags(next);
+  await inTurn(() => {
+    const next = SmartScoreTags([
+      ...smartScorePenalisedTags.value,
+      { tag: trimmed, weight: 3 },
+    ]);
+    return saveSmartScoreTags(next);
+  });
 }
 
 async function removeSmartScoreTag(tag) {
-  const next = SmartScoreTags(
-    smartScorePenalisedTags.value.filter((t) => t.tag !== tag),
-  );
-  await saveSmartScoreTags(next);
+  await inTurn(() => {
+    const next = SmartScoreTags(
+      smartScorePenalisedTags.value.filter((t) => t.tag !== tag),
+    );
+    return saveSmartScoreTags(next);
+  });
 }
 
 async function updateSmartScoreTagWeight(tag, weight) {
-  const next = SmartScoreTags(
-    smartScorePenalisedTags.value.map((entry) =>
-      entry.tag === tag ? { ...entry, weight: clampImportance(weight) } : entry,
-    ),
-  );
-  await saveSmartScoreTags(next);
+  await inTurn(() => {
+    const next = SmartScoreTags(
+      smartScorePenalisedTags.value.map((entry) =>
+        entry.tag === tag
+          ? { ...entry, weight: clampImportance(weight) }
+          : entry,
+      ),
+    );
+    return saveSmartScoreTags(next);
+  });
 }
 
 onMounted(fetchData);
