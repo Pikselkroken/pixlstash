@@ -792,8 +792,19 @@ class TaggingWorkflow:
                 cfg = plugins_cfg.get(plugin.name, {})
                 if not cfg.get("enabled", False):
                     continue
-                params = {**plugin.default_params(), **cfg.get("params", {})}
-                plugin_batch = plugin.effective_batch_size(params)
+                try:
+                    params = {**plugin.default_params(), **cfg.get("params", {})}
+                    plugin_batch = plugin.effective_batch_size(params)
+                except (Exception, SystemExit):
+                    # SystemExit too: the tagging finders call this on the
+                    # WorkPlanner thread. Caught here, a plugin's sys.exit()
+                    # costs only its batch size, not the finder's turn.
+                    logger.exception(
+                        "Tag plugin %r could not give its batch size; sizing "
+                        "tag batches without it.",
+                        plugin.name,
+                    )
+                    continue
                 if plugin_batch > 1:
                     max_concurrent = min(max_concurrent, plugin_batch)
         except Exception:

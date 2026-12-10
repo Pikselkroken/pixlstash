@@ -108,11 +108,14 @@ export const useWsStore = defineStore("ws", () => {
     pendingExternalImportIds.value = [];
   }
 
+  // A picture the "new pictures" pill holds is placed by that pill's click, so
+  // this pill leaves it out, whichever path raises it.
   function addSortChangedExternalIds(ids) {
     if (!Array.isArray(ids) || !ids.length) return;
+    const imports = new Set(pendingExternalImportIds.value);
     const next = new Set(sortChangedExternalIds.value);
     for (const id of ids) {
-      if (id != null) next.add(id);
+      if (id != null && !imports.has(id)) next.add(id);
     }
     sortChangedExternalIds.value = Array.from(next);
   }

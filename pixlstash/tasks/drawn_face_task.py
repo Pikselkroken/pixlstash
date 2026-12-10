@@ -113,6 +113,9 @@ class DrawnFaceTask(BaseTask):
                 expanded = Face.expand_face_bbox(
                     [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
                 )
+                detail = Face.widen_face_bbox(
+                    [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
+                )
                 candidates.append(
                     (
                         x1 * inv_scale,
@@ -121,6 +124,7 @@ class DrawnFaceTask(BaseTask):
                         y2 * inv_scale,
                         score,
                         [v * inv_scale for v in expanded],
+                        [v * inv_scale for v in detail],
                     )
                 )
             found[pic.id] = (candidates, w, h, inv_scale)
@@ -212,6 +216,7 @@ class DrawnFaceTask(BaseTask):
                     frame_index=0,
                     face_index=next_index + offset,
                     bbox=candidate[5],
+                    detail_bbox=candidate[6],
                     character_id=None,
                     features=None,
                     model_pack=ANIME_FACE_MODEL_PACK,

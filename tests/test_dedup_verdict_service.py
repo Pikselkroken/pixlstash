@@ -22,6 +22,8 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -52,6 +54,7 @@ from pixlstash.services import keep_cover_only_service, operation_log_service
 from pixlstash.services import set_lock_service as set_locks
 from pixlstash.services.dedup_tier_service import TierPolicy
 from pixlstash.services.dedup_verdict_service import DedupVerdictError
+from pixlstash.tasks.base_task import TaskStatus
 
 
 @pytest.fixture
@@ -572,7 +575,9 @@ def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
 
     _run(server, extract)
     with caplog.at_level("INFO", logger="pixlstash.vault"):
-        server.vault._process_pending_character_assignments([ids["other"]])
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
 
     assert _person_state(server, ids) == (None, None)
     assert [
@@ -581,6 +586,82 @@ def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
         f"Picture {ids['other']}: no face was found, so pending person "
         f"{ids['alice']} is dropped."
     ]
+
+
+def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
+    server, monkeypatch
+):
+    """Face extraction finishes before its face rows are written: they wait in
+    the writer's queue. A stack's person waiting on the copy gets the face once
+    it is written, even when another write holds the database meanwhile and
+    the rows wait at a lower priority than the match."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (ids["alice"], None)
+
+    db = server.vault.db
+    holding = threading.Event()
+    release = threading.Event()
+    matching = threading.Event()
+    submit = db.submit_task
+
+    matches = []
+
+    def submit_and_tell(func, *args, **kwargs):
+        future = submit(func, *args, **kwargs)
+        if func.__name__ == "_assign_if_pending":
+            matches.append(future)
+            matching.set()
+        return future
+
+    def hold(_session):
+        holding.set()
+        assert release.wait(timeout=10)
+
+    def found_face(session):
+        return session.exec(
+            select(Face.id).where(Face.picture_id == ids["other"])
+        ).one()
+
+    def write_face(session):
+        session.add(Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30]))
+        session.commit()
+
+    monkeypatch.setattr(db, "submit_task", submit_and_tell)
+    held = db.submit_task(hold, priority=DBPriority.LOW)
+    assert holding.wait(timeout=10)
+    face_write = db.submit_task(write_face, priority=DBPriority.LOW)
+    task = SimpleNamespace(
+        type="FaceExtractionTask",
+        status=TaskStatus.COMPLETED,
+        result={
+            "changed": [(Picture, ids["other"], "faces", None)],
+            "picture_ids": [ids["other"]],
+        },
+        params={},
+        pending_writes=[face_write],
+    )
+    done = threading.Thread(
+        target=server.vault._on_task_completed,
+        args=(task, None),
+        name="face-extraction-done",
+    )
+    done.start()
+    try:
+        # The hook runs on the GPU worker: it returns while the writer is
+        # still held.
+        done.join(timeout=10)
+        assert not done.is_alive()
+    finally:
+        release.set()
+    held.result(timeout=10)
+
+    face_write.result(timeout=10)
+    assert matching.wait(timeout=10)
+    matches[0].result(timeout=10)
+    ids["unnamed_face"] = _run(server, found_face)
+    assert _person_state(server, ids) == (None, ids["alice"])
 
 
 def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(server):
@@ -607,7 +688,9 @@ def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(serve
     engine = server.vault.db._engine
     event.listen(engine, "checkout", reverse)
     try:
-        server.vault._process_pending_character_assignments([ids["other"]])
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
     finally:
         event.remove(engine, "checkout", reverse)
 

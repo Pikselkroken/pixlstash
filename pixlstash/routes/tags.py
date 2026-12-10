@@ -29,6 +29,7 @@ from pixlstash.utils.service.tag_prediction_utils import (
     recompute_anomaly_tag_uncertainty,
 )
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.services import operation_log_service
 from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 from pixlstash.services.bulk_tag_remove_service import (
@@ -814,7 +815,10 @@ def create_router(server) -> APIRouter:
                     )
                 )
                 if allowed_ids is not None:
-                    query = query.where(Tag.picture_id.in_(allowed_ids))
+                    scope = scope_id_subquery(
+                        session, allowed_ids, name="_pixlstash_tag_list_scope_ids"
+                    )
+                    query = query.where(Tag.picture_id.in_(scope))
                 rows = session.exec(
                     query.group_by(Tag.tag).order_by(func.count(Tag.id).desc(), Tag.tag)
                 ).all()

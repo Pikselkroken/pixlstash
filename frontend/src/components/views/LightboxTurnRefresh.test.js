@@ -265,4 +265,21 @@ describe("the open lightbox follows a turn made elsewhere", () => {
 
     expect(getMock.mock.calls.length).toBe(before);
   });
+
+  // A reopened socket replays none of the frames above, and its signal names no
+  // picture.
+  it("re-reads the open picture when the live stream reopens", async () => {
+    const wrapper = await openLightboxOnCard7();
+    const detectionsBefore = callsMatching("/detections");
+    const facesBefore = callsMatching("/faces");
+
+    metadataOrientation = 1;
+    await wrapper.setProps({ resync: { key: 1 } });
+    await flush();
+    await flush();
+
+    expect(fullImageSrc(wrapper)).toBe("http://test/pictures/7.jpg");
+    expect(callsMatching("/detections")).toBeGreaterThan(detectionsBefore);
+    expect(callsMatching("/faces")).toBeGreaterThan(facesBefore);
+  });
 });

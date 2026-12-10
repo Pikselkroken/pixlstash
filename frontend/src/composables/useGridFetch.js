@@ -1876,7 +1876,29 @@ export function useGridFetch(
     }
   }
 
-  const debouncedFetchAllGridImages = debounce(fetchAllGridImages, 1000);
+  // The calls a debounce window folds into one keep any force among them
+  // (#3417). A plain debounce runs with the last call's options, so an
+  // unforced call just after a stack dropped the stack's forced refetch.
+  let debouncedOptions = null;
+  const runDebouncedFetch = debounce(() => {
+    const options = debouncedOptions;
+    debouncedOptions = null;
+    return fetchAllGridImages(options ?? undefined);
+  }, 1000);
+  function debouncedFetchAllGridImages(options) {
+    if (options) {
+      debouncedOptions = {
+        ...debouncedOptions,
+        ...options,
+        force: debouncedOptions?.force === true || options.force === true,
+      };
+    }
+    runDebouncedFetch();
+  }
+  debouncedFetchAllGridImages.cancel = () => {
+    debouncedOptions = null;
+    runDebouncedFetch.cancel();
+  };
 
   return {
     imagesLoading,
