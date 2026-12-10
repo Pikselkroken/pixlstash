@@ -987,7 +987,11 @@ class FaceExtractionTask(BaseTask):
             if need_faces:
                 # Held, not stored as having no face, while its drive is
                 # unplugged: the finder looks only for a picture with no Face
-                # row. Another stage may have held it first.
+                # row. Another stage may have held it first. `nothing_read`
+                # and the `exists` test are shortcuts, not needed for
+                # correctness: a file that was read or is there is in a folder
+                # that is not empty, which the location checks do not hold
+                # unless it cannot be listed. They save a listing per picture.
                 if (
                     nothing_read
                     and not os.path.exists(file_path)
