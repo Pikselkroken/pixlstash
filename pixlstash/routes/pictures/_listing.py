@@ -57,6 +57,7 @@ from pixlstash.utils.query.predicate_filter import (
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
     numeric_id,
@@ -810,8 +811,8 @@ def select_pictures_for_listing(
     # that is not a column without a word.
     inbox_period = query_params.pop("inbox", None)
     imported_since = inbox_cutoff(inbox_period)
+    character_id = inbox_character_id(inbox_period, character_id)
     if inbox_period is not None:
-        character_id = "UNASSIGNED"
         unassigned_by = None
     _character_ids_raw = query_params.pop("character_ids", None)
     character_id_list: list[int] = []

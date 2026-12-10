@@ -30,6 +30,7 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
+    inbox_character_id,
     is_truthy_flag,
     numeric_id,
 )
@@ -162,8 +163,9 @@ def find_pictures_by_text(
         stack_state = _predicate_filter.stack_state
         # A search in the Inbox searches the Inbox: the unassigned view
         # (both halves) added within its period, as the listing reads it.
-        if request.query_params.get("inbox") is not None:
-            character_id = "UNASSIGNED"
+        inbox = request.query_params.get("inbox")
+        character_id = inbox_character_id(inbox, character_id)
+        if inbox is not None:
             unassigned_by = None
             imported_since = _predicate_filter.imported_since
     min_score = int(min_score_raw) if min_score_raw is not None else None
