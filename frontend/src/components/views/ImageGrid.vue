@@ -3545,16 +3545,6 @@ watch(
   { immediate: true },
 );
 
-// Publish the total number of pictures matching the active filter/sort so the
-// Filter menu header can show a live "N matches" count. allGridImages holds the
-// full fetched set, so its length is the match total.
-watch(
-  () => allGridImages.value.length,
-  (count) => {
-    emit("update:match-count", count);
-  },
-  { immediate: true },
-);
 // ────────────────────────────────────────────────────────────────
 
 function prefetchFullImage(img) {
@@ -8006,6 +7996,22 @@ const gridFetchPending = computed(
 );
 const emptyStateLoading = computed(
   () => gridFetchPending.value || !!imagesError.value,
+);
+
+// Publish the total number of pictures matching the active filter/sort for the
+// "N of M" in the filter strip and the Filter menu header. allGridImages holds
+// the full fetched set, so its length is the match total once a read has
+// answered. While the grid is empty and the card says "Loading…" or "Couldn't
+// load pictures", the count is null (unknown), not 0.
+watch(
+  () =>
+    allGridImages.value.length === 0 && emptyStateLoading.value
+      ? null
+      : allGridImages.value.length,
+  (count) => {
+    emit("update:match-count", count);
+  },
+  { immediate: true },
 );
 
 function retryGridFetch() {
