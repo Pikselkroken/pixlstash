@@ -16,8 +16,10 @@ from pixlstash.services.library_switch_service import SwitchState
 class _Registry:
     def __init__(self, library):
         self.library = library
+        self.reads = 0
 
     def active_library(self):
+        self.reads += 1
         return self.library
 
 
@@ -42,6 +44,17 @@ def test_lease_captures_one_coherent_generation_and_runtime_tuple():
     assert (lease.generation, lease.library_uuid) == (0, "library-a")
     assert lease.vault is server.vault
     assert lease.db is server.vault.db
+    coordinator.release_read(lease)
+
+
+def test_a_lease_reads_the_active_library_from_the_hub_once():
+    server = _coherent_server()
+    coordinator = LibraryGenerationCoordinator(server)
+
+    lease = coordinator.acquire_read()
+
+    assert lease is not None
+    assert server.library_registry.reads == 1
     coordinator.release_read(lease)
 
 
