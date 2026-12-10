@@ -65,6 +65,7 @@ from pixlstash.services.move_reconciliation_service import record_pending_review
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, parse_layout
 from pixlstash.utils.reference_folder_watcher import ROOT_INTERNAL_DIRS
 from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.reference_folder_validator import folder_unreadable
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
 )
@@ -226,15 +227,7 @@ class ReferenceFolderScanTask(BaseTask):
             self._set_status(ReferenceFolderStatus.MOUNT_ERROR)
             return {"status": "mount_error", "folder_id": folder_id}
 
-        # The listing check of `validate_reference_folder_accessible`, which
-        # says why ``os.access`` alone is not asked.
-        try:
-            with os.scandir(resolved):
-                pass
-            readable = os.access(resolved, os.X_OK)
-        except OSError:
-            readable = False
-        if not readable:
+        if folder_unreadable(resolved):
             logger.warning(
                 "Reference folder %s (resolved: %s) is not readable - marking mount_error",
                 self._folder_path,
