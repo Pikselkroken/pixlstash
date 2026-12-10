@@ -22,7 +22,7 @@ from pixlstash.db_models import (
     is_description_sentinel,
 )
 from pixlstash.image_plugins.base import ImagePlugin
-from pixlstash.services import import_dedup_service
+from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
@@ -305,13 +305,19 @@ def _import_output_images(
     candidates = server.vault.db.run_immediate_read_task(
         import_dedup_service.load_match_candidates_in_session,
         [(sha, size) for sha, size, _full in fingerprints],
-        False,
     )
     learned: import_dedup_service.LearnedShas = {}
-    existing_map, _scrapheaped = import_dedup_service.partition_confirmed_matches(
+    existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root, learned
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
+    if scrapheaped_map:
+        # An output identical to a picture in the Scrapheap brings it back, as
+        # importing the same file does, instead of adding a second copy.
+        scrapheap_service.restore_pictures(
+            server.vault, list({match.id for match in scrapheaped_map.values()})
+        )
+        existing_map.update(scrapheaped_map)
 
     # Byte-identical outputs of one run become one picture, which every source
     # then links to, as it would to a match already in the library.

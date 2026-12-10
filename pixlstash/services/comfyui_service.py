@@ -49,7 +49,7 @@ from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
 from pixlstash.resources.comfyui_tenant import PeakSampler
 from pixlstash.resources.ledger import ledger
-from pixlstash.services import import_dedup_service
+from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.services.move_reconciliation_service import add_person
 from pixlstash.scoring import match_faces_to_characters
@@ -1652,7 +1652,15 @@ def _import_comfyui_outputs(
     output_dir: str | None = None,
     reference_folder_id: int | None = None,
     source_file_stem: str | None = None,
+    restore_scrapheaped: bool = True,
 ) -> tuple[list[int], list[int]]:
+    """Import a run's outputs: the ids added, and the ids matched per output.
+
+    An output identical to a picture in the Scrapheap brings that picture back,
+    as importing the same file does. A held run holds only what it imports, so
+    it passes *restore_scrapheaped* false: its output is then imported as new
+    and the scrapheaped match stays where it is.
+    """
     if not image_entries:
         return [], []
 
@@ -1668,13 +1676,18 @@ def _import_comfyui_outputs(
     candidates = server.vault.db.run_immediate_read_task(
         import_dedup_service.load_match_candidates_in_session,
         [(sampled, size) for sampled, size, _full in fingerprints],
-        False,
+        restore_scrapheaped,
     )
     learned: import_dedup_service.LearnedShas = {}
-    existing_map, _scrapheaped_map = import_dedup_service.partition_confirmed_matches(
+    existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
         candidates, fingerprints, server.vault.image_root, learned
     )
     import_dedup_service.save_full_shas(server.vault.db, learned)
+    if scrapheaped_map:
+        scrapheap_service.restore_pictures(
+            server.vault, list({match.id for match in scrapheaped_map.values()})
+        )
+        existing_map.update(scrapheaped_map)
 
     # Placement on write (v1.11 Phase 4b). `None` whenever `output_dir` is set:
     # an edit written beside its original in a reference folder is already where
@@ -2442,6 +2455,7 @@ def _process_comfyui_outputs(
             output_dir=output_dir,
             reference_folder_id=ref_folder_id,
             source_file_stem=source_file_stem,
+            restore_scrapheaped=not hold,
         )
         # Only what this run itself imported new may be held: a saver-reported
         # id, or a duplicate, can be a picture the library already had.

@@ -7099,6 +7099,7 @@ Both paths log an `error` if the arithmetic does not close, rather than shipping
 - **A stack member**: no special path. The shipped restore re-folds it into the stack ordering.
 - **Frozen by a locked set**: detection does not consult locks. A lock governs label edits and destruction, not whether content exists; hiding the match would put the re-imported copy back on disk, which is the exact doubling this closes. Restore keeps the shipped endpoint's behaviour, unchanged.
 - **It comes back as it was.** A `.txt` sidecar is not applied to a restored match and the import's project/set/character is not applied either, on both paths: the picture may sit in a locked set, and it is announced as `restored`, not `added`.
+- **A generated output restores too.** A plugin or ComfyUI output identical to a scrapheaped picture restores it through the same `restore_pictures` and counts as that run's duplicate, as a live match would. A ComfyUI run started with `hold` holds only what it imports, so it imports a copy of its own and leaves the match in the Scrapheap.
 
 **Frontend.** `fetchStagingStatus` surfaces the bucket; the arriving tile reads "Restored" with a Show link, and the completion headline says "Restored N pictures from the Scrapheap" rather than "All files were duplicates".
 

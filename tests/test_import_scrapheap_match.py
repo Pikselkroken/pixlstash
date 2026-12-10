@@ -40,7 +40,8 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.server import Server
-from pixlstash.services import import_dedup_service, scrapheap_service
+from pixlstash.image_plugins.service import _import_output_images
+from pixlstash.services import comfyui_service, import_dedup_service, scrapheap_service
 from pixlstash.services.comfyui_service import _import_comfyui_outputs
 from pixlstash.services.import_dedup_service import _has_fine_timestamps
 from pixlstash.tasks import picture_import_task
@@ -479,6 +480,67 @@ def test_scrapheaped_stack_member_refolds_when_the_import_restores_it(owner_serv
     assert sorted(positions.values()) == [0, 1], (
         f"restore must re-fold the member into the stack ordering: {positions}"
     )
+
+
+def test_a_plugin_output_matching_a_scrapheaped_picture_brings_it_back(owner_server):
+    srv, client = owner_server
+    data = _png_bytes(color=(120, 20, 60))
+    [heaped_id], _, _ = _import_output_images(srv, [(data, ".png")])
+    _scrapheap(client, heaped_id)
+
+    imported = _import_output_images(srv, [(data, ".png")])
+
+    assert imported == ([], [heaped_id], [heaped_id])
+    assert _picture_ids(srv) == [heaped_id]
+    assert _picture_ids(srv, deleted=False) == [heaped_id]
+
+
+def _generation_run(srv, monkeypatch, data, prompt_id, hold):
+    """Run ComfyUI's output import for one output of *data*."""
+    monkeypatch.setattr(
+        comfyui_service,
+        "_wait_for_comfyui_outputs",
+        lambda *a, **k: ([{"filename": "out.png"}], None),
+    )
+    monkeypatch.setattr(
+        comfyui_service, "_download_comfyui_image", lambda *a, **k: (data, ".png")
+    )
+    comfyui_service._process_comfyui_outputs(
+        srv, "http://comfy", prompt_id, None, None, None, hold=hold
+    )
+    return comfyui_service.run_outcome(prompt_id)
+
+
+def test_a_generation_run_matching_a_scrapheaped_picture_brings_it_back(
+    owner_server, monkeypatch
+):
+    srv, client = owner_server
+    data = _png_bytes(color=(20, 120, 60))
+    [heaped_id], _ = _import_comfyui_outputs(srv, [(data, ".png")])
+    _scrapheap(client, heaped_id)
+
+    outcome = _generation_run(srv, monkeypatch, data, "restoring-run", hold=False)
+
+    assert outcome["status"] == "completed", outcome
+    assert outcome["picture_ids"] == [], outcome
+    assert _picture_ids(srv) == [heaped_id]
+    assert _picture_ids(srv, deleted=False) == [heaped_id]
+
+
+def test_a_held_run_matching_a_scrapheaped_picture_holds_its_own_copy(
+    owner_server, monkeypatch
+):
+    """A held run holds only what it imports, so the match stays scrapheaped."""
+    srv, client = owner_server
+    data = _png_bytes(color=(60, 20, 120))
+    [heaped_id], _ = _import_comfyui_outputs(srv, [(data, ".png")])
+    _scrapheap(client, heaped_id)
+
+    outcome = _generation_run(srv, monkeypatch, data, "held-copy-run", hold=True)
+
+    [held_id] = outcome["picture_ids"]
+    assert held_id != heaped_id
+    assert _picture_ids(srv, deleted=True) == sorted([heaped_id, held_id])
 
 
 # ---------------------------------------------------------------------------
