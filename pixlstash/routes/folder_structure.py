@@ -933,6 +933,16 @@ def create_router(server) -> APIRouter:
                         status_code=400,
                         detail="read_result is missing its root path.",
                     )
+                count = supplied.get("picture_count")
+                # Stored in an SQLite INTEGER, which stops at 2**63 - 1.
+                if not isinstance(count, int) or not 0 <= count <= 2**63 - 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "read_result needs its picture count, a whole number "
+                            "of 0 or more."
+                        ),
+                    )
                 return supplied
             with server.folder_structure_lock:
                 read_state = server.folder_structure_read

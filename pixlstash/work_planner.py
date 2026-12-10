@@ -552,7 +552,10 @@ class WorkPlanner:
                 )
             except _PlannerStopping:
                 return submitted_any
-            except Exception:
+            except (Exception, SystemExit):
+                # SystemExit too: a finder that asks a plugin for something
+                # (a tag plugin's batch size) runs it on this thread, and a
+                # plugin's sys.exit() would end the planner without a log line.
                 # A finder that raises must cost only its own turn. Catching
                 # this around the whole cycle instead abandoned the rest of the
                 # sweep, and _finder_order_idx advances only on a successful

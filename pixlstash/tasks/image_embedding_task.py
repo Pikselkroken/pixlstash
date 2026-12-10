@@ -148,6 +148,14 @@ class ImageEmbeddingTask(BaseTask):
                 else:
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
+                # A file the machine cannot open just now is left out of the
+                # batch, so nothing is written or marked and it is read again
+                # later, a few times at most. Anything else is held as
+                # undecodable, MemoryError included: a picture too large to
+                # decode fails every time.
+                registry = self._db.unprocessable_images
+                if registry.retry_after_read_error(pid, file_path, exc):
+                    return []
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
                 return [(pid, file_path, None, None, None)]
             # Hashed from the full frame, then dropped (#2748): the original

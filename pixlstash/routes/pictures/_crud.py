@@ -62,10 +62,13 @@ from pixlstash.utils.service.caption_utils import (
 )
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
+    GENERATION_DATA_FIELDS,
+    GENERATION_DATA_REFUSAL,
     fetch_scope_allowed_set_ids,
     narrow_cross_object_ids,
     narrow_picture_project_ids,
 )
+from pixlstash.utils.watermark import request_requires_metadata_strip
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
@@ -1157,17 +1160,21 @@ def register_routes(router, server):
 
         embedded_metadata = {}
         file_path = None
+        # A share link that removes metadata (#3143) is not handed the file's
+        # EXIF and generation text here either.
+        strip = request_requires_metadata_strip(request)
         try:
             file_path = server.vault.library_picture_path(pic.file_path)
             if file_path is None:
                 # Refused like a missing file: the same warning, and no metadata.
                 raise FileNotFoundError(f"{pic.file_path} is not a library picture")
-            logger.debug(
-                "[metadata] Extracting embedded metadata for id=%s path=%s",
-                pic.id,
-                file_path,
-            )
-            embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
+            if not strip:
+                logger.debug(
+                    "[metadata] Extracting embedded metadata for id=%s path=%s",
+                    pic.id,
+                    file_path,
+                )
+                embedded_metadata = ImageUtils.extract_embedded_metadata(file_path)
         except Exception as exc:
             logger.warning(
                 "Failed to read embedded metadata for picture id=%s: %s",
@@ -1247,6 +1254,8 @@ def register_routes(router, server):
         # authorization is not this check's job and must not be added here --
         # the AuthzGate has already run (issue #721, §16.6).
         require_servable_field(Picture, field, PICTURE_EXTRA_SERVABLE_FIELDS)
+        if field in GENERATION_DATA_FIELDS and request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
 
         pics = server.vault.db.run_immediate_read_task(
             lambda session: Picture.find(
@@ -1508,7 +1517,13 @@ def register_routes(router, server):
                         status_code=400,
                         detail="picture_ids must be a non-empty list",
                     )
-                picture_ids = ids
+                try:
+                    picture_ids = [int(pid) for pid in ids]
+                except (TypeError, ValueError):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="picture_ids must contain valid integers",
+                    )
 
         restored_count = len(
             scrapheap_service.restore_pictures(

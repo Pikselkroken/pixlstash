@@ -772,3 +772,29 @@ def insert_minimal_row(conn, table, **overrides):
     conn.execute(
         f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values
     )
+
+
+class ReadRecorder:
+    """A ComfyUI probe that notes the threads reading it, the arbiter's own
+    poll aside."""
+
+    def __init__(self):
+        self.readers = []
+
+    def _read(self, answer):
+        name = threading.current_thread().name
+        if name != "vram-arbiter":
+            self.readers.append(name)
+        return answer
+
+    def device(self):
+        return self._read(None)
+
+    def usage_mb(self):
+        return self._read(None)
+
+    def busy(self):
+        return self._read(False)
+
+    def idle(self):
+        return self._read(True)

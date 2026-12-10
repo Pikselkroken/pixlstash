@@ -61,6 +61,21 @@ function hangAfter(sent, total = 100) {
   });
 }
 
+/** A refusal the server answered, as axios rejects with it. */
+function answered(status, data) {
+  const err = new Error(`Request failed with status code ${status}`);
+  err.response = { status, data };
+  return err;
+}
+
+/** Every batch goes out whole and the server keeps it. */
+function stagedWhole() {
+  api.stageFiles.mockImplementation(({ onUploadProgress }) => {
+    onUploadProgress({ loaded: 100, total: 100 });
+    return Promise.resolve({ staged: 1, received: [], skipped: [] });
+  });
+}
+
 async function startImport() {
   wrapper = mount(ImageImporter);
   const file = new File([new Uint8Array(100)], "big.zip");
@@ -138,6 +153,49 @@ describe("ImageImporter staging", () => {
       expect.objectContaining({ stagingId: "s1" }),
     );
   });
+
+  it("ends on a refused batch with the server's reason", async () => {
+    api.stageFiles.mockImplementation(({ onUploadProgress }) => {
+      onUploadProgress({ loaded: 100, total: 100 });
+      return Promise.reject(
+        answered(413, {
+          detail: "Zip 'big.zip' contains too many files (max 50,000).",
+        }),
+      );
+    });
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Zip 'big.zip' contains too many files (max 50,000).",
+    );
+  });
+
+  it("does not send a refused batch again, even before its last byte", async () => {
+    // A proxy in front refuses the body before it has all been sent.
+    api.stageFiles.mockRejectedValue(
+      answered(413, "<html>413 Request Entity Too Large</html>"),
+    );
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([408, 429])(
+    "sends a batch again after a %i, which asks for a later try",
+    async (code) => {
+      stagedWhole();
+      api.stageFiles.mockRejectedValueOnce(
+        answered(code, { detail: "Later." }),
+      );
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.stageFiles).toHaveBeenCalledTimes(2);
+      expect(wrapper.emitted("import-error")).toBeUndefined();
+    },
+  );
 
   it("restarts the deadline for the server once the body is sent", async () => {
     // A slow upload: the last byte goes out at 55 s of a 60 s deadline.

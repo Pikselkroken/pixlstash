@@ -430,6 +430,25 @@ def test_a_handed_back_result_without_a_root_is_refused(owner_env):
     assert "root" in response.json()["detail"].lower()
 
 
+def test_a_handed_back_result_without_a_usable_picture_count_is_refused(owner_env):
+    """Missing, text, or past SQLite's integer range: each is a 400, before
+    the commit slot is taken. A count SQLite cannot store would otherwise
+    fail after the slot is set, and every later commit would get a 409."""
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "no-usable-count")
+    _make_tree(root, {"": ["a.jpg"]})
+
+    for picture_count in (None, "abc", 2**63):
+        read_result = {"root": {"path": root}}
+        if picture_count is not None:
+            read_result["picture_count"] = picture_count
+        response = owner.post(
+            _COMMIT, json={"read_result": read_result, "assignments": []}
+        )
+        assert response.status_code == 400, (picture_count, response.text)
+        assert "picture count" in response.json()["detail"].lower()
+
+
 def test_an_unknown_read_task_id_is_a_404(owner_env):
     r = owner_env["owner"].post(_COMMIT, json={"task_id": "nope", "assignments": []})
     assert r.status_code == 404, r.text

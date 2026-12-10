@@ -583,6 +583,57 @@ def test_a_full_card_on_a_video_is_never_recorded_as_no_faces(tmp_path, monkeypa
         task._extract_features([pic])
 
 
+def _still_task(tmp_path, monkeypatch):
+    """A FaceExtractionTask over one preloaded still; returns ``(task, detected)``.
+
+    *detected* records the size of every batch handed to
+    ``detect_faces_in_images``.
+    """
+    pic = SimpleNamespace(id=6, file_path="still.png", description="still")
+    task = FaceExtractionTask(
+        database=SimpleNamespace(
+            image_root=str(tmp_path), run_immediate_read_task=lambda _fetch: False
+        ),
+        engine=SimpleNamespace(
+            insightface_model_pack="buffalo_l", keep_models_in_memory=True
+        ),
+        pictures=[pic],
+    )
+    task._preloaded_images = {
+        str(tmp_path / "still.png"): (np.zeros((64, 64, 3), dtype=np.uint8), 1.0)
+    }
+    detected = []
+
+    def _detect(_app, images, **_kwargs):
+        detected.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_detect)
+    )
+    return task, detected
+
+
+def test_a_stop_during_model_init_skips_the_chunk_detection(tmp_path, monkeypatch):
+    """A process's first detection call can take a minute on a GPU, and the
+    picture loop discards its result once the task is stopped."""
+    task, detected = _still_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(task, "_init_insightface_app", task.on_cancel)
+
+    task._run_task()
+    assert detected == []
+
+
+def test_a_stop_before_the_first_chunk_skips_model_init(tmp_path, monkeypatch):
+    task, _ = _still_task(tmp_path, monkeypatch)
+    inits = []
+    monkeypatch.setattr(task, "_init_insightface_app", lambda: inits.append(1))
+    task.on_cancel()
+
+    task._run_task()
+    assert inits == []
+
+
 # ── an animated GIF is sampled like a clip (#1487) ─────────────────────────
 
 
