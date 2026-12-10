@@ -19,6 +19,7 @@ import uuid
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash.db_models import (
     Face,
@@ -26,6 +27,7 @@ from pixlstash.db_models import (
     PictureProjectMember,
     PictureSet,
     PictureSetMember,
+    Project,
     Tag,
 )
 from pixlstash.event_types import EventType
@@ -814,3 +816,75 @@ def test_a_scoped_caller_does_not_see_the_rule():
     payload = {"smart": {"filter": "character_id=3", "removed": []}}
     narrow_project_fields(payload, [1], visible={1})
     assert payload["smart"] is None
+
+
+def test_deleting_a_sets_project_refreshes_the_set(env):
+    """A set's projects scope its rule. Deleting one takes the set out of it,
+    so the set holds at once what the rule matches without that project."""
+    server, client = env
+    inside, outside = _pictures(server, "smart-project-deleted", [5, 5])
+    project_id = client.post("/projects", json={"name": "Deleted scope"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [inside], "project_id": project_id}
+    )
+    assert r.status_code == 200, r.text
+    set_id = _smart(
+        client, "Deleted scope", "tag=smart-project-deleted", project_ids=[project_id]
+    )
+    assert _members(client, set_id) == {inside}
+
+    r = client.delete(f"/projects/{project_id}")
+    assert r.status_code == 200, r.text
+    # In no project now, the rule covers the whole library.
+    assert _members(client, set_id) == {inside, outside}
+
+
+def test_deleting_a_project_does_not_load_its_sets_again(env, monkeypatch):
+    """The commit expires every set the delete loaded, so the smart set ids are
+    read before it; read after it, each set is selected again by its id."""
+    server, client = env
+    project_id = client.post("/projects", json={"name": "Read once"}).json()["id"]
+    for name in ("Read once A", "Read once B"):
+        _smart(client, name, "tag=smart-read-once", project_ids=[project_id])
+    monkeypatch.setattr(
+        "pixlstash.routes.projects.refresh_smart_sets", lambda *_args: []
+    )
+    reloads = []
+
+    def record(_conn, _cursor, statement, *_args):
+        if "from pictureset where pictureset.id = ?" in " ".join(
+            statement.lower().split()
+        ):
+            reloads.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        r = client.delete(f"/projects/{project_id}")
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert r.status_code == 200, r.text
+    assert reloads == []
+
+
+def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, caplog):
+    """The delete has committed by then, so the route still answers it."""
+    server, client = env
+    project_id = client.post("/projects", json={"name": "Refresh fails"}).json()["id"]
+    set_id = _smart(
+        client, "Refresh fails", "tag=smart-refresh-fails", project_ids=[project_id]
+    )
+
+    def fail(server_, set_ids=None):
+        raise RuntimeError("refresh broke")
+
+    monkeypatch.setattr("pixlstash.routes.projects.refresh_smart_sets", fail)
+    with caplog.at_level(logging.WARNING, logger="pixlstash.routes.projects"):
+        r = client.delete(f"/projects/{project_id}")
+
+    assert r.status_code == 200, r.text
+    assert server.vault.db.run_task(lambda s: s.get(Project, project_id)) is None
+    [record] = [r for r in caplog.records if "refresh broke" in r.getMessage()]
+    assert f"[{set_id}]" in record.getMessage()
+    assert f"project {project_id}" in record.getMessage()
