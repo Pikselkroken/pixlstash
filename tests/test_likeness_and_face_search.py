@@ -1412,6 +1412,42 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     assert rows[0]["likeness"] == pytest.approx(1.0, abs=1e-3), rows[0]
 
 
+@pytest.mark.parametrize(
+    "path,form",
+    [
+        ("/pictures/face-search", None),
+        ("/pictures/score_character_likeness", {"reference_character_id": "1"}),
+        ("/characters/likeness-search", None),
+    ],
+)
+def test_face_detection_searches_run_off_the_event_loop(
+    set_env, monkeypatch, path, form
+):
+    """These handlers read the vault (token scope, reference faces, candidates)
+    around their face detection. As plain ``def`` handlers they run on a
+    threadpool worker, so a read waiting on the vault never stalls the loop.
+
+    The upload is not an image, so each request ends at decoding it, inside the
+    handler and before any model is needed.
+    """
+    client, _server, _ids, _sets = set_env
+    real_open = Image.open
+    on_loop = []
+
+    def spy_open(*args, **kwargs):
+        on_loop.append(_on_event_loop())
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", spy_open)
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        data=form,
+        files=[("files", ("q.png", b"x", "image/png"))],
+    )
+    assert resp.status_code == 400, resp.text
+    assert on_loop and not any(on_loop), f"{path} ran on the event loop"
+
+
 # ---------------------------------------------------------------------------
 # Upload caps on the READ-reachable similarity routes (DC-1)
 # ---------------------------------------------------------------------------
