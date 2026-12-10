@@ -917,6 +917,39 @@ describe("the view-changed pill while the tagger runs", () => {
     host = null;
     expect(wsStore.sortChangedExternalIds).toEqual([]);
   });
+
+  // A long import can queue a whole library in the pill before anyone clicks
+  // it, so an add appends its own ids rather than copying the list.
+  it("grows each pill in place as ids arrive", () => {
+    const { wsStore } = mountApi();
+    for (const [add, list, count, clear] of [
+      [
+        "addPendingExternalImportIds",
+        "pendingExternalImportIds",
+        "pendingExternalImportCount",
+        "clearPendingExternalImportIds",
+      ],
+      [
+        "addSortChangedExternalIds",
+        "sortChangedExternalIds",
+        "sortChangedExternalCount",
+        "clearSortChangedExternalIds",
+      ],
+    ]) {
+      wsStore[add]([1, 2]);
+      const held = wsStore[list];
+      expect(wsStore[count]).toBe(2);
+
+      wsStore[add]([2, 3, null]);
+      expect(wsStore[list]).toBe(held);
+      expect(held).toEqual([1, 2, 3]);
+      expect(wsStore[count]).toBe(3);
+
+      wsStore[clear]();
+      wsStore[add]([1]);
+      expect(wsStore[list]).toEqual([1]);
+    }
+  });
 });
 
 describe("useUpdatesSocket: the grid adapter", () => {
