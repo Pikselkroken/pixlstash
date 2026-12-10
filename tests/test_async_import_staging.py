@@ -33,6 +33,7 @@ from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
+from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import wait_for_import_task
@@ -165,7 +166,9 @@ def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
     owner_server, monkeypatch
 ):
     """A volume with room for the staged files once takes the commit, and the
-    library file is the staged file itself, moved rather than copied."""
+    library file is the staged file itself, moved rather than copied. It gets a
+    fresh modification time, so the library root scan leaves it to the import
+    however long ago it was staged."""
     srv, client = owner_server
     r = client.post(f"{API}/pictures/import/staging", json={"total_files": 1})
     assert r.status_code == 200, r.text
@@ -176,6 +179,8 @@ def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
     )
     assert r.status_code == 200, r.text
     (entry,) = srv.staging_sessions[staging_id]["staged_files"]
+    staged_long_ago = time.time() - 2 * _ROOT_SETTLE_S
+    os.utime(entry["file_path"], (staged_long_ago, staged_long_ago))
     staged = os.stat(entry["file_path"])
     real_disk_usage = import_routes.shutil.disk_usage
 
@@ -200,6 +205,7 @@ def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
     )
     published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
     assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
+    assert time.time() - published.st_mtime < _ROOT_SETTLE_S
 
 
 def test_staging_import_dedupes_identical_files(owner_server):

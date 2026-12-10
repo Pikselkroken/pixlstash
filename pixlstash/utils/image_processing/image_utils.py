@@ -1429,6 +1429,10 @@ class ImageUtils:
             os.makedirs(os.path.dirname(full_path), exist_ok=True)
             if move_from:
                 shutil.move(move_from, full_path)
+                # Fresh, like a written file: the library root scan leaves a
+                # file younger than its settle window to the import that put
+                # it there, until the import has saved the file's row.
+                os.utime(full_path)
             else:
                 with open(full_path, "wb") as f:
                     f.write(image_bytes)
