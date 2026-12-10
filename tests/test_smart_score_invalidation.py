@@ -2012,7 +2012,10 @@ def test_folder_mapping_a_scored_picture_to_a_flaw_tag_invalidates():
 
 
 def test_reviewing_a_flaw_tag_suggestion_invalidates():
-    """Accepting a removal deletes the tag, reopening restores it, dismissing confirms it."""
+    """Accepting a removal deletes the tag, reopening restores it, dismissing confirms it.
+
+    Each review is a tab's edit, so the rescore is registered to that tab.
+    """
     temp_dir, client, server = _setup()
     try:
         pic_id = _upload_picture(client)
@@ -2033,14 +2036,25 @@ def test_reviewing_a_flaw_tag_suggestion_invalidates():
 
         sid = server.vault.db.run_task(seed)
 
-        scores = {}
+        registry = server.vault.interactive_rescore_registry
+        results = {}
         for action in ("accept", "reopen", "dismiss"):
             _set_smart_score(server, pic_id, 0.5)
-            resp = client.post(f"/tag_suggestions/{sid}/{action}")
+            resp = client.post(
+                f"/tag_suggestions/{sid}/{action}",
+                headers={"X-Client-Id": f"tab-{action}"},
+            )
             assert resp.status_code == 200, resp.text
-            scores[action] = _get_smart_score(server, pic_id)
+            results[action] = (
+                _get_smart_score(server, pic_id),
+                registry.snapshot().get(pic_id),
+            )
 
-        assert scores == {"accept": None, "reopen": None, "dismiss": None}
+        assert results == {
+            "accept": (None, "tab-accept"),
+            "reopen": (None, "tab-reopen"),
+            "dismiss": (None, "tab-dismiss"),
+        }
     finally:
         server.close()
         temp_dir.cleanup()
