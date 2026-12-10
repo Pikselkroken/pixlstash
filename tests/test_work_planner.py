@@ -230,7 +230,8 @@ def test_planner_thread_survives_concurrent_finder_mutation(caplog):
         _stopped(planner)
 
 
-def test_a_raising_finder_does_not_silently_kill_the_planner(caplog):
+@pytest.mark.parametrize("error", [RuntimeError, SystemExit])
+def test_a_raising_finder_does_not_silently_kill_the_planner(caplog, error):
     """A raising finder must be reported, and cost only its own turn.
 
     Three finders, not one: a single-finder planner cannot see the real damage.
@@ -238,14 +239,15 @@ def test_a_raising_finder_does_not_silently_kill_the_planner(caplog):
     ``not submitted_any`` tail, so catching the exception around the whole cycle
     parked the order index on the raiser and every finder behind it stopped
     being swept for the life of the process, while ``is_running()`` went on
-    answering True.
+    answering True. ``SystemExit`` stands for a plugin's sys.exit() reached
+    from a finder.
     """
     swept = []
 
     class _ExplodingFinder(_IdleFinder):
         def find_task(self):
             swept.append(self.finder_name())
-            raise RuntimeError("finder blew up")
+            raise error("finder blew up")
 
     class _SweptFinder(_IdleFinder):
         def find_task(self):
