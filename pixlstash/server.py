@@ -1482,6 +1482,10 @@ class Server(
                     "Ignoring invalid PIXLSTASH_PORT=%r (not an integer).",
                     _port_override,
                 )
+        # What start-up built lives as long as the process. Frozen, it is left
+        # out of every later full collection, each of which would otherwise
+        # walk all of it while holding the GIL.
+        gc.freeze()
         # Desktop shell: the window reaches the backend over an ephemeral
         # loopback HTTP port, and remote access (if enabled) is a *second*,
         # independent listener. This needs two bound sockets in one process,
