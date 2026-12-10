@@ -26,6 +26,7 @@ import { useTasksStore } from "../stores/useTasksStore";
 import { useUserPrefsStore } from "../stores/useUserPrefsStore";
 import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
+import TitleBarDowngrade from "./TitleBarDowngrade.vue";
 import TitleBarLibraryPicker from "./TitleBarLibraryPicker.vue";
 import TitleBarTasks from "./TitleBarTasks.vue";
 import ProgressOverlay from "./widgets/ProgressOverlay.vue";
@@ -41,6 +42,8 @@ const props = defineProps({
   activeLibraryName: { type: String, default: "" },
   // A Lightbox is open in this window: Detach Lightbox is offered (#3331).
   lightboxOpen: { type: Boolean, default: false },
+  // Dev and rc builds: the release the library can be downgraded to.
+  downgradeTo: { type: String, default: "" },
 });
 
 const emit = defineEmits(["open-settings", "detach-lightbox", "attach-lightbox"]);
@@ -474,6 +477,11 @@ const close = () => desktop?.windowClose?.();
         :message="tasksStore.transientProgress.message"
         :percent="tasksStore.transientProgress.percent"
         anchor="inline"
+      />
+      <TitleBarDowngrade
+        v-if="downgradeTo && !isReadOnly && !slim"
+        :version="downgradeTo"
+        :compact="narrow"
       />
       <TitleBarTasks v-if="!isReadOnly && !slim" :compact="narrow" />
       <!-- The Guide (#2825): what PixlStash can do, and where to click. -->

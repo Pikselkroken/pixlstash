@@ -73,6 +73,7 @@ from pixlstash.hub.bootstrap import (
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services.e2e_seed_service import seed_reference_folder
 from pixlstash.services.e2e_workflow_seed import seed_workflows
+from pixlstash.services.library_downgrade import downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchService
 from pixlstash.services.workflow_bindings import migrate_workflow_folder
 from pixlstash.services.workflow_events import announce_changed_workflows
@@ -314,6 +315,15 @@ class VersionResponse(BaseModel):
             "to the backend it started before handing over its session cookie. "
             "Absent on every other install."
         ),
+    )
+    downgrade_to: str | None = Field(
+        default=None,
+        description=(
+            "Dev and rc builds only: the last release, which "
+            "`POST /libraries/active/downgrade` takes the open library down "
+            "to. Absent on a final release."
+        ),
+        examples=["2.0.4"],
     )
 
 
@@ -2018,6 +2028,7 @@ class Server(
                 "install_type": install_type,
                 "docker_variant": docker_variant,
                 "desktop_nonce": Server._desktop_nonce_for(request),
+                "downgrade_to": downgrade_target(version),
             }
 
         @self.api.get("/scalar", include_in_schema=False)
