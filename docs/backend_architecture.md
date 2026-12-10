@@ -6676,10 +6676,11 @@ and updates `file_path` on the existing row instead.
   dismissed offer would otherwise leave the library empty for good. The walk
   prunes dot-directories and `_ROOT_INTERNAL_DIRS` (`snapshots`, `tmp`), the same set
   `folder_structure_commit_service.LIBRARY_OWN_FOLDERS` refuses to import. A file
-  younger than `_ROOT_SETTLE_S` is on disk but neither new nor removed: PixlStash's
-  own imports write the file before the row, so a young file belongs to whoever
-  is writing it, and a removal seen alongside young files is deferred a scan so
-  a copy-then-delete can still be paired. A rename keeps the mtime and is
+  no row holds and younger than `_ROOT_SETTLE_S` is on disk but neither new nor
+  removed: PixlStash's own imports write the file before the row, so a young file
+  belongs to whoever is writing it, and a removal seen alongside such files is
+  deferred a scan so a copy-then-delete can still be paired. Only those files'
+  ages are read. A rename keeps the mtime and is
   followed at once. Both the scan and the local-import commit also re-check the
   path inside their insert transaction, the one place their check-then-insert
   cannot interleave, so whichever lands first owns the row. The settle window

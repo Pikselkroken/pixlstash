@@ -11,6 +11,7 @@ drops what they deleted - the same code path a reference folder gets, with
 import os
 import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -344,6 +345,33 @@ def test_a_removal_waits_while_a_copy_is_still_settling(server):
 
     _run_root_scan(server)
     assert [p.id for p in _managed(server, "cp/")] == [pic.id]
+
+
+def test_a_pass_reads_the_age_of_unindexed_files_only(server, monkeypatch):
+    """Only a file no row holds can be a young write or a copy's far end, so
+    an indexed file's age decides nothing and is not read."""
+    root = server.vault.image_root
+    indexed = _make_image(os.path.join(root, "aged", "kept.png"), (61, 62, 63))
+    _run_root_scan(server)
+    assert [p.file_path for p in _managed(server, "aged/")] == ["aged/kept.png"]
+    unindexed = _make_image(os.path.join(root, "aged", "new.png"), (64, 65, 66))
+
+    statted = []
+    real_stat = os.stat
+    scan_thread = threading.current_thread()
+
+    def recording_stat(path, *args, **kwargs):
+        # The scan runs on this thread; the planner's workers stat files too.
+        if threading.current_thread() is scan_thread:
+            statted.append(path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", recording_stat)
+    _run_root_scan(server)
+    monkeypatch.undo()
+
+    assert unindexed in statted
+    assert indexed not in statted
 
 
 def test_the_root_scan_never_indexes_what_pixlstash_writes_itself(server):
