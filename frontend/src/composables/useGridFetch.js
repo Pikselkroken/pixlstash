@@ -1907,15 +1907,16 @@ export function useGridFetch(
     return fetchAllGridImages(options ?? undefined);
   }, 1000);
   function debouncedFetchAllGridImages(options) {
-    const preserveScroll =
-      debouncedOptions?.preserveScroll === true ||
-      options?.preserveScroll === true;
-    debouncedOptions = {
-      ...debouncedOptions,
-      ...options,
-      force: debouncedOptions?.force === true || options?.force === true,
-      preserveScroll,
-    };
+    if (options) {
+      debouncedOptions = {
+        ...debouncedOptions,
+        ...options,
+        force: debouncedOptions?.force === true || options.force === true,
+        preserveScroll:
+          debouncedOptions?.preserveScroll === true ||
+          options.preserveScroll === true,
+      };
+    }
     runDebouncedFetch();
   }
   debouncedFetchAllGridImages.cancel = () => {
