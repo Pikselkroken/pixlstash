@@ -1359,6 +1359,7 @@ import {
   watch,
   nextTick,
   onUnmounted,
+  toRaw,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
@@ -8546,8 +8547,11 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
 function unloadedRenderWindow() {
   let start = Math.max(0, renderStart.value);
   let end = Math.min(allGridImages.value.length, renderEnd.value);
+  // Read once, not through the reactive proxy at every slot: the scan runs on
+  // each scroll step, over one range per batch loaded so far.
+  const ranges = toRaw(loadedRanges.value);
   const loadedAt = (slot) =>
-    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
+    ranges.some(([from, to]) => slot >= from && slot < to);
   while (start < end && loadedAt(start)) start++;
   while (end > start && loadedAt(end - 1)) end--;
   if (start >= end || rangeCovers(pendingRanges, start, end)) return null;
