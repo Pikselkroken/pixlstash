@@ -345,6 +345,10 @@ or the request is a 400, the same rule the `/dedup/*` routes and the
 (`pixlstash/utils/request_origin.py::require_client_batch_id`). Omit it and the
 server mints an `srv-…`. It is the undo handle, so an unvalidated one lets a
 caller graft its rows into another batch and reverse more than the user did.
+Whichever way it is sent, a request that would add to a batch after another
+undoable change was recorded is refused with **409** before it writes anything,
+since the batch would no longer be one undo step; the requests already applied
+stay one undo step. A dry run writes nothing and is not refused.
 
 Shapes and rules the frontend depends on:
 
@@ -2790,7 +2794,10 @@ top, and its zip members in their folder inside the archive.
 are kept (inserted, and added to the drop's set, character and project); the files it never reached are counted
 in `cancelled_count` and removed with the staging dir. The import then ends as `completed`, so the client keeps
 polling and lands the run. Once the task has ended (polled or not) the DELETE answers 409. This drives the grid's arriving
-tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list.
+tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list. While the commit request
+itself is still checking the session, the status reads `committing` and the DELETE also answers 409, so a client whose
+commit got no answer keeps polling instead of discarding the files being handed off; a refused commit puts the session
+back to `staging`.
 
 **Both status endpoints are `OWNER_ONLY`** (corrected 2026-08-01; they were
 `ANY_TOKEN`). The table above is the reason: `results[].picture_id`,

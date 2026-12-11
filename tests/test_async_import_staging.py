@@ -377,6 +377,52 @@ def test_commit_that_fails_to_submit_leaves_the_session_staging(
     assert r.json()["stage"] == "cancelled", r.text
 
 
+def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
+    owner_server, monkeypatch
+):
+    """A client whose commit got no answer cannot take a slow one for one that
+    never started; once the commit is refused the session can be cancelled."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    staging_dir = os.path.join(srv.vault.image_root, ".staging", staging_id)
+    reached = threading.Event()
+    release = threading.Event()
+
+    def slow_refusal(_task_type):
+        reached.set()
+        assert release.wait(10), "the test never released the commit"
+        return "test-face worker down"
+
+    monkeypatch.setattr(srv.vault, "worker_unavailable_reason", slow_refusal)
+    answers = []
+    committer = threading.Thread(
+        target=lambda: answers.append(
+            client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+        )
+    )
+    committer.start()
+    try:
+        assert reached.wait(10), "the commit never reached its checks"
+        r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+        assert r.json()["stage"] == "committing", r.text
+        r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+        assert r.status_code == 409, r.text
+        assert os.path.isdir(staging_dir)
+    finally:
+        release.set()
+        committer.join(30)
+
+    assert answers[0].status_code == 400, answers[0].text
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.json()["stage"] == "cancelled", r.text
+
+
 def test_staging_status_unknown_session_404(owner_server):
     _srv, client = owner_server
     r = client.get(f"{API}/pictures/import/staging/does-not-exist/status")

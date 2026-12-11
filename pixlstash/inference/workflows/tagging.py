@@ -29,6 +29,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     supports_fp16,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 
@@ -58,7 +59,7 @@ def tagger_items(
         frames = VideoUtils.extract_representative_video_frames(path, count=1)
         return [(f"{path}#frame{idx}", frame) for idx, frame in enumerate(frames)]
     if preloaded is None:
-        preloaded = Image.open(path).convert("RGB")
+        preloaded = exif_transposed(Image.open(path)).convert("RGB")
     return [(path, preloaded)]
 
 
@@ -390,7 +391,7 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    img = exif_transposed(Image.open(path)).convert("RGB")
                 items.append((path, img))
             except Exception as exc:
                 logger.error("Could not load %s for scoring: %s", path, exc)

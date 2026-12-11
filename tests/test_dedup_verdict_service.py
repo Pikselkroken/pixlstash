@@ -1082,6 +1082,37 @@ def test_auto_stack_leaves_out_skipped_signatures(server):
     assert _one_signature(server) == skipped
 
 
+def test_a_paged_run_stops_before_writing_once_another_change_is_newer(server):
+    """Each page joins the run's batch only while that batch is newest in History.
+
+    Adding a page after another change would split the batch around it, and
+    undo would then refuse both. The dry run writes nothing, so it still runs.
+    """
+    ids = _seed_three_exact_groups(server)
+    _scan(server)
+    batch_id = "cli-auto-stack-run"
+    for _page in range(2):
+        report = _run(
+            server, verdicts.bulk_auto_stack_in_session, None, batch_id, False, 1
+        )
+        assert report["groups"] == 1
+
+    def add_tag(session):
+        session.add(Tag(picture_id=ids[0], tag="newer"))
+        session.flush()
+
+    operation_log_service.run_recorded_metadata_task(
+        server.vault, add_tag, op_type="test.newer", picture_ids=[ids[0]]
+    )
+
+    preview = _run(server, verdicts.bulk_auto_stack_in_session, None, batch_id, True)
+    assert preview["groups"] == 1
+    with pytest.raises(HTTPException) as refused:
+        _run(server, verdicts.bulk_auto_stack_in_session, None, batch_id, False, 1)
+    assert refused.value.status_code == 409
+    assert _run(server, tiers.count_unresolved_in_session, None, None) == 1
+
+
 def test_no_verdict_ever_deletes_a_picture(server):
     ids = _seed_two_exact_groups(server)
     _scan(server)

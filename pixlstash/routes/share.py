@@ -78,7 +78,9 @@ def create_router(server) -> APIRouter:
         pic = share_service.get_shared_picture(server.vault, pic_id)
         if not pic:
             return _not_found
-        fmt_lower = pic.format.lower() if pic.format else ""
+        fmt_lower = (
+            pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
+        ).lower()
 
         if fmt_lower != ext:
             return _not_found
@@ -223,6 +225,7 @@ def create_router(server) -> APIRouter:
             response = Response(content=content, media_type=media_type)
         else:
             response = FileResponse(file_path, media_type=media_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
         try:
             stat = os.stat(file_path)
             etag = f'W/"{stat.st_size}-{int(stat.st_mtime)}'

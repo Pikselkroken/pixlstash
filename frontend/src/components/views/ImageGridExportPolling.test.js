@@ -246,6 +246,46 @@ describe.each(kinds)("$name", (kind) => {
     kind.expectFinished(answers);
     expect(posted.filter((n) => n.level === "error")).toEqual([]);
   });
+
+  it("keeps following an export through a dropped connection", async () => {
+    await mountGrid();
+    const lost = Object.assign(new Error("Network Error"), {
+      code: "ERR_NETWORK",
+    });
+    exportStatus
+      .mockResolvedValueOnce(running(1))
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(kind.completed(2));
+
+    const done = kind.start(wrapper.vm);
+    // The first poll answers at once, the second, a second later, does not.
+    await advanceSeconds(1);
+    expect(card().message).toBe("Reconnecting to the server…");
+
+    await advanceSeconds(2);
+    await done;
+    kind.expectFinished(2);
+    expect(posted.filter((n) => n.level === "error")).toEqual([]);
+  });
+
+  it("stops asking a server that does not answer once the grid has closed", async () => {
+    await mountGrid();
+    exportStatus.mockRejectedValue(
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(2);
+    // Leaving for another view unmounts the grid, and Abort with it.
+    wrapper.unmount();
+    wrapper = null;
+    await advanceSeconds(2);
+    const calls = statusCalls();
+    await advanceSeconds(5);
+
+    expect(statusCalls()).toBe(calls);
+    await done;
+  });
 });
 
 // The result pill's "In text" switch narrows a text search in the grid only.

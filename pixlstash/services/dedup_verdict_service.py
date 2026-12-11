@@ -1734,6 +1734,12 @@ def bulk_auto_stack_in_session(
             earlier page failed on: a refused group stays unresolved, so it
             would otherwise head every later page.
 
+    Raises:
+        HTTPException: ``409`` before anything is written when ``batch_id``
+            already has rows and another change is newer than them (see
+            :func:`~pixlstash.services.operation_log_service.enforce_batch_is_latest`).
+            A dry run writes nothing and is not checked.
+
     Returns:
         The batch id, the counts, and a per-group outcome for every group the
         run tried to apply: ``results`` for the applied ones and ``failures``
@@ -1801,6 +1807,9 @@ def bulk_auto_stack_in_session(
             "results": [],
         }
 
+    # Checked once before the loop: the per-group handler below would count the
+    # recorder's refusal as a blocked group and carry on with the next one.
+    operation_log_service.enforce_batch_is_latest(session, batch_id)
     batch_id = batch_id or new_batch_id()
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -1991,9 +2000,10 @@ def apply_verdict_batch_in_session(
     """Apply one frontend bulk gesture as one transaction and undo unit.
 
     A shared batch id alone cannot make several HTTP requests one history unit:
-    another client can record between requests, producing ``A1(X), B, A2(X)``
-    and a correctly stale-rejected batch. Keeping the whole gesture in one DB
-    task makes its operation rows contiguous and commits all verdicts or none.
+    once another client records between requests, the recorder refuses the
+    later request (409) rather than split the batch around that change. Keeping
+    the whole gesture in one DB task makes its operation rows contiguous and
+    commits all verdicts or none.
     """
     if not actions:
         raise DedupVerdictError("a verdict batch needs at least one action")
