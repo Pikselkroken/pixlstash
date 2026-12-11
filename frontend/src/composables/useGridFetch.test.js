@@ -8,6 +8,7 @@ import { useInboxStore } from "../stores/useInboxStore.js";
 import { useDedupStore } from "../stores/useDedupStore.js";
 import { useGridFetch } from "./useGridFetch.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore.js";
 import { filterChips } from "../utils/filterChips.js";
 import {
@@ -280,6 +281,40 @@ describe("useGridFetch streaming path", () => {
 
     expect(grid.imagesError.value).toBe("Network Error");
     expect(outcome.success).toBe(false);
+  });
+
+  it("keeps the pictures already shown when a later batch fails, and offers the rest", async () => {
+    getPictureCount.mockResolvedValue({ count: 2000 });
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) =>
+      offset === 1800
+        ? Promise.reject(new Error("Network Error"))
+        : Promise.resolve({
+            pictures: Array.from({ length: batchLimit }, (_, i) => ({
+              id: offset + i + 1,
+            })),
+          }),
+    );
+    const { grid, refs } = makeHarness();
+
+    await grid.fetchAllGridImages({ force: true });
+
+    const firstBatch = Array.from({ length: 200 }, (_, i) => i + 1);
+    expect(refs.allGridImages.value).toHaveLength(2000);
+    expect(refs.allGridImages.value.slice(0, 200).map((img) => img.id)).toEqual(
+      firstBatch,
+    );
+    // A delete rebuilds the grid from these rows.
+    expect(refs.lastFetchedGridImages.value.map((img) => img.id)).toEqual(
+      firstBatch,
+    );
+    const notice = useNoticeStore().notices.find(
+      (n) => n.level === "error" && n.action?.label === "Try again",
+    );
+    expect(notice?.text).toMatch(/^Couldn't load all pictures\./);
+    streamPictures.mockResolvedValue({ pictures: [] });
+    getPictureCount.mockClear();
+    await notice.action.handler();
+    expect(getPictureCount).toHaveBeenCalledTimes(1);
   });
 
   // The Stacks segments moved the store and the grid refetched, but the default

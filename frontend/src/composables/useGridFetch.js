@@ -41,6 +41,8 @@ import { useSortStore } from "../stores/useSortStore";
 import { useProjectStore } from "../stores/useProjectStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useNoticeStore } from "../stores/useNoticeStore";
+import { errorDetail } from "../utils/apiError";
 import {
   ALL_PICTURES_ID,
   SCRAPHEAP_PICTURES_ID,
@@ -48,6 +50,7 @@ import {
 } from "../stores/useViewStore";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
+const GRID_LOAD_NOTICE_KEY = "grid-load-failed";
 
 /**
  * Manages grid image fetching: fetch state, URL query building, and the
@@ -129,6 +132,7 @@ export function useGridFetch(
   const selectionStore = useSelectionStore();
   const userPrefsStore = useUserPrefsStore();
   const inboxStore = useInboxStore();
+  const noticeStore = useNoticeStore();
 
   // The three folder facets are one selection in the sidebar; the query wants
   // them as separate params.
@@ -668,6 +672,8 @@ export function useGridFetch(
     let fetchMode = "default";
     let fetchSucceeded = false;
     let fetchError = null;
+    // Whether this load has put pictures on screen; a later failure keeps them.
+    let picturesShown = false;
     let sortedFetchStartedAt = 0;
     const selectionParams = new URLSearchParams();
     _appendSelectionParams(selectionParams);
@@ -747,6 +753,7 @@ export function useGridFetch(
     gridReady.value = false;
     imagesLoading.value = true;
     imagesError.value = null;
+    noticeStore.dismissByKey(GRID_LOAD_NOTICE_KEY);
     if (isSortedFetch && options?.showProgress === true) {
       sortedFetchStartedAt = getNowMs();
       startSmartScoreProgress(loadId, activeSortKey);
@@ -1446,6 +1453,7 @@ export function useGridFetch(
 
         const firstPics = firstResTimed?.body?.pictures ?? [];
         splicePictures(firstPics, 0);
+        picturesShown = true;
         hasLoadedOnce.value = true;
         initialRender.value = false;
         const prefetchEnd = Math.min(
@@ -1746,10 +1754,24 @@ export function useGridFetch(
       fetchError = e;
       console.warn("[useGridFetch] Grid fetch failed", { fetchKey, fetchMode }, e);
       imagesError.value = e.message || String(e);
-      // Don't wipe the grid on a transient error while the lightbox is open -
-      // the user would see the grid flash empty behind the lightbox. An
-      // in-place reread keeps the cards it never replaced.
-      if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+      if (picturesShown) {
+        // The pictures already shown stay, and so do the rows a delete
+        // rebuilds the grid from; the notice offers the rest.
+        lastFetchedGridImages.value = allGridImages.value.filter(
+          (img) => img && img.id != null,
+        );
+        loadFoldsStacks.value = foldsStacks;
+        noticeStore.error(`Couldn't load all pictures. ${errorDetail(e)}`, {
+          key: GRID_LOAD_NOTICE_KEY,
+          action: {
+            label: "Try again",
+            handler: () => fetchAllGridImages({ force: true }),
+          },
+        });
+      } else if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+        // Don't wipe the grid on a transient error while the lightbox is open -
+        // the user would see the grid flash empty behind the lightbox. An
+        // in-place reread keeps the cards it never replaced.
         allGridImages.value = [];
       }
       lastFetchError.value = { key: fetchKey, at: Date.now() };
