@@ -66,6 +66,7 @@ from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -849,6 +850,24 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
         assert registry.is_suppressed(pic_id)
         assert finder.find_task() is None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the embedding preload."""
+    path = str(tmp_path / "a.png")
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        assert freed == [], "the embedding stage opened the named pipe"
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 @pytest.mark.parametrize(
