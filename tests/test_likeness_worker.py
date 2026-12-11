@@ -241,6 +241,47 @@ def test_a_binned_picture_does_not_hold_back_the_likeness_stage(tmp_path):
         assert pending() == 1
 
 
+def test_a_held_picture_does_not_hold_back_the_likeness_stage(tmp_path):
+    """A picture held as unreadable before its quality score is not pending
+    parameter work: the quality stage skips held pictures, so the picture gets
+    no parameters while the hold lasts."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        _add_two_unlike_pictures(vault, tmp_path)
+        held_path = tmp_path / "held.png"
+        held_path.write_bytes(b"not an image")
+
+        def add_held(session):
+            picture = Picture(
+                file_path="held.png",
+                filename="held.png",
+                format="png",
+                width=64,
+                height=64,
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        held = vault.db.run_task(add_held)
+        assert vault.db.unprocessable_images.mark_unprocessable(held, str(held_path))
+
+        def remaining():
+            progress = vault.get_worker_progress()
+            return progress[TaskType.LIKENESS_PARAMETERS.value]["remaining"]
+
+        assert remaining() == 0
+        assert isinstance(MissingLikenessFinder(vault.db).find_task(), LikenessTask)
+
+        # Held after its quality score, the picture is still parameter work:
+        # the parameter stage does not read the hold.
+        def add_quality(session):
+            session.add(Quality(picture_id=held, sharpness=-1.0))
+            session.commit()
+
+        vault.db.run_task(add_quality)
+        assert remaining() == 1
+
+
 def _add_two_unlike_pictures(vault, image_root) -> list[int]:
     """Add two likeness candidates the sweep pairs with nothing: their
     perceptual hashes are opposite, so the phash filter drops the pair. Their

@@ -29,6 +29,7 @@ from pixlstash.routes._helpers import (
     check_search_upload_count,
     open_search_image,
 )
+from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     combine_likeness_scores,
@@ -286,9 +287,8 @@ def register_routes(router, server):
             )
 
         if character_id is not None and character_id not in ("ALL", ""):
-            try:
-                char_id_int = int(character_id)
-            except (TypeError, ValueError):
+            char_id_int = numeric_id(character_id)
+            if char_id_int is None:
                 raise HTTPException(status_code=400, detail="Invalid character_id")
 
             char_candidate_ids = search_query_service.fetch_character_candidate_ids(
