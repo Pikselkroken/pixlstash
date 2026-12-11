@@ -263,6 +263,9 @@ class UnprocessableImageRegistry:
         is back, so remounting the drive returns the picture to every stage
         with its pending work intact.
 
+        A stage that only needs to know whether to skip the picture calls
+        :meth:`hold_if_unreachable` instead.
+
         Args:
             picture_id: The picture whose file could not be reached.
             file_path: Absolute path to the file, used to watch its parent.
@@ -277,7 +280,37 @@ class UnprocessableImageRegistry:
             # The directory is there, so the file is genuinely absent or
             # unopenable for some other reason - not this registry's case.
             return False
-        pid = int(picture_id)
+        return self._hold_unreachable(int(picture_id), str(file_path), reason)
+
+    def hold_if_unreachable(
+        self, picture_id: "int | None", file_path: "str | None", *, reason: str = ""
+    ) -> bool:
+        """Hold *picture_id* if its file's location is gone; ``True`` if it is.
+
+        The question every stage asks before it writes a "nothing here" value
+        for a file it could not read. ``True`` means skip the picture and write
+        nothing: it is held now, was held before by another stage, or the
+        registry is full. In the last case it is not held, so the next sweep
+        picks it again, but writing a sentinel would still be wrong. The
+        location is listed once, which on a dead mount is one timeout.
+
+        Args:
+            picture_id: The picture whose file could not be read.
+            file_path: Absolute path to the file.
+            reason: Short description, for the one-time log line.
+        """
+        if picture_id is None or not file_path:
+            return False
+        if not _location_is_unreachable(str(file_path)):
+            return False
+        self._hold_unreachable(int(picture_id), str(file_path), reason)
+        return True
+
+    def _hold_unreachable(self, pid: int, file_path: str, reason: str) -> bool:
+        """Record *pid* as held for an unreachable location already checked.
+
+        Returns ``True`` if a new mark was recorded.
+        """
         with self._lock:
             if pid in self._entries:
                 return False
@@ -293,7 +326,7 @@ class UnprocessableImageRegistry:
                 return False
             # No signature: an unreachable file cannot be stat'd, and the
             # sentinel is what `_entry_is_live` reads to pick its predicate.
-            self._entries[pid] = (str(file_path), _UNREACHABLE, _UNREACHABLE)
+            self._entries[pid] = (file_path, _UNREACHABLE, _UNREACHABLE)
             self._active_cache = None
         logger.warning(
             "Unreachable image: picture id=%s path=%s - its location is not "

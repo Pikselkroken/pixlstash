@@ -38,6 +38,7 @@ from sqlmodel import Session, select
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
+from pixlstash.services import scrapheap_service
 from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
@@ -412,6 +413,31 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
         _run_failed_decode(vault, pic_id, path)
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_full_registry_still_says_skip_a_file_on_an_unmounted_drive(
+    tmp_path, monkeypatch
+):
+    """Held or not, a picture whose drive is gone is skipped, and its folder is
+    listed once per ask: a second listing is a second wait on a dead mount."""
+    listed = []
+    real = scrapheap_service.file_location_is_unreachable
+
+    def counting(file_path, roots, mount_points=()):
+        listed.append(file_path)
+        return real(file_path, roots, mount_points)
+
+    monkeypatch.setattr(scrapheap_service, "file_location_is_unreachable", counting)
+    gone = str(tmp_path / "drive" / "a.jpg")
+    there = str(_write_corrupt_jpeg(tmp_path / "b.jpg"))
+    registry = UnprocessableImageRegistry(max_entries=1)
+
+    assert registry.hold_if_unreachable(1, gone)
+    assert registry.hold_if_unreachable(1, gone), "already held"
+    assert registry.hold_if_unreachable(2, gone), "registry full"
+    assert not registry.is_suppressed(2)
+    assert not registry.hold_if_unreachable(3, there)
+    assert listed == [gone, gone, gone, there]
 
 
 @pytest.fixture(scope="module")

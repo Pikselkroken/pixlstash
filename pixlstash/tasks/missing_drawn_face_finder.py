@@ -13,7 +13,7 @@ from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.device_release_task import DeviceReleaseTask
 from pixlstash.tasks.drawn_face_task import DrawnFaceTask
 from pixlstash.tasks.task_type import TaskType
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
 
@@ -67,10 +67,7 @@ class MissingDrawnFaceFinder(SimpleMissingFinder):
             .where(Picture.file_path.is_not(None))
             .where(Picture.faces.any())
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):
