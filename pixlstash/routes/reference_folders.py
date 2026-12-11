@@ -473,7 +473,8 @@ def create_router(server) -> APIRouter:
 
         A move that fails removes the claim, so nothing is left at the name.
         A copy that finds another file at the name when it ends, finished or
-        not, fails and leaves that file where it is.
+        not, fails and leaves that file where it is. A source that is already
+        gone once its copy holds the name counts as moved.
         """
         try:
             try:
@@ -513,7 +514,16 @@ def create_router(server) -> APIRouter:
                 except Exception:
                     discard_partial(staged)
                     raise
-                os.unlink(source)
+                try:
+                    os.unlink(source)
+                except FileNotFoundError:
+                    # Another program removed the source during the copy, so
+                    # the copy is the only one left.
+                    logger.warning(
+                        "%s was gone once it was copied to %s; the copy stays.",
+                        source,
+                        destination,
+                    )
         except FileExistsError:
             # The name holds another program's file now, so it stays.
             raise

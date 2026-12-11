@@ -1895,6 +1895,41 @@ def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
     )
 
 
+def test_a_copy_to_another_drive_stays_when_the_source_goes(
+    server, tmp_path, monkeypatch
+):
+    """Another program removes the picture once the move has copied it to
+    another drive. The copy is the one left, so it stays and the row names it."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_replace = os.replace
+    real_copy2 = shutil.copy2
+
+    def refuse_cross_device(src, dst):
+        if src == img:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+        return real_replace(src, dst)
+
+    def remove_the_source_after_the_copy(src, dst, **kwargs):
+        copied = real_copy2(src, dst, **kwargs)
+        os.remove(src)
+        return copied
+
+    monkeypatch.setattr(os, "replace", refuse_cross_device)
+    monkeypatch.setattr(shutil, "copy2", remove_the_source_after_the_copy)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
 def test_scan_refuses_to_persist_unsafe_detected_suffix(server, tmp_path):
     """The scan is the second door into the folder's suffix columns.
 
