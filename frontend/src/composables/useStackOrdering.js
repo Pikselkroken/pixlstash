@@ -11,11 +11,11 @@ import {
 } from "../utils/stack.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import {
-  applyStackBackgroundAlpha,
   applyStackBadgeTint,
   arraysEqualByString,
   getStackColor,
   getStackColorIndexFromId,
+  getStackHue,
   shiftRangesForDelta,
 } from "../utils/utils.js";
 import {
@@ -242,7 +242,7 @@ export function useStackOrdering(
     if (stackId == null) return null;
     const visualEntry = stackVisualOrderMap.value.get(stackId);
     if (visualEntry != null) {
-      return getStackColor(visualEntry.index, visualEntry.row, visualEntry.col);
+      return getStackColor(visualEntry.index);
     }
     const index = getStackColorIndexFromId(stackId);
     if (index === null) return null;
@@ -870,20 +870,6 @@ export function useStackOrdering(
   }
 
   // ── Stack visual functions ────────────────────────────────────────────────
-  function getStackCardStyle(img) {
-    if (!img) return {};
-    if (!isStackExpandedForImage(img)) {
-      return {};
-    }
-    const color = applyStackBackgroundAlpha(getStackCardColor(img));
-    if (!color) return {};
-    return {
-      backgroundColor: color,
-      borderRadius: "0px",
-      boxShadow: "none",
-    };
-  }
-
   // The badge glyph's tint, not the raw stack colour: see `applyStackBadgeTint`
   // for why the field colour cannot be used at glyph scale. Null when the tile
   // has no stack colour, which the badge renders as its untinted default.
@@ -891,18 +877,29 @@ export function useStackOrdering(
     return applyStackBadgeTint(getStackCardColor(img));
   }
 
-  function getStackBandStyle(img) {
-    if (!img || !getPictureStackId(img)) return null;
-    if (!isStackExpandedForImage(img)) return null;
-    const color = getStackCardColor(img);
-    if (!color) return null;
+  /**
+   * The open-stack mark for one tile (#3670): a thin outline round the whole
+   * run of members, and a faint fill behind them, both drawn from the stack's
+   * hue alone. The theme sets the lightness, so no row can turn it white.
+   *
+   * @param {Object} img
+   * @param {Object} [prev] the tile drawn just before it, if any.
+   * @param {Object} [next] the tile drawn just after it, if any.
+   * @returns {{class: Object, style: Object}|null} the mark element's
+   *   attributes, or null when the tile is not in an open stack. The outline
+   *   draws its sides only on the tiles that start and end the run.
+   */
+  function getStackRunMark(img, prev, next) {
+    if (!img || !isStackExpandedForImage(img)) return null;
+    const hue = getStackHue(getStackCardColor(img));
+    if (hue === null) return null;
+    const stackId = getPictureStackId(img);
     return {
-      // Semi-transparent, on the same 0.6 the expanded card's background uses:
-      // one alpha per stack colour, no second value to keep in sync. The ribbon
-      // is the one stack mark that sits ON the picture (after `.thumbnail-img`
-      // on the same rung) rather than on the canvas, so at full opacity it
-      // blanks an 8px strip of the very photo it exists to group.
-      borderBottom: `8px solid ${applyStackBackgroundAlpha(color)}`,
+      class: {
+        "stack-run-mark--start": getPictureStackId(prev) !== stackId,
+        "stack-run-mark--end": getPictureStackId(next) !== stackId,
+      },
+      style: { "--stack-hue": hue },
     };
   }
 
@@ -1567,10 +1564,9 @@ export function useStackOrdering(
     setGridIndices,
     hydrateGridImage,
     // Stack visual
-    getStackCardStyle,
     getStackCardColor,
     getStackBadgeTint,
-    getStackBandStyle,
+    getStackRunMark,
     isStackExpandedForImage,
     // Stack expand / collapse
     rebuildGridImagesFromLastFetch,
