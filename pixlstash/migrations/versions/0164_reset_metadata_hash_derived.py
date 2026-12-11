@@ -8,10 +8,10 @@ copies the stored hash, so a picture's first write after the update would make
 it differ from every snapshot taken before that write, including ones taken
 after the update. Reset them to NULL so they
 are recomputed with the current algorithm. The hash is repopulated lazily - by
-the ``after_flush`` hook on the next write and by
-``RestoreService.compare_hashes`` on demand - and snapshot capture and the full
-restore preview compute a missing one on the spot, so no application logic
-belongs here. Data-only; no schema change.
+the ``after_flush`` hook on the next write, by
+``RestoreService.compare_hashes`` on demand and by the next snapshot capture -
+and the full restore preview computes a missing one on the spot, so no
+application logic belongs here. Data-only; no schema change.
 
 Revision ID: 0164_reset_metadata_hash_derived
 Revises: 0163_add_face_detail_bbox

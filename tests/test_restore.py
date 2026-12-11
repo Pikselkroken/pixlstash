@@ -2985,18 +2985,17 @@ def test_preview_full_detects_set_membership_change(server):
 
 def test_preview_full_hashes_a_picture_with_no_stored_hash(server):
     """A migration that changes the hash resets every stored hash to NULL, and
-    a snapshot capture hashes such rows without storing the result. The
-    preview must hash them too, so a snapshot taken after the reset shows an
-    unchanged picture as unchanged."""
+    a live row stays NULL until the next snapshot or write. The preview must
+    hash such a row, so an unchanged picture shows as unchanged."""
     _create_file(server, "nohash.jpg")
     _add_picture(server, filename="nohash.jpg", description="same")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
     def _null_live(session):
         session.execute(sa_update(Picture).values(metadata_hash=None))
         session.commit()
 
     server.vault.db.run_task(_null_live)
-    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
 
     preview = server.vault.restore_service.preview_full(cp.id)
     assert preview.summary["pictures_to_revert"] == 0, preview.summary

@@ -645,9 +645,9 @@ class PreviewMixin:
 
         def _live_hashes(session: Session) -> dict[int, str | None]:
             hashes = dict(session.exec(select(Picture.id, Picture.metadata_hash)).all())
-            # A NULL stored hash means "not computed yet", and capture hashes
-            # such a row for the sidecar without storing it: compute it here
-            # the same way, so an untouched picture matches.
+            # A NULL stored hash means "not computed yet", and capture computes
+            # such a row for the sidecar: compute it here the same way, so an
+            # untouched picture matches.
             missing = [pid for pid, h in hashes.items() if h is None]
             for chunk in chunked(missing):
                 hashes.update(_compute_picture_metadata_hashes(session, chunk))
