@@ -96,8 +96,10 @@ from tests.utils import (
     mint_read_token,
     quiesce_background_work,
     serve_bytes,
+    tensor_entry,
     write_adapter,
     write_checkpoint,
+    write_safetensors,
 )
 
 API = "/api/v1"
@@ -3642,6 +3644,37 @@ def test_pick_up_does_not_look_in_a_folder_the_path_rules_now_refuse(
     ]
 
 
+def test_the_list_says_why_the_path_rules_refuse_a_folder(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The scan skips a refused folder with only a log line, so the list carries
+    the reason; the folder beside it carries none."""
+    hub = shelf_env.server.hub
+    folder_ids = {}
+    for name in ("refused", "allowed"):
+        folder = tmp_path / name
+        folder.mkdir()
+        with hub.transaction() as conn:
+            folder_ids[name] = conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-09T00:00:00Z')",
+                (str(folder),),
+            ).lastrowid
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(tmp_path / "refused")}),
+    )
+
+    r = shelf_env.owner.get(f"{API}/model-folders")
+
+    assert r.status_code == 200, r.text
+    refused = {row["id"]: row.get("refused") for row in r.json()["folders"]}
+    assert "restricted system directory" in (refused[folder_ids["refused"]] or "")
+    assert refused[folder_ids["allowed"]] is None
+
+
 def test_a_path_that_is_not_a_directory_is_refused(shelf_env, tmp_path):
     """An existing directory or nothing: a file or a missing path registers a
     folder that can only ever scan as unreachable."""
@@ -5540,16 +5573,9 @@ _IMPORT_ROUTES = (
 
 def _write_run_adapter(path, seed):
     """A header-only safetensors with LoRA markers and a distinguishing payload."""
-    import struct
-
-    header = {f"blocks.{i}.lora_A.weight": _TENSOR for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _TENSOR
-    header["__metadata__"] = {"format": "pt"}
-    blob = json.dumps(header).encode()
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob + seed)
-
-
-_TENSOR = {"dtype": "F16", "shape": [8, 16], "data_offsets": [0, 0]}
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([8, 16])
+    write_safetensors(path, header, {"format": "pt"}, payload=seed)
 
 
 @pytest.fixture

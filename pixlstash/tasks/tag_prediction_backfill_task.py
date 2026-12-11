@@ -125,6 +125,16 @@ class TagPredictionBackfillTask(BaseTask):
             if pic is not None and scores:
                 label_scores_by_pic_id[pic.id] = scores
 
+        # A picture on an unplugged drive is held, not written: zero rows would
+        # keep it out of the finder after the drive is back. Another stage may
+        # have held it first.
+        held = {
+            pic.id
+            for path, pic in pic_by_path.items()
+            if pic.id not in label_scores_by_pic_id
+            and self._db.unprocessable_images.hold_if_unreachable(pic.id, path)
+        }
+        attempted_pic_ids = [pid for pid in attempted_pic_ids if pid not in held]
         unscored = [
             pid for pid in attempted_pic_ids if pid not in label_scores_by_pic_id
         ]

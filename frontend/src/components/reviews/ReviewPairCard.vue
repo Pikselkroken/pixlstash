@@ -44,11 +44,15 @@
             <template #activator="{ props: tipProps }">
               <img
                 class="rs-pair-img"
-                :src="imgSrc(pane.id, pane.ext)"
+                :src="
+                  fellBack.has(pane.id)
+                    ? thumbSrc(pane.id)
+                    : imgSrc(pane.id, pane.ext)
+                "
                 :alt="`picture ${pane.id}`"
                 v-bind="tipProps"
                 @click="openZoom(pane.id, pane.ext)"
-                @error="onImgError($event, pane.id)"
+                @error="fellBack.add(pane.id)"
               />
             </template>
           </Tooltip>
@@ -96,7 +100,8 @@
 // dhash-near). LEFT is always the tagged side, RIGHT the untagged side -
 // which picture id is which depends on the suggestion direction (same
 // convention as the old overlay and the store's pairSides()).
-import { computed, inject } from "vue";
+import { computed, inject, reactive, ref, watch } from "vue";
+import { getThumbnails } from "../../api/pictures";
 import { pairSides } from "../../stores/useReviewSessionsStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { blockingPaneTitle, lockedSetNamesOf } from "./lockedSetCopy";
@@ -166,17 +171,42 @@ function confText(conf) {
     : `${100 - pct}% sure the tag is not present`;
 }
 
+// Thumbnail URLs come from the batch thumbnail read, whose `?v=` cache-buster
+// changes when a thumbnail is made again or its picture turned, so the browser
+// fetches the new bitmap instead of showing its cached one. A thumbnail has no
+// src until the read lands; an id it has no URL for (a per-picture read error,
+// or the whole batch failing) keeps the plain one.
+const thumbs = ref(null);
+let thumbsRead = 0;
+watch(
+  () => [props.item.picture_id, props.item.twin_picture_id].join(","),
+  async (key) => {
+    const read = ++thumbsRead;
+    thumbs.value = null;
+    const ids = key.split(",").map(Number);
+    const answer = await getThumbnails(ids).catch((e) => {
+      console.warn("Couldn't read the review thumbnails", ids, e);
+      return {};
+    });
+    if (read === thumbsRead) thumbs.value = answer;
+  },
+  { immediate: true },
+);
+
+// Pictures whose full-size image failed to load; each shows its thumbnail.
+const fellBack = reactive(new Set());
+
 function imgSrc(id, ext) {
   if (!backendUrl || id == null) return "";
   if (ext) return `${backendUrl}/pictures/${id}.${ext}`;
-  return `${backendUrl}/pictures/thumbnails/${id}.webp`;
+  return thumbSrc(id);
 }
 
-function onImgError(event, id) {
-  const el = event?.target;
-  if (!el || el.dataset.fellBack) return;
-  el.dataset.fellBack = "1";
-  el.src = `${backendUrl}/pictures/thumbnails/${id}.webp`;
+function thumbSrc(id) {
+  if (!backendUrl || !thumbs.value) return "";
+  const url =
+    thumbs.value[String(id)]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`;
+  return `${backendUrl}${url}`;
 }
 
 function openZoom(id, ext) {

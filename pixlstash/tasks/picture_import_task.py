@@ -412,6 +412,7 @@ class PictureImportTask(BaseTask):
                     source_file_path=file_path,
                     pixel_sha=pixel_sha,
                     subfolder=subfolder,
+                    move_source=True,
                 )
                 create_s.append(time.perf_counter() - create_started)
                 pic.imported_at = datetime.now(timezone.utc)

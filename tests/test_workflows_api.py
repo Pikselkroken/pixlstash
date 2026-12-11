@@ -7530,6 +7530,26 @@ def test_a_cover_carries_the_stored_crop_rectangle_or_nothing(workflow_env):
         )
 
 
+def test_the_grid_names_the_workflow_each_retired_id_became(workflow_env):
+    """A tab whose socket was down missed the regroup's ``renamed`` map; the
+    grid it re-reads carries the same mapping, so its selection follows."""
+    hub = workflow_env.server.hub
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
+            "VALUES ('auto:test-retired', 'auto:test-heir')"
+        )
+    try:
+        grid = workflow_env.owner.get(f"{API}/workflows").json()
+        assert grid["successors"]["auto:test-retired"] == "auto:test-heir"
+    finally:
+        with hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workflow_id_successor "
+                "WHERE workflow_id = 'auto:test-retired'"
+            )
+
+
 def test_a_hidden_card_is_counted_never_listed_and_still_opens(workflow_env):
     """Hiding is a decision about the grid, not a deletion.
 
@@ -22445,7 +22465,9 @@ def test_a_picture_of_two_people_has_its_faces_matched_to_them(runnable, person_
         ]
 
         server.vault.db.run_task(seed_faces)
-        server.vault._process_pending_character_assignments([picture_id])
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
         assert server.vault.db.run_task(faces) == {0: other, 1: person_lora}
         assert server.vault.db.run_task(pending) == []
 

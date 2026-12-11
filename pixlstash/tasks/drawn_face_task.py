@@ -104,6 +104,7 @@ class DrawnFaceTask(BaseTask):
                     pic,
                     path,
                     f"failed detection at {w}x{h} ({type(exc).__name__}: {exc})",
+                    error=exc,
                 )
                 continue
             candidates = []
@@ -111,6 +112,9 @@ class DrawnFaceTask(BaseTask):
                 # Widened and quantised in loaded pixels, exactly as
                 # FaceExtractionTask stores its own boxes, then to source pixels.
                 expanded = Face.expand_face_bbox(
+                    [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
+                )
+                detail = Face.widen_face_bbox(
                     [x1, y1, x2, y2], w, h, max(0.0, CROP_EXPAND_SCALE - 1.0)
                 )
                 candidates.append(
@@ -121,6 +125,7 @@ class DrawnFaceTask(BaseTask):
                         y2 * inv_scale,
                         score,
                         [v * inv_scale for v in expanded],
+                        [v * inv_scale for v in detail],
                     )
                 )
             found[pic.id] = (candidates, w, h, inv_scale)
@@ -138,7 +143,7 @@ class DrawnFaceTask(BaseTask):
         )
         return {"changed_count": len(gained), "picture_ids": gained}
 
-    def _mark_unreadable(self, pic, path: str, why: str) -> None:
+    def _mark_unreadable(self, pic, path: str, why: str, *, error=None) -> None:
         """Skip the picture until its file changes, and say why.
 
         A file whose folder is gone or empty is held until the folder is back.
@@ -147,7 +152,7 @@ class DrawnFaceTask(BaseTask):
         reason = f"{why} in the drawn-face pass"
         if registry is not None:
             if not registry.mark_unreachable(pic.id, path):
-                registry.mark_unprocessable(pic.id, path, reason=reason)
+                registry.mark_unprocessable(pic.id, path, reason=reason, error=error)
             return
         logger.warning(
             "DrawnFaceTask: picture %s (%s) %s; it will be tried again",
@@ -212,6 +217,7 @@ class DrawnFaceTask(BaseTask):
                     frame_index=0,
                     face_index=next_index + offset,
                     bbox=candidate[5],
+                    detail_bbox=candidate[6],
                     character_id=None,
                     features=None,
                     model_pack=ANIME_FACE_MODEL_PACK,

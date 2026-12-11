@@ -1,3 +1,4 @@
+import json
 import os
 from collections import defaultdict, deque
 from datetime import datetime
@@ -8,10 +9,7 @@ from fastapi import (
     Query,
     Request,
 )
-from sqlalchemy import (
-    bindparam,
-    text,
-)
+from sqlalchemy import text
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 from typing import Literal, Optional
@@ -60,7 +58,12 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    inbox_character_id,
+    is_truthy_flag,
+    numeric_id,
+)
 
 from ._helpers import (
     _face_cluster_ids,
@@ -385,13 +388,11 @@ def register_routes(router, server):
                 "AND p.deleted = 0"
             )
             if allowed_ids is not None:
-                sql += " AND p.id IN :allowed_ids"
+                sql += " AND p.id IN (SELECT value FROM json_each(:allowed_ids))"
             sql += " ORDER BY j.value"
             stmt = text(sql)
             if allowed_ids is not None:
-                stmt = stmt.bindparams(
-                    bindparam("allowed_ids", value=allowed_ids, expanding=True)
-                )
+                stmt = stmt.bindparams(allowed_ids=json.dumps(allowed_ids))
             rows = session.execute(stmt).all()
             return [r[0] for r in rows if r and r[0]]
 
@@ -423,13 +424,11 @@ def register_routes(router, server):
                 "AND p.deleted = 0"
             )
             if allowed_ids is not None:
-                sql += " AND p.id IN :allowed_ids"
+                sql += " AND p.id IN (SELECT value FROM json_each(:allowed_ids))"
             sql += " ORDER BY j.value"
             stmt = text(sql)
             if allowed_ids is not None:
-                stmt = stmt.bindparams(
-                    bindparam("allowed_ids", value=allowed_ids, expanding=True)
-                )
+                stmt = stmt.bindparams(allowed_ids=json.dumps(allowed_ids))
             rows = session.execute(stmt).all()
             return [r[0] for r in rows if r and r[0]]
 
@@ -612,7 +611,7 @@ def register_routes(router, server):
                 candidate_ids = set(
                     server.vault.db.run_immediate_read_task(fetch_deleted_ids)
                 )
-            elif character_id.isdigit():
+            elif (person_id := numeric_id(character_id)) is not None:
 
                 def fetch_character_ids(session, character_id):
                     faces = session.exec(
@@ -631,7 +630,7 @@ def register_routes(router, server):
 
                 candidate_ids = set(
                     server.vault.db.run_immediate_read_task(
-                        fetch_character_ids, int(character_id)
+                        fetch_character_ids, person_id
                     )
                 )
 
@@ -1249,12 +1248,9 @@ def register_routes(router, server):
         character_ids_raw = request.query_params.getlist("character_ids")
         character_id_list: list[int] = []
         for _v in character_ids_raw:
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
-                continue
+            _cid = numeric_id(_v)
+            if _cid:
+                character_id_list.append(_cid)
         character_id_list = sorted(set(character_id_list))
         character_mode_raw = request.query_params.get("character_mode", "union")
         character_mode = (character_mode_raw or "union").strip().lower()
@@ -1290,10 +1286,9 @@ def register_routes(router, server):
         )
         if character_id_raw == "SCRAPHEAP":
             character_id_raw = None
-        # The Inbox is the unassigned view narrowed to its period, as the
-        # listing reads it (`select_pictures_for_listing`).
-        if request.query_params.get("inbox") is not None:
-            character_id_raw = "UNASSIGNED"
+        character_id_raw = inbox_character_id(
+            request.query_params.get("inbox"), character_id_raw
+        )
         set_mode = normalize_set_mode(set_mode_raw)
         set_filter_ids = collect_set_filter_ids(
             set_id_value=set_id_raw,

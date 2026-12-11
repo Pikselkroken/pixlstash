@@ -396,6 +396,24 @@ def _lock_picture(server, picture_id, name="frozen"):
     server.vault.db.run_task(_lock)
 
 
+def _split_batch(server, operation_id, batch_id):
+    """Move a recorded operation into ``batch_id`` after the fact.
+
+    The recorder refuses to add to a batch another change is newer than, but a
+    History written earlier can still hold such a split batch.
+    """
+
+    def _join(session):
+        session.exec(
+            update(Operation)
+            .where(Operation.id == operation_id)
+            .values(batch_id=batch_id)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_join)
+
+
 def _purge_forever(client, ids):
     """Permanently destroy scrapheap rows through the real preview->confirm flow."""
     preview = client.post(f"{API}/pictures/scrapheap/delete-preview", json={"ids": ids})
@@ -957,6 +975,41 @@ def test_undo_restores_before_state_and_redo_restores_after(client, server):
     assert _tags(server, picture_id) == ["sunset"]
 
 
+def test_redo_after_two_undos_replays_the_older_operation_first(client, server):
+    """Redo is the mirror of undo: the last one undone is the first one redone.
+
+    Undo walks history newest-first, so after two undos the most recently
+    undone operation is the OLDER one. Replaying the newer one first would lay
+    its after-state over a history that has not reached it yet, and the older
+    redo that follows would then roll the picture back to the middle state
+    while both rows read "applied".
+    """
+    picture_id = _upload(client)
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "one"})
+    client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "two"})
+    first, second = sorted(
+        (row for row in _operations(server) if row["op_type"] == "pictures.tags.add"),
+        key=lambda row: row["id"],
+    )[-2:]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, picture_id) == []
+
+    state = client.get(f"{API}/operations/undo-state").json()
+    assert state["next_redo"]["id"] == first["id"]
+
+    redo = client.post(f"{API}/operations/redo")
+    assert redo.status_code == 200, redo.text
+    assert [op["id"] for op in redo.json()["operations"]] == [first["id"]]
+    assert _tags(server, picture_id) == ["one"]
+
+    state = client.get(f"{API}/operations/undo-state").json()
+    assert state["next_redo"]["id"] == second["id"]
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert sorted(_tags(server, picture_id)) == ["one", "two"]
+
+
 def test_undo_of_bulk_rating_reverts_every_target(client, server):
     ids = [_upload(client) for _ in range(3)]
     client.post(
@@ -1160,15 +1213,16 @@ def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
         op_type="test.unrelated",
         picture_ids=[unrelated],
     )
-    operation_log_service.run_recorded_metadata_task(
+    _, last = operation_log_service.run_recorded_metadata_task(
         server.vault,
         add_tag,
         second,
         "batched",
         op_type="test.batch",
         picture_ids=[second],
-        batch_id=batch_id,
     )
+
+    _split_batch(server, last["id"], batch_id)
 
     response = client.post(f"{API}/operations/batches/{batch_id}/undo")
 
@@ -1178,6 +1232,31 @@ def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
     assert _tags(server, second) == ["batched"]
     assert _tags(server, unrelated) == ["newer"]
     assert all(op["status"] == "applied" for op in _operations(server)[:3])
+
+
+def test_a_gesture_cannot_join_its_batch_once_another_change_is_newer(client, server):
+    """A request cannot add to a batch that another change has landed on.
+
+    A gesture sent as several requests shares one batch id. Undo takes a batch
+    only while it is whole at the top of History, so adding to it after another
+    change would leave neither the batch nor that change undoable. The request is
+    refused before it writes, and both stay one undo step each.
+    """
+    first, second, other = [_upload(client) for _ in range(3)]
+    headers = {"X-Operation-Batch-Id": "cli-gesture-buried1"}
+    client.post(f"{API}/pictures/{first}/tags", json={"tag": "a"}, headers=headers)
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "newer"})
+
+    response = client.post(
+        f"{API}/pictures/{second}/tags", json={"tag": "a"}, headers=headers
+    )
+
+    assert response.status_code == 409, response.text
+    assert _tags(server, second) == []
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, other) == []
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, first) == []
 
 
 @pytest.mark.parametrize("address", ["operation", "batch"])
@@ -1326,7 +1405,8 @@ def test_stale_batch_check_builds_only_the_newest_blocking_operation(client, ser
     oldest_member = record("batched-a", "test.batch", batch_id)
     record("unrelated-older", "test.unrelated")
     newest_blocker = record("unrelated-newer", "test.unrelated")
-    newest_member = record("batched-b", "test.batch", batch_id)
+    newest_member = record("batched-b", "test.batch")
+    _split_batch(server, newest_member, batch_id)
 
     with _hydrated_operation_ids() as loaded:
         response = client.post(f"{API}/operations/batches/{batch_id}/undo")

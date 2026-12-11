@@ -120,6 +120,8 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
+from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
+from pixlstash.utils.watermark import request_requires_metadata_strip
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX
 
 # ComfyUI workflow-execution orchestration and the output-import pipeline live in
@@ -3840,6 +3842,8 @@ def create_router(server) -> APIRouter:
         response_model=ComfyUIPictureWorkflowResponse,
     )
     def get_picture_comfyui_workflow(request: Request, picture_id: str):
+        if request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
         try:
             pic_id = int(picture_id)
         except (TypeError, ValueError):
@@ -3923,6 +3927,8 @@ def create_router(server) -> APIRouter:
             ),
         ),
     ):
+        if request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
         try:
             pic_id = int(picture_id)
         except (TypeError, ValueError):

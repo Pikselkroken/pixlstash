@@ -364,10 +364,12 @@ export function useVirtualScroll(
 
   // ── Scroll handler ────────────────────────────────────────────────────────
   function onGridScroll() {
-    if (!window._scrollDebounceTimeout) window._scrollDebounceTimeout = null;
-    if (window._scrollDebounceTimeout)
-      clearTimeout(window._scrollDebounceTimeout);
+    // A pending timer is kept, not restarted: scroll events keep coming for as
+    // long as the scroll lasts, so a restarted one would not fire until it
+    // stopped. The range is read when the timer fires.
+    if (window._scrollDebounceTimeout) return;
     window._scrollDebounceTimeout = setTimeout(() => {
+      window._scrollDebounceTimeout = null;
       // Cards appear after a fetch without a resize, so the pitch is first
       // measurable here.
       syncRowHeightFromDom();
@@ -386,8 +388,8 @@ export function useVirtualScroll(
 
   // ── Immediate visible-range recalculation ──────────────────────────────────
   // Used when the layout changes (column count, compact mode, justified
-  // repack) without a scroll event - the debounced onGridScroll would not fire
-  // in time to fill the newly visible slots.
+  // repack) without a scroll event, so onGridScroll never runs to fill the
+  // newly visible slots.
   function recalculateVisibleRange() {
     const range = computeVisibleRange();
     if (!range) return;

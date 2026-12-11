@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -260,6 +261,7 @@ class VideoUtils:
         container, and a file that cannot be parsed, answers ``{}``.
         """
         try:
+            require_regular_file(file_path)
             with open(file_path, "rb") as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 if handle.read(4) == _EBML_MAGIC:
@@ -381,7 +383,15 @@ class VideoUtils:
         A released capture reads as one that did not open, which callers
         already handle. Opening decodes one frame to probe the stream; the
         check spares every read after it.
+
+        Anything but a regular file, such as a named pipe, is not opened at
+        all: opening a pipe waits for a writer.
         """
+        try:
+            require_regular_file(file_path)
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         cap = cv2.VideoCapture(file_path, *args)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -591,7 +601,13 @@ class VideoUtils:
         cap.release()
 
         if total_frames <= 0:
-            total_frames = 1
+            # A WebM or MKV written without a duration, as a browser's
+            # recorder writes one, reports no frame count or a negative one.
+            # There is nothing to space frames over, so the first is read.
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            if frame is None:
+                return []
+            return [Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))]
 
         if count == 1:
             indices = [0]
