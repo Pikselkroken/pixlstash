@@ -726,9 +726,6 @@ def select_pictures_for_listing(
             format = request.query_params.getlist("format")
             query_params = dict(request.query_params)
             query_params.pop("format", None)
-            if exclude_query_params:
-                for key in exclude_query_params:
-                    query_params.pop(key, None)
             picture_ids = request.query_params.getlist("id")
             if picture_ids:
                 query_params["id"] = picture_ids
@@ -782,6 +779,10 @@ def select_pictures_for_listing(
             )
             if impossible_sources_param:
                 query_params["impossible_sources"] = impossible_sources_param
+            # After the ``getlist`` reads, which put a repeated parameter back.
+            if exclude_query_params:
+                for key in exclude_query_params:
+                    query_params.pop(key, None)
         return format, query_params
 
     def _character_id(value):

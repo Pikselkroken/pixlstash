@@ -357,7 +357,7 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     expect(grid.value[0].stack_id).toBe(9);
     expect(grid.value.map((img) => img.idx)).toEqual([0, 1, 2, 3, 4]);
     expect(deps.preserveScrollOnNextFetch.value).toBe(true);
-    expect(refetch).toHaveBeenCalledWith({ force: true });
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
   });
 
   it("keeps the placeholders when a picture is removed mid-stream", async () => {
@@ -379,6 +379,6 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     const { grid, refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }]);
     expect(grid.value.map((img) => img.id)).toEqual([1, 3]);
     expect(grid.value[0].stack_id).toBe(9);
-    expect(refetch).toHaveBeenCalledWith({ force: true });
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
   });
 });
