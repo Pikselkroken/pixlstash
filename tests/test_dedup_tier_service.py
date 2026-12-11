@@ -1465,8 +1465,9 @@ def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch)
     """Tier 1 holds the writer for one page of keys at a time.
 
     The keys are read on a reader after the start slice. Each page is its own
-    writer slice and publishes the running count, and an interactive callback
-    queued while the first page holds the writer runs before the second.
+    writer slice and publishes the running count and a progress step, and an
+    interactive callback queued while the first page holds the writer runs
+    before the second.
     """
     _seed(
         server,
@@ -1477,6 +1478,7 @@ def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch)
     task = DedupScanTask(server.vault.db, scan_id)
     order: list[str] = []
     published: list[tuple[int, int]] = []
+    progress: list[tuple[int, int]] = []
     original_persist = tiers.persist_groups_in_session
     queued_interactive = threading.Event()
 
@@ -1502,6 +1504,8 @@ def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch)
 
     def run_low_slice(func, *args):
         order.append(f"writer:{func.__name__}")
+        if func.__name__ in ("_persist_exact_page_slice", "_finish_scan_slice"):
+            progress.append(task.task_progress())
         result = original_low_slice(func, *args)
         if func.__name__ == "_persist_exact_page_slice":
             published.append(_run(server, scan_counts))
@@ -1528,6 +1532,9 @@ def test_the_exact_tier_holds_the_writer_one_page_at_a_time(server, monkeypatch)
     assert persists[0] < order.index("interactive") < persists[1], order
     # The scope counts as seen once the last page of an exact-only scan is in.
     assert published == [(3, 0), (6, 0), (7, 14)]
+    # What the Task Manager shows while each page, then the finish, holds the
+    # writer: three pages and the finalisation, one step per page.
+    assert progress == [(0, 4), (1, 4), (2, 4), (3, 4)]
 
 
 def test_which_scan_steps_hold_the_writer(server, monkeypatch):
