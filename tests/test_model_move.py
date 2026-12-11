@@ -2228,6 +2228,7 @@ def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
     assert (copy / "portraits" / "unsorted").is_dir()
     assert outcome.status == STATUS_MOVED
     assert "leads elsewhere" in outcome.detail
+    assert "emptied folders were left" in outcome.detail
 
 
 def test_a_destination_swapped_for_a_link_to_the_source_is_not_compared_with_it(
