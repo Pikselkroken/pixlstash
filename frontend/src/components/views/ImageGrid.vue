@@ -1199,29 +1199,6 @@
       </template>
     </v-snackbar>
 
-    <!-- Clear impossible tags result + Undo -->
-    <v-snackbar
-      v-model="impossibleSnackbarVisible"
-      location="bottom"
-      :timeout="8000"
-      color="surface"
-      elevation="4"
-    >
-      <span>{{ impossibleSnackbarText }}</span>
-      <template #actions>
-        <AppButton
-          v-if="lastImpossibleRemoved.length"
-          variant="ghost"
-          @click="handleUndoImpossibleTags"
-        >
-          Undo
-        </AppButton>
-        <AppButton variant="ghost" @click="impossibleSnackbarVisible = false">
-          Dismiss
-        </AppButton>
-      </template>
-    </v-snackbar>
-
     <!-- The grid's ONE bottom-edge surface (merged-grid-action-pill.md). Before
          the merge the search bar and the selection pill were independent mounts
          that could both be up at once, and only the pill registered a bottom
@@ -1921,10 +1898,6 @@ const allGridImages = ref([]);
 
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
-const impossibleSnackbarVisible = ref(false);
-const impossibleSnackbarText = ref("");
-// Stash of the last clear's removed {picture_id, tag} pairs, for Undo.
-const lastImpossibleRemoved = ref([]);
 
 async function handleClearImpossibleTags() {
   const pictureIds = selectedPictureIds();
@@ -1939,35 +1912,48 @@ async function handleClearImpossibleTags() {
     const body = await clearImpossibleTags(pictureIds, filters);
     const removed = Array.isArray(body?.removed) ? body.removed : [];
     const count = typeof body?.count === "number" ? body.count : removed.length;
-    lastImpossibleRemoved.value = removed;
-    impossibleSnackbarText.value =
+    noticeStore.success(
       count > 0
         ? `Removed ${count} tag${count === 1 ? "" : "s"}`
-        : "No impossible tags found";
-    impossibleSnackbarVisible.value = true;
+        : "No impossible tags found",
+      {
+        key: "impossible-tags",
+        action: removed.length
+          ? {
+              label: "Undo",
+              handler: () => {
+                handleUndoImpossibleTags(removed);
+              },
+            }
+          : null,
+      },
+    );
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to clear impossible tags:", e);
-    lastImpossibleRemoved.value = [];
-    impossibleSnackbarText.value = "Failed to clear impossible tags";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to clear impossible tags. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+    });
   } finally {
     clearingImpossibleTags.value = false;
   }
 }
 
-async function handleUndoImpossibleTags() {
-  const pairs = lastImpossibleRemoved.value;
-  if (!Array.isArray(pairs) || !pairs.length) return;
+async function handleUndoImpossibleTags(pairs) {
   try {
     await restoreImpossibleTags(pairs);
-    impossibleSnackbarVisible.value = false;
-    lastImpossibleRemoved.value = [];
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to restore impossible tags:", e);
-    impossibleSnackbarText.value = "Failed to undo";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to undo. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+      action: {
+        label: "Retry",
+        handler: () => {
+          handleUndoImpossibleTags(pairs);
+        },
+      },
+    });
   }
 }
 
@@ -4239,7 +4225,7 @@ function showLockedDeleteNotice(message) {
     // user retrying a locked selection gets one card with a count, not a stack.
     key: "delete-skipped-locked",
     // The ordinary `warning` window, restated explicitly for one reason: to opt
-    // out of the action⇒sticky default (§6 rule 1). This card reports what just
+    // out of the longer action window (§6 rule 1). This card reports what just
     // happened to the current selection; it is not a companion to the unlock,
     // which is several clicks deep in a sidebar context menu and will outlast
     // any sane notice. It should be long gone by then. The reading-time floor
@@ -4413,10 +4399,7 @@ async function deleteSelected(
   if (moveTo) {
     // Copying can take time, so say that it started.
     // Same key as the outcome, which replaces this card when it lands.
-    noticeStore.info(`Moving to ${moveTo.name}…`, {
-      key: "pictures-move",
-      timeout: 0,
-    });
+    noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
   // Retain confirmed successes if a later chunk fails or loses its response.
@@ -6347,8 +6330,8 @@ onUnmounted(() => {
 const newBatch = useNewBatchStore();
 
 // The locked-delete cards (`showLockedDeleteNotice`) are scoped to the context
-// they describe: the sentence is about THIS selection in THIS view, and it
-// carries an action, so it is sticky and nothing would otherwise take it down.
+// they describe: the sentence is about THIS selection in THIS view, and its
+// timeout alone does not know when that selection changes.
 // The signature is everything the message asserts - which pictures are selected,
 // where they are being viewed, and which sets are locked. Change any of them and
 // the card is describing the past, so it goes. Unlocking the set is the
