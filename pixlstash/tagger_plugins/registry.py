@@ -191,7 +191,8 @@ class TaggerPluginManager:
                     continue
                 plugin.unload()
                 logger.debug("Released tagger plugin '%s'.", name)
-            except Exception as exc:
+            # SystemExit too, so a plugin that quits here strands nothing either.
+            except (Exception, SystemExit) as exc:
                 logger.warning("Tagger plugin '%s' failed to unload: %s", name, exc)
 
     def get_plugin(self, name: str) -> TaggerPlugin | None:

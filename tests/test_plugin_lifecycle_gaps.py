@@ -163,6 +163,25 @@ def test_one_plugin_raising_does_not_strand_the_rest(install_plugins):
     assert good.unload_calls == 1, "the plugin after the raising one was stranded"
 
 
+def test_a_plugin_that_exits_while_unloading_does_not_strand_the_rest(
+    install_plugins, monkeypatch
+):
+    """Let out, the SystemExit also stops ``Vault.unload_models`` before the
+    face and embedding models and fails its DeviceReleaseTask."""
+
+    def _exit():
+        raise SystemExit(3)
+
+    quitter = _StubPlugin("example_quitter")
+    good = _StubPlugin("example_good")
+    monkeypatch.setattr(quitter, "unload", _exit)
+    install_plugins(quitter, good)
+
+    registry.unload_loaded_tagger_plugins()
+
+    assert good.unload_calls == 1, "the plugin after the exiting one was stranded"
+
+
 def test_unload_never_builds_the_registry(monkeypatch):
     """An unload that imports every plugin module to find something to free is
     the opposite of the thing being asked for."""

@@ -4,3 +4,5 @@
 - Fixed: a tagging plugin that tries to quit no longer fails the whole tagging
   task. It is handled like a plugin that raises an error: that batch gets no
   tags from it, and the reason is in the server log.
+- Fixed: with "Keep models in memory" off, a tagger plugin that tries to quit
+  while it is unloaded no longer keeps the other models in memory.
