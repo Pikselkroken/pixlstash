@@ -24,9 +24,10 @@ logger = get_logger(__name__)
 # the shell on macOS and Linux.
 DESKTOP_SHELL_FD_ENV = "PIXLSTASH_DESKTOP_SHELL_FD"
 
-# How long a stopping server waits for open requests before it cancels them,
-# so that the lifespan shutdown that closes the vault still runs inside the ten
-# seconds ``docker stop`` allows before it sends SIGKILL.
+# How long a stopping server waits for open requests before it cancels them.
+# This lets the lifespan shutdown, which closes the vault, start within the ten
+# seconds ``docker stop`` allows before it sends SIGKILL. The close itself is
+# not bounded here and can take longer, so a SIGKILL can still land during it.
 GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
 
 
