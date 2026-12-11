@@ -143,4 +143,20 @@ describe("useGridSetTabs", () => {
     expect(images.value.map((img) => img.set_ids)).toEqual([[], [2, 3], [1]]);
     scope.stop();
   });
+
+  it("keeps the newer read when an older one answers after it", async () => {
+    // An undo's read (10 back in set 1) is still out when the redo's read
+    // (10 out of every set) answers.
+    let answerUndo;
+    getPictureSetMembership
+      .mockReturnValueOnce(new Promise((resolve) => (answerUndo = resolve)))
+      .mockResolvedValueOnce({});
+    const { api, images, scope } = setup();
+    const undo = api.refreshSetIds([10]);
+    await api.refreshSetIds([10]);
+    answerUndo({ 1: [10] });
+    await undo;
+    expect(images.value[0].set_ids).toEqual([]);
+    scope.stop();
+  });
 });

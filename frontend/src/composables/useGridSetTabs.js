@@ -186,6 +186,10 @@ export function useGridSetTabs({
   });
   onUnmounted(stopListening);
 
+  // Picture id -> the newest refreshSetIds read naming it. An undo's read and
+  // its redo's can answer in either order; only the newer one may write.
+  const newestSetIdsRead = new Map();
+
   /**
    * Re-read the sets of the named cards, for a `set_ids` event: an undo, a
    * redo or a change made in another window.
@@ -203,14 +207,20 @@ export function useGridSetTabs({
     ].filter((item) => item?.id != null && wanted.has(String(item.id)));
     if (!rows.length) return;
     const ids = [...new Set(rows.map((item) => Number(item.id)))];
-    let membership;
+    const read = {};
+    for (const id of ids) newestSetIdsRead.set(String(id), read);
+    let membership = null;
     try {
       // Deleted too: the listing's `set_ids` counts a binned picture's sets.
       membership = await getPictureSetMembership(ids, { includeDeleted: true });
     } catch (err) {
       console.error("Could not re-read set tabs", { pictureIds: ids, err });
-      return;
     }
+    const owned = new Set(
+      ids.map(String).filter((id) => newestSetIdsRead.get(id) === read),
+    );
+    for (const id of owned) newestSetIdsRead.delete(id);
+    if (membership === null) return;
     const setsOf = new Map();
     for (const [setId, memberIds] of Object.entries(membership || {})) {
       for (const memberId of memberIds) {
@@ -220,6 +230,7 @@ export function useGridSetTabs({
       }
     }
     for (const item of rows) {
+      if (!owned.has(String(item.id))) continue;
       item.set_ids = [...(setsOf.get(String(item.id)) || [])].sort(
         (a, b) => a - b,
       );
