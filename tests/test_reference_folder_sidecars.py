@@ -1851,6 +1851,10 @@ def _copy_onto_a_full_disk(src, dst, **kwargs):
     raise OSError(errno.ENOSPC, "No space left on device", dst)
 
 
+# What a move's copy to another drive calls to copy the bytes.
+_COPY_BYTES = "copy2" if os.name == "nt" else "copyfile"
+
+
 @pytest.mark.parametrize(
     "save_over, copyfile",
     [
@@ -1881,7 +1885,7 @@ def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
         return copyfile(src, dst, **kwargs)
 
     monkeypatch.setattr(os, "replace", refuse_cross_device)
-    monkeypatch.setattr(shutil, "copyfile", save_over_the_claim_during_the_copy)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_over_the_claim_during_the_copy)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
@@ -1899,14 +1903,14 @@ def test_a_copy_to_another_drive_stays_when_the_source_goes(
     server, tmp_path, monkeypatch
 ):
     """Another program removes the picture once the move has copied its
-    bytes to another drive, before its times are copied. The copy is the one
-    left, so it stays and the row names it."""
+    bytes to another drive. The copy is the one left, so it stays and the row
+    names it."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
     real_replace = os.replace
-    real_copyfile = shutil.copyfile
+    real_copy = getattr(shutil, _COPY_BYTES)
 
     def refuse_cross_device(src, dst):
         if src == img:
@@ -1914,12 +1918,12 @@ def test_a_copy_to_another_drive_stays_when_the_source_goes(
         return real_replace(src, dst)
 
     def remove_the_source_after_its_bytes(src, dst, **kwargs):
-        copied = real_copyfile(src, dst, **kwargs)
+        copied = real_copy(src, dst, **kwargs)
         os.remove(src)
         return copied
 
     monkeypatch.setattr(os, "replace", refuse_cross_device)
-    monkeypatch.setattr(shutil, "copyfile", remove_the_source_after_its_bytes)
+    monkeypatch.setattr(shutil, _COPY_BYTES, remove_the_source_after_its_bytes)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
@@ -1929,6 +1933,34 @@ def test_a_copy_to_another_drive_stays_when_the_source_goes(
 
     assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="named streams are an NTFS feature")
+def test_a_copy_to_another_drive_keeps_the_pictures_named_streams(
+    server, tmp_path, monkeypatch
+):
+    """A move to another drive keeps the picture's named streams, such as the
+    Zone.Identifier a downloaded file carries."""
+    client = _login_client(server)
+    _, dest_dir, dest_folder_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    _write(img + ":pixlstash.test", "a named stream")
+    real_replace = os.replace
+
+    def refuse_cross_device(src, dst):
+        if src == img:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", refuse_cross_device)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    with open(os.path.join(dest_dir, "cat.png:pixlstash.test"), encoding="utf-8") as fh:
+        assert fh.read() == "a named stream"
 
 
 def test_scan_refuses_to_persist_unsafe_detected_suffix(server, tmp_path):

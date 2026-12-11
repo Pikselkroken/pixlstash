@@ -500,15 +500,22 @@ def create_router(server) -> APIRouter:
                 )
                 try:
                     try:
-                        # copy2's two steps apart: a source removed once the
-                        # copy has opened it is found gone only by copystat,
-                        # and its copied bytes are then the only ones left.
-                        # The unlink below reports it.
-                        shutil.copyfile(source, staged, follow_symlinks=False)
-                        try:
-                            shutil.copystat(source, staged, follow_symlinks=False)
-                        except FileNotFoundError:
-                            pass
+                        if os.name == "nt":
+                            # From Python 3.12, copy2 on Windows copies with
+                            # CopyFile2, which keeps the file's other streams,
+                            # such as Zone.Identifier; copyfile copies only the
+                            # main one.
+                            shutil.copy2(source, staged, follow_symlinks=False)
+                        else:
+                            # copy2's two steps apart: a source removed once the
+                            # copy has opened it is found gone only by copystat,
+                            # and its copied bytes are then the only ones left.
+                            # The unlink below reports it.
+                            shutil.copyfile(source, staged, follow_symlinks=False)
+                            try:
+                                shutil.copystat(source, staged, follow_symlinks=False)
+                            except FileNotFoundError:
+                                pass
                     finally:
                         # Another program can save at the name during a long
                         # copy, over the empty claim or into it. Its file stays
