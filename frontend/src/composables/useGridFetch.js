@@ -1427,18 +1427,18 @@ export function useGridFetch(
           }),
         );
         // Tail batch: for collections where the gap exceeds TAIL_THRESHOLD.
-        // `.catch` keeps it from becoming an unhandled rejection if we bail out
-        // (stale requestId) before awaiting it below.
-        const tailReqPromise = (
-          shouldFetchTailEarly
-            ? timeRequest(
-                streamPictures(streamQuery, {
-                  offset: potentialLastBatchStart,
-                  batchLimit: LAST_BATCH,
-                }),
-              )
-            : Promise.resolve(null)
-        ).catch(() => null);
+        // The side `.catch` keeps it from becoming an unhandled rejection if we
+        // bail out (stale requestId, failed first batch) before awaiting it
+        // below; the await itself still throws, so a failed tail fails the load.
+        const tailReqPromise = shouldFetchTailEarly
+          ? timeRequest(
+              streamPictures(streamQuery, {
+                offset: potentialLastBatchStart,
+                batchLimit: LAST_BATCH,
+              }),
+            )
+          : Promise.resolve(null);
+        tailReqPromise.catch(() => {});
 
         const firstResTimed = await firstReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
