@@ -509,6 +509,27 @@ describe("a re-read keeps the cards that did not change", () => {
   });
 });
 
+describe("a re-read after the socket missed a regroup", () => {
+  it("follows the selection to the heir the grid's successors name", async () => {
+    const store = useWorkflowsStore();
+    await store.fetchCards();
+    store.selectRange(["workhorse", "few-but-loved"]);
+    // The `renamed` frame went out while the socket was down; the resync
+    // re-reads the grid, which carries the retired ids.
+    listWorkflowCards.mockResolvedValue({
+      cards: CARDS,
+      one_offs: 3,
+      hidden: 1,
+      successors: { workhorse: "auto:b", "auto:b": "auto:c" },
+    });
+
+    store.onWorkflowsChanged({ reason: "recipes" });
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(store.selectedKeys).toEqual(["auto:c", "few-but-loved"]);
+  });
+});
+
 describe("onWorkflowsChanged across a burst", () => {
   it("follows a chain of renames to its end", async () => {
     const store = useWorkflowsStore();

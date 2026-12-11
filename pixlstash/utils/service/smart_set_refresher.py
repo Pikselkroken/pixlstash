@@ -19,7 +19,9 @@ from pixlstash.database import DBPriority
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.smart_sets import (
+    SmartFilterError,
     apply_members_in_session,
+    normalise_filter,
     smart_sets_to_refresh_in_session,
 )
 
@@ -106,14 +108,21 @@ def rule_picture_ids(server, query: str, project_ids: Iterable[int]) -> set[int]
 
 
 def refusal_reason(library_uuid: str | None, set_id: int, query: str) -> str | None:
-    """Why the last refresh of this set's rule was refused; None if it was not.
+    """Why this set's rule is refused; None if it is not.
 
-    Only for ``query``, the rule the set holds now: a changed rule has not been
-    refused yet. Kept in memory, so nothing is known before this process's
-    first refresh of the set.
+    The last refresh's reason, while the set still holds ``query``: it also
+    catches what only the listing refuses. Before this process has refreshed
+    the set, the rule is checked as a save would check it, so a rule saved
+    before a check was added is reported from the first read after a start.
     """
     refused = _refused.get((library_uuid, set_id))
-    return refused[1] if refused and refused[0] == query else None
+    if refused and refused[0] == query:
+        return refused[1]
+    try:
+        normalise_filter(query)
+    except SmartFilterError as exc:
+        return str(exc)
+    return None
 
 
 def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int]:
@@ -168,7 +177,9 @@ def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[in
                 )
                 _refused.pop(refusal_key, None)
             except HTTPException as exc:
-                if refusal_reason(vault.library_uuid, set_id, query) is None:
+                # Logged once for this rule: the save check's reason alone
+                # does not count, so the first refusal of a stored rule logs.
+                if _refused.get(refusal_key, (None,))[0] != query:
                     _refused[refusal_key] = (query, str(exc.detail))
                     logger.warning(
                         "Smart set %s is not refreshed in library %s: the "
