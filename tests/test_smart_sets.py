@@ -414,11 +414,30 @@ def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     )
 
 
-def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
+def test_a_refused_rule_is_logged_once_in_each_library(
+    env, caplog, tmp_path, monkeypatch
+):
     """Set ids start again in each library, so a set with the same id and rule
     in another library is another set: its refusal is logged there too, and
     each line names its library."""
     server, _ = env
+    # The module's refresher runs passes of its own, in whichever library is
+    # open when its timer fires. Keep it out while this test switches library:
+    # no new events reach it, a pending pass is dropped, a running one ends.
+    # The next event after the test schedules a pass as usual.
+    refresher = server.smart_set_refresher
+    monkeypatch.setattr(server, "smart_set_refresher", None)
+    deadline = time.monotonic() + 10
+    while True:
+        with refresher._lock:
+            if refresher._timer is not None:
+                refresher._timer.cancel()
+                refresher._timer = None
+            refresher._rerun = False
+            if not refresher._running:
+                break
+        assert time.monotonic() < deadline, "the module's refresh pass never ended"
+        time.sleep(0.01)
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
     def add_refused_set(session, set_id=None):

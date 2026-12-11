@@ -41,7 +41,7 @@ from pixlstash.stacking import (
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.tasks.base_task import BaseTask
-from pixlstash.trusted_sqlite import _win32
+from pixlstash.utils.win32_api import win32
 
 
 logger = get_logger(__name__)
@@ -100,7 +100,7 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
     where a link there leads, and the path it resolves to and the file it is
     are checked before the delete goes through that same handle.
     """
-    api = _win32()
+    api = win32()
     handle = api.CreateFileW(
         file_path,
         _DELETE | _FILE_READ_ATTRIBUTES,
