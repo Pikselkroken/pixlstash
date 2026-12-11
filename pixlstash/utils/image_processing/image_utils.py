@@ -294,6 +294,17 @@ class ImageUtils:
         return os.path.join(image_root, file_path)
 
     @staticmethod
+    def require_readable(file_path: str) -> None:
+        """Read the first byte of *file_path*; raise `OSError` if that fails.
+
+        For a caller whose decoder returned nothing without saying why: it tells
+        a file whose bytes cannot be read from one that reads but does not
+        decode.
+        """
+        with open(file_path, "rb") as handle:
+            handle.read(1)
+
+    @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:
         return ImageUtils._hashed_name(file_path, f"_thumb{THUMBNAIL_EXTENSION}")
 
@@ -694,11 +705,13 @@ class ImageUtils:
         if VideoUtils.is_video_file(file_path):
             return VideoUtils.read_first_video_frame_bgr(file_path)
 
-        img = cv2.imread(file_path)
-        if img is not None:
-            return img
         try:
+            # Opening reads only the header, where Pillow refuses a picture
+            # past its pixel limit. OpenCV's own limit is far higher.
             with Image.open(file_path) as pil_img:
+                img = cv2.imread(file_path)
+                if img is not None:
+                    return img
                 pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
                     pil_img = pil_img.convert("RGB")

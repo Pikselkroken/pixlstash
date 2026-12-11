@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 import uvicorn
 
-from pixlstash.listeners import ListenersMixin
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin
 from pixlstash.server import Server
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
 
@@ -99,6 +99,9 @@ def test_external_http_listener_added_when_enabled():
     # Only the loopback runs the lifespan; the external listener must not.
     assert external.lifespan == "off"
     assert ("Remote", "http://0.0.0.0:9537") in banner
+    # Neither waits for open requests without limit when the server stops.
+    timeouts = [config.timeout_graceful_shutdown for config in configs]
+    assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S] * 2
 
 
 def test_external_https_listener_uses_ssl_paths(tmp_path):
@@ -318,6 +321,39 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     assert closed == ["vault", "hub"], (
         "an interrupted server must still close the vault and the hub"
     )
+
+
+def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
+    """A stopping server cancels requests still open after a bound."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+    configs = []
+
+    class _Listener:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(uvicorn, "Server", _Listener)
+    monkeypatch.setattr(
+        uvicorn, "Config", lambda _app, **kwargs: configs.append(kwargs)
+    )
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={},
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    Server.run(server)
+
+    timeouts = [config.get("timeout_graceful_shutdown") for config in configs]
+    assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S]
 
 
 _DESKTOP_LISTENER = """

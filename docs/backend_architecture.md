@@ -478,7 +478,7 @@ Standard CRUD; set/stack membership management; stack reordering.
 - **A locked set is a snapshot**: the refresh skips it, so locking freezes the members it had (an eval or training set). Unlocking refreshes it at once.
 - **One refresh at a time**, whoever starts it: a module lock in `refresh_smart_sets` makes the create and `PATCH` routes' refresh wait for a background pass (the routes are sync, so it waits in a worker thread). A refresh of named sets none of which is an unlocked smart set returns before the lock, so editing an ordinary set never waits.
 - **Refreshing.** On create, after every `PATCH` of the set and after `DELETE /projects/{id}` of a project it was in, synchronously; otherwise `SmartSetRefresher` (built in `Server.__init__`, fed from `handle_vault_event`, so it follows a library switch) runs `refresh_smart_sets` after picture, tag, face, character, quality, restore and switch events, at most once per `REFRESH_WINDOW_S` (2 s, a fixed window so steady background work still refreshes). A refresh that changed anything sends `CHANGED_PICTURES` with `source: "smart_set"`, which the refresher ignores, so it cannot wake itself; instead one refresh re-runs every set while a pass still changes something, up to `MAX_PASSES` (3), so a rule naming another smart set (`set_id`) follows it, and sets naming each other cannot loop. Each pass re-evaluates every unlocked smart set with an unbounded ids-only listing; that cost is unmeasured on a large library with many smart sets. One set's failure is logged and the rest still run. Undo of a membership change on a smart set is honoured as an owner row; a rule refresh is not itself an operation-log entry.
-- **A stored rule the listing now refuses** (saved before a check in `normalise_filter` was added) fails every refresh, so the set stops changing. The refresher logs it once per library and set and keeps the listing's reason in memory (`refusal_reason`) while the set holds that rule. The set list reports it as `smart.refused`, so it is known only after this process's first refresh of the set, and the set's sidebar tooltip and editor line show it.
+- **A stored rule the listing now refuses** (saved before a check in `normalise_filter` was added) fails every refresh, so the set stops changing. The refresher logs it once per library and set and keeps the listing's reason in memory (`refusal_reason`) while the set holds that rule. The set list reports it as `smart.refused`, and the set's sidebar tooltip and editor line show it. Before this process's first refresh of the set, `refusal_reason` checks the rule with `normalise_filter`, so a refused rule shows from the first read after a start.
 - `narrow_project_fields` nulls `smart` for a scoped caller: the rule names other sets, people and tags.
 
 Tests: `tests/test_smart_sets.py`.
@@ -1449,7 +1449,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `SMART_SCORE` | GPU | `MissingSmartScoreFinder` | Anchor-based heuristic score. Takes a full `Vault` (not just `database`) so it can resolve the tagger's per-label acceptance thresholds for the anomaly penalty, and is therefore registered in `vault.py` rather than `WorkPlanner.work_finders()` — same reason as `GFS_SNAPSHOT` and `TAG_HEALTH_AUTO_REBUILD`. |
 | `TEXT_SCORE` | CPU | `MissingTextScoreFinder` | MSER-based text-in-image score |
 | `PROMPT_MATCH` | GPU | `MissingPromptMatchFinder` | Whether a picture with a prompt looks like it at all (§26); text side of CLIP only, the image embedding is the stored one |
-| `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`mark_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
+| `OCR` | GPU | `MissingOcrFinder` | Reads the text in pictures with `text_score >= OCR_MIN_TEXT_SCORE` (0.01 — the scorer's hard gates do the selecting, returning exactly 0.0 for 98% of a library, so the constant only has to clear zero) into `Picture.ocr_text` / `ocr_words` (#1197). Florence-2 `<OCR_WITH_REGION>` via `InferenceEngine.read_text`, sharing the captioning model; it boxes lines, and each word gets the share of its line's box its characters take. Run on the picture as displayed (EXIF applied), so boxes are fractions of the displayed picture. `""` marks read-with-nothing, and a picture whose file could not be opened; a picture on an unplugged drive is held instead (`hold_if_unreachable`), and the finder and the progress count leave it out until the drive is back; a batch the reader returns nothing for fails the task and writes nothing, so a model that is not loaded or ran out of memory leaves the pictures for a later sweep. Reading is not tied to the captioning switch: `read_text` loads Florence-2 itself, so a library with captioning off or still captioning is read all the same, and the GPU queue plus `TaskPriority.LOW` keep a background read behind captioning. A failed task defers its pictures for the session (the `MissingCheckpointHashFinder` pattern), so a reader that cannot load is not handed the same batch every cycle. The probe reads `ix_picture_ocr_unread` (`ocr_text, deleted, text_score WHERE ocr_text IS NULL`), most text first so a batch holds pages of similar length. The VRAM gate is charged captioning's estimate times the three beams reading decodes with, and an out-of-memory error is re-raised to the runner's retry instead of falling back to CPU. Pictures are read at 1024 px on the long side, so body text on a large screenshot or photographed page can be too small to survive: such a picture is stored as read with nothing found and is not retried. `depends_on=[TEXT_SCORE]` only: the planner holds a finder until every finder it depends on reports no work left, so depending on `DESCRIPTION` as well meant no picture was read until the whole library was captioned. `POST /pictures/{id}/text/read` submits an URGENT task directly and keeps the stored text until that read succeeds; a rotate (`apply_orientation`) clears them too. Completion emits `pictures_changed` with `fields: ["ocr_text"]`. |
 | `COLOUR_SHARES` | CPU | `MissingColourSharesFinder` | Computes `picture.colour_shares` (#2151): twelve swatch shares that add to 100, each pixel of the stored thumbnail counted toward its nearest swatch centre in CIELAB (`pixlstash/utils/image_processing/colour_shares.py`). Probe `ix_picture_colour_shares_missing`; an unreadable thumbnail leaves the row NULL and the picture in the unprocessable-image registry (#585), pinned to that file, so it is skipped until the file changes or the server restarts and a passing read failure is never stored. Writes only rows still NULL, announces nothing. |
 | `WATCH_FOLDERS` | CPU | `MissingWatchFolderImportFinder` | Ingest from watch folders. A saved folder can be a link re-pointed after it was added, so every pass checks each folder's resolved path against the path rules and the overlap rule the add applies (`library_roots.folder_overlap_detail`: no library, reference folder or other watch folder at, inside or around it), and walks that resolved path only if both pass and the server may list and enter it (it opens the folder for listing, since `os.access` misses a Windows access list and a macOS privacy denial, then checks `os.X_OK` for a folder it may list but not enter; the add does not check this, so permissions set later are fine). A refused folder is skipped and logged when its refusal changes; a folder inside it the walk cannot list is logged when the set of such folders changes, and the rest of the watch folder is still imported; while the libraries cannot be listed, every folder is skipped. The libraries and reference folders are read once per pass. A finder built without a vault applies the path rules alone and logs that once. The import (`WatchFolderImportTask`) checks each file again just before it reads it: a file whose watch folder leads somewhere else since the scan is skipped and offered again on a later pass, and a file or sidecar that resolves outside the folder is refused, and the picture is not offered again until its file's stat signature (size, mtime, ctime) changes or the server restarts; a change to the sidecar alone does not count. Each file is then opened once, by `path_utils.open_within`, and checked on that handle: on POSIX its resolved path is opened by walking from the root without following a link, so a link swapped in after the check fails the open; on Windows the path the open handle resolves to must lie in the watch folder. The hash, the copy into the library and the identity used for the delete all come from that one handle. Sidecars are read the same way (`caption_file_utils.read_caption_text` and `sniff_caption`, for every folder read, not only watch folders); the watch import bounds them by the folder the scan resolved (`attach_sidecars(..., resolved=True)`), so a watch folder swapped for a link before its sidecars are read does not move the bound. Delete after import removes a file only while its folder still resolves inside the watch folder, and removes it through the folders it checked, each opened without following a link (on Windows, through one handle on the file, whose resolved path is checked again), so a folder swapped for a link after the check fails the removal. It also removes only the file that was read: the entry's own `(st_dev, st_ino)` must match the opened file's, so a file put in its place since, or a link, is left and logged. A hard link is the file itself and passes these checks (an accepted risk on macOS). An import that raises, such as one whose save fails, removes the library files and thumbnails it wrote for pictures whose rows were not saved, and the finder offers its whole batch again (`on_task_complete`); a copy the library scan indexed before the save failed (a batch slower than the scan's 60 s settle window) is kept, as the scan's picture, which the retry finds by its hash; once the rows commit, a later failure leaves their files. |
 | `COMFYUI_EXTRACTION` | CPU | `MissingComfyUIExtractionFinder` | Parse ComfyUI metadata, and file the picture's workflow in the hub (see *The workflow scan rides the ComfyUI extraction* below) |
@@ -2618,7 +2618,15 @@ never on the read path:
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
   "unreachable" test and the start-up missing-file cleanup use it, so a row
-  that fails validation never shrinks what they protect. Only the allowlists
+  that fails validation never shrinks what they protect. So does the hold on a
+  picture whose drive is unplugged
+  (`UnprocessableImageRegistry.location_is_unreachable`, given the image root,
+  these roots and the mount points). So a file deleted from a library folder
+  that is there is not held, even when its own folder is left empty: the purge
+  removes its row. The folders are read again only when a picture is newly
+  held, at most every 5 s. A hold is lifted against the folders as last read,
+  because the finders ask about holds inside database sessions, where another
+  read must not start. Only the allowlists
   (scrapheap delete, restore containment, serving, thumbnails) read the
   validated list. The FS watches are started only for validated rows.
 - **A drive mounted below a reference folder is recorded, not inferred (#3046).**
@@ -7052,6 +7060,10 @@ Metadata mutation sites call `operation_log_service.run_recorded_metadata_task(v
 ### `batch_id` — one bulk action, one Undo
 
 `batch_id` groups several rows into one user-visible action. Undoing any member reverts the whole batch (newest first), so a partially-undone bulk action cannot exist, and `POST /operations/batches/{batch_id}/undo` is the single-call revert behind a bulk report ("Collapsed 2,700 groups — Undo"). The column is present from the first migration deliberately: retrofitting a grouping key onto a log that already holds rows is exactly the pain the additive-only rule exists to prevent.
+
+**A batch takes new rows only while it is the newest undoable unit.** Undo takes a batch only when it is whole at the top of the applied history (`_enforce_latest_undo_unit`), and a gesture sent as several requests shares one id, so another change recorded between two of them would leave neither the batch nor that change undoable. The recorder therefore refuses an undoable row whose batch already has applied rows below a newer change, with a **409** before anything is written (`enforce_batch_is_latest`); the earlier requests stay one undo step. Undo pressed while a gesture is still sending reverts the rows recorded so far; the batch then has no applied rows, so the rest is accepted as a new undo step under the same id and nothing is lost. Callers that would otherwise catch that refusal and carry on, or would have changed files by then, check up front: the bulk auto-stack before its first group (a dry run is not checked), the move to another library before it copies anything, and a layout migration pass and `move_to_match` before they rename a file.
+
+**The background layout move counts as another change.** `LayoutMoveTask` records an undoable row with no batch (`source="system"`). Under a project, set or person layout, a membership change stamps its pictures, and once `CHECK_DEBOUNCE_S` (5 s) has passed with no further change to them the task may move them. A long batched action (a tag fan-out, Auto-stack, a move to another library) started within about 5 s of such a change can have that move recorded between two of its requests, so its next request is refused with the same 409 although the person made no other change. System rows are not left out of the check, because the batch would then be split around the move's row and Undo would refuse both.
 
 ### Append-only, and what "status" means
 
@@ -12479,7 +12491,8 @@ names, after the only other copy was removed.
 
 - **`ModelMover._repoint` requires exactly one affected row** and raises
   `RepointLost` otherwise, inside the transaction, so it rolls back. `_rename`
-  renames the file back, `_copy_verify_repoint_unlink` discards the copy, and
+  renames the file back, `_copy_verify_repoint_unlink` discards the copy (if
+  its folder still resolves where the plan found it), and
   `_move_one` reports that file `failed`. Nothing is unlinked. **This is the
   guarantee**; everything below is defence in depth.
 - **The predicate is the source key and nothing else.** `model_file` is
@@ -12827,7 +12840,9 @@ training run's import are refused with the reason. As the shelf's ai-toolkit
 folder it gets no new run: the training job fails, and the log says why. A
 folder PixlStash owns is not held to the rules (`refused_by_path_rules`): the
 managed store sits beside the server config, which an operator may keep under
-a refused prefix such as `/etc`.
+a refused prefix such as `/etc`. `GET /model-folders` gives a refused folder's
+reason as its `refused` (null otherwise), and Settings shows it under the path
+of a pinned or listed folder.
 
 **The shelf hears about it.** A scan that found copies the folder had no
 `present` row for announces their ids as `models_arrived`, the event a download
@@ -13930,7 +13945,8 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   into place, the rows are repointed, and only then is the source removed. A
   cancel is checked between files by the copy function, and again before the
   publication; it removes the partial and repoints nothing. A failed check or
-  copy removes the partial; a failed repoint removes the published copy. The
+  copy removes the partial; a failed repoint removes the published copy if its
+  path still resolves where the plan found it, and otherwise leaves it. The
   source is untouched in all three. The source is removed only when every file
   in it is in the copy at the same size and none was written to after its copy
   began (its mtime, read as its copy started, so a same-size rewrite counts),
@@ -13941,7 +13957,9 @@ parent with `new_name`; there is no rename route for a directory inside a folder
   duplicate and never a dangling row. Just before each file and each emptied
   folder is removed, its folder's path is checked to still resolve where the
   plan found it, so a folder swapped for a link since, such as one to the copy,
-  stops the removal rather than taking the copy's files. A crash between the publication and the
+  stops the removal rather than taking the copy's files. The copy's own path is
+  checked the same way before the first removal, so a folder on the way to it
+  swapped for a link to the source does not compare the source with itself. A crash between the publication and the
   repoint commit is the accepted ceiling: rows naming the old place, which the
   next scan of both folders re-links by content.
 - **Samples and other files travel with the tree**, because the whole directory
@@ -14497,7 +14515,7 @@ translates.
   person ranked by likeness to that picture's face (`ranked_by_likeness`, one
   matrix-vector product), the same member rows; 422 when the picture is not
   one of the person's faces. Nothing is stored. The route still clusters on
-  such a call, so a re-centre costs a full clustering (about 1 s at 5k faces).
+  such a call, so a re-centre costs a full clustering (about 3 s at 5k faces).
 - **Seeded from picked pictures** (#2738). `seed=<picture id>`, repeated (at
   most `MAX_SEEDS` = 500), answers `seeded`: a `FaceCluster` whose members are
   every face of the person ranked by likeness to the centroid of the seeds'
@@ -14531,7 +14549,7 @@ translates.
   parameter the gate cannot express. Each read re-reads the faces; the
   clustering itself is cached for the last four keys of (person, threshold,
   reference, a digest of every face's picture id and embedding), because the
-  grid asks once per stream batch and the linkage is about 1 s at 5k faces.
+  grid asks once per stream batch and the linkage is about 3 s at 5k faces.
 - Not to be confused with the grid's likeness groups
   (`GET /pictures/likeness-groups`), which join near-duplicate pictures.
 

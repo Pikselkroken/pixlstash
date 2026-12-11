@@ -13,8 +13,8 @@ the ``after_flush`` hook on the next write, by
 and the full restore preview computes a missing one on the spot, so no
 application logic belongs here. Data-only; no schema change.
 
-Revision ID: 0164_reset_metadata_hash_derived
-Revises: 0163_add_face_detail_bbox
+Revision ID: 0165_reset_metadata_hash_derived
+Revises: 0164_turn_segment_boxes_upright
 Create Date: 2026-12-10 00:00:00.000000
 
 """
@@ -27,8 +27,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0164_reset_metadata_hash_derived"
-down_revision: Union[str, None] = "0163_add_face_detail_bbox"
+revision: str = "0165_reset_metadata_hash_derived"
+down_revision: Union[str, None] = "0164_turn_segment_boxes_upright"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

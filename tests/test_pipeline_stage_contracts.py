@@ -996,7 +996,8 @@ def test_held_pictures_do_not_crowd_a_finder_window(
         *held, waiting = vault.db.run_task(seed)
         # Each mark logs a warning: up to 400 lines a case.
         caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
-        unplugged = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        unplugged = tmp_path.with_name(tmp_path.name + "-unplugged")
         for pid in held:
             assert vault.db.unprocessable_images.mark_unreachable(
                 pid, str(unplugged / f"{pid}.png")
@@ -1042,14 +1043,15 @@ def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
         # A whole directory goes away, taking the first five pictures with it.
         # The window is suggested_task_size * (TAGGER_MAX_INFLIGHT + 1) = 4
         # rows, so they fill it completely and the sixth is never reached.
-        gone = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        gone = tmp_path.with_name(tmp_path.name + "-unplugged")
         gone.mkdir()
         for name in names[:-1]:
             (tmp_path / name).rename(gone / name)
 
         def repoint(session: Session):
             for pid, name in zip(ids[:-1], names[:-1]):
-                session.get(Picture, pid).file_path = f"unplugged/{name}"
+                session.get(Picture, pid).file_path = str(gone / name)
             session.commit()
 
         vault.db.run_task(repoint)
