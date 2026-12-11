@@ -439,6 +439,14 @@ number as its stack badge.
   `fields: ["stack_count"]` announcement. That rule is general, not
   keep-cover-only's: any lifecycle move changes the live count of every stack it
   touched.
+- **The stacks routes announce membership** (#3681): `POST /stacks` (create,
+  append, merge), `POST /stacks/{id}/members` and `DELETE /stacks/{id}/members`
+  (remove, dissolve) emit `CHANGED_PICTURES` with
+  `fields: ["stack_count", "stack_id"]`, `change_kind: "updated"` and the
+  request's origin envelope. The ids are every row of the affected stack,
+  Scrapheap members included: for a create, the resulting stack; for a removal,
+  the stack as it was before the change. `stack_id` tells the SPA that cards must
+  fold or appear, which a badge patch cannot do (§8.2).
 
 **The frontend consumer (shipped).** `api/stacks.js` owns both URLs
 (`previewKeepCoverOnly` / `keepCoverOnly`); the copy and the two selection
@@ -2611,6 +2619,10 @@ of them the origin makes no difference to what has to happen:
   repair a stack badge. Uniform across origins for the same reason `restored`
   is: the acting tab has no optimistic local copy of a server-computed count,
   and an undo (Ctrl+Z, the toolbar, the lightbox) has no local grid op at all.
+  With `stack_id` in the list the membership moved: the acting tab still takes
+  the badge patch (it refetches after its own write), even under the
+  stack-time sort, another UI tab reloads (deferred under the lightbox), and an
+  external change raises the "View changed externally" pill.
 
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must

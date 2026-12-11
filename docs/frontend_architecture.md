@@ -4740,6 +4740,8 @@ Decided **before** the origin dispatch, like `detections`, and for a stronger re
 
 One batched `grid.refreshStackFacets(pictureIds)` per event, not a per-id loop, so there is deliberately no `MAX_TARGETED_UPDATE` escalation: one read is not a fetch storm, and the reload it would escalate to is the thing that must not happen while a ghost window is open. Deferred under an open overlay like every other grid mutation (§9.1). **Every** named field must be a stack facet: mixed fields (a cover that also gained a score) fall through to the ordinary dispatch, which is why the backend emits the stack change as an event of its own rather than widening the metadata one. Emitted by `keep_cover_only_service` on the collapse and by `operation_log_service._emit` on the undo and the redo; see integration_architecture.md §2.2.
 
+**`["stack_count", "stack_id"]`: the membership moved.** The stacks routes send it when they make, merge or unstack a stack. Cards must fold away or appear, which `refreshStackFacets` cannot do, so a foreign UI tab reloads (`foreign-ui-stack-membership`, deferred under the lightbox) and an external change raises the "View changed externally" pill. The acting tab keeps the badge patch, even under the `STACK_UPDATED_AT` sort: `refetchAfterStackWrite` already re-reads its grid in the new order, and a second reload there would race it.
+
 ### `change_kind: "restored"` — a comeback is not an arrival
 
 A scrapheap undo, and `POST /pictures/scrapheap/restore`, announce themselves as `restored`, never `added` (backend_architecture.md §21.1). Both put a card back; only `added` means *new to the vault*, and the SPA acts on that difference in two visible places, both of which were lying about restored pictures:
