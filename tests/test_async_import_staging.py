@@ -455,7 +455,8 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
     owner_server, monkeypatch
 ):
     """A client whose commit got no answer cannot take a slow one for one that
-    never started; once the commit is refused the session can be cancelled."""
+    never started; once the commit is refused the status says why and the
+    session can be cancelled."""
     srv, client = owner_server
     staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
         "staging_id"
@@ -493,6 +494,9 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
         committer.join(30)
 
     assert answers[0].status_code == 400, answers[0].text
+    r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+    assert r.json()["stage"] == "staging", r.text
+    assert r.json()["error"] == "Cannot import: test-face worker down.", r.text
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.json()["stage"] == "cancelled", r.text
 

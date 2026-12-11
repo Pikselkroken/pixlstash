@@ -2797,7 +2797,7 @@ polling and lands the run. Once the task has ended (polled or not) the DELETE an
 tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list. While the commit request
 itself is still checking the session, the status reads `committing` and the DELETE also answers 409, so a client whose
 commit got no answer keeps polling instead of discarding the files being handed off; a refused commit puts the session
-back to `staging`.
+back to `staging`, with the refusal's `detail` in the status's `error`.
 
 **Both status endpoints are `OWNER_ONLY`** (corrected 2026-08-01; they were
 `ANY_TOKEN`). The table above is the reason: `results[].picture_id`,
