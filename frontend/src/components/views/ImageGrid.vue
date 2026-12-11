@@ -3142,7 +3142,9 @@ function getVideoThumbnailSrc(img) {
   // Using buildMediaUrl here would add ?v=pixel_sha, causing two concurrent
   // requests to different URLs for the same file - the browser aborts one,
   // leaving the lightbox's <video> element stuck loading.
-  return `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`;
+  return appendShareToken(
+    `${props.backendUrl}/pictures/${img.id}.${img.format.toLowerCase()}`,
+  );
 }
 
 // ============================================================
