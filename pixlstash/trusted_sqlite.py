@@ -900,8 +900,10 @@ def _check_windows_acl(
     _forget_notice(path, None, "unverifiable")
     if verdict.owner_trusted:
         _forget_notice(path, serial, "owner")
+    # Writers per kind: a folder that holds one database and lies above another
+    # is checked for different rights each time, and neither result clears the other.
     if not verdict.writers:
-        _forget_notice(path, serial, "writers")
+        _forget_notice(path, serial, f"{kind} writers")
     if private and kind == "file" and not verdict.readers:
         _forget_notice(path, serial, "readers")
     # Never suggest rewriting the permissions of a whole drive.
@@ -951,7 +953,7 @@ def _check_windows_acl(
         _log_notice_once(
             path,
             serial,
-            "writers",
+            f"{kind} writers",
             f"{path} {what}, who could then replace the database or add a "
             "WAL/journal file it would read. Opening it as usual." + fix,
         )
