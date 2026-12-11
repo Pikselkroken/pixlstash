@@ -351,7 +351,7 @@ class UnprocessableImageRegistry:
         """
         if not file_path:
             return False
-        if not _location_is_unreachable(str(file_path)):
+        if not self.location_is_unreachable(str(file_path)):
             return False
         if picture_id is not None:
             self._hold_unreachable(int(picture_id), str(file_path), reason)
