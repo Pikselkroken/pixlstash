@@ -1,4 +1,4 @@
-"""Remove one tag from a selection of any size, and count a selection's tags.
+"""Remove or add one tag over a selection of any size, and count a selection's tags.
 
 The tag panel's × on a chip used to fan out one request per picture and only
 reached the first 100 pictures it had read (#3323). These helpers do the same
@@ -20,11 +20,18 @@ from sqlmodel import Session, delete, select
 from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
     TAG_SENTINEL_LIKE_PATTERN,
+    Picture,
     Tag,
 )
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
-from pixlstash.utils.service.label_ledger import NEG, record_human_labels
+from pixlstash.utils.service.label_ledger import (
+    NEG,
+    POS,
+    is_anomaly_label,
+    record_human_labels,
+)
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anomaly_change,
@@ -110,6 +117,95 @@ def remove_tag_in_session(
             for pid in touched:
                 recompute_anomaly_tag_uncertainty(session, pid)
     logger.info("Bulk tag remove '%s': removed from %d picture(s)", tag, len(touched))
+    return touched, sorted(locked)
+
+
+def pictures_lacking(
+    session: Session, picture_ids: Iterable[int], tag: str
+) -> list[int]:
+    """The ids among *picture_ids* of pictures that exist and lack *tag*, locked ones included."""
+    scope = scope_id_subquery(session, picture_ids, name="_pixlstash_bulk_tag_ids")
+    carrying = select(Tag.picture_id).where(Tag.picture_id.in_(scope), Tag.tag == tag)
+    return sorted(
+        int(pid)
+        for pid in session.exec(
+            select(Picture.id).where(Picture.id.in_(scope), Picture.id.not_in(carrying))
+        ).all()
+    )
+
+
+def add_tag_in_session(
+    session: Session,
+    picture_ids: Iterable[int],
+    tag: str,
+    *,
+    registry=None,
+    origin_client_id: str | None = None,
+) -> tuple[list[int], list[int]]:
+    """Add *tag* to every picture in *picture_ids* that lacks it. No commit.
+
+    The single-picture add's steps, over the whole selection: each picture that
+    gains the tag loses its pending-retag sentinel, and gets a human POS when the
+    tag is in the tagger's label space (``record_human_label_if_relevant``).
+    Pictures a locked set freezes are left alone and reported.
+
+    Args:
+        session: Active DB session; the caller commits.
+        picture_ids: The selection. Pictures that carry the tag, and ids with
+            no picture, are not touched.
+        tag: The exact tag value to add.
+        registry: The vault's interactive rescore registry, for an
+            interactive edit (see ``invalidate_on_anomaly_change``).
+        origin_client_id: The originating tab's ``X-Client-Id``.
+
+    Returns:
+        ``(touched, skipped_locked)``: the ids that gained the tag, and the ids
+        that lack it but sit in a locked set, both sorted.
+    """
+    lacking = pictures_lacking(session, picture_ids, tag)
+    if not lacking:
+        return [], []
+    locked = locked_picture_ids(session, lacking)
+    if locked:
+        logger.info(
+            "Bulk tag add '%s': skipping %d locked picture(s)", tag, len(locked)
+        )
+    touched = [pid for pid in lacking if pid not in locked]
+    if not touched:
+        return [], sorted(locked)
+
+    with invalidate_on_anomaly_change(
+        session,
+        touched,
+        context="bulk tag add",
+        registry=registry,
+        origin_client_id=origin_client_id,
+    ):
+        scope = scope_id_subquery(session, touched, name="_pixlstash_bulk_tag_ids")
+        session.exec(
+            delete(Tag).where(
+                Tag.picture_id.in_(scope),
+                Tag.tag.like(
+                    TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
+                ),
+            )
+        )
+        session.add_all(Tag(picture_id=pid, tag=tag) for pid in touched)
+        # A content tag is labelled only where the tagger already predicted it.
+        if is_anomaly_label(tag):
+            labelled = touched
+        else:
+            labelled = session.exec(
+                select(TagPrediction.picture_id).where(
+                    TagPrediction.picture_id.in_(scope), TagPrediction.tag == tag
+                )
+            ).all()
+        record_human_labels(session, [(pid, tag) for pid in labelled], POS)
+        session.flush()
+        if tag.strip().lower() in PENALISED_TAG_SET:
+            for pid in touched:
+                recompute_anomaly_tag_uncertainty(session, pid)
+    logger.info("Bulk tag add '%s': added to %d picture(s)", tag, len(touched))
     return touched, sorted(locked)
 
 

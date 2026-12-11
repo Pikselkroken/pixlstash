@@ -29,8 +29,15 @@ vi.mock("../../api/config", () => ({ getUserConfig: vi.fn(async () => ({})) }));
 vi.mock("../../api/users", () => ({ getPenalisedTags: vi.fn(async () => ({})) }));
 vi.mock("../../api/taggers", () => ({ listTaggers: vi.fn(async () => ({})) }));
 const bulkFetchTags = vi.fn(async () => []);
+// As the server answers when every listed picture lacked the tag.
+const bulkAddTag = vi.fn(async (ids) => ({
+  count: ids.length,
+  picture_ids: ids,
+  skipped_locked: [],
+}));
 vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...args) => bulkFetchTags(...args),
+  bulkAddTag: (...args) => bulkAddTag(...args),
   listTags: vi.fn(async () => []),
   listTagPredictions: vi.fn(async () => ({ tag_predictions: [], meta: {} })),
   addPictureTag: vi.fn(),
@@ -66,7 +73,6 @@ import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
 import {
-  addPictureTag,
   bulkRemoveTag,
   confirmTagPrediction,
   fetchTagSummary,
@@ -976,29 +982,27 @@ describe("the selection's tag reads", () => {
   });
 
   it("count a picture that took one tag of several as changed", async () => {
-    addPictureTag.mockReset().mockImplementation(async (id, tag) => {
-      if (id === 2 && tag === "sea") throw new Error("refused");
-      return {};
+    bulkAddTag.mockImplementation(async (ids, tag) => {
+      if (tag === "sea") throw new Error("refused");
+      return { count: 2, picture_ids: [1, 2], skipped_locked: [] };
     });
     const applied = vi.fn();
     const tags = useSelectionTags(() => [1, 2, 3], { onApplied: applied });
     expect(await tags.addTagsToAll(["sun", "sea"])).toBe(false);
     expect(applied).toHaveBeenCalledWith({
       tag: "sun, sea",
-      pictureIds: [1, 2, 3],
+      pictureIds: [1, 2],
       action: "add",
     });
-    expect(tags.tagError.value).toMatch(/^1 of 6 tags were not added/);
-    addPictureTag.mockReset();
+    expect(tags.tagError.value).toMatch(/^sea was not added: refused/);
+    bulkAddTag.mockReset();
   });
 
   it("skip a locked set's picture in a transient warning, not the rail's error", async () => {
-    const locked = Object.assign(new Error("locked"), {
-      response: { status: 423, data: { detail: { code: "pictures_locked" } } },
-    });
-    addPictureTag.mockReset().mockImplementation(async (id) => {
-      if (id === 1) throw locked;
-      return {};
+    bulkAddTag.mockResolvedValue({
+      count: 2,
+      picture_ids: [2, 3],
+      skipped_locked: [1],
     });
     const applied = vi.fn();
     const tags = useSelectionTags(() => [1, 2, 3], { onApplied: applied });
@@ -1024,21 +1028,22 @@ describe("the selection's tag reads", () => {
     expect(notices.notices[0].text).toBe(
       "Tagged 2 pictures; 1 is in a locked set and was skipped.",
     );
-    addPictureTag.mockReset();
+    bulkAddTag.mockReset();
   });
 
   it("say nothing was tagged when every picture is locked", async () => {
-    const locked = Object.assign(new Error("locked"), {
-      response: { status: 423 },
+    bulkAddTag.mockResolvedValue({
+      count: 0,
+      picture_ids: [],
+      skipped_locked: [1, 2],
     });
-    addPictureTag.mockReset().mockRejectedValue(locked);
     const tags = useSelectionTags(() => [1, 2]);
     expect(await tags.addTagsToAll(["sun", "sea"])).toBe(true);
     const notices = useNoticeStore();
     expect(notices.notices.map((n) => n.text)).toEqual([
       "Nothing was tagged; 2 pictures are in a locked set.",
     ]);
-    addPictureTag.mockReset();
+    bulkAddTag.mockReset();
   });
 
   it("say a failed rejected-tag read failed, rather than show none", async () => {
@@ -1078,9 +1083,10 @@ describe("the selection's tag reads", () => {
     );
     const tags = useSelectionTags(() => ids);
     await tags.fetchSelectedImageTags();
-    addPictureTag.mockClear();
+    bulkAddTag.mockClear();
     await tags.addTagToRemaining(tags.tagsOnSome.value[0]);
-    const tagged = addPictureTag.mock.calls.map(([id]) => id);
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    const [tagged] = bulkAddTag.mock.calls[0];
     expect(tagged).toHaveLength(104);
     expect(tagged).toContain(105);
     expect(tagged).not.toContain(1);
@@ -1177,7 +1183,7 @@ describe("the selection's tag reads", () => {
     bulkRemoveTag.mockReset();
   });
 
-  it("add as one undo step: every request shares one batch id", async () => {
+  it("add in one request per tag, as one undo step", async () => {
     bulkFetchTags.mockResolvedValue([
       { id: 1, tags: [{ id: 900, tag: "rain" }] },
       { id: 2, tags: [] },
@@ -1186,14 +1192,18 @@ describe("the selection's tag reads", () => {
     const tags = useSelectionTags(() => [1, 2, 3]);
     await tags.fetchSelectedImageTags();
     const batchesOf = () =>
-      new Set(addPictureTag.mock.calls.map(([, , opts]) => opts?.batchId));
-    addPictureTag.mockClear();
+      new Set(bulkAddTag.mock.calls.map(([, , opts]) => opts?.batchId));
+    bulkAddTag.mockClear();
     await tags.addTagToRemaining(tags.tagsOnSome.value[0]);
-    expect(addPictureTag).toHaveBeenCalledTimes(2);
-    expect([...batchesOf()]).toEqual([expect.any(String)]);
-    addPictureTag.mockClear();
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[2, 3], "rain"],
+    ]);
+    bulkAddTag.mockClear();
     await tags.addTagsToAll(["sun", "sea"]);
-    expect(addPictureTag).toHaveBeenCalledTimes(6);
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[1, 2, 3], "sun"],
+      [[1, 2, 3], "sea"],
+    ]);
     expect([...batchesOf()]).toEqual([expect.any(String)]);
     bulkFetchTags.mockReset().mockResolvedValue([]);
   });
@@ -1245,11 +1255,11 @@ describe("adding a tag to several", () => {
     await selectAndRead(wrapper, [7, 8, 9]);
     const input = wrapper.find(".rail-tags__input");
     await input.setValue("rain");
-    addPictureTag.mockClear();
+    bulkAddTag.mockClear();
     input.trigger("keydown", { key: "Enter" });
     input.trigger("keydown", { key: "Enter" });
     await flush();
-    expect(addPictureTag).toHaveBeenCalledTimes(3);
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
     // The tag panel reports one add; the grid no longer listens (#3332).
     expect(wrapper.findComponent(RailTags).emitted("tags-applied")).toEqual([
       [{ tag: "rain", pictureIds: [7, 8, 9], action: "add" }],
