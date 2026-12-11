@@ -2790,7 +2790,10 @@ top, and its zip members in their folder inside the archive.
 are kept (inserted, and added to the drop's set, character and project); the files it never reached are counted
 in `cancelled_count` and removed with the staging dir. The import then ends as `completed`, so the client keeps
 polling and lands the run. Once the task has ended (polled or not) the DELETE answers 409. This drives the grid's arriving
-tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list.
+tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list. While the commit request
+itself is still checking the session, the status reads `committing` and the DELETE also answers 409, so a client whose
+commit got no answer keeps polling instead of discarding the files being handed off; a refused commit puts the session
+back to `staging`.
 
 **Both status endpoints are `OWNER_ONLY`** (corrected 2026-08-01; they were
 `ANY_TOKEN`). The table above is the reason: `results[].picture_id`,

@@ -338,8 +338,8 @@ class StagingStatusResponse(BaseModel):
 
     staging_id: str
     stage: str
-    """One of ``staging`` / ``importing`` / ``completed`` / ``failed`` /
-    ``cancelled``."""
+    """One of ``staging`` / ``committing`` / ``importing`` / ``completed`` /
+    ``failed`` / ``cancelled``."""
 
     staged: int
     total: int
@@ -1823,6 +1823,18 @@ def register_routes(router, server):
                 status_code=409,
                 detail=f"Staging session already handed off (stage={session['stage']})",
             )
+        # The checks below can outlast a proxy's or the client's timeout. A
+        # poll meanwhile reads "committing", so a client whose commit got no
+        # answer waits instead of taking it for one that never started and
+        # discarding the files it hands off. A refused commit is put back.
+        session["stage"] = "committing"
+        try:
+            return _hand_off_staging_session(request, session, staging_id)
+        finally:
+            if session["stage"] == "committing":
+                session["stage"] = "staging"
+
+    def _hand_off_staging_session(request: Request, session: dict, staging_id: str):
         staged_files: list[dict] = session["staged_files"]
         if not staged_files:
             raise HTTPException(status_code=400, detail="No staged files to import")
