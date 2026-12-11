@@ -1301,7 +1301,7 @@ The shape is the same in both, and is a **CSS reflow of unchanged source order**
 #### `ProjectEditor.vue` (177 lines)
 Create/rename/delete a project. Props: `open`, `project`. Emits: `close`, `saved`, `deleted`.
 
-#### `FolderBrowser.vue` (416 lines)
+#### `FolderBrowser.vue` (608 lines)
 Server-side directory browser dialog. Props: `open`, `initialPath`. Emits: `select`, `close`. Fetches `GET /filesystem/browse`, and `GET /filesystem/places` for its left rail of drives and Home, Pictures and Downloads, so any drive is one click away (#3665). The up row follows the listing's `parent`, which is null at a drive's top or a configured root.
 
 ---

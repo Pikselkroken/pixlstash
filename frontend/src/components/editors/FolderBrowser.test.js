@@ -167,9 +167,9 @@ describe("FolderBrowser plain-Enter accept", () => {
 describe("FolderBrowser drives and places", () => {
   const PLACES = {
     drives: [
-      { name: "Windows", path: "C:\\", kind: "drive", ready: true },
-      { name: "Data", path: "D:\\", kind: "drive", ready: true },
-      { name: "DVD drive", path: "F:\\", kind: "disc", ready: false },
+      { name: "Windows", path: "C:\\", kind: "drive", ready: true, letter: "C:" },
+      { name: "Data", path: "D:\\", kind: "drive", ready: true, letter: "D:" },
+      { name: "DVD drive", path: "F:\\", kind: "disc", ready: false, letter: "F:" },
     ],
     places: [
       { name: "Home", path: "C:\\Users\\me", kind: "home", ready: true },

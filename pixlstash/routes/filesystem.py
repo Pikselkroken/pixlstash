@@ -49,6 +49,9 @@ class FilesystemPlace(BaseModel):
     # False for a drive that cannot be opened now, such as an empty DVD drive or
     # a card reader with no card. The picker lists it dimmed.
     ready: bool = True
+    # A Windows drive's letter, such as "D:", shown beside its name. The path
+    # cannot carry it: a mapped or subst drive's path is where it points.
+    letter: str = ""
 
 
 class FilesystemPlacesResponse(BaseModel):
@@ -97,8 +100,9 @@ def _windows_drives() -> list[FilesystemPlace]:
             root = f"{chr(ord('A') + index)}:\\"
             kind = _WINDOWS_DRIVE_KINDS.get(kernel32.GetDriveTypeW(root), "drive")
             label = ctypes.create_unicode_buffer(261)
-            # ponytail: a disconnected network drive can hold this call for a
-            # few seconds; ask per drive in threads if that shows up.
+            # ponytail: a disconnected network drive (or, on POSIX, a dead
+            # NFS mount) can hold this request for seconds; ask per drive in
+            # threads with a timeout if that shows up.
             ready = bool(
                 kernel32.GetVolumeInformationW(
                     root, label, len(label), None, None, None, None, 0
@@ -107,6 +111,7 @@ def _windows_drives() -> list[FilesystemPlace]:
             drives.append(
                 FilesystemPlace(
                     name=label.value or _WINDOWS_DRIVE_NAMES[kind],
+                    letter=root[:2],
                     path=root,
                     kind=kind,
                     ready=ready,
@@ -367,17 +372,22 @@ def create_router(server) -> APIRouter:
     def list_filesystem_places(request: Request):
         _require_owner_filesystem_request(request)
 
-        def browsable(item: FilesystemPlace) -> bool:
-            try:
-                _resolve_safe_directory_path(item.path)
-            except HTTPException:
-                return False
-            return True
+        def browsable(items: list[FilesystemPlace]) -> list[FilesystemPlace]:
+            # Each path as browse will report it, so the picker can tell which
+            # item the open folder is in: a mapped drive resolves to its share.
+            # Items the picker could not open (blocklist, roots) are left out.
+            kept = []
+            for item in items:
+                try:
+                    item.path = _resolve_safe_directory_path(item.path)
+                except HTTPException:
+                    continue
+                kept.append(item)
+            return kept
 
         drives = _windows_drives() if os.name == "nt" else _posix_drives()
         return FilesystemPlacesResponse(
-            drives=[drive for drive in drives if browsable(drive)],
-            places=[place for place in _places() if browsable(place)],
+            drives=browsable(drives), places=browsable(_places())
         )
 
     @router.post(

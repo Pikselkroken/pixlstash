@@ -248,8 +248,7 @@ const railCurrentPath = computed(() => {
 
 /** The letter after a Windows drive's name, or `/` after the root's. */
 function driveMark(item) {
-  if (item.path === "/") return "/";
-  return /^[A-Za-z]:\\$/.test(item.path) ? item.path.slice(0, 2) : "";
+  return item.letter || (item.path === "/" ? "/" : "");
 }
 
 function openRailItem(item) {
