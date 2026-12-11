@@ -8,6 +8,7 @@ import tempfile
 import time
 import unicodedata
 import zipfile
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -1210,6 +1211,51 @@ def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
                 422,
                 "Invalid boolean 'maybe'",
             ), scope
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_search_in_the_inbox_ranks_only_the_inbox(monkeypatch):
+    """The Inbox is the unassigned view, both halves, within its period."""
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        ids = [
+            _upload_picture(client, f)
+            for f in ("Bad1.png", "Bad2.png", "Reference1.png")
+        ]
+        # Background tagging and stacking would rewrite what is set up here.
+        quiesce_background_work(server)
+        new, old, in_set = ids
+        for pid in ids:
+            for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+                resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        resp = client.post(f"/picture_sets/{set_id}/members/{in_set}")
+        assert resp.status_code == 200, resp.text
+
+        def backdate(session):
+            imported_at = datetime.now(timezone.utc) - timedelta(days=21)
+            session.get(Picture, old).imported_at = imported_at
+            session.commit()
+
+        server.vault.db.run_task(backdate)
+
+        # ``unassigned_by`` narrows the unassigned view to one half; the Inbox
+        # is both, so the picture in a set stays out.
+        params = {"query": "lighthouse", "inbox": "7d", "unassigned_by": "character"}
+        resp = client.get("/pictures/search", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [row["id"] for row in resp.json()] == [new]
     finally:
         server.close()
         temp_dir.cleanup()
