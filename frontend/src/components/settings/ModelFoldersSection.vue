@@ -199,10 +199,7 @@
               </button>
             </div>
           </v-menu>
-          <span
-            v-if="store.defaultFolder?.refused"
-            class="mf-refused"
-            role="status"
+          <span v-if="store.defaultFolder?.refused" class="mf-refused"
             >Not scanned. {{ store.defaultFolder.refused }}</span
           >
         </div>
@@ -286,7 +283,6 @@
               store.downloadFolder?.refused && !store.downloadFolder.is_default
             "
             class="mf-refused"
-            role="status"
             >Not scanned. {{ store.downloadFolder.refused }}</span
           >
         </div>
@@ -343,7 +339,7 @@
               v-bind="blockedAttrs(forgetReason(folder))"
               @click="onForget(folder)"
             />
-            <span v-if="folder.refused" class="mf-refused" role="status"
+            <span v-if="folder.refused" class="mf-refused"
               >Not scanned. {{ folder.refused }}</span
             >
           </li>

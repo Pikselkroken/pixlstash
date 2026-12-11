@@ -206,6 +206,17 @@ describe("the list", () => {
     expect(rows[1].find(".mf-refused").exists()).toBe(false);
   });
 
+  it("shows each refusal as part of its folder, not as a live region", async () => {
+    const wrapper = await open([
+      folder({ id: 1, is_default: true, refused: REFUSAL }),
+      folder({ id: 2, is_download_target: true, refused: REFUSAL }),
+      folder({ id: 3, path: "/home/me/checkpoints", refused: REFUSAL }),
+    ]);
+    const notes = wrapper.findAll(".mf-refused");
+    expect(notes).toHaveLength(3);
+    for (const note of notes) expect(note.attributes("role")).toBeUndefined();
+  });
+
   it("omits the size at zero rather than claiming 0 B", async () => {
     const wrapper = await open([folder({ file_count: 0, present_bytes: 0 })]);
     expect(wrapper.text()).not.toContain("0 B");
