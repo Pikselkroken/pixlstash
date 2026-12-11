@@ -50,21 +50,29 @@ def _redact(text: str) -> str:
 
 
 class RedactTokenFilter(logging_.Filter):
-    """Blank share tokens in uvicorn's request log lines and tracebacks.
+    """Blank share tokens in log lines and tracebacks.
 
     Share tokens travel in the URL (``?token=``, because image URLs and
     WebSockets cannot set a header, and ``/share/<token>.<ext>`` links), and
     uvicorn's access and WebSocket lines print the full path with its query
-    string, so without this every share token lands in the log. A logged
-    exception's text can quote a URL too, so its traceback is redacted as well.
+    string, so without this every share token lands in the log. Any other
+    line, and a logged exception's text, can quote a URL too, so the root
+    handlers carry this filter as well, and tracebacks are redacted.
     """
 
     def filter(self, record: logging_.LogRecord) -> bool:
-        msg = record.getMessage()
-        redacted = _redact(msg)
-        if redacted != msg:
-            record.msg = redacted
-            record.args = ()
+        try:
+            msg = record.getMessage()
+        except Exception:
+            # Arguments that do not fit the format: the handler's emit meets
+            # the same error and reports it, as it does without this filter.
+            # Raising here would hand it to the code that logged instead.
+            msg = None
+        if msg is not None:
+            redacted = _redact(msg)
+            if redacted != msg:
+                record.msg = redacted
+                record.args = ()
         if record.exc_info:
             # Formatter.format writes a non-empty exc_text as it is instead of
             # formatting exc_info, so every handler writes this redacted copy.
@@ -135,6 +143,11 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
                 )
             )
             handlers.append(file_handler)
+    # On the handlers rather than the root logger: a logger's filter does not
+    # see the records its children propagate to it.
+    redact = RedactTokenFilter()
+    for handler in handlers:
+        handler.addFilter(redact)
     root.handlers = handlers  # Replaces any default handlers
     root.setLevel(log_level)
     # Here rather than in Server.run: the vault's worker threads start in
