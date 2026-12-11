@@ -9,6 +9,7 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 - tag write-back updates only the tags sidecar, leaving the description alone.
 """
 
+import errno
 import logging
 import math
 import os
@@ -1834,6 +1835,52 @@ def test_move_carries_a_symlinked_picture_to_another_filesystem(server, tmp_path
         assert _picture(server, pic_id).file_path == moved
     finally:
         shutil.rmtree(other_drive)
+
+
+def _save_by_rename(path):
+    _write(path + ".new", "another file")
+    os.replace(path + ".new", path)
+
+
+def _save_in_place(path):
+    _write(path, "another file")
+
+
+@pytest.mark.parametrize("save_over", [_save_by_rename, _save_in_place])
+def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
+    server, tmp_path, monkeypatch, save_over
+):
+    """Another program saves at the chosen name while the move copies the
+    picture to another drive. The move fails and both files stay."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_replace = os.replace
+    real_copy2 = shutil.copy2
+
+    def refuse_cross_device(src, dst):
+        if src == img:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+        return real_replace(src, dst)
+
+    def save_over_the_claim_during_the_copy(src, dst, **kwargs):
+        save_over(os.path.join(dest_dir, "cat.png"))
+        return real_copy2(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", refuse_cross_device)
+    monkeypatch.setattr(shutil, "copy2", save_over_the_claim_during_the_copy)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": picture},
+        {"cat.png": b"another file"},
+    )
 
 
 def test_scan_refuses_to_persist_unsafe_detected_suffix(server, tmp_path):

@@ -472,6 +472,8 @@ def create_router(server) -> APIRouter:
         """Move *source* onto *destination*, which ``_claim_name`` created.
 
         A move that fails removes the claim, so nothing is left at the name.
+        A copy that finds another file at the name once it is done fails and
+        leaves that file where it is.
         """
         try:
             try:
@@ -490,17 +492,28 @@ def create_router(server) -> APIRouter:
                 # claim and renamed onto it: os.symlink cannot replace the
                 # claim. That name leaves out the picture's, so a long one still
                 # fits. The source goes last, once the copy holds the name.
+                claim = os.lstat(destination)
                 staged = os.path.join(
                     os.path.dirname(destination),
                     f".pixlstash-{uuid.uuid4().hex}.part",
                 )
                 try:
                     shutil.copy2(source, staged, follow_symlinks=False)
+                    # Another program can save at the name during a long copy,
+                    # over the empty claim or into it.
+                    current = os.lstat(destination)
+                    if not os.path.samestat(claim, current) or current.st_size:
+                        raise FileExistsError(
+                            f"Another file took {destination} during the copy"
+                        )
                     os.replace(staged, destination)
                 except Exception:
                     discard_partial(staged)
                     raise
                 os.unlink(source)
+        except FileExistsError:
+            # The name holds another program's file now, so it stays.
+            raise
         except Exception:
             try:
                 os.remove(destination)
