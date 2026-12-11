@@ -593,7 +593,7 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         if not cap.isOpened():
             return []
 

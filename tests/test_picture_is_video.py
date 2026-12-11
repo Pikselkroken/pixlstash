@@ -214,10 +214,11 @@ def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
             ImageUtils.load_metadata(path),
             read_orientation(path),
             VideoUtils.open_capture(path).isOpened(),
+            VideoUtils.extract_representative_video_frames(path),
         ]
 
     assert freed == [], "a reader opened the named pipe"
-    assert read == [None, None, None, {}, {}, None, None, 1, False]
+    assert read == [None, None, None, {}, {}, None, None, 1, False, []]
 
 
 def _write_clip(path, side: int) -> str:
