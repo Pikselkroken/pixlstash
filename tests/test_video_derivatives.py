@@ -47,6 +47,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, reset_owner_auth
 
@@ -1132,6 +1133,37 @@ def test_a_watermark_token_gets_no_unmarked_video(copier, server, tmp_path):
         r = client_get(original)
         assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
         assert client_get(COPY_STATUS.format(id=pic)).json()["state"] == "ready"
+
+
+def test_a_watermarked_share_link_refuses_a_video_as_the_picture_route_does(
+    owner, server, tmp_path
+):
+    """A share link that must show the watermark answers a video with the
+    picture route's 403 and reason. An unmarked link to the same video and a
+    marked link to a still are the positive controls on the same route.
+    """
+    clip = _library_clip(server, tmp_path)
+    still = _still(server)
+    assert_real_route(server.api, "GET", "/share/x.mp4", template="/share/{token_slug}")
+    anon = TestClient(server.api)
+
+    def share(pic, ext, watermark):
+        token = _mint(
+            owner,
+            scope="READ",
+            resource_type="picture",
+            resource_id=pic,
+            watermark=watermark,
+        )
+        # Absolute, so the conftest leaves the path without the API prefix.
+        return anon.get(f"http://testserver/share/{token}.{ext}")
+
+    r = share(clip, "mp4", watermark=True)
+    assert (r.status_code, r.text) == (403, VIDEO_WATERMARK_REFUSAL)
+    r = share(clip, "mp4", watermark=False)
+    assert (r.status_code, r.headers["content-type"]) == (200, "video/mp4")
+    r = share(still, "png", watermark=True)
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/png")
 
 
 def test_the_copies_settings_are_owner_only(copier, server, tmp_path):
