@@ -473,8 +473,8 @@ def create_router(server) -> APIRouter:
 
         A move that fails removes the claim, so nothing is left at the name.
         A copy that finds another file at the name when it ends, finished or
-        not, fails and leaves that file where it is. A source that is already
-        gone once its copy holds the name counts as moved.
+        not, fails and leaves that file where it is. A source removed once
+        the copy has opened it counts as moved: the copy has all its bytes.
         """
         try:
             try:
@@ -500,7 +500,15 @@ def create_router(server) -> APIRouter:
                 )
                 try:
                     try:
-                        shutil.copy2(source, staged, follow_symlinks=False)
+                        # copy2's two steps apart: a source removed once the
+                        # copy has opened it is found gone only by copystat,
+                        # and its copied bytes are then the only ones left.
+                        # The unlink below reports it.
+                        shutil.copyfile(source, staged, follow_symlinks=False)
+                        try:
+                            shutil.copystat(source, staged, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
                     finally:
                         # Another program can save at the name during a long
                         # copy, over the empty claim or into it. Its file stays

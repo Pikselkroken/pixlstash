@@ -1852,15 +1852,15 @@ def _copy_onto_a_full_disk(src, dst, **kwargs):
 
 
 @pytest.mark.parametrize(
-    "save_over, copy2",
+    "save_over, copyfile",
     [
-        (_save_by_rename, shutil.copy2),
-        (_save_in_place, shutil.copy2),
+        (_save_by_rename, shutil.copyfile),
+        (_save_in_place, shutil.copyfile),
         (_save_by_rename, _copy_onto_a_full_disk),
     ],
 )
 def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
-    server, tmp_path, monkeypatch, save_over, copy2
+    server, tmp_path, monkeypatch, save_over, copyfile
 ):
     """Another program saves at the chosen name while the move copies the
     picture to another drive. The move fails, whether the copy finishes or
@@ -1878,10 +1878,10 @@ def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
 
     def save_over_the_claim_during_the_copy(src, dst, **kwargs):
         save_over(os.path.join(dest_dir, "cat.png"))
-        return copy2(src, dst, **kwargs)
+        return copyfile(src, dst, **kwargs)
 
     monkeypatch.setattr(os, "replace", refuse_cross_device)
-    monkeypatch.setattr(shutil, "copy2", save_over_the_claim_during_the_copy)
+    monkeypatch.setattr(shutil, "copyfile", save_over_the_claim_during_the_copy)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
@@ -1898,27 +1898,28 @@ def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
 def test_a_copy_to_another_drive_stays_when_the_source_goes(
     server, tmp_path, monkeypatch
 ):
-    """Another program removes the picture once the move has copied it to
-    another drive. The copy is the one left, so it stays and the row names it."""
+    """Another program removes the picture once the move has copied its
+    bytes to another drive, before its times are copied. The copy is the one
+    left, so it stays and the row names it."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
     real_replace = os.replace
-    real_copy2 = shutil.copy2
+    real_copyfile = shutil.copyfile
 
     def refuse_cross_device(src, dst):
         if src == img:
             raise OSError(errno.EXDEV, "Invalid cross-device link", src)
         return real_replace(src, dst)
 
-    def remove_the_source_after_the_copy(src, dst, **kwargs):
-        copied = real_copy2(src, dst, **kwargs)
+    def remove_the_source_after_its_bytes(src, dst, **kwargs):
+        copied = real_copyfile(src, dst, **kwargs)
         os.remove(src)
         return copied
 
     monkeypatch.setattr(os, "replace", refuse_cross_device)
-    monkeypatch.setattr(shutil, "copy2", remove_the_source_after_the_copy)
+    monkeypatch.setattr(shutil, "copyfile", remove_the_source_after_its_bytes)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
