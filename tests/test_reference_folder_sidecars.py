@@ -1846,18 +1846,30 @@ def _save_in_place(path):
     _write(path, "another file")
 
 
-@pytest.mark.parametrize("save_over", [_save_by_rename, _save_in_place])
+def _copy_onto_a_full_disk(src, dst, **kwargs):
+    _write(dst, "part of the picture")
+    raise OSError(errno.ENOSPC, "No space left on device", dst)
+
+
+@pytest.mark.parametrize(
+    "save_over, copy2",
+    [
+        (_save_by_rename, shutil.copy2),
+        (_save_in_place, shutil.copy2),
+        (_save_by_rename, _copy_onto_a_full_disk),
+    ],
+)
 def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
-    server, tmp_path, monkeypatch, save_over
+    server, tmp_path, monkeypatch, save_over, copy2
 ):
     """Another program saves at the chosen name while the move copies the
-    picture to another drive. The move fails and both files stay."""
+    picture to another drive. The move fails, whether the copy finishes or
+    not, and both files stay."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
     real_replace = os.replace
-    real_copy2 = shutil.copy2
 
     def refuse_cross_device(src, dst):
         if src == img:
@@ -1866,7 +1878,7 @@ def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
 
     def save_over_the_claim_during_the_copy(src, dst, **kwargs):
         save_over(os.path.join(dest_dir, "cat.png"))
-        return real_copy2(src, dst, **kwargs)
+        return copy2(src, dst, **kwargs)
 
     monkeypatch.setattr(os, "replace", refuse_cross_device)
     monkeypatch.setattr(shutil, "copy2", save_over_the_claim_during_the_copy)

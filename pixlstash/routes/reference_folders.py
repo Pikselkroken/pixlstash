@@ -472,8 +472,8 @@ def create_router(server) -> APIRouter:
         """Move *source* onto *destination*, which ``_claim_name`` created.
 
         A move that fails removes the claim, so nothing is left at the name.
-        A copy that finds another file at the name once it is done fails and
-        leaves that file where it is.
+        A copy that finds another file at the name when it ends, finished or
+        not, fails and leaves that file where it is.
         """
         try:
             try:
@@ -498,14 +498,17 @@ def create_router(server) -> APIRouter:
                     f".pixlstash-{uuid.uuid4().hex}.part",
                 )
                 try:
-                    shutil.copy2(source, staged, follow_symlinks=False)
-                    # Another program can save at the name during a long copy,
-                    # over the empty claim or into it.
-                    current = os.lstat(destination)
-                    if not os.path.samestat(claim, current) or current.st_size:
-                        raise FileExistsError(
-                            f"Another file took {destination} during the copy"
-                        )
+                    try:
+                        shutil.copy2(source, staged, follow_symlinks=False)
+                    finally:
+                        # Another program can save at the name during a long
+                        # copy, over the empty claim or into it. Its file stays
+                        # whether the copy finished or failed.
+                        current = os.lstat(destination)
+                        if not os.path.samestat(claim, current) or current.st_size:
+                            raise FileExistsError(
+                                f"Another file took {destination} during the copy"
+                            )
                     os.replace(staged, destination)
                 except Exception:
                     discard_partial(staged)
