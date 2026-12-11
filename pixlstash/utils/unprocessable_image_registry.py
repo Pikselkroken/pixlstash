@@ -321,6 +321,8 @@ class UnprocessableImageRegistry:
         """
         if picture_id is None or not file_path:
             return False
+        # May read the database (the library folders): do not call while
+        # holding a database session; see `location_is_unreachable`.
         if not self.location_is_unreachable(str(file_path)):
             # The directory is there, so the file is genuinely absent or
             # unopenable for some other reason - not this registry's case.
