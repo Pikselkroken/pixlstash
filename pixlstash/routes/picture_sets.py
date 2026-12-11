@@ -1523,9 +1523,9 @@ def create_router(server) -> APIRouter:
         # stack's leader as the grid does, inside ``project_id``; that filter
         # alone is applied above. Every other key goes through the listing's
         # check, so one it refuses answers 400, but only a key that says which
-        # pictures lists the library: a rule's, or ``shared_only``, which a rule
-        # leaves out because it reads who is asking. A share link's ``token``
-        # is not one.
+        # pictures lists the library: a rule's, or ``shared_only`` or
+        # ``apply_tag_filter``, which a rule leaves out because they read who is
+        # asking. A share link's ``token`` is not one.
         not_filters = {
             "info",
             "sort",
@@ -1552,7 +1552,9 @@ def create_router(server) -> APIRouter:
                 return_ids_only=True,
                 exclude_query_params=not_filters,
                 stack_leaders_only=deduplicate_stacks,
-                check_only=query_keys.isdisjoint(RULE_KEYS | {"shared_only"}),
+                check_only=query_keys.isdisjoint(
+                    RULE_KEYS | {"shared_only", "apply_tag_filter"}
+                ),
             )
             if listed_ids is not None:
                 listed = set(listed_ids)

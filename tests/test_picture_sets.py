@@ -215,15 +215,21 @@ def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_reads):
 
 def test_a_set_read_lists_the_library_only_for_a_filter(set_reads):
     """A key the listing does not read, such as a share link's ``token``,
-    costs a set read no statement; a key it refuses still answers 400."""
+    costs a set read no statement; a key it refuses still answers 400, and
+    the owner's tag filter still leaves out a stack mate the read adds."""
     client, server = set_reads
-    from pixlstash.db_models import PictureSet, PictureSetMember
+    from pixlstash.db_models import PictureSet, PictureSetMember, PictureStack, Tag
 
     def seed(session):
-        picture, picture_set = Picture(file_path="member.jpg"), PictureSet(name="Read")
-        session.add_all([picture, picture_set])
+        stack, picture_set = PictureStack(), PictureSet(name="Read")
+        session.add_all([stack, picture_set])
+        session.flush()
+        picture = Picture(file_path="member.jpg", stack_id=stack.id, stack_position=0)
+        mate = Picture(file_path="mate.jpg", stack_id=stack.id, stack_position=1)
+        session.add_all([picture, mate])
         session.flush()
         session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
+        session.add(Tag(picture_id=mate.id, tag="hide_me"))
         ids = picture_set.id, picture.id
         session.commit()
         return ids
@@ -251,6 +257,18 @@ def test_a_set_read_lists_the_library_only_for_a_filter(set_reads):
 
     resp = client.get(f"/picture_sets/{set_id}", params={"full_sha": "x"})
     assert resp.status_code == 400, resp.text
+
+    resp = client.patch("/users/me/config", json={"hidden_tags": ["hide_me"]})
+    assert resp.status_code == 200, resp.text
+    try:
+        resp = client.get(
+            f"/picture_sets/{set_id}",
+            params={"apply_tag_filter": "true", "expand_stacks": "true"},
+        )
+    finally:
+        client.patch("/users/me/config", json={"hidden_tags": []})
+    assert resp.status_code == 200, resp.text
+    assert [p["id"] for p in resp.json()["pictures"]] == [picture_id]
 
 
 def test_add_and_remove_picture_from_set():
