@@ -13,7 +13,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.pixl_logging import get_logger
 from pixlstash.task_runner import TaskCancelledError
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from .base_task_finder import SimpleMissingFinder
 from .tag_prediction_backfill_task import TagPredictionBackfillTask
 from .task_type import TaskType
@@ -136,10 +136,7 @@ class MissingTagPredictionFinder(SimpleMissingFinder):
             Picture.deleted.is_(False),
             Picture.file_path.is_not(None),
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(load_only(Picture.id, Picture.file_path))
             .order_by(Picture.id)

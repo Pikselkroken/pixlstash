@@ -32,6 +32,8 @@ import {
   API_BASE_URL,
   activateShareToken,
   appendShareToken,
+  bootEpoch,
+  checkSession,
   login,
   logout,
   newOperationBatchId,
@@ -177,6 +179,25 @@ describe("the transport's own identity is dropped on a session reset", () => {
     expect(seen).toEqual([{ scope: "READ", resource_type: "character" }]);
     expect(sessionContext.value).toBeNull();
     stop();
+  });
+});
+
+describe("the epoch a session check reads before the first socket", () => {
+  it("keeps the first check's, and a login reads it again after its reset", async () => {
+    await logout();
+    axiosInstance.get.mockResolvedValueOnce({ data: { epoch: "test-epoch-a" } });
+    await checkSession();
+    // A later check (the socket's, after it opened) leaves it as it was.
+    axiosInstance.get.mockResolvedValueOnce({ data: { epoch: "test-epoch-b" } });
+    await checkSession();
+    expect(bootEpoch()).toBe("test-epoch-a");
+
+    axiosInstance.get.mockResolvedValueOnce({ data: { epoch: "test-epoch-c" } });
+    await login("me", "test-password");
+    expect(bootEpoch()).toBe("test-epoch-c");
+
+    await logout();
+    expect(bootEpoch()).toBeNull();
   });
 });
 
