@@ -1,6 +1,6 @@
 {
  "source": "comfyui-workflow-templates-json",
- "version": "0.1.157",
+ "version": "0.1.159",
  "templates": [
   {
    "name": "3d_hunyuan3d-v2.1",
@@ -531,6 +531,32 @@
      "url": "https://huggingface.co/Comfy-Org/HunyuanVideo_1.5_repackaged/resolve/main/split_files/vae/hunyuanvideo15_vae_fp16.safetensors",
      "directory": "vae",
      "sha256": "e7c3091949c27e2d55ae6d5df917b99dadfebbf308e5a50d0ade0d16c90297ae"
+    }
+   ]
+  },
+  {
+   "name": "audio_ace_music_flash",
+   "title": "ACE Music V1 Flash: Text to Music",
+   "description": "Generate a complete song with vocals from one description. The model writes a musical score and a plan first, then sings it — up to 10 minutes of 48 kHz stereo, in 30 languages, or instrumental when the lyrics box is left empty.",
+   "kind": "audio",
+   "tags": [
+    "Music",
+    "Text to Music"
+   ],
+   "models": [
+    "ACE Music"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.49.0",
+   "requires_custom_nodes": false,
+   "size": 6871947674,
+   "usage": 7000,
+   "files": [
+    {
+     "name": "ace_music_v1_flash_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/ACE-Music-V1-Flash/resolve/main/checkpoints/ace_music_v1_flash_int8_convrot.safetensors",
+     "directory": "checkpoints",
+     "sha256": "488199ccb20e60b094a89b4f0a1e3a1d490a474e82eafe81ccb7c8baaa7fa71f"
     }
    ]
   },
