@@ -28,6 +28,7 @@ except Exception:  # pragma: no cover - optional import
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
+from pixlstash.services import model_mover
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
@@ -1300,6 +1301,7 @@ class ImageUtils:
         picture_uuid: Optional[str] = None,
         pixel_sha: Optional[str] = None,
         subfolder: Optional[str] = None,
+        move_source: bool = False,
     ) -> Picture:
         """
         Create a Picture from a file path, using metadata for created_at if available.
@@ -1308,6 +1310,8 @@ class ImageUtils:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
                 :meth:`create_picture_from_bytes`.
+            move_source: Move the source file into the library instead of
+                copying it, for a source nothing reads afterwards.
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
@@ -1324,6 +1328,7 @@ class ImageUtils:
             created_at=created_at,
             original_file_name=os.path.basename(source_file_path),
             subfolder=subfolder,
+            move_from=source_file_path if move_source else None,
         )
 
     @staticmethod
@@ -1337,6 +1342,7 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -1362,6 +1368,9 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
+            move_from: A file holding *image_bytes* to move into place instead
+                of writing them out again, when it is on the destination's
+                filesystem.
         """
         if not pixel_sha:
             pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
@@ -1443,11 +1452,24 @@ class ImageUtils:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        # "x" claims the name and writes it in one step: a file already there,
-        # even one written a moment ago by an import given the same name, is
-        # neither overwritten nor taken as this picture's.
+        # A rename cannot cross filesystems, and a layout folder can be a mount
+        # inside the library root.
+        move = bool(move_from) and model_mover.same_device(
+            move_from, os.path.dirname(full_path)
+        )
+        # "x" claims the name: a file already there, even one written a moment
+        # ago by an import given the same name, is neither overwritten nor
+        # taken as this picture's. A moved file then replaces only the claim,
+        # with os.replace: shutil.move copies over an existing file on Windows.
         with open(full_path, "xb") as f:
-            f.write(image_bytes)
+            if not move:
+                f.write(image_bytes)
+        if move:
+            os.replace(move_from, full_path)
+            # Fresh, like a written file: the library root scan leaves a
+            # file younger than its settle window to the import that put
+            # it there, until the import has saved the file's row.
+            os.utime(full_path)
         size_bytes = len(image_bytes)
 
         if is_video:
