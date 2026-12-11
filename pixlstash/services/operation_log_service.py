@@ -2174,6 +2174,10 @@ def _emit(
             updated_fields.insert(0, "orientation")
     for event in events:
         _notify(event, updated, "updated", updated_fields)
+    # A card's set tabs read `set_ids`, which is listing-only like
+    # `stack_count` below, so a set change is named in an event of its own.
+    if FACET_SETS in facets:
+        _notify(EventType.CHANGED_PICTURES, updated, "updated", ["set_ids"])
     _notify(EventType.CHANGED_PICTURES, scrapheaped, "removed")
     _notify(EventType.CHANGED_PICTURES, restored, "restored")
     _notify(EventType.CHANGED_PICTURES, stack_siblings, "updated", ["stack_count"])

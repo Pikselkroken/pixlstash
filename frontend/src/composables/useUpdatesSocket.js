@@ -300,6 +300,7 @@ export function useUpdatesSocket({
       gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
+    refreshSetIds: (ids) => gridContainer.value?.refreshSetIds?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,

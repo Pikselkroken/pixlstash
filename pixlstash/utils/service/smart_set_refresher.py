@@ -201,6 +201,16 @@ def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[in
                 "change_kind": "updated",
             },
         )
+        # The cards' set tabs read the listing-only `set_ids`.
+        vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": sorted(set(changed)),
+                "source": SMART_SET_SOURCE,
+                "change_kind": "updated",
+                "fields": ["set_ids"],
+            },
+        )
     return changed
 
 

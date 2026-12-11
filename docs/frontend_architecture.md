@@ -757,8 +757,11 @@ Drag-to-assign:
   viewed. View → Overlays → Sets (`gridStore.showSetTabs`, persisted as
   `show_set_tabs`) turns them off. `bulkAddPicturesToSet` and
   `removePictureFromSet` announce each change (`onSetMembershipChange`), and the
-  grid patches its rows' `set_ids` from that, because the server's echo of this
-  tab's own change is suppressed.
+  grid patches its rows' `set_ids` from that at once. Any other change to a
+  picture's sets (an undo or redo, another window, a smart set's refresh)
+  arrives as a `pictures_changed` event with `fields: ["set_ids"]`, and
+  `useGridSetTabs.refreshSetIds` re-reads the named cards' sets in one
+  `getPictureSetMembership` call.
   A refused row shows the `.not-droppable` state (hatch + `mdi-cancel` glyph +
   `--opacity-disabled`, never colour alone), so rejection is visible during the
   drag instead of arriving as a toast afterwards.
@@ -4706,7 +4709,7 @@ After connecting, and after any filter change, `App.vue` sends a `set_filters` m
 
 ### `useGridRealtimeSync` — the picture-event decision table
 
-The WebSocket → grid update policy lives in [`composables/useGridRealtimeSync.js`](../frontend/src/composables/useGridRealtimeSync.js). `App.vue` keeps **only** the socket lifecycle (connect / reconnect / close / `set_filters`) and routes picture events to `handleMessage(payload)`. The composable takes all of its dependencies by parameter — `getMyClientId`, the grid imperative API (`insertGridImagesById`, `refreshGridImage`, `refreshSmartScoreForImage`, `refreshStackFacets`, `applyRotatedCards`, `removeImagesById`, `isImagesLoading`, `isSearchResultsActive`, `hasPendingGridImages`, `isLightboxOpen`, `markLightboxDeferredRefresh`), `wsStore`, `pictureChangeAffectsView`, `getSelectedSort`, `logger`, `reload`, `refreshSidebar` — so the decision table is unit-testable without a live grid or Pinia. `isLightboxOpen` / `markLightboxDeferredRefresh` drive the lightbox-open deferral (see §9.1). The per-event rule (own-origin echo suppression with the server-computed-sort reconcile exception; foreign-UI targeted ops; external → pills / silent removal / ignore; logged full-reload fallback) is the frontend half of the contract in [integration_architecture.md §8.2](integration_architecture.md#82-frontend-decision-rule).
+The WebSocket → grid update policy lives in [`composables/useGridRealtimeSync.js`](../frontend/src/composables/useGridRealtimeSync.js). `App.vue` keeps **only** the socket lifecycle (connect / reconnect / close / `set_filters`) and routes picture events to `handleMessage(payload)`. The composable takes all of its dependencies by parameter — `getMyClientId`, the grid imperative API (`insertGridImagesById`, `refreshGridImage`, `refreshSmartScoreForImage`, `refreshStackFacets`, `refreshSetIds`, `applyRotatedCards`, `removeImagesById`, `isImagesLoading`, `isSearchResultsActive`, `hasPendingGridImages`, `isLightboxOpen`, `markLightboxDeferredRefresh`), `wsStore`, `pictureChangeAffectsView`, `getSelectedSort`, `logger`, `reload`, `refreshSidebar` — so the decision table is unit-testable without a live grid or Pinia. `isLightboxOpen` / `markLightboxDeferredRefresh` drive the lightbox-open deferral (see §9.1). The per-event rule (own-origin echo suppression with the server-computed-sort reconcile exception; foreign-UI targeted ops; external → pills / silent removal / ignore; logged full-reload fallback) is the frontend half of the contract in [integration_architecture.md §8.2](integration_architecture.md#82-frontend-decision-rule).
 
 **An insert asks the view, not the library.** The socket is not scoped to the tab's view (every owner socket gets every `pictures_changed`), and the decision table never asks whether a picture belongs where it is going. `insertGridImagesById` answers that itself: it reads the ids through the view's own listing, `GET /pictures?<buildPictureIdsQueryParams()>&id=…`, and the listing intersects `id` with every filter it takes (person, set, project, folder, Inbox, Unassigned, Scrapheap, the filter strip, the Likeness cluster), so a picture the view does not show comes back empty and is not inserted. Every path that inserts goes through it: the automatic insert, the "New pictures" pill's click and a Scrapheap comeback. Search results and the character-likeness sort cannot be checked that way and refetch instead; a read that outlives a view change is dropped by the load-epoch check. `tests/test_listing_ids_within_view.py` holds the listing to that contract.
 

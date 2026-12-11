@@ -7,9 +7,13 @@ import { effectScope, ref } from "vue";
 
 vi.mock("../api/pictureSets.js", () => ({
   bulkAddPicturesToSet: vi.fn(async () => ({ added: 1 })),
+  getPictureSetMembership: vi.fn(async () => ({})),
 }));
 
-import { bulkAddPicturesToSet } from "../api/pictureSets.js";
+import {
+  bulkAddPicturesToSet,
+  getPictureSetMembership,
+} from "../api/pictureSets.js";
 import { useEntityListsStore } from "../stores/useEntityListsStore";
 import {
   endSetDrag,
@@ -123,6 +127,20 @@ describe("useGridSetTabs", () => {
     expect(api.cardSetTabs(images.value[1]).map((s) => s.id)).toEqual([2]);
     notifySetMembershipChange(1, [10], false);
     expect(images.value[0].set_ids).toEqual([2]);
+    scope.stop();
+  });
+
+  it("re-reads the set_ids of the cards an event names", async () => {
+    // 10 left set 1 (an undo); 11 joined 2 and 3; 99 is a stack mate off
+    // screen; 12 is not named, so it keeps its tabs.
+    getPictureSetMembership.mockResolvedValueOnce({ 2: [11, 99], 3: [11] });
+    const { api, images, scope } = setup();
+    images.value[2].set_ids = [1];
+    await api.refreshSetIds([10, 11]);
+    expect(getPictureSetMembership).toHaveBeenCalledWith([10, 11], {
+      includeDeleted: true,
+    });
+    expect(images.value.map((img) => img.set_ids)).toEqual([[], [2, 3], [1]]);
     scope.stop();
   });
 });

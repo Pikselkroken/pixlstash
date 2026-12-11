@@ -7132,6 +7132,7 @@ const {
 // Set tabs on the cards, and dropping a set onto a card (#3320).
 const {
   cardSetTabs,
+  refreshSetIds,
   openSetFromTab,
   setDropFor,
   handleSetDragOver,
@@ -9085,6 +9086,8 @@ defineExpose({
   // `stack_count` is derived per stack and is absent from a card's /metadata
   // read, so the per-card refresh cannot repair it.
   refreshStackFacets,
+  // The set tabs' reconcile, for the same reason: `set_ids` is a listing value.
+  refreshSetIds,
   // Same shape, different value: a card's thumbnail URL comes from the batch
   // thumbnail endpoint and is absent from /metadata, so refreshGridImage alone
   // cannot repair a tile whose FILE changed (an in-place rotate, or an undo of

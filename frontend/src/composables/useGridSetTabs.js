@@ -5,7 +5,10 @@
 // the rules are utils/setDrag.js.
 
 import { computed, onUnmounted, ref, watch } from "vue";
-import { bulkAddPicturesToSet } from "../api/pictureSets.js";
+import {
+  bulkAddPicturesToSet,
+  getPictureSetMembership,
+} from "../api/pictureSets.js";
 import { useEntityListsStore } from "../stores/useEntityListsStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
@@ -183,8 +186,49 @@ export function useGridSetTabs({
   });
   onUnmounted(stopListening);
 
+  /**
+   * Re-read the sets of the named cards, for a `set_ids` event: an undo, a
+   * redo or a change made in another window.
+   *
+   * @param {Array<number|string>} pictureIds
+   */
+  async function refreshSetIds(pictureIds) {
+    if (isReadOnly.value) return;
+    const wanted = new Set((pictureIds || []).map(String));
+    const rows = [
+      ...new Set([
+        ...(allGridImages.value || []),
+        ...(lastFetchedGridImages?.value || []),
+      ]),
+    ].filter((item) => item?.id != null && wanted.has(String(item.id)));
+    if (!rows.length) return;
+    const ids = [...new Set(rows.map((item) => Number(item.id)))];
+    let membership;
+    try {
+      // Deleted too: the listing's `set_ids` counts a binned picture's sets.
+      membership = await getPictureSetMembership(ids, { includeDeleted: true });
+    } catch (err) {
+      console.error("Could not re-read set tabs", { pictureIds: ids, err });
+      return;
+    }
+    const setsOf = new Map();
+    for (const [setId, memberIds] of Object.entries(membership || {})) {
+      for (const memberId of memberIds) {
+        const key = String(memberId);
+        if (!setsOf.has(key)) setsOf.set(key, []);
+        setsOf.get(key).push(Number(setId));
+      }
+    }
+    for (const item of rows) {
+      item.set_ids = [...(setsOf.get(String(item.id)) || [])].sort(
+        (a, b) => a - b,
+      );
+    }
+  }
+
   return {
     cardSetTabs,
+    refreshSetIds,
     openSetFromTab,
     setDropFor,
     handleSetDragOver,
