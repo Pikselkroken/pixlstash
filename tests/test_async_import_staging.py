@@ -235,6 +235,28 @@ def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
     assert (library / pic.file_path).read_bytes() == staged.read_bytes()
 
 
+@pytest.mark.parametrize("link", [os.symlink, os.link], ids=["symlink", "hard-link"])
+def test_a_staged_link_is_copied_into_the_library_not_moved(tmp_path, link):
+    """A link in the staging folder, moved, would make the library file the
+    same file as one outside the library, so the picture would show whatever
+    that file holds later."""
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(_png_bytes((200, 30, 60)))
+    staged = tmp_path / "staged.png"
+    link(outside, staged)
+    library = tmp_path / "library"
+    library.mkdir()
+
+    pic = ImageUtils.create_picture_from_file(
+        str(library), str(staged), move_source=True
+    )
+
+    published = library / pic.file_path
+    assert not published.is_symlink()
+    assert published.stat().st_ino != outside.stat().st_ino
+    assert published.read_bytes() == outside.read_bytes()
+
+
 def test_staging_import_dedupes_identical_files(owner_server):
     """Two byte-identical staged files import once; the second is a duplicate.
 

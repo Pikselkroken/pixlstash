@@ -1453,9 +1453,13 @@ class ImageUtils:
             picture_file_path = file_name
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
         # A rename cannot cross filesystems, and a layout folder can be a mount
-        # inside the library root.
-        move = bool(move_from) and model_mover.same_device(
-            move_from, os.path.dirname(full_path)
+        # inside the library root. A symbolic or hard link is copied: moved,
+        # the library file would be the same file as one outside the library.
+        move = (
+            bool(move_from)
+            and not os.path.islink(move_from)
+            and os.stat(move_from).st_nlink == 1
+            and model_mover.same_device(move_from, os.path.dirname(full_path))
         )
         # "x" claims the name: a file already there, even one written a moment
         # ago by an import given the same name, is neither overwritten nor
