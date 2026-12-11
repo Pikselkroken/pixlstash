@@ -5044,6 +5044,80 @@ def test_restoring_a_snapshot_clears_guest_sessions_and_scores(server):
     assert restored.description == "keep"
 
 
+def _library_token_header(server) -> dict:
+    """Mint a library-wide READ token as the owner and return its header."""
+    minted = _owner(server).post(
+        "/api/v1/users/me/token",
+        json={"description": "pre-restore", "scope": "READ"},
+    )
+    assert minted.status_code == 200, minted.text
+    return {"Authorization": f"Bearer {minted.json()['token']}"}
+
+
+def _session_status(server, headers: dict) -> int:
+    from fastapi.testclient import TestClient
+
+    return (
+        TestClient(server.api)
+        .get("/api/v1/session/context", headers=headers)
+        .status_code
+    )
+
+
+def test_a_stop_during_the_swap_still_ends_every_token(server, monkeypatch):
+    """A server stop that lands on the swap leaves no token working.
+
+    ``VaultDatabase.close()`` lets the writer's running job finish and
+    refuses every job submitted after it, so anything the restore leaves to
+    a later job never runs. The next start resets the in-memory auth state
+    and runs the open-time sweep, which does not end library-wide tokens.
+    """
+    bearer = _library_token_header(server)
+    _create_file(server, "stop_during_swap.jpg")
+    _add_picture(server, filename="stop_during_swap.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    db = server.vault.db
+    service = server.vault.restore_service
+    swap = service._swap_database
+
+    def _swap_while_the_server_stops(live_db_path, new_db_path):
+        monkeypatch.setattr(db, "_closed", True)
+        swap(live_db_path, new_db_path)
+
+    monkeypatch.setattr(service, "_swap_database", _swap_while_the_server_stops)
+    with pytest.raises(RuntimeError, match="VaultDatabase is closed"):
+        service.restore_full(cp.id)
+    monkeypatch.undo()
+
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+    server.auth.revoke_stale_resource_tokens(db, server.vault.library_uuid)
+
+    assert _session_status(server, bearer) == 401, (
+        "a token from before the restore opens the restored library"
+    )
+
+
+def test_a_refused_swap_leaves_every_token_working(server, monkeypatch):
+    """Tokens end with the swap, so a swap that refuses ends none."""
+    bearer = _library_token_header(server)
+    _create_file(server, "refused_swap_tokens.jpg")
+    _add_picture(server, filename="refused_swap_tokens.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _refuse(db, live_db_path):
+        raise RuntimeError("the live database is still held open")
+
+    monkeypatch.setattr(server.vault.restore_service, "_close_live_engine", _refuse)
+    with pytest.raises(RuntimeError, match="still held open"):
+        server.vault.restore_service.restore_full(cp.id)
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+
+    assert _session_status(server, bearer) == 200
+
+
 def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monkeypatch):
     """Old cookies/tokens receive 503 between the DB swap and token deletion."""
     from fastapi.testclient import TestClient
