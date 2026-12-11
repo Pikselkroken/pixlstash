@@ -294,7 +294,7 @@ def picture_bgr(server, picture_id: int) -> tuple[Picture, np.ndarray]:
     pic = studio_db.run_read(server.vault, fetch)
     if pic is None:
         raise LookupError("Picture not found")
-    path = ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
+    path = server.vault.library_picture_path(pic.file_path)
     if not path or not os.path.isfile(path):
         raise ValueError("The picture's file is missing on disk.")
     st = os.stat(path)
