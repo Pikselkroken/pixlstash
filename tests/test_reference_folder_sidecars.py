@@ -35,7 +35,7 @@ from pixlstash.server import Server
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import caption_file_utils, reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     classify_sidecar,
@@ -349,6 +349,48 @@ def test_a_caption_linked_out_of_its_folder_is_logged_once(tmp_path, caplog):
         os.symlink(tmp_path / "secret.txt", link)
         assert read_caption_text(str(link), refs) is None
         assert logged() == 2
+
+
+def test_a_caption_refused_for_another_reason_is_logged_again(
+    tmp_path, caplog, monkeypatch
+):
+    """A refusal is logged again when its reason changes, and not when only the
+    spelling of the folder does."""
+    if not os.path.isfile("/etc/hosts"):
+        pytest.skip("no /etc/hosts on this platform")
+    monkeypatch.setattr(caption_file_utils, "_refused_captions", {})
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    os.symlink(folder, tmp_path / "alias")
+    link = folder / "cat_tags.txt"
+    os.symlink("/etc/hosts", link)
+
+    def logged() -> int:
+        return sum("Not reading caption file" in m for m in caplog.messages)
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
+        assert read_caption_text(str(link), str(folder)) is None
+        assert read_caption_text(str(link), str(tmp_path / "alias")) is None
+        assert logged() == 1
+        # Read from "/", the link stays in the folder but leads into /etc.
+        assert read_caption_text(str(link), "/") is None
+        assert logged() == 2
+        assert read_caption_text(str(link), str(folder)) is None
+        assert logged() == 3
+
+
+def test_refused_captions_are_cleared_past_the_cap(tmp_path, monkeypatch):
+    """A link deleted while refused is never read again, so the map of
+    refusals is cleared once it is full rather than kept growing."""
+    monkeypatch.setattr(caption_file_utils, "_refused_captions", {})
+    monkeypatch.setattr(caption_file_utils, "_REFUSED_CAPTIONS_CAP", 2)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write(str(tmp_path / "secret.txt"), "test-hunter2")
+    for name in ("a", "b", "c"):
+        os.symlink(tmp_path / "secret.txt", folder / f"{name}_tags.txt")
+        assert read_caption_text(str(folder / f"{name}_tags.txt"), str(folder)) is None
+    assert list(caption_file_utils._refused_captions) == [str(folder / "c_tags.txt")]
 
 
 def test_a_caption_linked_into_a_system_directory_is_not_read(tmp_path):

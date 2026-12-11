@@ -19,7 +19,6 @@ import hashlib
 import io
 import json
 import os
-import struct
 import shutil
 import sqlite3
 import sys
@@ -28,6 +27,7 @@ import threading
 import time
 import types
 import zipfile
+from pathlib import Path
 
 import psutil
 import pytest
@@ -45,7 +45,7 @@ from pixlstash.services import comfyui_service
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
-from tests.utils import ReadRecorder
+from tests.utils import ReadRecorder, write_safetensors
 
 
 # ---------------------------------------------------------------------------
@@ -3451,11 +3451,7 @@ def test_delete_job_removes_its_dataset_and_work_dir_never_the_shelf_run():
 
 def _whole_checkpoint(path, step):
     """A tensorless safetensors that records its step, as ai-toolkit's do."""
-    header = json.dumps(
-        {"__metadata__": {"training_info": json.dumps({"step": step})}}
-    ).encode()
-    with open(path, "wb") as fh:
-        fh.write(struct.pack("<Q", len(header)) + header)
+    write_safetensors(Path(path), {}, {"training_info": json.dumps({"step": step})})
 
 
 def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():

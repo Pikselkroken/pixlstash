@@ -184,6 +184,7 @@ class ImageUtils:
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 info = img.info or {}
                 png_text = {}
@@ -259,6 +260,7 @@ class ImageUtils:
     @functools.lru_cache(maxsize=512)
     def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
         try:
+            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
@@ -290,6 +292,17 @@ class ImageUtils:
         if not image_root:
             return file_path
         return os.path.join(image_root, file_path)
+
+    @staticmethod
+    def require_readable(file_path: str) -> None:
+        """Read the first byte of *file_path*; raise `OSError` if that fails.
+
+        For a caller whose decoder returned nothing without saying why: it tells
+        a file whose bytes cannot be read from one that reads but does not
+        decode.
+        """
+        with open(file_path, "rb") as handle:
+            handle.read(1)
 
     @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:
@@ -692,11 +705,13 @@ class ImageUtils:
         if VideoUtils.is_video_file(file_path):
             return VideoUtils.read_first_video_frame_bgr(file_path)
 
-        img = cv2.imread(file_path)
-        if img is not None:
-            return img
         try:
+            # Opening reads only the header, where Pillow refuses a picture
+            # past its pixel limit. OpenCV's own limit is far higher.
             with Image.open(file_path) as pil_img:
+                img = cv2.imread(file_path)
+                if img is not None:
+                    return img
                 pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
                     pil_img = pil_img.convert("RGB")
@@ -850,6 +865,7 @@ class ImageUtils:
         loading full pixel data.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 w, h = img.size
                 mode = img.mode
@@ -882,6 +898,7 @@ class ImageUtils:
     def load_image_or_video(file_path):
         """Load an image or video (first frame) and return an RGB numpy array."""
         try:
+            require_regular_file(file_path)
             try:
                 with Image.open(file_path) as img:
                     img = exif_transposed(img)
@@ -914,6 +931,7 @@ class ImageUtils:
         The returned array has its longest side <= ``max_side``.
         """
         try:
+            require_regular_file(file_path)
             arr = None
             try:
                 with Image.open(file_path) as img:
@@ -1565,6 +1583,7 @@ class ImageUtils:
         Returns ``(None, 1.0)`` on failure.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # The full-size long edge, from the header (no pixel decode). A
                 # turn keeps the long edge, so this holds whether ``img.size``

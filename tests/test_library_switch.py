@@ -26,6 +26,10 @@ from sqlmodel import delete, select
 from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
+from pixlstash.utils.snapshot_compression import (
+    SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
+    SNAPSHOT_SCRATCH_PREFIX,
+)
 from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
     VAULT_FILENAME,
@@ -208,6 +212,19 @@ class TestSwitching:
             assert picture_stats._stats_cache == {}
             assert _anomaly._anomaly_region_cache == {}
             assert thumbnail_cleared == [True]
+        finally:
+            server.library_switch.switch_to(original.uuid)
+
+    def test_switching_sweeps_the_opened_librarys_scratch(self, server, second_library):
+        scratch = Path(second_library.path) / "snapshots" / ".tmp"
+        scratch.mkdir(parents=True)
+        old = tempfile.mkdtemp(prefix=SNAPSHOT_SCRATCH_PREFIX, dir=scratch)
+        past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+        os.utime(old, (past, past))
+        original = server.library_registry.active_library()
+        try:
+            server.library_switch.switch_to(second_library.uuid)
+            assert not os.path.exists(old)
         finally:
             server.library_switch.switch_to(original.uuid)
 

@@ -55,6 +55,7 @@ from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
 if TYPE_CHECKING:
@@ -382,6 +383,8 @@ class LibrarySwitchService:
             target.name,
             resolved,
         )
+        # Before it opens, so no capture or restore here can be using its scratch.
+        sweep_snapshot_scratch(resolved)
 
         try:
             incoming = self._server.build_vault(resolved)

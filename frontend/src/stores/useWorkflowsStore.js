@@ -523,6 +523,21 @@ export const useWorkflowsStore = defineStore("workflows", () => {
       });
       if (mine !== epoch) return;
       cards.value = keepUnchanged(cards.value, body.cards);
+      // A regroup the socket missed (it was down) retired a selected id: the
+      // selection follows it, as it follows a live `renamed` map.
+      const successors = body.successors || {};
+      if (Object.keys(successors).length && selectedKeys.value.length) {
+        const followed = [
+          ...new Set(selectedKeys.value.map((id) => followRenames(successors, id))),
+        ];
+        const was = selectedKeys.value;
+        if (
+          followed.length !== was.length ||
+          followed.some((id, i) => id !== was[i])
+        ) {
+          selectedKeys.value = followed;
+        }
+      }
       oneOffs.value = body.one_offs;
       hidden.value = body.hidden;
       loaded.value = true;

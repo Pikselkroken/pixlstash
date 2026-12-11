@@ -45,7 +45,7 @@ env:
 jobs:
   record:
     name: record test durations
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned as in ci.yml: see the note on its `checks` job
     permissions:
       # Read the source run's job logs.
       actions: read

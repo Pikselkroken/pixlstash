@@ -14,7 +14,6 @@ for the user to see why.
 import json
 import os
 import re
-import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,6 +45,7 @@ from pixlstash.utils.model_utils import (
     derive_model_name,
     quant_from_filename,
 )
+from tests.utils import tensor_entry, write_safetensors
 
 
 _TEMPLATES = Path(pixlstash.__file__).parent / "data" / "workflow_templates.json"
@@ -64,36 +64,17 @@ def _strings(value):
         yield value
 
 
-def _write_safetensors(path, tensors, metadata=None):
-    """Write a syntactically valid safetensors file with no tensor payload.
-
-    Only the header is ever read, so the payload is omitted deliberately: it
-    keeps the fixtures small and proves the reader never reaches past the
-    header.
-    """
-    header = dict(tensors)
-    if metadata is not None:
-        header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob)
-    return str(path)
-
-
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
 class TestParameterCount:
     def test_sums_the_product_of_every_shape(self):
-        header = {"a": _tensor([2, 3]), "b": _tensor([10])}
+        header = {"a": tensor_entry([2, 3]), "b": tensor_entry([10])}
         assert count_parameters(header) == 16
 
     def test_ignores_the_metadata_entry(self):
-        header = {"a": _tensor([4]), "__metadata__": {"format": "pt"}}
+        header = {"a": tensor_entry([4]), "__metadata__": {"format": "pt"}}
         assert count_parameters(header) == 4
 
     def test_a_scalar_tensor_counts_as_one(self):
-        assert count_parameters({"s": _tensor([])}) == 1
+        assert count_parameters({"s": tensor_entry([])}) == 1
 
     @pytest.mark.parametrize(
         "bad",
@@ -107,7 +88,7 @@ class TestParameterCount:
     def test_a_malformed_entry_contributes_nothing_rather_than_raising(self, bad):
         # This runs in the import path. A file we cannot measure is still a file
         # the user wants on the shelf.
-        assert count_parameters({"good": _tensor([5]), "bad": bad}) == 5
+        assert count_parameters({"good": tensor_entry([5]), "bad": bad}) == 5
 
 
 class TestAdapterMarkers:
@@ -185,11 +166,11 @@ class TestFileClassification:
         # parameter count is far below a checkpoint's.
         folder = tmp_path / "Downloads"
         folder.mkdir()
-        path = _write_safetensors(
+        path = write_safetensors(
             folder / "vae.safetensors",
             {
-                "encoder.conv_in.weight": _tensor([128, 3, *conv_in[2:]]),
-                "decoder.conv_in.weight": _tensor(conv_in),
+                "encoder.conv_in.weight": tensor_entry([128, 3, *conv_in[2:]]),
+                "decoder.conv_in.weight": tensor_entry(conv_in),
             },
         )
         info = describe_adapter(path)
@@ -201,12 +182,12 @@ class TestFileClassification:
         # first convolutions `conv1` (the Qwen Image 2.1 VAE's real shapes).
         folder = tmp_path / "Downloads"
         folder.mkdir()
-        path = _write_safetensors(
+        path = write_safetensors(
             folder / "qwen_image_2.1_vae_bf16.safetensors",
             {
-                "encoder.conv1.weight": _tensor([96, 3, 3, 3, 3]),
-                "decoder.conv1.weight": _tensor([384, 16, 3, 3, 3]),
-                "conv1.weight": _tensor([32, 32, 1, 1, 1]),
+                "encoder.conv1.weight": tensor_entry([96, 3, 3, 3, 3]),
+                "decoder.conv1.weight": tensor_entry([384, 16, 3, 3, 3]),
+                "conv1.weight": tensor_entry([32, 32, 1, 1, 1]),
             },
         )
         info = describe_adapter(path)
@@ -218,12 +199,14 @@ class TestFileClassification:
         # decoder, 2.6B parameters, which would otherwise read as a checkpoint.
         folder = tmp_path / "Downloads"
         folder.mkdir()
-        path = _write_safetensors(
+        path = write_safetensors(
             folder / "minimax_h3_video_vae_int8_convrot.safetensors",
             {
-                "encoder.conv_in.weight": _tensor([128, 3, 3, 3, 3]),
-                "decoder.x_embedder.weight": _tensor([2048, 24]),
-                "decoder.transformer_blocks.0.ff.w1.weight": _tensor([50_000, 50_000]),
+                "encoder.conv_in.weight": tensor_entry([128, 3, 3, 3, 3]),
+                "decoder.x_embedder.weight": tensor_entry([2048, 24]),
+                "decoder.transformer_blocks.0.ff.w1.weight": tensor_entry(
+                    [50_000, 50_000]
+                ),
             },
         )
         info = describe_adapter(path)
@@ -253,15 +236,15 @@ class TestFileClassification:
         # names, a few of its 702).
         folder = tmp_path / "Downloads"
         folder.mkdir()
-        path = _write_safetensors(
+        path = write_safetensors(
             folder / "RealESRGAN_x4plus.safetensors",
             {
-                "conv_first.weight": _tensor([64, 3, 3, 3]),
-                "body.0.rdb1.conv1.weight": _tensor([32, 64, 3, 3]),
-                "conv_body.weight": _tensor([64, 64, 3, 3]),
-                "conv_up1.weight": _tensor([64, 64, 3, 3]),
-                "conv_hr.weight": _tensor([64, 64, 3, 3]),
-                "conv_last.weight": _tensor([3, 64, 3, 3]),
+                "conv_first.weight": tensor_entry([64, 3, 3, 3]),
+                "body.0.rdb1.conv1.weight": tensor_entry([32, 64, 3, 3]),
+                "conv_body.weight": tensor_entry([64, 64, 3, 3]),
+                "conv_up1.weight": tensor_entry([64, 64, 3, 3]),
+                "conv_hr.weight": tensor_entry([64, 64, 3, 3]),
+                "conv_last.weight": tensor_entry([3, 64, 3, 3]),
             },
         )
         info = describe_adapter(path)
@@ -277,13 +260,17 @@ class TestFileClassification:
         "header",
         [
             # flan-t5-xxl / t5xxl, encoder only: 4.9 B parameters
-            {"encoder.embed_tokens.weight": _tensor([32128, 4096])},
-            {"shared.weight": _tensor([256384, 4096])},  # umt5_xxl
-            {"text_model.embeddings.token_embedding.weight": _tensor([49408, 768])},
+            {"encoder.embed_tokens.weight": tensor_entry([32128, 4096])},
+            {"shared.weight": tensor_entry([256384, 4096])},  # umt5_xxl
+            {
+                "text_model.embeddings.token_embedding.weight": tensor_entry(
+                    [49408, 768]
+                )
+            },
             # Qwen 2.5-VL 7B, as Qwen-Image loads it
-            {"model.embed_tokens.weight": _tensor([152064, 3584])},
+            {"model.embed_tokens.weight": tensor_entry([152064, 3584])},
             # Qwen 3.5 9B saved whole, vision tower and all (#2008)
-            {"model.language_model.embed_tokens.weight": _tensor([248320, 4096])},
+            {"model.language_model.embed_tokens.weight": tensor_entry([248320, 4096])},
         ],
     )
     def test_a_token_table_makes_a_text_encoder_at_checkpoint_scale(
@@ -293,7 +280,7 @@ class TestFileClassification:
         # nothing, and a T5's parameter count clears the checkpoint threshold.
         folder = tmp_path / "Downloads"
         folder.mkdir()
-        path = _write_safetensors(folder / "encoder.safetensors", header)
+        path = write_safetensors(folder / "encoder.safetensors", header)
         assert (
             classify_model_file(list(header), 4_900_000_000, path, header)
             == FILE_TEXT_ENCODER
@@ -312,7 +299,7 @@ class TestFileClassification:
         ],
     )
     def test_a_token_table_under_a_prefix_is_a_checkpoints_own(self, table):
-        header = {table[0]: _tensor(table[1])}
+        header = {table[0]: tensor_entry(table[1])}
         assert classify_model_file(list(header), 8_000_000_000, "", header) == (
             FILE_CHECKPOINT
         )
@@ -486,9 +473,9 @@ class TestTheFolderNamesTheRole:
     def test_describe_adapter_files_a_real_file_by_its_folder(self, tmp_path):
         folder = tmp_path / "TextEncoders"
         folder.mkdir()
-        path = _write_safetensors(
+        path = write_safetensors(
             folder / "t5xxl_fp16.safetensors",
-            {"encoder.block.0.weight": _tensor([4096, 4096])},
+            {"encoder.block.0.weight": tensor_entry([4096, 4096])},
         )
         info = describe_adapter(str(path))
         assert info is not None
@@ -497,9 +484,9 @@ class TestTheFolderNamesTheRole:
 
 class TestDescribeAdapterCarriesTheNewFields:
     def test_an_adapter_reports_is_adapter_and_its_kind(self, tmp_path):
-        path = _write_safetensors(
+        path = write_safetensors(
             tmp_path / "a.safetensors",
-            {"blocks.0.lora_A.weight": _tensor([32, 768])},
+            {"blocks.0.lora_A.weight": tensor_entry([32, 768])},
         )
         info = describe_adapter(path)
         assert info.is_adapter is True
@@ -510,9 +497,9 @@ class TestDescribeAdapterCarriesTheNewFields:
     def test_an_unrecognised_adapter_is_still_an_adapter(self, tmp_path):
         # kind is unknown, is_adapter is false, and the file is small: exactly
         # the case that used to be indistinguishable from a checkpoint.
-        path = _write_safetensors(
+        path = write_safetensors(
             tmp_path / "b.safetensors",
-            {"blocks.0.some_future_format.weight": _tensor([8, 8])},
+            {"blocks.0.some_future_format.weight": tensor_entry([8, 8])},
         )
         info = describe_adapter(path)
         assert info.kind == KIND_UNKNOWN
@@ -520,9 +507,9 @@ class TestDescribeAdapterCarriesTheNewFields:
         assert info.file_kind == FILE_UNKNOWN
 
     def test_a_large_marker_free_file_reports_checkpoint(self, tmp_path):
-        path = _write_safetensors(
+        path = write_safetensors(
             tmp_path / "c.safetensors",
-            {"model.diffusion_model.weight": _tensor([100_000, 20_000])},
+            {"model.diffusion_model.weight": tensor_entry([100_000, 20_000])},
         )
         info = describe_adapter(path)
         assert info.is_adapter is False
