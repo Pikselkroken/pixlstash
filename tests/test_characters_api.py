@@ -560,6 +560,55 @@ def test_the_automatic_thumbnail_is_cut_from_the_best_picture():
         gc.collect()
 
 
+def test_the_thumbnail_of_a_photo_stored_on_its_side_is_cut_as_shown():
+    """Face boxes are on the picture as shown, so a photo stored on its side
+    (EXIF 6) is turned upright before its face is cut out."""
+    temp_dir, client, server = _setup(workers=False)
+    try:
+        # Shown upright: blue with a red top-left quarter. Stored turned a
+        # quarter, that corner is blue.
+        shown = Image.new("RGB", (80, 80), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 40, 40))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        shown.transpose(Image.Transpose.ROTATE_90).save(
+            os.path.join(server.vault.image_root, "side.png"), exif=exif
+        )
+        char_id = client.post("/characters", json={"name": "Sideways"}).json()[
+            "character"
+        ]["id"]
+
+        def _add(session):
+            picture = Picture(
+                file_path="side.png", format="png", width=80, height=80, orientation=6
+            )
+            session.add(picture)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=picture.id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=char_id,
+                    bbox=[0, 0, 32, 32],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(_add)
+
+        resp = client.get(f"/characters/{char_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        r, g, b = (
+            Image.open(io.BytesIO(resp.content)).convert("RGB").getpixel((128, 128))
+        )
+        assert r > 200 and b < 60, (r, g, b)
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_pinned_thumbnail_picture_overrides_the_automatic_choice():
     """A pinned reference picture decides the crop, and clearing it restores the
     automatic pick. Both directions, because a pin that cannot be undone is its

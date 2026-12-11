@@ -549,6 +549,7 @@ import {
   scoreChipValue,
   tagTermLabel,
 } from "../../utils/filterChips";
+import { UNKNOWN_FIGURE } from "../../utils/keepCoverOnly";
 import { shortTypeLabel } from "../../utils/workflowCard";
 
 const props = defineProps({
@@ -710,7 +711,10 @@ const chips = computed(() =>
 
 const total = computed(() => count(""));
 const ofLabel = computed(() => {
-  const n = Number(gridStore.matchCount || 0).toLocaleString();
+  const n =
+    gridStore.matchCount == null
+      ? UNKNOWN_FIGURE
+      : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 

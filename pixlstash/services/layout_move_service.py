@@ -1305,6 +1305,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
     # module load. Nothing else in here needs the log.
     from pixlstash.services.operation_log_service import (
         capture_state_in_session,
+        enforce_batch_is_latest,
         record_operation_in_session,
     )
 
@@ -1315,6 +1316,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
         plan, skipped = plan_match_moves(session, ids, image_root)
         if not plan:
             return [], skipped, None
+        enforce_batch_is_latest(session, operation_context.get("batch_id"))
         # Counted before it happens, in the log as well as in the response.
         logger.info(
             "Move to match: moving %d file(s) at the owner's request.", len(plan)

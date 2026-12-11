@@ -50,6 +50,7 @@ from pixlstash.services.smart_sets import (
     reset_to_automatic_in_session,
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
+from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
     _narrow_stack_fields,
@@ -76,6 +77,7 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
@@ -1130,7 +1132,7 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 17
+        thumbnail_cache_version = 18
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
         hidden_tags = _get_hidden_tags_from_request(request)
@@ -1261,7 +1263,7 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = Image.open(resolved_path).convert("RGB")
+                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
             except Exception:
                 img = None
             cards.append(build_card(img))
@@ -1509,6 +1511,41 @@ def create_router(server) -> APIRouter:
         picture_ids = server.vault.db.run_immediate_read_task(
             expand_with_stack_members, picture_ids
         )
+
+        # The grid's filters are the listing's: keep what it lists for the same
+        # query. The set is the path's and ``character_id`` is the likeness
+        # sort's subject, so the listing skips them. Collapsed, it picks each
+        # stack's leader as the grid does, inside ``project_id``; that filter
+        # alone is applied above, so a read with nothing else skips the listing.
+        not_filters = {
+            "info",
+            "sort",
+            "descending",
+            "fields",
+            "expand_stacks",
+            "reference_character_id",
+            "set_id",
+            "set_ids",
+            "set_mode",
+            "base_set_id",
+            "character_id",
+        }
+        if request.query_params.keys() - not_filters - {"project_id"}:
+            listed_ids = set(
+                select_pictures_for_listing(
+                    server=server,
+                    request=request,
+                    sort=None,
+                    descending=descending,
+                    offset=0,
+                    limit=sys.maxsize,
+                    metadata_fields=["id"],
+                    return_ids_only=True,
+                    exclude_query_params=not_filters,
+                    stack_leaders_only=deduplicate_stacks,
+                )
+            )
+            picture_ids = [pid for pid in picture_ids if pid in listed_ids]
 
         if info:
             set_dict = picture_set.dict()

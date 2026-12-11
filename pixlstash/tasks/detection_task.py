@@ -163,12 +163,11 @@ class DetectionTask(BaseTask):
                 self._total_count, self._processed_count + len(chunk)
             )
 
-        # Build Detection rows per picture. A picture present in path_to_pic but
-        # absent from the model output (or with no boxes) still gets an entry so
-        # a re-run clears its prior rows even when nothing is detected.
-        rows_by_pic: dict[int, list[Detection]] = {
-            pid: [] for pid in path_to_pic.values()
-        }
+        # Build Detection rows per picture the model answered for. One answered
+        # with no boxes gets an empty entry, so a re-run clears its prior rows.
+        # A file that could not be read, a chunk that failed and the pictures
+        # left after Stop have no answer, and keep what an earlier run stored.
+        rows_by_pic: dict[int, list[Detection]] = {}
         for path, detections in detections_by_path.items():
             pic_id = path_to_pic.get(path)
             if pic_id is None:

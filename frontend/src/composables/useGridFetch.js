@@ -688,7 +688,9 @@ export function useGridFetch(
     };
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
-    const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    // A debounced call brings the intent it was asked with (`preserveScroll`).
+    const fetchStartedWithPreserveScroll =
+      options?.preserveScroll === true || preserveScrollOnNextFetch.value;
     let scrollAnchor = null;
     const fetchKey = buildGridFetchKey();
     if (
@@ -749,7 +751,9 @@ export function useGridFetch(
       sortedFetchStartedAt = getNowMs();
       startSmartScoreProgress(loadId, activeSortKey);
     }
-    const requestId = Date.now();
+    // The load's own number, not the clock: two loads can start in one
+    // millisecond, and the older must still see that it was overtaken.
+    const requestId = loadId;
     fetchAllGridImages.lastRequestId = requestId;
     // A suggestion search's ranked list and its picture rows, cached in
     // `cache` against the subject `id` (under `key`) so neither slider costs a
@@ -1251,12 +1255,11 @@ export function useGridFetch(
         // from the top while the person waits (#3337). `break stream` hands
         // the rows to the shared path after this branch. The pictures on
         // screen now count as already seen, so nothing flashes as new.
-        // ponytail: whole-list read, so only up to IN_PLACE_MAX cards; a
-        // larger grid keeps the placeholder stream and its first-page speed.
-        const IN_PLACE_MAX = 20000;
+        // Any size (#3417): the placeholder stream blanks a grid the person
+        // is looking at and refills it from the top, and on a large library
+        // a few stacks in a row kept it blank for minutes.
         if (
           fetchStartedWithPreserveScroll &&
-          allGridImages.value.length <= IN_PLACE_MAX &&
           allGridImages.value.some((img) => img?.id != null)
         ) {
           fetchMode = "stream-in-place";
@@ -1424,18 +1427,18 @@ export function useGridFetch(
           }),
         );
         // Tail batch: for collections where the gap exceeds TAIL_THRESHOLD.
-        // `.catch` keeps it from becoming an unhandled rejection if we bail out
-        // (stale requestId) before awaiting it below.
-        const tailReqPromise = (
-          shouldFetchTailEarly
-            ? timeRequest(
-                streamPictures(streamQuery, {
-                  offset: potentialLastBatchStart,
-                  batchLimit: LAST_BATCH,
-                }),
-              )
-            : Promise.resolve(null)
-        ).catch(() => null);
+        // The side `.catch` keeps it from becoming an unhandled rejection if we
+        // bail out (stale requestId, failed first batch) before awaiting it
+        // below; the await itself still throws, so a failed tail fails the load.
+        const tailReqPromise = shouldFetchTailEarly
+          ? timeRequest(
+              streamPictures(streamQuery, {
+                offset: potentialLastBatchStart,
+                batchLimit: LAST_BATCH,
+              }),
+            )
+          : Promise.resolve(null);
+        tailReqPromise.catch(() => {});
 
         const firstResTimed = await firstReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
@@ -1497,8 +1500,24 @@ export function useGridFetch(
         // batch is rendered.  Sequential (not parallel) to avoid DB contention
         // that would slow the already-visible first-batch response.
         let bgOff = FIRST_BATCH;
+        // A removal replaces the grid with a copy that has k fewer loaded rows
+        // before `bgOff`, and the server's offsets past those rows drop by k
+        // too. When the grid has been replaced, step back over the placeholders
+        // to the first unfilled cell, so the next request starts there. A batch
+        // on its way during the removal may have been read on either side of
+        // it, so that batch is read again from the new offset.
+        let bgGrid = streamGrid;
+        const followRemovals = () => {
+          const grid = allGridImages.value;
+          if (grid === bgGrid) return false;
+          bgGrid = grid;
+          const from = bgOff;
+          while (bgOff > 0 && grid[bgOff - 1]?.id == null) bgOff -= 1;
+          return bgOff !== from;
+        };
         while (bgOff < lastBatchStart) {
           if (fetchAllGridImages.lastRequestId !== requestId) return;
+          followRemovals();
           const limit = Math.min(BG_BATCH, lastBatchStart - bgOff);
           const bgResTimed = await timeRequest(
             streamPictures(streamQuery, {
@@ -1507,6 +1526,7 @@ export function useGridFetch(
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
+          if (followRemovals()) continue;
           const bgOffset = bgOff;
           bgOff += limit;
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
@@ -1879,6 +1899,9 @@ export function useGridFetch(
   // The calls a debounce window folds into one keep any force among them
   // (#3417). A plain debounce runs with the last call's options, so an
   // unforced call just after a stack dropped the stack's forced refetch.
+  // The same holds for `preserveScroll`: a caller that must keep the place
+  // passes it, because the `preserveScrollOnNextFetch` flag is read only
+  // when the window closes, and a live update in between can clear it.
   let debouncedOptions = null;
   const runDebouncedFetch = debounce(() => {
     const options = debouncedOptions;
@@ -1891,6 +1914,9 @@ export function useGridFetch(
         ...debouncedOptions,
         ...options,
         force: debouncedOptions?.force === true || options.force === true,
+        preserveScroll:
+          debouncedOptions?.preserveScroll === true ||
+          options.preserveScroll === true,
       };
     }
     runDebouncedFetch();

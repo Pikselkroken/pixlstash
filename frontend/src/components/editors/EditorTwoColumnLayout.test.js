@@ -29,6 +29,7 @@ vi.mock("../../api/characters", () => ({
 
 vi.mock("../../api/pictures", () => ({
   listPicturesByIds: vi.fn().mockResolvedValue([]),
+  getThumbnails: vi.fn().mockResolvedValue({}),
 }));
 
 vi.mock("../../api/pictureSets", () => ({

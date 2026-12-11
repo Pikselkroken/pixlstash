@@ -474,6 +474,7 @@ def run_migration_pass(
     """
     from pixlstash.services.operation_log_service import (
         capture_state_in_session,
+        enforce_batch_is_latest,
         record_operation_in_session,
     )
 
@@ -495,6 +496,9 @@ def run_migration_pass(
                 after_id,
                 examined,
             )
+            # Refused here, before any rename, rather than when the pass
+            # records and every file it moved has to be put back.
+            enforce_batch_is_latest(session, operation_context.get("batch_id"))
             # Committed before a single file moves, so a crash during the
             # renames leaves a record the purge sweep can repair from.
             journal_moves(session, plan)
