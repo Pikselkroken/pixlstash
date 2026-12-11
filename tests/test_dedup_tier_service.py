@@ -1569,6 +1569,29 @@ def test_which_scan_steps_hold_the_writer(server, monkeypatch):
     ]
 
 
+def test_the_scan_start_counts_its_scope_without_loading_the_ids(server):
+    """The start slice holds the writer, so the database counts the scope."""
+    _seed(server, [{}, {}, {"deleted": True}])
+    scan_id = _run(server, tiers.request_scan_in_session, TierPolicy(), None)["scan_id"]
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        started = _run(server, DedupScanTask._start_scan_slice, scan_id)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert started["total_pictures"] == 2
+    id_reads = [
+        sql for sql in statements if re.match(r"SELECT picture\.id\s+FROM picture", sql)
+    ]
+    assert id_reads == []
+
+
 def test_sliced_scan_preserves_cross_bucket_chaining_and_restart(server):
     ids = _seed(
         server,
