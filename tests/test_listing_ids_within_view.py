@@ -169,3 +169,24 @@ def test_without_a_filter_every_id_comes_back(client, library):
     response = client.get("/api/v1/pictures", params={"id": wanted, "fields": "grid"})
     assert response.status_code == 200, response.text
     assert sorted(row["id"] for row in response.json()) == sorted(wanted)
+
+
+@pytest.mark.parametrize(
+    "view, holds",
+    [
+        pytest.param(lambda m: {"character_id": m["person_id"]}, "person", id="person"),
+        pytest.param(lambda m: {"set_id": m["set_id"]}, "in_set", id="set"),
+        pytest.param(
+            lambda m: {"character_id": "UNASSIGNED"}, "loose", id="unassigned"
+        ),
+    ],
+)
+def test_an_id_of_other_digits_names_no_picture(client, library, view, holds):
+    """``³`` passes ``str.isdigit`` but is no row id, so it names no picture
+    in a view that reads the id list itself."""
+    response = client.get(
+        "/api/v1/pictures",
+        params={**view(library), "id": [library[holds], "³"], "fields": "grid"},
+    )
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [library[holds]]

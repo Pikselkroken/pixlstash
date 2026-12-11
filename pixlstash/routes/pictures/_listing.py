@@ -1305,7 +1305,7 @@ def select_pictures_for_listing(
         # "Shared only") all narrow ``query_params["id"]`` above: None is no
         # scope, ``[]`` an empty one.
         if query_params.get("id") is not None:
-            scope_ids = {int(i) for i in query_params["id"] if str(i).isdigit()}
+            scope_ids = {numeric_id(str(i)) for i in query_params["id"]} - {None}
             candidate_ids = (
                 scope_ids if candidate_ids is None else set(candidate_ids) & scope_ids
             )
@@ -1369,9 +1369,7 @@ def select_pictures_for_listing(
             # already-empty scope intersection as unset.
             if requested is not None:
                 allowed = [
-                    str(i)
-                    for i in requested
-                    if str(i).isdigit() and int(i) in scope_allowed_ids
+                    str(i) for i in requested if numeric_id(str(i)) in scope_allowed_ids
                 ]
             else:
                 allowed = [str(i) for i in scope_allowed_ids]
@@ -1400,7 +1398,7 @@ def select_pictures_for_listing(
             # two directly with mismatched types silently yields an empty
             # set every time, which is why a scoped token's ?split= query
             # came back empty instead of narrowed. Normalize to int first.
-            existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+            existing_id_set = {numeric_id(str(i)) for i in existing_ids}
             query_params["id"] = list(existing_id_set & set_candidate_ids)
         else:
             query_params["id"] = list(set_candidate_ids)
@@ -1458,7 +1456,11 @@ def select_pictures_for_listing(
                 comfyui_loras_filter=query_params.get("comfyui_loras_filter"),
                 workflow_structural_hashes=workflow_structural_hashes,
                 picture_ids=(
-                    [int(i) for i in query_params["id"] if str(i).isdigit()]
+                    [
+                        n
+                        for i in query_params["id"]
+                        if (n := numeric_id(str(i))) is not None
+                    ]
                     if query_params.get("id") is not None
                     else None
                 ),
@@ -1506,7 +1508,7 @@ def select_pictures_for_listing(
             comfyui_loras_filter=query_params.get("comfyui_loras_filter"),
             workflow_structural_hashes=workflow_structural_hashes,
             picture_ids=(
-                [int(i) for i in query_params["id"] if str(i).isdigit()]
+                [n for i in query_params["id"] if (n := numeric_id(str(i))) is not None]
                 if query_params.get("id") is not None
                 else None
             ),
@@ -1635,7 +1637,7 @@ def select_pictures_for_listing(
             # intersection as unset and hand back every picture for this
             # character, discarding the scope narrowing.
             if existing_ids is not None:
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                existing_id_set = {numeric_id(str(i)) for i in existing_ids}
                 picture_ids = [i for i in picture_ids if int(i) in existing_id_set]
                 if not picture_ids:
                     return _empty_result()
@@ -1728,7 +1730,7 @@ def select_pictures_for_listing(
             # "nothing matches this token's scope" result), which is falsy
             # but distinct from "no id filter was ever set" (None).
             if existing_ids is not None:
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                existing_id_set = {numeric_id(str(i)) for i in existing_ids}
                 picture_ids = [i for i in picture_ids if int(i) in existing_id_set]
                 if not picture_ids:
                     return _empty_result()
@@ -1770,7 +1772,7 @@ def select_pictures_for_listing(
                     # set every time, so `?id=5&project_id=UNASSIGNED` returned
                     # nothing instead of the matching picture. Normalize to int
                     # first, mirroring the set_filter_ids / character branches.
-                    existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+                    existing_id_set = {numeric_id(str(i)) for i in existing_ids}
                     query_params["id"] = list(existing_id_set & set(project_pic_ids))
                 else:
                     query_params["id"] = project_pic_ids
