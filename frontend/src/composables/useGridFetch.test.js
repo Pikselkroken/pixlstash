@@ -909,6 +909,28 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
       expect(refs.allGridImages.value.map((row) => row.id)).toEqual(all);
     },
   );
+
+  it("keeps every picture in its own cell when a redo ghosts one in the Scrapheap's own list", async () => {
+    // A redone move ghosts picture 3, which stays in the Scrapheap's list.
+    const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
+    let ghosted = false;
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+      if (offset === 5200 && !ghosted) {
+        ghosted = true;
+        useOperationStore().markGhosted([3]);
+      }
+      const pictures = all
+        .slice(offset, offset + batchLimit)
+        .map((id) => ({ id }));
+      return Promise.resolve({ pictures });
+    });
+    const { grid, refs } = makeHarness();
+    useSelectionStore().selectedCharacter = String(SCRAPHEAP_PICTURES_ID);
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value.map((row) => row.id)).toEqual(all);
+  });
 });
 
 describe("useGridFetch debounced refetch (#3417)", () => {

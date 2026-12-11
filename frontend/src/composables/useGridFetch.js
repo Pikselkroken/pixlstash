@@ -1489,9 +1489,15 @@ export function useGridFetch(
 
         // A move to the Scrapheap leaves its rows in the grid, ghosted, while
         // its undo is open, but takes them out of the server's list at once:
-        // past them, the server's offsets are lower by their count.
+        // past them, the server's offsets are lower by their count. The
+        // Scrapheap's own list keeps them, so there they shift nothing.
         const ghostsBefore = (end) => {
-          if (!operationStore.ghostPictureIds.length) return 0;
+          if (
+            selectionParams.has("only_deleted") ||
+            !operationStore.ghostPictureIds.length
+          ) {
+            return 0;
+          }
           const ghosts = new Set(
             operationStore.ghostPictureIds.map(getPictureId),
           );
