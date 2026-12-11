@@ -1,105 +1,140 @@
 <template>
   <AppDialog
     :open="open"
-    size="lg"
+    size="xl"
     :title="pickModelFile ? 'Choose a model file' : 'Browse for folder'"
     :pad-body="false"
     @close="emit('close')"
     @accept="onAccept"
   >
-    <!-- Flush body: the path bar and rows run edge to edge with their own
-         padding, so one column wrapper stands in for the padded body. -->
-    <div class="browse-body">
-      <div class="browse-path-bar">
-        <v-icon size="16" class="browse-path-icon">mdi-folder</v-icon>
-        <span class="browse-path-text">{{ browsePath }}</span>
-        <v-checkbox
-          v-model="browseShowHidden"
-          label="Show hidden"
-          density="compact"
-          hide-details
-          class="browse-hidden-toggle"
-        />
-      </div>
-      <div v-if="allowCreateFolder" class="browse-create-bar">
-        <template v-if="creatingFolder">
-          <AppInput
-            ref="createFolderInputRef"
-            v-model="newFolderName"
-            label="New folder name"
-            mono
-            class="browse-create-input"
-            :error="Boolean(createFolderError)"
-            @enter="createFolder"
-            @keydown.esc.stop="!isImeKey($event) && cancelCreateFolder()"
-          />
-          <AppButton
-            variant="primary"
-            :loading="createFolderLoading"
-            :disabled="!newFolderName.trim()"
-            @click="createFolder"
-          >
-            Create
-          </AppButton>
-          <AppButton @click="cancelCreateFolder">
-            Cancel
-          </AppButton>
-        </template>
-        <AppButton
-          v-else
-          size="sm"
-          icon-left="folder-plus-outline"
-          :disabled="!browsePath"
-          @click="startCreateFolder"
-        >
-          New folder
-        </AppButton>
-      </div>
-      <div v-if="createFolderError" class="browse-create-error">
-        {{ createFolderError }}
-      </div>
-      <div class="browse-entries">
-        <div v-if="browseLoading" class="browse-loading">
-          <v-progress-circular indeterminate size="24" />
-        </div>
-        <div v-else-if="browseError" class="browse-error">
-          {{ browseError }}
-        </div>
-        <template v-else>
-          <div
-            v-if="browsePath && browsePath !== '/'"
-            class="browse-entry browse-entry--up"
-            @click="browseUp"
-          >
-            <v-icon size="16">mdi-arrow-up</v-icon>
-            <span class="browse-entry-name">..</span>
-          </div>
-          <div
-            v-for="entry in browseEntries"
-            :key="entry.path"
-            class="browse-entry"
+    <!-- Flush body: the rail and the path bar and rows run edge to edge with
+         their own padding. The rail lists every drive, so another drive is one
+         click away from any folder (#3665). -->
+    <div class="browse-split">
+      <nav
+        v-if="railGroups.length"
+        class="browse-rail"
+        aria-label="Drives and places"
+      >
+        <template v-for="group in railGroups" :key="group.label">
+          <div class="section-label browse-rail-label">{{ group.label }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.path"
+            type="button"
+            class="browse-rail-item"
             :class="{
-              'browse-entry--disabled': !!entryDisabledReason(entry.path),
-              'browse-entry--picked': entry.path === pickedFile,
+              'browse-rail-item--current': item.path === railCurrentPath,
+              'browse-rail-item--disabled': !item.ready,
             }"
-            @click="entryClick(entry)"
+            :aria-current="item.path === railCurrentPath ? 'location' : undefined"
+            :aria-disabled="item.ready ? undefined : 'true'"
+            @click="openRailItem(item)"
           >
             <Tooltip
-              :text="entryDisabledReason(entry.path) || entry.path"
+              :text="item.ready ? item.path : 'Not ready'"
               activator="parent"
             />
-            <v-icon size="16">{{
-              entry.is_file ? "mdi-file-outline" : "mdi-folder"
-            }}</v-icon>
-            <span class="browse-entry-name">{{ entry.name }}</span>
-            <span
-              v-if="entryDisabledReason(entry.path)"
-              class="browse-entry-reason"
-            >
-              {{ entryDisabledReason(entry.path) }}
-            </span>
-          </div>
+            <v-icon size="16">{{ RAIL_ICONS[item.kind] || "mdi-harddisk" }}</v-icon>
+            <span class="browse-rail-name">{{ item.name }}</span>
+            <span v-if="driveMark(item)" class="browse-rail-mark">{{
+              driveMark(item)
+            }}</span>
+          </button>
         </template>
+      </nav>
+      <div class="browse-body">
+        <div class="browse-path-bar">
+          <v-icon size="16" class="browse-path-icon">mdi-folder</v-icon>
+          <span class="browse-path-text">{{ browsePath }}</span>
+          <v-checkbox
+            v-model="browseShowHidden"
+            label="Show hidden"
+            density="compact"
+            hide-details
+            class="browse-hidden-toggle"
+          />
+        </div>
+        <div v-if="allowCreateFolder" class="browse-create-bar">
+          <template v-if="creatingFolder">
+            <AppInput
+              ref="createFolderInputRef"
+              v-model="newFolderName"
+              label="New folder name"
+              mono
+              class="browse-create-input"
+              :error="Boolean(createFolderError)"
+              @enter="createFolder"
+              @keydown.esc.stop="!isImeKey($event) && cancelCreateFolder()"
+            />
+            <AppButton
+              variant="primary"
+              :loading="createFolderLoading"
+              :disabled="!newFolderName.trim()"
+              @click="createFolder"
+            >
+              Create
+            </AppButton>
+            <AppButton @click="cancelCreateFolder">
+              Cancel
+            </AppButton>
+          </template>
+          <AppButton
+            v-else
+            size="sm"
+            icon-left="folder-plus-outline"
+            :disabled="!browsePath"
+            @click="startCreateFolder"
+          >
+            New folder
+          </AppButton>
+        </div>
+        <div v-if="createFolderError" class="browse-create-error">
+          {{ createFolderError }}
+        </div>
+        <div class="browse-entries">
+          <div v-if="browseLoading" class="browse-loading">
+            <v-progress-circular indeterminate size="24" />
+          </div>
+          <div v-else-if="browseError" class="browse-error">
+            {{ browseError }}
+          </div>
+          <template v-else>
+            <div
+              v-if="browseParent"
+              class="browse-entry browse-entry--up"
+              @click="browseUp"
+            >
+              <v-icon size="16">mdi-arrow-up</v-icon>
+              <span class="browse-entry-name">..</span>
+            </div>
+            <div
+              v-for="entry in browseEntries"
+              :key="entry.path"
+              class="browse-entry"
+              :class="{
+                'browse-entry--disabled': !!entryDisabledReason(entry.path),
+                'browse-entry--picked': entry.path === pickedFile,
+              }"
+              @click="entryClick(entry)"
+            >
+              <Tooltip
+                :text="entryDisabledReason(entry.path) || entry.path"
+                activator="parent"
+              />
+              <v-icon size="16">{{
+                entry.is_file ? "mdi-file-outline" : "mdi-folder"
+              }}</v-icon>
+              <span class="browse-entry-name">{{ entry.name }}</span>
+              <span
+                v-if="entryDisabledReason(entry.path)"
+                class="browse-entry-reason"
+              >
+                {{ entryDisabledReason(entry.path) }}
+              </span>
+            </div>
+          </template>
+        </div>
       </div>
     </div>
     <template #footer>
@@ -120,6 +155,7 @@ import { computed, ref, watch } from "vue";
 import {
   browseFilesystem,
   createFilesystemFolder,
+  fetchFilesystemPlaces,
 } from "../../api/folders";
 import Tooltip from "../widgets/Tooltip.vue";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
@@ -146,6 +182,10 @@ const props = defineProps({
 const emit = defineEmits(["select", "close"]);
 
 const browsePath = ref("");
+/** Where the up row goes; empty at the top of a drive or a configured root. */
+const browseParent = ref("");
+const drives = ref([]);
+const places = ref([]);
 /** The file a click chose, in file mode. Cleared by navigating. */
 const pickedFile = ref("");
 const browseEntries = ref([]);
@@ -164,20 +204,75 @@ const selectedName = computed(() => {
   return parts[parts.length - 1] || "/";
 });
 
-function pathSeparator(path) {
-  return String(path || "").includes("\\") ? "\\" : "/";
+const RAIL_ICONS = {
+  drive: "mdi-harddisk",
+  usb: "mdi-usb-flash-drive",
+  network: "mdi-server-network",
+  disc: "mdi-disc",
+  home: "mdi-home",
+  pictures: "mdi-image",
+  downloads: "mdi-download",
+};
+
+const railGroups = computed(() =>
+  [
+    { label: "Drives", items: drives.value },
+    { label: "Places", items: places.value },
+  ].filter((group) => group.items.length),
+);
+
+function trimSeparators(path) {
+  return String(path || "").replace(/[\\/]+$/, "");
 }
 
-function parentPath(path) {
-  const raw = String(path || "");
-  if (!raw || raw === "/") return "/";
-  const trimmed = raw.replace(/[\\/]+$/, "");
-  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}\\`;
-  const match = trimmed.match(/^(.*)[\\/][^\\/]+$/);
-  if (!match) return "/";
-  const parent = match[1];
-  if (/^[A-Za-z]:$/.test(parent)) return `${parent}\\`;
-  return parent || "/";
+/**
+ * The rail item for where the dialog is: a place while the open folder is
+ * exactly that place, otherwise the drive the open folder is on.
+ */
+const railCurrentPath = computed(() => {
+  const here = trimSeparators(browsePath.value);
+  if (!browsePath.value) return null;
+  const place = places.value.find((item) => trimSeparators(item.path) === here);
+  if (place) return place.path;
+  let current = null;
+  for (const drive of drives.value) {
+    const root = trimSeparators(drive.path);
+    const within =
+      here === root || here.startsWith(root + pathSeparator(drive.path));
+    if (within && (!current || drive.path.length > current.length)) {
+      current = drive.path;
+    }
+  }
+  return current;
+});
+
+/** The letter after a Windows drive's name, or `/` after the root's. */
+function driveMark(item) {
+  if (item.path === "/") return "/";
+  return /^[A-Za-z]:\\$/.test(item.path) ? item.path.slice(0, 2) : "";
+}
+
+function openRailItem(item) {
+  if (!item.ready) return;
+  browseDir(item.path);
+}
+
+async function loadPlaces() {
+  try {
+    const listing = await fetchFilesystemPlaces();
+    drives.value = listing?.drives ?? [];
+    places.value = listing?.places ?? [];
+  } catch (error) {
+    // The dialog still browses without the rail; only switching drives by
+    // click is lost, so say why in the console rather than over the listing.
+    console.warn("Folder picker: could not list drives and places", error);
+    drives.value = [];
+    places.value = [];
+  }
+}
+
+function pathSeparator(path) {
+  return String(path || "").includes("\\") ? "\\" : "/";
 }
 
 function joinChildPath(parent, child) {
@@ -214,9 +309,11 @@ async function browseDir(path) {
     });
     browseEntries.value = listing?.entries ?? [];
     browsePath.value = listing?.path ?? path ?? "/";
+    browseParent.value = listing?.parent ?? "";
   } catch (error) {
     browseError.value = errorDetail(error) || "Cannot browse this directory.";
     browseEntries.value = [];
+    browseParent.value = "";
   } finally {
     browseLoading.value = false;
   }
@@ -233,12 +330,14 @@ watch(
     browseError.value = "";
     browseEntries.value = [];
     browsePath.value = "";
+    browseParent.value = "";
     pickedFile.value = "";
     browseShowHidden.value = false;
     creatingFolder.value = false;
     newFolderName.value = "";
     createFolderError.value = "";
     browseDir(props.initialPath || null);
+    loadPlaces();
   },
 );
 
@@ -255,8 +354,7 @@ function entryClick(entry) {
 }
 
 function browseUp() {
-  if (!browsePath.value || browsePath.value === "/") return;
-  browseDir(parentPath(browsePath.value));
+  if (browseParent.value) browseDir(browseParent.value);
 }
 
 function selectPath() {
@@ -315,6 +413,79 @@ const { pending: createFolderLoading, run: createFolder } =
 </script>
 
 <style scoped>
+.browse-split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+/* The rail sits on the page background so it reads as its own area inside
+   the dialog, as the app's sidebar sits apart from the grid. */
+.browse-rail {
+  flex: 0 0 208px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3) var(--space-4);
+  background: rgb(var(--v-theme-background));
+  border-right: 1px solid rgba(var(--v-theme-border), 0.2);
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+.browse-rail-label {
+  padding: var(--space-4) var(--space-3) var(--space-2);
+}
+
+.browse-rail-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  transition: background var(--dur-1) var(--ease-standard);
+}
+
+.browse-rail-item:hover:not(.browse-rail-item--disabled) {
+  background: var(--hover-wash);
+}
+
+.browse-rail-item--current {
+  background: var(--active-wash);
+  box-shadow: var(--selection-edge);
+}
+
+.browse-rail-item--current:hover {
+  background:
+    linear-gradient(var(--hover-wash), var(--hover-wash)),
+    linear-gradient(var(--active-wash), var(--active-wash));
+}
+
+.browse-rail-item--disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+.browse-rail-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browse-rail-mark {
+  font-family: var(--font-mono);
+  opacity: var(--opacity-text-secondary);
+}
+
 .browse-body {
   display: flex;
   flex-direction: column;
