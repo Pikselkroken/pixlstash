@@ -61,7 +61,7 @@
   <!-- The pulled-out shelf (#3664). It is drawn above the grid rather than
        inside the photo frame, which clips at its rounded edge, so a name
        longer than the card is wide still reads in full. -->
-  <Teleport to="body">
+  <Teleport :to="shelfHost">
     <div
       v-if="open && sets.length"
       ref="shelf"
@@ -123,9 +123,10 @@
 // frame clips at its rounded edge, so a shelf inside it cut long names off. It
 // starts where the tabs rested and slides out to the right, past the card's
 // edge, and flips to the left where the grid has no room on the right. It
-// follows the card while the grid scrolls.
+// follows the card while the grid scrolls, and closes once the card has
+// scrolled out of the grid.
 
-import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import Tooltip from "./Tooltip.vue";
 import { ICON_CARDS } from "../../utils/setAppearance.js";
 import {
@@ -152,6 +153,11 @@ const OPEN_DELAY_MS = 1000;
 // The grid's scroll area: the shelf flips when it would pass its right edge.
 // Outside the grid (a component test) the window is the bound.
 const BOUND_SELECTOR = ".grid-scroll-wrapper";
+
+// The app shell is its own stacking context (visual-language.md §14): inside
+// it the shelf's `--z-dropdown` sits over the grid and under the lightbox and
+// dialogs. Outside the app (a component test) it goes to the page body.
+const shelfHost = document.querySelector(".app-viewport") ?? "body";
 
 const root = ref(null);
 const shelf = ref(null);
@@ -191,6 +197,12 @@ function place() {
   const bound = boundEl
     ? boundEl.getBoundingClientRect()
     : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  // Scrolled out of the grid: a shelf left at its edge would name the sets
+  // of a picture nobody can see.
+  if (tabs.bottom < bound.top || tabs.top > bound.bottom) {
+    close();
+    return;
+  }
   const width = el.offsetWidth;
   flipped.value = tabs.left + width > bound.right;
   const left = flipped.value
@@ -201,6 +213,13 @@ function place() {
     Math.min(tabs.top, bound.bottom - el.offsetHeight),
   );
   shelfStyle.value = { left: `${left}px`, top: `${top}px` };
+  clipped.value = new Set(
+    [...el.querySelectorAll(".set-tab__name")]
+      .map((name, i) =>
+        name.scrollWidth > name.clientWidth ? props.sets[i]?.id : null,
+      )
+      .filter((id) => id != null),
+  );
 }
 
 async function openShelf() {
@@ -216,13 +235,6 @@ async function openShelf() {
   window.addEventListener("resize", place);
   await nextTick();
   place();
-  clipped.value = new Set(
-    [...(shelf.value?.querySelectorAll(".set-tab__name") ?? [])]
-      .map((name, i) =>
-        name.scrollWidth > name.clientWidth ? props.sets[i]?.id : null,
-      )
-      .filter((id) => id != null),
-  );
   if (focusedAt >= 0) shelfTabs()[focusedAt]?.focus();
 }
 
@@ -296,6 +308,19 @@ function leaveShelfByTab(event) {
   event.preventDefault();
   closeFromKeyboard(event);
 }
+
+// The last set removed takes the resting tabs with it, and no pointer leaves
+// a removed element: close here, or the shelf comes back open with them.
+watch(
+  () => props.sets.length,
+  async (count) => {
+    if (!count) close();
+    else if (open.value) {
+      await nextTick();
+      place();
+    }
+  },
+);
 
 onBeforeUnmount(close);
 

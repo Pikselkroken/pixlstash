@@ -15,8 +15,16 @@ const SETS = [1, 2, 3, 4, 5].map((id) => ({
   picture_count: id * 10,
 }));
 
+let mounted = [];
+
 function mountTabs(props) {
-  return mount(SetTabs, { ...globalOpts, props, attachTo: document.body });
+  const wrapper = mount(SetTabs, {
+    ...globalOpts,
+    props,
+    attachTo: document.body,
+  });
+  mounted.push(wrapper);
+  return wrapper;
 }
 
 // The pulled-out shelf is teleported to the page body (#3664).
@@ -26,11 +34,16 @@ const shelfTabs = () =>
   body().findAll('[data-testid="set-shelf"] [data-testid="set-tab"]');
 
 // jsdom lays nothing out: give the resting strip and the shelf a size.
-function stubLayout({ tabsLeft, shelfWidth }) {
+function stubLayout({ tabsLeft, shelfWidth, tabsTop = 100 }) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function () {
       return this.dataset.testid === "set-tabs"
-        ? { left: tabsLeft, right: tabsLeft + 16, top: 100, bottom: 140 }
+        ? {
+            left: tabsLeft,
+            right: tabsLeft + 16,
+            top: tabsTop,
+            bottom: tabsTop + 40,
+          }
         : { left: 0, right: 0, top: 0, bottom: 0 };
     },
   );
@@ -42,6 +55,9 @@ function stubLayout({ tabsLeft, shelfWidth }) {
 }
 
 afterEach(() => {
+  // Unmounting closes the shelf, which takes its window listeners with it.
+  mounted.forEach((wrapper) => wrapper.unmount());
+  mounted = [];
   vi.useRealTimers();
   vi.restoreAllMocks();
   endSetDrag();
@@ -176,6 +192,41 @@ describe("SetTabs", () => {
     await wrapper.vm.$nextTick();
     await shelfTabs()[1].trigger("click");
     expect(wrapper.emitted("open")).toEqual([[SETS[1]]]);
+  });
+
+  it("closes once its card has scrolled out of the grid", async () => {
+    stubLayout({ tabsLeft: 200, shelfWidth: 180 });
+    const wrapper = mountTabs({ sets: SETS });
+    await wrapper.get('[data-testid="set-tab-more"]').trigger("click");
+    await flushPromises();
+    expect(shelf().exists()).toBe(true);
+    vi.restoreAllMocks();
+    stubLayout({ tabsLeft: 200, shelfWidth: 180, tabsTop: -200 });
+    window.dispatchEvent(new Event("scroll"));
+    await flushPromises();
+    expect(shelf().exists()).toBe(false);
+  });
+
+  it("closes when the picture leaves its last set", async () => {
+    const wrapper = mountTabs({ sets: SETS.slice(0, 1) });
+    wrapper.vm.open = true;
+    await wrapper.vm.$nextTick();
+    await wrapper.setProps({ sets: [] });
+    await wrapper.setProps({ sets: SETS.slice(0, 1) });
+    expect(wrapper.vm.open).toBe(false);
+    expect(shelf().exists()).toBe(false);
+  });
+
+  it("tabbing off the end of the shelf hands focus back to +N", async () => {
+    const wrapper = mountTabs({ sets: SETS });
+    await wrapper.get('[data-testid="set-tab-more"]').trigger("click");
+    await flushPromises();
+    const tabs = shelfTabs();
+    tabs[tabs.length - 1].element.focus();
+    await shelf().trigger("keydown", { key: "Tab" });
+    await flushPromises();
+    expect(shelf().exists()).toBe(false);
+    expect(document.activeElement?.dataset.testid).toBe("set-tab-more");
   });
 
   it("dragging a tab drags its set", async () => {
