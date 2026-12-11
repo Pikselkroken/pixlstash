@@ -405,7 +405,7 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
     drive.mkdir()
     path = _write_corrupt_jpeg(drive / "a.jpg")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         pic_id = _seed_picture(vault, path)
         shutil.rmtree(drive)
 
@@ -418,7 +418,7 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
 def unmounted_vault(tmp_path_factory):
     """One vault whose pictures live in a folder that does not exist."""
     root = tmp_path_factory.mktemp("unmounted")
-    with Vault(image_root=str(root)) as vault:
+    with Vault(image_root=str(root / "library")) as vault:
         yield vault, root / "drive"
 
 
@@ -643,7 +643,7 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     (tmp_path / "folder.jpg").mkdir()
     (tmp_path / "b.jpg").write_bytes(b"b")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         unmounted = _seed_picture(vault, str(drive / "a.jpg"))
         not_a_file = _seed_picture(vault, str(tmp_path / "folder.jpg"))
         readable = _seed_picture(vault, str(tmp_path / "b.jpg"))
@@ -1071,7 +1071,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 ):
     """The registry holds up to 100 000 pictures, more than SQLite allows as
     variables in one statement, so the held set is not bound one id each."""
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
         if make_work is not None:
@@ -1112,7 +1112,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 
 
 def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
 
@@ -1178,3 +1178,24 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
     assert (
         vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
     )
+
+
+def test_a_picture_is_held_by_its_library_folder_as_the_purge_judges_it(tmp_path):
+    """A file deleted from a library folder that is there is not held, even
+    when it was the only file in its folder: the purge removes its row. A
+    picture under a library folder that is gone is held until it is back."""
+    library = tmp_path / "library"
+    with Vault(image_root=str(library)) as vault:
+        (library / "emptied").mkdir()
+        assert not vault.db.unprocessable_images.mark_unreachable(
+            1, str(library / "emptied" / "a.jpg")
+        )
+
+    drive = tmp_path / "drive"
+    registry = UnprocessableImageRegistry()
+    registry.use_library_locations(lambda: ((str(drive),), ()))
+    assert registry.mark_unreachable(2, str(drive / "sub" / "b.jpg"))
+    assert registry.is_suppressed(2)
+    drive.mkdir()
+    (drive / "c.jpg").write_bytes(b"c")
+    assert not registry.is_suppressed(2)

@@ -2618,7 +2618,15 @@ never on the read path:
   `reference_folder_roots(validated=False)` keeps every row. The export
   destination check, the watch-folder overlap refusal, the missing-file purge's
   "unreachable" test and the start-up missing-file cleanup use it, so a row
-  that fails validation never shrinks what they protect. Only the allowlists
+  that fails validation never shrinks what they protect. So does the hold on a
+  picture whose drive is unplugged
+  (`UnprocessableImageRegistry.location_is_unreachable`, given the image root,
+  these roots and the mount points). So a file deleted from a library folder
+  that is there is not held, even when its own folder is left empty: the purge
+  removes its row. The folders are read again only when a picture is newly
+  held, at most every 5 s. A hold is lifted against the folders as last read,
+  because the finders ask about holds inside database sessions, where another
+  read must not start. Only the allowlists
   (scrapheap delete, restore containment, serving, thumbnails) read the
   validated list. The FS watches are started only for validated rows.
 - **A drive mounted below a reference folder is recorded, not inferred (#3046).**

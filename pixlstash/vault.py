@@ -473,6 +473,15 @@ class Vault:
             # A regenerated thumbnail is served, so it reads only contained files.
             library_picture_path=self.library_picture_path,
         )
+        # A picture is held while its library folder is unreachable, judged by
+        # the same folders as the purge, so a picture is held exactly when the
+        # purge keeps it.
+        self.db.unprocessable_images.use_library_locations(
+            lambda: (
+                (self.image_root, *self.reference_folder_roots(validated=False)),
+                self.reference_folder_mount_points(),
+            )
+        )
         from pixlstash.tasks import (
             TaskType,
             EnsureGfsSnapshotFinder,
