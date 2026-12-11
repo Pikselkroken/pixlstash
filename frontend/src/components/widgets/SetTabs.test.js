@@ -223,6 +223,19 @@ describe("SetTabs", () => {
     window.dispatchEvent(new Event("scroll"));
     await flushPromises();
     expect(shelf().exists()).toBe(false);
+    // +N had handed focus to the shelf: it comes back, not to the page body.
+    expect(document.activeElement?.dataset.testid).toBe("set-tab-more");
+  });
+
+  it("a press elsewhere closes the pinned shelf without taking focus back", async () => {
+    const wrapper = mountTabs({ sets: SETS });
+    await wrapper.get('[data-testid="set-tab-more"]').trigger("click");
+    await flushPromises();
+    expect(shelf().element.contains(document.activeElement)).toBe(true);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(shelf().exists()).toBe(false);
+    expect(document.activeElement?.dataset.testid).not.toBe("set-tab-more");
   });
 
   it("closes when the picture leaves its last set", async () => {

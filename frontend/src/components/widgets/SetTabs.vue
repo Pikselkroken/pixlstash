@@ -249,13 +249,27 @@ function scheduleOpen() {
   openTimer = setTimeout(openShelf, OPEN_DELAY_MS);
 }
 
-function close() {
+// A shelf that closes with focus in it hands focus back to the card's tabs,
+// however it closed (Escape, Tab, the card scrolling away), so it does not
+// fall to the page body. Not on a press elsewhere: that press takes focus.
+function close({ restoreFocus = true } = {}) {
   clearTimeout(openTimer);
+  const hadFocus =
+    restoreFocus && Boolean(shelf.value?.contains(document.activeElement));
   open.value = false;
   pinned.value = false;
   document.removeEventListener("pointerdown", onOutsidePointer, true);
   window.removeEventListener("scroll", place, true);
   window.removeEventListener("resize", place);
+  if (!hadFocus) return;
+  // The resting tabs are still hidden in this tick. A card that scrolled away
+  // stays where it is: focusing must not scroll the grid back to it.
+  nextTick(() =>
+    (
+      root.value?.querySelector('[data-testid="set-tab-more"]') ??
+      root.value?.querySelector('[data-testid="set-tab"]')
+    )?.focus({ preventScroll: true }),
+  );
 }
 
 function inside(target) {
@@ -276,7 +290,7 @@ function onPointerLeave(event) {
 }
 
 function onOutsidePointer(event) {
-  if (!inside(event.target)) close();
+  if (!inside(event.target)) close({ restoreFocus: false });
 }
 
 // `+N` is hidden with the resting tabs while the shelf is open, so pinning
@@ -289,15 +303,10 @@ async function pinOpen() {
   shelfTabs()[MAX_SET_TABS - 1]?.focus();
 }
 
-async function closeFromKeyboard(event) {
+function closeFromKeyboard(event) {
   if (!open.value) return;
   event.stopPropagation();
   close();
-  await nextTick();
-  (
-    root.value?.querySelector('[data-testid="set-tab-more"]') ??
-    root.value?.querySelector('[data-testid="set-tab"]')
-  )?.focus();
 }
 
 // The shelf sits at the end of the page, outside the grid's tab order. Tabbing
