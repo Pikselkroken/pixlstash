@@ -50,6 +50,7 @@ function makeHarness({
     lastFetchedGridImages: ref([]),
     scrollWrapper: ref(null),
     preserveScrollOnNextFetch: ref(false),
+    pendingStackConfirms: ref(0),
     pendingScrollTop: ref(null),
     lightboxOpen: ref(lightboxOpen),
     pendingGridImages: ref(null),
@@ -410,6 +411,103 @@ describe("useGridFetch streaming path", () => {
 
     expect(streamPictures.mock.calls[0][0]).not.toContain("stack_state");
     expect(getPictureCount.mock.calls[0][0]).not.toContain("stack_state");
+  });
+});
+
+describe("useGridFetch: a scroll-preserving fetch never blanks a populated grid", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getPictureCount.mockReset();
+    streamPictures.mockReset();
+  });
+
+  // A stream answer that respects the server's total: the last page is short,
+  // as the real one is.
+  function streamUpTo(total) {
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+      const rows = Math.max(0, Math.min(batchLimit, total - offset));
+      return Promise.resolve({
+        pictures: Array.from({ length: rows }, (_, i) => ({
+          id: offset + i + 1,
+        })),
+      });
+    });
+  }
+
+  it("reads a grid past the old in-place cap in place, a few pages at a time", async () => {
+    // The old gate demoted any preserve-scroll fetch on a grid over
+    // IN_PLACE_MAX (20 000) to the placeholder stream, blanking the screen
+    // for seconds on a 40k+ library. A confirmation fetch keeps the old
+    // cards up at ANY size, and reads the whole list a few pages at a time
+    // rather than one page after another.
+    const ON_SCREEN = 20_001; // just past the old cap
+    const SERVER_TOTAL = 12_000;
+    getPictureCount.mockResolvedValue({ count: SERVER_TOTAL });
+    streamUpTo(SERVER_TOTAL);
+    const { grid, refs, callbacks } = makeHarness({
+      extraRefs: {
+        allGridImages: ref(
+          Array.from({ length: ON_SCREEN }, (_, i) => ({ id: i + 1 })),
+        ),
+      },
+    });
+
+    refs.preserveScrollOnNextFetch.value = true;
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(callbacks.onGridFetchDone).toHaveBeenCalledWith(
+      expect.objectContaining({ fetchMode: "stream-in-place" }),
+    );
+    expect(getPictureCount).toHaveBeenCalledTimes(1);
+    // 12 000 rows in 5 000-row pages, read in full and in server order.
+    expect(streamPictures).toHaveBeenCalledTimes(
+      Math.ceil(SERVER_TOTAL / 5000),
+    );
+    const ids = refs.allGridImages.value.map((row) => row.id);
+    expect(ids).toEqual(Array.from({ length: SERVER_TOTAL }, (_, i) => i + 1));
+    expect(ids.some((id) => id == null)).toBe(false);
+  });
+
+  it("honours a stack write's pending confirmation after the WS watcher cleared the flag", async () => {
+    // The grid's WS watcher clears preserveScrollOnNextFetch whenever an
+    // event lands while the grid is scrolled down, which can happen inside
+    // a stack write's debounce window. The write's own counter rides beside
+    // the flag, so the confirmation still takes the in-place path - and the
+    // fetch consumes the counter, leaving later fetches ordinary ones.
+    getPictureCount.mockResolvedValue({ count: 500 });
+    streamUpTo(500);
+    const { grid, refs, callbacks } = makeHarness({
+      extraRefs: {
+        allGridImages: ref([{ id: 1 }, { id: 2 }, { id: 3 }]),
+        pendingStackConfirms: ref(1),
+      },
+    });
+    refs.preserveScrollOnNextFetch.value = false; // the watcher cleared it
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(callbacks.onGridFetchDone).toHaveBeenCalledWith(
+      expect.objectContaining({ fetchMode: "stream-in-place" }),
+    );
+    expect(refs.pendingStackConfirms.value).toBe(0);
+    expect(refs.allGridImages.value.map((row) => row.id)).toEqual(
+      Array.from({ length: 500 }, (_, i) => i + 1),
+    );
+  });
+
+  it("still streams placeholders for a preserve-scroll fetch with nothing to swap", async () => {
+    // The in-place path swaps a populated grid in place; a grid holding no
+    // cards (a first load or a view change) keeps the placeholder stream.
+    getPictureCount.mockResolvedValue({ count: 2 });
+    streamPictures.mockResolvedValue({
+      pictures: [{ id: 1 }, { id: 2 }],
+    });
+    const { grid, refs } = makeHarness();
+
+    refs.preserveScrollOnNextFetch.value = true;
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value.map((row) => row.id)).toEqual([1, 2]);
   });
 });
 

@@ -42,6 +42,7 @@ function makeStack(
     setStackReorderHoverSide: vi.fn(),
     selectedImageIds: ref([]),
     preserveScrollOnNextFetch: ref(false),
+    pendingStackConfirms: ref(0),
     loadFoldsStacks,
   };
   const callbacks = new Proxy({}, { get: () => vi.fn(() => []) });
@@ -329,6 +330,7 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
       setStackReorderHoverSide: vi.fn(),
       selectedImageIds: ref([1, 2]),
       preserveScrollOnNextFetch: ref(false),
+      pendingStackConfirms: ref(0),
       loadFoldsStacks: ref(true),
     };
     const refetch = vi.fn();
@@ -357,6 +359,9 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     expect(grid.value[0].stack_id).toBe(9);
     expect(grid.value.map((img) => img.idx)).toEqual([0, 1, 2, 3, 4]);
     expect(deps.preserveScrollOnNextFetch.value).toBe(true);
+    // The confirmation's preserving intent also rides a counter of its own,
+    // which the grid's WS watcher cannot clear (see useGridFetch).
+    expect(deps.pendingStackConfirms.value).toBe(1);
     expect(refetch).toHaveBeenCalledWith({ force: true });
   });
 

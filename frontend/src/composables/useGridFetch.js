@@ -68,6 +68,7 @@ export function useGridFetch(
     lastFetchedGridImages,
     scrollWrapper,
     preserveScrollOnNextFetch,
+    pendingStackConfirms,
     pendingScrollTop,
     lightboxOpen,
     pendingGridImages,
@@ -688,7 +689,16 @@ export function useGridFetch(
     };
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
-    const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    // A stack write's confirmations ride a counter of their own: the grid's
+    // WS watcher clears the shared flag whenever an event lands while the
+    // grid is scrolled down, which can happen inside a stack write's debounce
+    // window. The counter is untouched by that watcher, and any fetch running
+    // while confirmations are pending honours them and consumes the lot - the
+    // debounce folds the writes into this fetch.
+    const pendingStackConfirmsNow = pendingStackConfirms.value;
+    if (pendingStackConfirmsNow > 0) pendingStackConfirms.value = 0;
+    const fetchStartedWithPreserveScroll =
+      preserveScrollOnNextFetch.value || pendingStackConfirmsNow > 0;
     let scrollAnchor = null;
     const fetchKey = buildGridFetchKey();
     if (
@@ -1251,12 +1261,14 @@ export function useGridFetch(
         // from the top while the person waits (#3337). `break stream` hands
         // the rows to the shared path after this branch. The pictures on
         // screen now count as already seen, so nothing flashes as new.
-        // ponytail: whole-list read, so only up to IN_PLACE_MAX cards; a
-        // larger grid keeps the placeholder stream and its first-page speed.
-        const IN_PLACE_MAX = 20000;
+        //
+        // EVERY size takes this path: the placeholder stream below blanks a
+        // populated grid while it refills, and a confirmation fetch must never
+        // blank the screen, however large the library is. The placeholder grid
+        // and its first-page speed stay for genuine first-load / view-change
+        // (non-preserve) fetches.
         if (
           fetchStartedWithPreserveScroll &&
-          allGridImages.value.length <= IN_PLACE_MAX &&
           allGridImages.value.some((img) => img?.id != null)
         ) {
           fetchMode = "stream-in-place";
@@ -1265,16 +1277,43 @@ export function useGridFetch(
             if (id !== null) previousImageIds.add(id);
           }
           const STREAM_BATCH = 5000; // the API's batch_limit cap
-          for (let offset = 0; ; offset += STREAM_BATCH) {
-            const body = await streamPictures(streamQuery, {
-              offset,
-              batchLimit: STREAM_BATCH,
-            });
-            if (fetchAllGridImages.lastRequestId !== requestId) return;
-            const pictures = body?.pictures ?? [];
-            images.push(...pictures);
-            if (pictures.length < STREAM_BATCH) break;
-          }
+          // The count says how many pages the read holds, so its pages go a
+          // few at a time (IN_PLACE_CONCURRENCY) instead of one at a time: a
+          // 40k confirmation is eight pages, and the old sequential loop paid
+          // the eight round trips in a row. Each page answers by its own
+          // offset and lands in its own slot, so the assembled list is in
+          // server order whichever order the pages come back in.
+          const IN_PLACE_CONCURRENCY = 4;
+          const countBody = await getPictureCount(
+            `stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`,
+          );
+          if (fetchAllGridImages.lastRequestId !== requestId) return;
+          const inPlaceTotal =
+            typeof countBody?.count === "number" ? countBody.count : 0;
+          const inPlacePages = new Array(
+            Math.ceil(inPlaceTotal / STREAM_BATCH),
+          );
+          let nextInPlacePage = 0;
+          const readInPlacePages = async () => {
+            while (nextInPlacePage < inPlacePages.length) {
+              if (fetchAllGridImages.lastRequestId !== requestId) return;
+              const page = nextInPlacePage++;
+              const body = await streamPictures(streamQuery, {
+                offset: page * STREAM_BATCH,
+                batchLimit: STREAM_BATCH,
+              });
+              if (fetchAllGridImages.lastRequestId !== requestId) return;
+              inPlacePages[page] = body?.pictures ?? [];
+            }
+          };
+          await Promise.all(
+            Array.from(
+              { length: Math.min(IN_PLACE_CONCURRENCY, inPlacePages.length) },
+              readInPlacePages,
+            ),
+          );
+          if (fetchAllGridImages.lastRequestId !== requestId) return;
+          for (const pictures of inPlacePages) images.push(...pictures);
           break stream;
         }
 

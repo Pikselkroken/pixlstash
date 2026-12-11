@@ -66,6 +66,7 @@ export function useStackOrdering(
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    pendingStackConfirms,
     loadFoldsStacks,
   },
   props,
@@ -1169,6 +1170,12 @@ export function useStackOrdering(
    */
   function refetchAfterStackWrite() {
     preserveScrollOnNextFetch.value = true;
+    // The confirmation's preserving intent also rides a counter of its own:
+    // the grid's WS watcher clears the shared flag whenever an event lands
+    // while the grid is scrolled down, which can happen inside this refetch's
+    // debounce window and demote it to the blanking path. The fetch honours
+    // the counter whatever the flag says by then.
+    pendingStackConfirms.value += 1;
     debouncedFetchAllGridImages({ force: true });
   }
 

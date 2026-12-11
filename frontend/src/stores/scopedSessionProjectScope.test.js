@@ -100,6 +100,7 @@ function makeGrid({ primarySelectedSetId = null } = {}) {
     lastFetchedGridImages: ref([]),
     scrollWrapper: ref(null),
     preserveScrollOnNextFetch: ref(false),
+    pendingStackConfirms: ref(0),
     pendingScrollTop: ref(null),
     lightboxOpen: ref(false),
     pendingGridImages: ref(null),

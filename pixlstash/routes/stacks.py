@@ -23,11 +23,13 @@ from pixlstash.services.set_lock_service import (
     enforce_stack_membership_not_locked,
 )
 from pixlstash.services.stack_membership import (
+    expand_picture_ids_to_stacks,
     in_a_live_stack,
     reconcile_stack_membership,
 )
 from pixlstash.database import DBPriority
 from pixlstash.db_models.user import User
+from pixlstash.event_types import EventType
 from pixlstash.stacking import (
     DEFAULT_STACK_COVER_ORDER,
     lead_with_a_still,
@@ -972,8 +974,6 @@ def create_router(server) -> APIRouter:
                     )
                 ).all()
             )
-            if len(stack_ids) == 1:
-                return stack_ids, []
             member_ids = (
                 session.exec(
                     select(Picture.id).where(Picture.stack_id.in_(list(stack_ids)))
@@ -981,12 +981,19 @@ def create_router(server) -> APIRouter:
                 if stack_ids
                 else []
             )
-            return stack_ids, sorted(set(ids) | set(member_ids))
+            # The cover order is only recomputed when the write merges two or
+            # more stacks; an append to the one stack keeps its cover alone.
+            sort_ids = [] if len(stack_ids) == 1 else sorted(set(ids) | set(member_ids))
+            # The WS announcement wants the whole stack-atomic expansion either
+            # way: every member of every stack involved sees its stack_count
+            # change, merged-in siblings included.
+            ws_ids = sorted(set(ids) | set(member_ids))
+            return stack_ids, sort_ids, ws_ids
 
         # A new stack, or a merge of several, is sorted once in the creator's
         # default order so its best picture becomes the cover (#3318). Adding
         # to one existing stack only appends, and leaves its cover alone.
-        _stack_ids_before, sort_ids = server.vault.db.run_task(
+        _stack_ids_before, sort_ids, ws_ids = server.vault.db.run_task(
             fetch_affected_ids, picture_ids
         )
         cover_order = _stack_cover_order(request) if sort_ids else None
@@ -1151,6 +1158,7 @@ def create_router(server) -> APIRouter:
         # Stacking is stack-atomic: a merge moves every member of the pictures'
         # pre-existing stacks and reconciles the whole stack's set/project
         # membership, so the snapshot has to cover those siblings too.
+        context = operation_log_service.request_context(request)
         stack_id, _operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             create_or_assign_stack,
@@ -1160,8 +1168,24 @@ def create_router(server) -> APIRouter:
             picture_ids=picture_ids,
             expand_stacks=True,
             summary=f"Stacked {len(picture_ids)} picture(s)",
-            **operation_log_service.request_context(request),
+            **context,
         )
+        # Stacks announce like every other mutating route: the pictures whose
+        # stack membership changed, carrying the derived listing-only field the
+        # SPA re-reads through its targeted stack-facet call. The announcement
+        # rides the stack-atomic expansion, so merged-in siblings are announced
+        # too and a foreign tab follows a merge instead of staying stale.
+        if ws_ids:
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": ws_ids,
+                    "origin_client_id": context["origin_client_id"],
+                    "change_kind": "updated",
+                    "fields": ["stack_count"],
+                    "source": context["source"],
+                },
+            )
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
@@ -1346,6 +1370,17 @@ def create_router(server) -> APIRouter:
 
         picture_ids = _normalize_picture_ids(payload.get("picture_ids") or [])
 
+        # The WS announcement's picture set, read BEFORE the mutation: the
+        # requested pictures plus every co-member of their stacks, soft-deleted
+        # ones included - both branches below mutate them (the compaction
+        # renumbers them, the dissolve clears them outright), and the live
+        # member count every badge renders changes with the removal either way.
+        # Same expansion the recorded snapshot takes.
+        def fetch_announcement_ids(session: Session, ids: list[int]) -> list[int]:
+            return expand_picture_ids_to_stacks(session, ids, include_deleted=True)
+
+        ws_ids = server.vault.db.run_task(fetch_announcement_ids, picture_ids)
+
         def remove_members(session: Session, stack_id: int, picture_ids: list[int]):
             stack = session.get(PictureStack, stack_id)
             if stack is None:
@@ -1415,6 +1450,7 @@ def create_router(server) -> APIRouter:
         # snapshot, those changes are simply not undoable. `mixed_stack_service.
         # _apply_removal` passes `include_deleted=True` for exactly this hazard;
         # this route now agrees with its sibling.
+        context = operation_log_service.request_context(request)
         stack, _operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             remove_members,
@@ -1425,8 +1461,25 @@ def create_router(server) -> APIRouter:
             expand_stacks=True,
             expand_stacks_include_deleted=True,
             summary=f"Unstacked {len(picture_ids)} picture(s)",
-            **operation_log_service.request_context(request),
+            **context,
         )
+        # Stacks announce like every other mutating route: the pictures whose
+        # stack membership changed, carrying the derived listing-only field the
+        # SPA re-reads through its targeted stack-facet call. The set is the
+        # same stack-atomic expansion the snapshot takes, so the survivors of a
+        # dissolve are announced too and a foreign tab follows instead of
+        # staying stale.
+        if ws_ids:
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": ws_ids,
+                    "origin_client_id": context["origin_client_id"],
+                    "change_kind": "updated",
+                    "fields": ["stack_count"],
+                    "source": context["source"],
+                },
+            )
         server.vault.likeness_rankings.clear()
         if stack is None:
             return {"status": "success", "stack_id": None, "picture_ids": picture_ids}

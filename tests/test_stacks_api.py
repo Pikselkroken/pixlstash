@@ -1,4 +1,4 @@
-"""Tests for the Stacks API: create, read, reorder, and auto-delete on last removal."""
+"""Tests for the Stacks API: create, read, reorder, auto-delete, and the announcement."""
 
 import gc
 import json
@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureStack
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -412,6 +413,127 @@ def test_a_still_leads_a_stack_it_shares_with_a_video():
         resp = client.post("/stacks", json={"picture_ids": [clip_b, clip_c, photo_c]})
         assert resp.status_code == 200, resp.text
         assert resp.json()["picture_ids"][0] == clip_b
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+# ── what the stacks routes announce ───────────────────────────────────────────
+#
+# Both routes below announce like every other mutating route: a
+# ``CHANGED_PICTURES`` event carrying the derived listing-only field the SPA
+# re-reads (``fields=["stack_count"]``), the stack-atomic expansion of the
+# requested pictures, and the origin envelope of the request. Without the
+# announcement a foreign tab keeps drawing the pre-change stack badge, because
+# the stack count is computed per stack over live members and is absent from
+# ``GET /pictures/{id}/metadata`` - a per-card metadata refresh cannot repair
+# it. The SPA's stack-facet branch (``useGridRealtimeSync``) is the other half
+# of the contract; these tests pin the emitting half.
+
+
+def _capture_events(server) -> list[tuple]:
+    """Record every ``vault.notify`` call, in order."""
+    emitted: list[tuple] = []
+    original = server.vault.notify
+
+    def record(event_type, data=None):
+        emitted.append((event_type, data))
+        return original(event_type, data)
+
+    server.vault.notify = record
+    return emitted
+
+
+def _stack_facet_events(emitted) -> list[dict]:
+    return [
+        data
+        for event, data in emitted
+        if event == EventType.CHANGED_PICTURES
+        and isinstance(data, dict)
+        and data.get("fields") == ["stack_count"]
+    ]
+
+
+def test_the_manual_stacks_routes_announce_the_stack_count_change():
+    """The contract both manual stacks routes share, on one server stand-up.
+
+    Stacking is stack-atomic: a request acts on whole stacks, so its
+    announcement names every member of every stack it touched. The merged-in
+    siblings render a stack badge whose count just changed too, so announcing
+    only the ids the request named would leave them stale in a foreign tab.
+    The envelope echoes the caller's ``X-Client-Id`` (read from the request
+    in the handler, never from a contextvar on the DB worker thread), so the
+    originating tab recognises the echo of its own change.
+
+    The five scenarios below are one contract, so they share one ``Server``:
+    a stand-up is the cost every test in this file pays, and one contract
+    should not pay it five times.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        emitted = _capture_events(server)
+
+        # Creation: every member is named, and with no X-Client-Id on the
+        # request the envelope says so itself.
+        loose = _insert_loose(server, ["still", "still", "still"])
+        resp = client.post("/stacks", json={"picture_ids": loose})
+        assert resp.status_code == 200, resp.text
+        events = _stack_facet_events(emitted)
+        assert len(events) == 1, emitted
+        assert sorted(events[0]["picture_ids"]) == sorted(loose)
+        assert events[0]["change_kind"] == "updated"
+        assert events[0]["source"] == "external"
+        assert events[0]["origin_client_id"] is None
+        emitted.clear()
+
+        # The origin echo: the envelope carries the caller's client id.
+        loose = _insert_loose(server, ["still", "still"])
+        client.post(
+            "/stacks",
+            json={"picture_ids": loose},
+            headers={"X-Client-Id": "tab-1"},
+        )
+        events = _stack_facet_events(emitted)
+        assert len(events) == 1, emitted
+        assert events[0]["source"] == "ui"
+        assert events[0]["origin_client_id"] == "tab-1"
+        emitted.clear()
+
+        # A merge announces every member of both stacks, not the two the
+        # request named.
+        _stack_id_a, ids_a = _make_stack_directly(server, 2)
+        _stack_id_b, ids_b = _make_stack_directly(server, 2)
+        resp = client.post("/stacks", json={"picture_ids": [ids_a[0], ids_b[0]]})
+        assert resp.status_code == 200, resp.text
+        events = _stack_facet_events(emitted)
+        assert len(events) == 1, emitted
+        assert sorted(events[0]["picture_ids"]) == sorted([*ids_a, *ids_b])
+        emitted.clear()
+
+        # Removal announces the whole stack as well: the position compaction
+        # renumbers the survivors, and the soft-deleted member's row with it -
+        # the same set the undo snapshot takes.
+        stack_id, picture_ids = _make_stack_directly(server, 4, deleted_positions={1})
+        resp = _delete_members(client, stack_id, [picture_ids[0]])
+        assert resp.status_code == 200, resp.text
+        events = _stack_facet_events(emitted)
+        assert len(events) == 1, emitted
+        assert sorted(events[0]["picture_ids"]) == sorted(picture_ids)
+        assert events[0]["change_kind"] == "updated"
+        emitted.clear()
+
+        # Dissolution: removing the last members still announces what the
+        # stack was. The announcement set is read BEFORE the mutation, so the
+        # branch that deletes the stack row and unstacks every member still
+        # names them.
+        stack_id, picture_ids = _make_stack_directly(server, 2)
+        resp = _delete_members(client, stack_id, picture_ids)
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("stack_id") is None
+        events = _stack_facet_events(emitted)
+        assert len(events) == 1, emitted
+        assert sorted(events[0]["picture_ids"]) == sorted(picture_ids)
     finally:
         server.close()
         temp_dir.cleanup()

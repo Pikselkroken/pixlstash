@@ -435,6 +435,17 @@ number as its stack badge.
   `fields: ["stack_count"]` announcement. That rule is general, not
   keep-cover-only's: any lifecycle move changes the live count of every stack it
   touched.
+- **The manual stacks routes announce it too** (2026-12-11): `POST /stacks`
+  (create/merge) and `DELETE /stacks/{id}/members` (remove members) emit
+  `CHANGED_PICTURES` with `fields: ["stack_count"]`, `change_kind: "updated"`
+  and the request's origin envelope. Their picture set is the same
+  stack-atomic expansion the undo snapshot takes: every member of every stack
+  the request touched, soft-deleted members included on the removal route (the
+  position compaction renumbers those rows too, and the dissolve branch unstacks
+  them outright). Announcing only the ids the request named would leave the
+  merged-in siblings stale in a foreign tab. The SPA needs no new branch:
+  `stack_count` is already a stack facet (§8.2), routed to the batched
+  `refreshStackFacets` read for every origin.
 
 **The frontend consumer (shipped).** `api/stacks.js` owns both URLs
 (`previewKeepCoverOnly` / `keepCoverOnly`); the copy and the two selection

@@ -2250,6 +2250,13 @@ const lastWsUpdateKey = ref(0);
 const lastWsTagUpdateKey = ref(0);
 const lastWsDescriptionUpdateKey = ref(0);
 const preserveScrollOnNextFetch = ref(false);
+// A stack write's confirmation fetch keeps its scroll-preserving intent in a
+// counter of its own. The WS watcher below clears `preserveScrollOnNextFetch`
+// whenever an event lands while the grid is scrolled down, which can happen
+// inside a stack write's debounce window and demote that confirmation to the
+// blanking placeholder path. The watcher never touches this counter;
+// `fetchAllGridImages` consumes it (resetting it to zero) on the fetch it runs.
+const pendingStackConfirms = ref(0);
 const pendingScrollTop = ref(null);
 const skipNextWsRefresh = ref(false);
 const pauseGridAutoUpdates = ref(false);
@@ -6904,6 +6911,7 @@ const {
     lastFetchedGridImages,
     scrollWrapper,
     preserveScrollOnNextFetch,
+    pendingStackConfirms,
     pendingScrollTop,
     lightboxOpen,
     pendingGridImages,
@@ -7102,6 +7110,7 @@ const {
     setStackReorderHoverSide,
     selectedImageIds,
     preserveScrollOnNextFetch,
+    pendingStackConfirms,
     loadFoldsStacks,
   },
   props,
