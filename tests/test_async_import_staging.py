@@ -257,6 +257,31 @@ def test_a_staged_link_is_copied_into_the_library_not_moved(tmp_path, link):
     assert published.read_bytes() == outside.read_bytes()
 
 
+def test_a_staged_file_that_cannot_be_moved_leaves_no_file_at_its_name(
+    tmp_path, monkeypatch
+):
+    """The empty file that claimed the name would belong to no picture, and
+    the exclusive create would refuse the name to every later import."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((90, 40, 160)))
+    library = tmp_path / "library"
+    library.mkdir()
+    real_replace = os.replace
+
+    def held_by_a_scanner(src, dst, *args, **kwargs):
+        if os.fspath(src) == str(staged):
+            raise PermissionError(errno.EACCES, "Permission denied", os.fspath(dst))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", held_by_a_scanner)
+    with pytest.raises(PermissionError):
+        ImageUtils.create_picture_from_file(
+            str(library), str(staged), picture_uuid="photo.png", move_source=True
+        )
+
+    assert not (library / "photo.png").exists()
+
+
 def test_staging_import_dedupes_identical_files(owner_server):
     """Two byte-identical staged files import once; the second is a duplicate.
 

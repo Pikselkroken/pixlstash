@@ -1465,15 +1465,23 @@ class ImageUtils:
         # ago by an import given the same name, is neither overwritten nor
         # taken as this picture's. A moved file then replaces only the claim,
         # with os.replace: shutil.move copies over an existing file on Windows.
-        with open(full_path, "xb") as f:
-            if not move:
-                f.write(image_bytes)
-        if move:
-            os.replace(move_from, full_path)
-            # Fresh, like a written file: the library root scan leaves a
-            # file younger than its settle window to the import that put
-            # it there, until the import has saved the file's row.
-            os.utime(full_path)
+        claim = open(full_path, "xb")
+        try:
+            with claim:
+                if not move:
+                    claim.write(image_bytes)
+            if move:
+                os.replace(move_from, full_path)
+                # Fresh, like a written file: the library root scan leaves a
+                # file younger than its settle window to the import that put
+                # it there, until the import has saved the file's row.
+                os.utime(full_path)
+        except BaseException:
+            # No row points at the file yet, and "x" would keep every later
+            # import from the name. The open is outside the try, so a name
+            # that was already taken is never removed.
+            os.remove(full_path)
+            raise
         size_bytes = len(image_bytes)
 
         if is_video:

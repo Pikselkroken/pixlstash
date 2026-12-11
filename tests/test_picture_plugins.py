@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import logging
 import os
 import sys
@@ -9,7 +10,7 @@ import pytest
 from types import SimpleNamespace
 
 from datetime import datetime, timezone
-from io import BytesIO
+from io import BytesIO, FileIO
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -256,6 +257,36 @@ def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch)
         assert picture.format == "WEBM"
         assert picture.file_path is not None
         assert picture.file_path.endswith(".webm")
+
+
+class _DiskFillsUp(FileIO):
+    """Writes half of what it is given, then fails as a full disk does."""
+
+    def write(self, data):
+        super().write(data[: len(data) // 2])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_failed_write_leaves_no_partial_file_at_the_name(monkeypatch, tmp_path):
+    """A partial file at the name would be no picture's, and the exclusive
+    create would keep every later import from taking that name."""
+
+    def disk_fills_up(path, mode="r", *args, **kwargs):
+        if mode == "xb":
+            return _DiskFillsUp(path, mode)
+        return open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open",
+        disk_fills_up,
+        raising=False,
+    )
+    with pytest.raises(OSError) as raised:
+        ImageUtils.create_picture_from_bytes(
+            str(tmp_path), _make_png_bytes((10, 20, 30)), picture_uuid="photo.png"
+        )
+    assert raised.value.errno == errno.ENOSPC
+    assert not (tmp_path / "photo.png").exists()
 
 
 def _write_test_video(path: str, width: int, height: int, frames: int) -> None:
