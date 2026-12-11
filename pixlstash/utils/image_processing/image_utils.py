@@ -301,6 +301,7 @@ class ImageUtils:
         a file whose bytes cannot be read from one that reads but does not
         decode.
         """
+        require_regular_file(file_path)
         with open(file_path, "rb") as handle:
             handle.read(1)
 
