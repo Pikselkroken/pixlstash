@@ -500,11 +500,11 @@ def create_router(server) -> APIRouter:
                 )
                 try:
                     try:
-                        if os.name == "nt":
+                        if os.name == "nt" and sys.version_info >= (3, 12):
                             # From Python 3.12, copy2 on Windows copies with
                             # CopyFile2, which keeps the file's other streams,
                             # such as Zone.Identifier; copyfile copies only the
-                            # main one.
+                            # main one. Before 3.12, copy2 is the two steps below.
                             shutil.copy2(source, staged, follow_symlinks=False)
                         else:
                             # copy2's two steps apart: a source removed once the

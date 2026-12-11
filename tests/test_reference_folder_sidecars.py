@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -1852,7 +1853,7 @@ def _copy_onto_a_full_disk(src, dst, **kwargs):
 
 
 # What a move's copy to another drive calls to copy the bytes.
-_COPY_BYTES = "copy2" if os.name == "nt" else "copyfile"
+_COPY_BYTES = "copy2" if os.name == "nt" and sys.version_info >= (3, 12) else "copyfile"
 
 
 @pytest.mark.parametrize(
@@ -1935,7 +1936,10 @@ def test_a_copy_to_another_drive_stays_when_the_source_goes(
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
 
 
-@pytest.mark.skipif(os.name != "nt", reason="named streams are an NTFS feature")
+@pytest.mark.skipif(
+    os.name != "nt" or sys.version_info < (3, 12),
+    reason="named streams are an NTFS feature that copy2 keeps from Python 3.12",
+)
 def test_a_copy_to_another_drive_keeps_the_pictures_named_streams(
     server, tmp_path, monkeypatch
 ):
