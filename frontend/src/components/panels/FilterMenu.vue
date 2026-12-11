@@ -6,7 +6,12 @@
         <v-icon size="18" class="tbm-header-icon">mdi-filter</v-icon>
         <span class="tbm-title">Filters</span>
         <span class="tbm-spacer"></span>
-        <span class="fm-of">{{ ofLabel }}</span>
+        <span class="fm-of"
+          ><template v-if="countUnknown"
+            ><span aria-hidden="true">{{ UNKNOWN_FIGURE }}</span
+            ><span class="visually-hidden">unknown</span></template
+          >{{ ofLabel }}</span
+        >
         <button
           class="tbm-ghost"
           type="button"
@@ -710,11 +715,9 @@ const chips = computed(() =>
 );
 
 const total = computed(() => count(""));
+const countUnknown = computed(() => gridStore.matchCount == null);
 const ofLabel = computed(() => {
-  const n =
-    gridStore.matchCount == null
-      ? UNKNOWN_FIGURE
-      : gridStore.matchCount.toLocaleString();
+  const n = countUnknown.value ? "" : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 

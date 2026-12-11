@@ -240,11 +240,13 @@ describe("the match count beside the filters", () => {
   }
   const tail = (wrapper) => wrapper.find(".filter-strip-count").text();
 
-  it("shows no figure while the view's read is out", async () => {
+  it("shows no figure while the view's read is out, and says it is unknown", async () => {
     answer({ count: never, stream: never });
     const wrapper = await settleWithStrip();
 
-    expect(tail(wrapper)).toBe("–");
+    const count = wrapper.find(".filter-strip-count");
+    expect(count.find(".visually-hidden").text()).toBe("unknown");
+    expect(count.find("[aria-hidden='true']").text()).toBe("–");
   });
 
   it("says 0 once the view has answered with nothing", async () => {
