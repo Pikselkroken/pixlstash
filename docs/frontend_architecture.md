@@ -755,7 +755,10 @@ Drag-to-assign:
 - **Set tabs on the cards** (`components/widgets/SetTabs.vue`) read the grid
   row's `set_ids` and draw the sets the sidebar lists, minus the sets being
   viewed. View → Overlays → Sets (`gridStore.showSetTabs`, persisted as
-  `show_set_tabs`) turns them off. `bulkAddPicturesToSet` and
+  `show_set_tabs`) turns them off. The pulled-out shelf is teleported to the
+  page body (#3664), since the photo frame clips: it slides out right from the
+  resting tabs, flips left past `.grid-scroll-wrapper`'s edge, and follows
+  scroll. `bulkAddPicturesToSet` and
   `removePictureFromSet` announce each change (`onSetMembershipChange`), and the
   grid patches its rows' `set_ids` from that, because the server's echo of this
   tab's own change is suppressed.
