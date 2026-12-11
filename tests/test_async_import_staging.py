@@ -12,6 +12,7 @@ the owner would be its own regression.
 """
 
 import asyncio
+import errno
 import functools
 import io
 import logging
@@ -31,8 +32,10 @@ from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
+from pixlstash.services import model_mover
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
+from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import wait_for_import_task
@@ -159,6 +162,77 @@ def test_staging_import_happy_path(owner_server):
     assert len(r.json()) == 1
     staging_dir = os.path.join(_srv.vault.image_root, ".staging", staging_id)
     assert not os.path.isdir(staging_dir), "Staging dir must be removed after import"
+
+
+def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
+    owner_server, monkeypatch
+):
+    """A volume with room for the staged files once takes the commit, and the
+    library file is the staged file itself, moved rather than copied. It gets a
+    fresh modification time, so the library root scan leaves it to the import
+    however long ago it was staged."""
+    srv, client = owner_server
+    r = client.post(f"{API}/pictures/import/staging", json={"total_files": 1})
+    assert r.status_code == 200, r.text
+    staging_id = r.json()["staging_id"]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("moved-in.png", _png_bytes((223, 101, 17)), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    (entry,) = srv.staging_sessions[staging_id]["staged_files"]
+    staged_long_ago = time.time() - 2 * _ROOT_SETTLE_S
+    os.utime(entry["file_path"], (staged_long_ago, staged_long_ago))
+    staged = os.stat(entry["file_path"])
+    real_disk_usage = import_routes.shutil.disk_usage
+
+    def room_for_one_copy(path):
+        usage = real_disk_usage(path)
+        if path != srv.vault.image_root:
+            return usage
+        return usage._replace(free=staged.st_size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_routes.shutil, "disk_usage", room_for_one_copy)
+        r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+
+    (file_path,) = srv.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.file_path).where(
+                Picture.original_file_name == "moved-in.png"
+            )
+        ).all()
+    )
+    published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
+    assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
+    assert time.time() - published.st_mtime < _ROOT_SETTLE_S
+
+
+def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
+    tmp_path, monkeypatch
+):
+    """A layout folder can be a mount inside the library root, and a rename
+    cannot cross into it: the picture is written there from its bytes."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((40, 160, 90)))
+    library = tmp_path / "library"
+    library.mkdir()
+    real_replace = os.replace
+
+    def no_rename_across_the_mount(src, dst, *args, **kwargs):
+        if os.fspath(src) == str(staged):
+            raise OSError(errno.EXDEV, "Invalid cross-device link", os.fspath(src))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: False)
+    monkeypatch.setattr(os, "replace", no_rename_across_the_mount)
+    pic = ImageUtils.create_picture_from_file(
+        str(library), str(staged), move_source=True
+    )
+
+    assert (library / pic.file_path).read_bytes() == staged.read_bytes()
 
 
 def test_staging_import_dedupes_identical_files(owner_server):
@@ -373,6 +447,52 @@ def test_commit_that_fails_to_submit_leaves_the_session_staging(
     # The library lease the commit took for the import is given back.
     coordinator = srv.library_coordinator
     assert coordinator._readers.get(coordinator.generation, 0) == 0
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.json()["stage"] == "cancelled", r.text
+
+
+def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
+    owner_server, monkeypatch
+):
+    """A client whose commit got no answer cannot take a slow one for one that
+    never started; once the commit is refused the session can be cancelled."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    staging_dir = os.path.join(srv.vault.image_root, ".staging", staging_id)
+    reached = threading.Event()
+    release = threading.Event()
+
+    def slow_refusal(_task_type):
+        reached.set()
+        assert release.wait(10), "the test never released the commit"
+        return "test-face worker down"
+
+    monkeypatch.setattr(srv.vault, "worker_unavailable_reason", slow_refusal)
+    answers = []
+    committer = threading.Thread(
+        target=lambda: answers.append(
+            client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+        )
+    )
+    committer.start()
+    try:
+        assert reached.wait(10), "the commit never reached its checks"
+        r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+        assert r.json()["stage"] == "committing", r.text
+        r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+        assert r.status_code == 409, r.text
+        assert os.path.isdir(staging_dir)
+    finally:
+        release.set()
+        committer.join(30)
+
+    assert answers[0].status_code == 400, answers[0].text
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.json()["stage"] == "cancelled", r.text
 

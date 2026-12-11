@@ -1084,7 +1084,9 @@ def test_restore_resource_picture_replaces_dependents(server):
         # Snapshot state for pic: 2 tags, 1 face, member of set_a.
         session.add(Tag(picture_id=pic.id, tag="keep1"))
         session.add(Tag(picture_id=pic.id, tag="keep2"))
-        session.add(Face(picture_id=pic.id, frame_index=0, face_index=0))
+        session.add(
+            Face(picture_id=pic.id, frame_index=0, face_index=0, model_pack="buffalo_l")
+        )
         set_a = PictureSet(name="set_a")
         session.add(set_a)
         session.commit()
@@ -1136,7 +1138,8 @@ def test_restore_resource_picture_replaces_dependents(server):
         )
         live_faces = session.exec(
             text(
-                "SELECT id, frame_index, face_index FROM face WHERE picture_id = :pid"
+                "SELECT id, frame_index, face_index, model_pack FROM face "
+                "WHERE picture_id = :pid"
             ).bindparams(pid=pic.id)
         ).all()
         live_psm_set_ids = [
@@ -1161,6 +1164,7 @@ def test_restore_resource_picture_replaces_dependents(server):
     # Faces: only the snapshot's one face remains; live-added face is gone.
     assert len(live_faces) == 1, f"got {len(live_faces)} faces, expected 1"
     assert live_faces[0].frame_index == 0
+    assert live_faces[0].model_pack == "buffalo_l"
     # PSM: only the snapshot's set_a membership, not the live set_b membership.
     assert live_psm_set_ids == [set_a_id], (
         f"expected membership in [{set_a_id}], got {live_psm_set_ids}"
@@ -3442,6 +3446,38 @@ def test_reference_folder_reimport_flag_is_one_shot(server):
         assert _ref_ledger_flags(server, abs_path) == [False], (
             "A routine second scan must leave the ledger entry intact."
         )
+
+
+def test_reference_folder_reimport_flag_waits_for_a_scan_that_can_list(
+    server, monkeypatch
+):
+    """A scan that cannot list the folder is a mount_error exit and leaves the
+    explicit re-add's flag for the scan that can, even where ``os.access`` calls
+    the folder readable (a Windows access list, a macOS privacy denial)."""
+    from pixlstash.db_models.reference_folder import ReferenceFolderStatus
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        _make_ref_image(ref_dir, "waiting.png")
+        folder_id = _add_ref_folder(server, ref_dir, pending_reimport=True)
+        scandir = os.scandir
+
+        def refuse_listing(path="."):
+            if path == ref_dir:
+                raise PermissionError(f"listing refused: {path}")
+            return scandir(path)
+
+        # Undone before the block ends: the folder's cleanup lists it too.
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", refuse_listing)
+            assert os.access(ref_dir, os.R_OK | os.X_OK)
+            result = _run_ref_scan(server, folder_id, ref_dir)
+
+        assert result["status"] == "mount_error", result
+        status = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(ReferenceFolder, folder_id).status
+        )
+        assert status == ReferenceFolderStatus.MOUNT_ERROR
+        assert _ref_pending_reimport(server, folder_id) is True
 
 
 def test_reference_folder_routine_rescan_does_not_reimport(server):

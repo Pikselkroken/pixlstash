@@ -1,6 +1,6 @@
 {
  "source": "comfyui-workflow-templates-json",
- "version": "0.1.153",
+ "version": "0.1.157",
  "templates": [
   {
    "name": "3d_hunyuan3d-v2.1",
@@ -3527,6 +3527,90 @@
      "url": "https://huggingface.co/Comfy-Org/Ideogram-4/resolve/main/diffusion_models/ideogram4_unconditional_int8_convrot.safetensors",
      "directory": "diffusion_models",
      "sha256": "cd03ed94f244c9cb705e7d30ca0f40b5f5b004bb20674117adff88d16416c23d"
+    }
+   ]
+  },
+  {
+   "name": "image_ideogram_4_6_image_edit",
+   "title": "Ideogram 4.6 Dev: Image Edit",
+   "description": "Edit an existing image with Ideogram 4.6 open weights (int8) by describing the change in words. The graph re-encodes the source as a reference, runs the magic-prompt pass on your edit instruction, then a snapback step puts back every pixel the model was not asked to touch.",
+   "kind": "edit",
+   "tags": [
+    "Image Edit",
+    "Int8"
+   ],
+   "models": [
+    "Ideogram"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.48.0",
+   "requires_custom_nodes": false,
+   "size": 20078972109,
+   "usage": 9000,
+   "files": [
+    {
+     "name": "ideogram_4.6_int8_convrot.safetensors",
+     "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/diffusion_models/ideogram_4.6_int8_convrot.safetensors",
+     "directory": "diffusion_models"
+    },
+    {
+     "name": "qwen3vl_8b_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Qwen3-VL/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+     "directory": "text_encoders",
+     "sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f"
+    },
+    {
+     "name": "flux2-vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors",
+     "directory": "vae",
+     "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"
+    },
+    {
+     "name": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+     "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+     "directory": "loras"
+    }
+   ]
+  },
+  {
+   "name": "image_ideogram_4_6_text_to_image",
+   "title": "Ideogram 4.6 Dev: Text to Image",
+   "description": "Generate an image from a text prompt with Ideogram 4.6 open weights (int8). A magic-prompt pass rewrites your caption before sampling, and the model renders long, well-kerned typography, so posters, covers and layout-driven graphics come back with the copy spelled correctly.",
+   "kind": "image",
+   "tags": [
+    "Text to Image",
+    "Int8"
+   ],
+   "models": [
+    "Ideogram"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.48.0",
+   "requires_custom_nodes": false,
+   "size": 20078972109,
+   "usage": 9500,
+   "files": [
+    {
+     "name": "ideogram_4.6_int8_convrot.safetensors",
+     "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/diffusion_models/ideogram_4.6_int8_convrot.safetensors",
+     "directory": "diffusion_models"
+    },
+    {
+     "name": "qwen3vl_8b_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Qwen3-VL/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+     "directory": "text_encoders",
+     "sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f"
+    },
+    {
+     "name": "flux2-vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors",
+     "directory": "vae",
+     "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"
+    },
+    {
+     "name": "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+     "url": "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",
+     "directory": "loras"
     }
    ]
   },
@@ -7791,6 +7875,31 @@
    ]
   },
   {
+   "name": "utility_birefnet_v2_remove_background",
+   "title": "Remove Background: BiRefNet v2",
+   "description": "Remove any background with BiRefNet v2 and keep fine structure in the cutout, down to single hair strands, wires and thin edges. Returns an RGBA cutout plus the raw mask.",
+   "kind": "image",
+   "tags": [
+    "Remove Background"
+   ],
+   "models": [
+    "BiRefNet v2"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.48.0",
+   "requires_custom_nodes": false,
+   "size": 644245094,
+   "usage": 0,
+   "files": [
+    {
+     "name": "birefnet_v2_dis5k_bf16.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/BiRefNet-v2/resolve/main/background_removal/birefnet_v2_dis5k_bf16.safetensors",
+     "directory": "background_removal",
+     "sha256": "173c6334faa6e6622a08fbc7ecc69187ccf797323006be9cd51aae31d85a18e1"
+    }
+   ]
+  },
+  {
    "name": "utility_depth_anything3_image_depth_estimation",
    "title": "Depth Estimation: Depth Anything 3",
    "description": "Upload 1 image. Generate a depth map using Depth Anything 3 and view a side-by-side comparison of the original and depth output. Ideal for 3D scene reconstruction, AR/VR asset preparation, and visual effects depth passes.",
@@ -8770,6 +8879,51 @@
      "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
      "directory": "text_encoders",
      "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6"
+    }
+   ]
+  },
+  {
+   "name": "video_fastpan2",
+   "title": "FastPAN2: World Model",
+   "description": "A world model that simulates how a scene plays out: describe the scene and the action, and it renders the outcome as continuous video",
+   "kind": "video",
+   "tags": [
+    "Image to Video",
+    "Video",
+    "Text to Video"
+   ],
+   "models": [
+    "PAN2"
+   ],
+   "open_source": true,
+   "min_comfyui_version": "0.48.0",
+   "requires_custom_nodes": false,
+   "size": 57982058496,
+   "usage": 0,
+   "files": [
+    {
+     "name": "fastpan2_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/PAN2/resolve/main/diffusion_models/fastpan2_int8_convrot.safetensors",
+     "directory": "diffusion_models",
+     "sha256": "885b5f00a06b9489a0a6a9de75b0809772e1103a311bbccb6452b27dc64437f2"
+    },
+    {
+     "name": "qwen3.5_9b_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/PAN2/resolve/main/text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+     "directory": "text_encoders",
+     "sha256": "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a"
+    },
+    {
+     "name": "wan2.2_vae.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/PAN2/resolve/main/vae/wan2.2_vae.safetensors",
+     "directory": "vae",
+     "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156"
+    },
+    {
+     "name": "qwen3.8_27b_w4a8.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/Qwen3.8-27B/resolve/main/text_encoders/qwen3.8_27b_w4a8.safetensors",
+     "directory": "text_encoders",
+     "sha256": "9b992a8f6142e6bad602ecc7bab1a56580483c2651824dd0ae64c346e08f60a5"
     }
    ]
   },

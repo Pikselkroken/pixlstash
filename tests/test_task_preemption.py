@@ -700,3 +700,138 @@ def test_a_lease_that_will_not_release_still_settles_the_task():
         assert runner.gpu_worker_alive()
     finally:
         runner.stop()
+
+
+class _ExitingTask(_QuickGpuTask):
+    """Calls ``sys.exit()`` while it works or while it is admitted.
+
+    A user tagger plugin runs in both places: its ``tag_images`` inside the
+    task, its ``estimated_vram_mb`` when the runner asks the task how much GPU
+    memory it needs.
+    """
+
+    def __init__(self, where, exit_args):
+        super().__init__()
+        self._where = where
+        self._exit_args = exit_args
+
+    def estimated_vram_mb(self):
+        if self._where == "admission":
+            raise SystemExit(*self._exit_args)
+        return 0
+
+    def _run_task(self):
+        if self._where == "work":
+            raise SystemExit(*self._exit_args)
+        return "done"
+
+
+@pytest.mark.parametrize(
+    "exit_args, error", [((), "SystemExit"), ((3,), "SystemExit: 3")]
+)
+@pytest.mark.parametrize("where", ["work", "admission"])
+def test_a_task_that_calls_sys_exit_fails_and_its_worker_goes_on(
+    where, exit_args, error
+):
+    runner = TaskRunner(
+        name="system-exit",
+        resource_arbiter=ResourceArbiter(_NoCard(), usage=lambda: None),
+    )
+    endings = {}
+    runner.add_task_complete_callback(
+        lambda task, error: endings.setdefault(task.id, []).append(error)
+    )
+    runner.start()
+    try:
+        exiting, after = _ExitingTask(where, exit_args), _QuickGpuTask()
+        runner.submit(exiting)
+        runner.submit(after)
+        assert _until(lambda: after.id in endings), "the GPU worker died with the task"
+        assert exiting.status.value == "failed"
+        assert len(endings[exiting.id]) == 1
+        assert isinstance(endings[exiting.id][0], SystemExit)
+        assert exiting.error == error
+        assert after.status.value == "completed"
+    finally:
+        runner.stop()
+
+
+class _HeldAdmission(ResourceArbiter):
+    """Holds the first admission until let through: its task is off the queue
+    but not yet registered as running."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.admitting = threading.Event()
+        self.let_through = threading.Event()
+
+    def try_light(self, *args, **kwargs):
+        if not self.admitting.is_set():
+            self.admitting.set()
+            assert self.let_through.wait(10)
+        return super().try_light(*args, **kwargs)
+
+
+@pytest.mark.parametrize("cancel", ["cancel_pending_tasks", "preempt_gpu", "stop"])
+def test_a_task_cancelled_between_its_queue_and_its_start_never_runs(cancel):
+    arbiter = _HeldAdmission(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="cancel-before-start", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    task = _QuickGpuTask()
+    stopper = threading.Thread(target=runner.stop)
+    try:
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        if cancel == "stop":
+            stopper.start()
+            assert _until(runner._stop.is_set, 5)
+        elif cancel == "preempt_gpu":
+            runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        else:
+            runner.cancel_pending_tasks()
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert task.started_at is None, "the cancelled task ran"
+        assert task.status.value == "cancelled"
+        assert len(endings) == 1 and type(endings[0]) is TaskCancelledError
+        if cancel != "stop":
+            later = _QuickGpuTask()
+            runner.submit(later)
+            assert _until(lambda: len(endings) == 2)
+            assert later.status.value == "completed", "the next task was refused"
+    finally:
+        arbiter.let_through.set()
+        if stopper.is_alive():
+            stopper.join(10)
+        runner.stop()
+
+
+def test_a_refused_task_ends_cancelled_when_its_lease_will_not_release():
+    """The finders defer pictures over any other ending, so it must be this one."""
+
+    def _boom():
+        raise RuntimeError("test-lease-release-failure")
+
+    class _HeldThenBroken(_HeldAdmission):
+        def try_light(self, *args, **kwargs):
+            self.admitting.set()
+            assert self.let_through.wait(10)
+            return SimpleNamespace(on_cpu=False, release=_boom)
+
+    arbiter = _HeldThenBroken(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="refused-release-raises", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    try:
+        runner.submit(_QuickGpuTask())
+        assert arbiter.admitting.wait(5)
+        runner.cancel_pending_tasks()
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert type(endings[0]) is TaskCancelledError, endings
+    finally:
+        arbiter.let_through.set()
+        runner.stop()

@@ -21,7 +21,7 @@ from pixlstash.routes import config as config_routes
 from pixlstash.resources.arbiter import LeaseKind, Tenant, arbiter
 from pixlstash.server import Server
 from tests.authz_guard import assert_real_route
-from tests.utils import ensure_share_target
+from tests.utils import ReadRecorder, ensure_share_target
 
 API = "/api/v1"
 REMOTE = {"X-Forwarded-For": "8.8.8.8"}
@@ -186,6 +186,27 @@ def test_run_anyway_and_cancel_act_on_a_waiting_lease_only(env):
         assert r.status_code == 200, r.text
         assert r.json()["lease"]["state"] == "granted"
     finally:
+        waiting.release()
+        blocker.release()
+
+
+def test_run_anyway_answers_without_reading_comfyui(env):
+    """A ComfyUI read waits out its timeout when ComfyUI hangs."""
+    blocker = arbiter().request(
+        Tenant.AITOOLKIT, "Training", kind=LeaseKind.EXCLUSIVE, device="GPU-x"
+    )
+    waiting = arbiter().request(Tenant.COMFYUI, "Second", device="GPU-x")
+    comfy = ReadRecorder()
+    registered = arbiter().probe(Tenant.COMFYUI)
+    arbiter().register_probe(Tenant.COMFYUI, comfy)
+    try:
+        r = env.owner.post(f"{API}/resources/leases/{waiting.id}/run-anyway")
+        assert r.status_code == 200, r.text
+        assert comfy.readers == [], "run anyway waited on a ComfyUI read"
+        rows = env.owner.get(f"{API}/workers/progress").json()["resources"]["leases"]
+        assert r.json()["lease"] == next(row for row in rows if row["id"] == waiting.id)
+    finally:
+        arbiter().register_probe(Tenant.COMFYUI, registered)
         waiting.release()
         blocker.release()
 

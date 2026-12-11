@@ -2618,6 +2618,7 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
         failures: [{ signature: "bad", outcome: "blocked" }] },
       { groups: 25, pictures: 50, results: applied(24, 25), failures: [] },
       { groups: 3, pictures: 6, results: applied(49, 3), failures: [] },
+      { groups: 0, pictures: 0, results: [], failures: [] },
     ];
     const store = useDedupStore();
     const seenProgress = [];
@@ -2627,19 +2628,33 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
     });
     const result = await store.runAutoStack({ total: 53 });
 
-    expect(autoStackExact).toHaveBeenCalledTimes(3);
+    expect(autoStackExact).toHaveBeenCalledTimes(4);
     const calls = autoStackExact.mock.calls.map(([options]) => options);
     expect(new Set(calls.map((c) => c.batchId)).size).toBe(1);
     expect(calls.every((c) => c.dryRun === false && c.limit === 25)).toBe(true);
     expect(calls[0].skipSignatures).toEqual([]);
     expect(calls[1].skipSignatures).toEqual(["bad"]);
-    expect(seenProgress.map((p) => p.done)).toEqual([0, 25, 50]);
+    expect(seenProgress.map((p) => p.done)).toEqual([0, 25, 50, 53]);
     expect(seenProgress.every((p) => p.total === 53)).toBe(true);
     expect(result.groups).toBe(52);
     expect(result.pictures).toBe(104);
     expect(result.failures).toHaveLength(1);
     expect(store.autoStackProgress).toBe(null);
     expect(store.busy).toBe(false);
+  });
+
+  it("keeps paging past a page that stacked fewer groups than its limit", async () => {
+    servePage([]);
+    const applied = (from, n) =>
+      Array.from({ length: n }, (_, i) => ({ signature: `s${from + i}` }));
+    autoStackExact
+      .mockResolvedValueOnce({ groups: 24, results: applied(0, 24), failures: [] })
+      .mockResolvedValueOnce({ groups: 4, results: applied(24, 4), failures: [] })
+      .mockResolvedValueOnce({ groups: 0, results: [], failures: [] });
+    const store = useDedupStore();
+    const result = await store.runAutoStack();
+    expect(autoStackExact).toHaveBeenCalledTimes(3);
+    expect(result.groups).toBe(28);
   });
 
   it("stops a page that only repeats groups it already handled", async () => {

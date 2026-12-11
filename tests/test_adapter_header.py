@@ -21,6 +21,7 @@ from pixlstash.utils.adapter_header import (
     read_safetensors_header,
     weights_id_from_header,
 )
+from tests.utils import write_safetensors
 
 
 def _write_safetensors(path, tensors, metadata=None, *, payload=b"", header_len=None):
@@ -402,8 +403,7 @@ def test_describe_carries_the_header_facts(tmp_path):
         "decoder.conv_in.weight": _entry("BF16", [512, 16, 3, 3]),
         "decoder.norm.weight": _entry("F32", [512]),
     }
-    raw = json.dumps(header).encode()
-    path.write_bytes(struct.pack("<Q", len(raw)) + raw)
+    write_safetensors(path, header)
 
     info = describe_adapter(str(path))
 

@@ -92,6 +92,14 @@ class TaskRunner:
         self._requeue_counts: dict[str, int] = {}
         # Task id -> why it was stopped to make room, for the ones preempted.
         self._preempted: dict[str, str] = {}
+        # Cancel generations, under ``_active_task_lock``. ``submit`` stamps
+        # each task with the ones in force and each cancel bumps its own. A
+        # worker takes a task off its queue outside any lock and registers it
+        # only after admission, so a cancel landing in between finds it
+        # nowhere: the stale stamp catches it (``_refusal_locked``).
+        self._cancel_generation = 0
+        self._preempt_generation = 0
+        self._preempt_reason = ""
         self._closed = False
         self._on_task_complete_callbacks: list[
             Callable[[BaseTask, Optional[BaseException]], None]
@@ -175,11 +183,15 @@ class TaskRunner:
     def cancel_pending_tasks(self) -> int:
         """Drain and cancel all tasks waiting in both CPU and GPU queues.
 
-        Tasks that are already executing are not interrupted.
+        Tasks that are already executing are not interrupted. A task a worker
+        has taken off its queue but not yet started is cancelled when it
+        would start.
 
         Returns:
             Number of tasks cancelled.
         """
+        with self._active_task_lock:
+            self._cancel_generation += 1
         cancelled = 0
         for q in (self._queue, self._gpu_queue):
             while True:
@@ -235,6 +247,8 @@ class TaskRunner:
             ]
             for task in running:
                 self._preempted[task.id] = reason
+            self._preempt_generation += 1
+            self._preempt_reason = reason
         for task in running:
             try:
                 task.on_cancel()
@@ -364,6 +378,8 @@ class TaskRunner:
         try:
             need_mb = max(0, int(task.estimated_vram_mb()))
         except Exception as exc:
+            # Not SystemExit, which _run turns into a failed task: a plugin
+            # that quits while estimating is the code this task would run next.
             logger.warning(
                 "Task %s (%s) VRAM estimate failed; asking for none: %s",
                 task.id,
@@ -436,6 +452,43 @@ class TaskRunner:
             self._requeued[task.id] = (timer, task)
         timer.start()
         return False, None
+
+    def _refusal_locked(self, task: BaseTask) -> Optional[str]:
+        """Why *task*, about to start, must be cancelled; None if it may run.
+
+        Call under ``_active_task_lock``, which the cancels bump their
+        generation under: either they find the task registered or it finds
+        the bumped generation here.
+        """
+        if self._stop.is_set():
+            return "runner stopped before the task ran"
+        cancel_generation, preempt_generation = task._runner_generations
+        if cancel_generation != self._cancel_generation:
+            return "drained from the queue"
+        if (
+            preempt_generation != self._preempt_generation
+            and task.queue_type == QueueType.GPU
+            and not self._interactive(task)
+        ):
+            return self._preempt_reason
+        return None
+
+    def _release_lease(self, task: BaseTask, lease: Lease) -> None:
+        """Give back *task*'s lease, logging rather than raising a failure.
+
+        The completion callbacks that follow must still fire, or the finder
+        never releases its claims.
+        """
+        try:
+            lease.release()
+        except Exception as exc:
+            logger.error(
+                "Task %s (%s) could not give back its GPU lease: %s",
+                task.id,
+                task.type,
+                exc,
+                exc_info=True,
+            )
 
     def _take_requeued(self, task_id: str) -> Optional[BaseTask]:
         with self._active_task_lock:
@@ -564,7 +617,14 @@ class TaskRunner:
         target_queue = (
             self._gpu_queue if task.queue_type == QueueType.GPU else self._queue
         )
-        target_queue.put((task.priority, next(self._queue_seq), task))
+        # Stamped and queued under the lock the cancels bump their generation
+        # under, so a cancel either drains the task or finds its stamp stale.
+        with self._active_task_lock:
+            task._runner_generations = (
+                self._cancel_generation,
+                self._preempt_generation,
+            )
+            target_queue.put((task.priority, next(self._queue_seq), task))
         qsize = target_queue.qsize()
         logger.debug(
             "TaskRunner %s: submitted task id=%s type=%s queue=%s queue_depth=%s",
@@ -641,7 +701,11 @@ class TaskRunner:
 
             try:
                 self._handle(task, work_queue)
-            except Exception as exc:
+            except (Exception, SystemExit) as exc:
+                # SystemExit too, as the plugin loader catches it: a plugin's
+                # stray sys.exit() would otherwise end this thread without a
+                # log line (the thread excepthook ignores it) and strand every
+                # task queued behind it. KeyboardInterrupt still goes through.
                 self._fail_unhandled(task, exc)
 
         logger.debug("TaskRunner %s stopped.", self._name)
@@ -675,9 +739,16 @@ class TaskRunner:
         error: Optional[BaseException] = None
         thread_ident = threading.current_thread().ident
         with self._active_task_lock:
-            self._active_tasks[thread_ident] = task
-            if lease is not None and not lease.on_cpu:
-                self._leased_on_gpu.add(task.id)
+            refusal = self._refusal_locked(task)
+            if refusal is None:
+                self._active_tasks[thread_ident] = task
+                if lease is not None and not lease.on_cpu:
+                    self._leased_on_gpu.add(task.id)
+        if refusal is not None:
+            if lease is not None:
+                self._release_lease(task, lease)
+            self._cancel_queued_task(task, refusal)
+            return
         try:
             task.run(on_vram_oom=self._pause_and_report_vram_oom)
             # ``vram_oom_attempts`` decides whether the user has a card open
@@ -690,7 +761,8 @@ class TaskRunner:
                 self._report_vram_oom(
                     task, task.attempts_used, final=False, recovered=True
                 )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
+            # SystemExit too: see _run.
             error = exc
             preempted_by = self._preempted.get(task.id)
             if preempted_by is not None:
@@ -728,18 +800,7 @@ class TaskRunner:
                 self._leased_on_gpu.discard(task.id)
                 self._preempted.pop(task.id, None)
             if lease is not None:
-                try:
-                    lease.release()
-                except Exception as exc:
-                    # Logged, not raised: the completion callbacks below must
-                    # still fire, or the finder never releases its claims.
-                    logger.error(
-                        "Task %s (%s) could not give back its GPU lease: %s",
-                        task.id,
-                        task.type,
-                        exc,
-                        exc_info=True,
-                    )
+                self._release_lease(task, lease)
             # Always flush PyTorch's CUDA allocator cache after a GPU-queue
             # task so that activation tensors (data, not models) are returned
             # promptly.  CPU-queue tasks only flush when they held a VRAM
@@ -791,7 +852,7 @@ class TaskRunner:
             )
             self._fire_task_complete_callbacks(task, error)
 
-    def _fail_unhandled(self, task: BaseTask, exc: Exception) -> None:
+    def _fail_unhandled(self, task: BaseTask, exc: Exception | SystemExit) -> None:
         """Fail a task the worker could not finish, and keep the worker going.
 
         Reached only when something raised while the runner was handling a
@@ -817,7 +878,12 @@ class TaskRunner:
         self._requeue_counts.pop(task.id, None)
         if task._done_event.is_set():
             return
-        task.error = str(exc)
+        # The same error text BaseTask.run gives a task that raised.
+        task.error = (
+            f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, SystemExit) and str(exc)
+            else str(exc) or type(exc).__name__
+        )
         task.status = TaskStatus.FAILED
         task.completed_at = datetime.now(UTC)
         task._done_event.set()

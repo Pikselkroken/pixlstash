@@ -29,6 +29,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     supports_fp16,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 
@@ -368,7 +369,7 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    img = exif_transposed(Image.open(path)).convert("RGB")
                 items.append((path, img))
             except Exception as exc:
                 logger.error("Could not load %s for scoring: %s", path, exc)
@@ -649,7 +650,7 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    img = exif_transposed(Image.open(path)).convert("RGB")
             except Exception as exc:
                 logger.error("Could not load image %s: %s", path, exc)
                 continue
@@ -792,8 +793,19 @@ class TaggingWorkflow:
                 cfg = plugins_cfg.get(plugin.name, {})
                 if not cfg.get("enabled", False):
                     continue
-                params = {**plugin.default_params(), **cfg.get("params", {})}
-                plugin_batch = plugin.effective_batch_size(params)
+                try:
+                    params = {**plugin.default_params(), **cfg.get("params", {})}
+                    plugin_batch = plugin.effective_batch_size(params)
+                except (Exception, SystemExit):
+                    # SystemExit too: the tagging finders call this on the
+                    # WorkPlanner thread. Caught here, a plugin's sys.exit()
+                    # costs only its batch size, not the finder's turn.
+                    logger.exception(
+                        "Tag plugin %r could not give its batch size; sizing "
+                        "tag batches without it.",
+                        plugin.name,
+                    )
+                    continue
                 if plugin_batch > 1:
                     max_concurrent = min(max_concurrent, plugin_batch)
         except Exception:
