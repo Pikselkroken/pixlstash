@@ -45,6 +45,7 @@ from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 from tests.utils import (
@@ -217,10 +218,26 @@ def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
             VideoUtils.open_capture(path).isOpened(),
             VideoUtils.extract_representative_video_frames(path),
             UnprocessableImageRegistry().mark_unprocessable(1, path),
+            LikenessParameterUtils.compute_phash_from_file_static(path, None),
+            LikenessParameterUtils.compute_created_at_from_file_static(path, None),
         ]
 
     assert freed == [], "a reader opened the named pipe"
-    assert read == [None, None, None, {}, {}, None, None, 1, False, [], True]
+    assert read == [
+        None,
+        None,
+        None,
+        {},
+        {},
+        None,
+        None,
+        1,
+        False,
+        [],
+        True,
+        None,
+        None,
+    ]
 
 
 def _write_clip(path, side: int) -> str:
