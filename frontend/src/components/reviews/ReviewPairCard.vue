@@ -102,6 +102,7 @@
 // convention as the old overlay and the store's pairSides()).
 import { computed, inject, reactive, ref, watch } from "vue";
 import { getThumbnails } from "../../api/pictures";
+import { appendShareToken } from "../../utils/apiClient";
 import { pairSides } from "../../stores/useReviewSessionsStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { blockingPaneTitle, lockedSetNamesOf } from "./lockedSetCopy";
@@ -198,7 +199,7 @@ const fellBack = reactive(new Set());
 
 function imgSrc(id, ext) {
   if (!backendUrl || id == null) return "";
-  if (ext) return `${backendUrl}/pictures/${id}.${ext}`;
+  if (ext) return appendShareToken(`${backendUrl}/pictures/${id}.${ext}`);
   return thumbSrc(id);
 }
 
@@ -206,7 +207,7 @@ function thumbSrc(id) {
   if (!backendUrl || !thumbs.value) return "";
   const url =
     thumbs.value[String(id)]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`;
-  return `${backendUrl}${url}`;
+  return appendShareToken(`${backendUrl}${url}`);
 }
 
 function openZoom(id, ext) {
