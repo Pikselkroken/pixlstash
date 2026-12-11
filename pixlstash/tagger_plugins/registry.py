@@ -110,9 +110,15 @@ class TaggerPluginManager:
             # SystemExit as well as Exception: a stray sys.exit() in a plugin
             # module body would otherwise take the caller down, which is
             # exactly the failure this containment exists to prevent.
-            # KeyboardInterrupt is deliberately still allowed through.
+            # KeyboardInterrupt is deliberately still allowed through. A
+            # SystemExit's text is only its exit code, so the type name leads it.
             except (Exception, SystemExit) as exc:
-                message = f"Failed to load plugin: {exc}"
+                detail = (
+                    f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, SystemExit) and str(exc)
+                    else str(exc) or type(exc).__name__
+                )
+                message = f"Failed to load plugin: {detail}"
                 logger.warning("%s (%s)", message, path, exc_info=True)
                 self._errors.append(PluginLoadError(name=stem, message=message))
 
@@ -456,7 +462,12 @@ class TaggerPluginManager:
             # down with it.
             instance.plugin_schema()
         except (Exception, SystemExit) as exc:
-            message = f"Failed to initialise {cls.__name__}: {exc}"
+            detail = (
+                f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, SystemExit) and str(exc)
+                else str(exc) or type(exc).__name__
+            )
+            message = f"Failed to initialise {cls.__name__}: {detail}"
             logger.warning("%s (user tagger plugin '%s')", message, stem, exc_info=True)
             self._errors.append(PluginLoadError(name=stem, message=message))
             return
