@@ -345,6 +345,10 @@ or the request is a 400, the same rule the `/dedup/*` routes and the
 (`pixlstash/utils/request_origin.py::require_client_batch_id`). Omit it and the
 server mints an `srv-…`. It is the undo handle, so an unvalidated one lets a
 caller graft its rows into another batch and reverse more than the user did.
+Whichever way it is sent, a request that would add to a batch after another
+undoable change was recorded is refused with **409** before it writes anything,
+since the batch would no longer be one undo step; the requests already applied
+stay one undo step. A dry run writes nothing and is not refused.
 
 Shapes and rules the frontend depends on:
 
