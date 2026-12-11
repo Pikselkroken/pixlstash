@@ -718,6 +718,9 @@ class ImageUtils:
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Image.DecompressionBombError as exc:
+            logger.warning("Could not load image %s: %s", file_path, exc)
+            return None
         except Exception as exc:
             logger.debug(
                 "Could not load image %s via PIL fallback (%s); returning None.",
@@ -1643,6 +1646,9 @@ class ImageUtils:
             # coords.  Both axes have the same factor because the resize is proportional.
             inv_scale = orig_long / max(h, w) if w > 0 else 1.0
             return bgr, inv_scale
+        except Image.DecompressionBombError as exc:
+            logger.warning("load_image_bgr_reduced failed for %s: %s", file_path, exc)
+            return None, 1.0
         except Exception as exc:
             logger.debug("load_image_bgr_reduced failed for %s: %s", file_path, exc)
             return None, 1.0
