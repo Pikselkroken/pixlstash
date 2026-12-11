@@ -20,6 +20,7 @@ so a false refusal is limited to a file that really lies outside them.
 """
 
 import json
+import logging
 import ntpath
 import os
 import shutil
@@ -64,6 +65,7 @@ from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
+    validate_reference_folder_accessible,
     validate_reference_folder_path,
     validate_reference_root,
     whole_disk_refusal,
@@ -293,6 +295,38 @@ def test_blocklist_still_accepts_an_ordinary_folder_and_a_benign_symlink(tmp_pat
     # A relative path is still refused before any resolution happens, so it can
     # never be quietly resolved against the server's working directory.
     assert validate_reference_folder_path("pictures") is not None
+
+
+def test_a_folder_the_server_cannot_list_is_not_accessible(
+    tmp_path, monkeypatch, caplog
+):
+    """The folder is opened, not asked about: ``os.access`` passes a folder
+    whose listing a Windows access list or a macOS privacy denial refuses.
+    The log keeps the refusal."""
+    refused = tmp_path / "refused"
+    refused.mkdir()
+    ordinary = tmp_path / "ordinary"
+    ordinary.mkdir()
+    refused_path = os.path.realpath(refused)
+    scandir = os.scandir
+
+    def refuse_listing(path="."):
+        if path == refused_path:
+            raise PermissionError(f"listing refused: {path}")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", refuse_listing)
+    assert os.access(refused_path, os.R_OK | os.X_OK)
+
+    with caplog.at_level(
+        logging.DEBUG, logger="pixlstash.utils.reference_folder_validator"
+    ):
+        assert (
+            validate_reference_folder_accessible(str(refused))
+            == f"Path is not readable: {refused_path}"
+        )
+    assert any("listing refused" in r.getMessage() for r in caplog.records)
+    assert validate_reference_folder_accessible(str(ordinary)) is None
 
 
 class _CaseFoldingOsPath:
@@ -864,9 +898,10 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
 def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     server, tmp_path
 ):
-    """A video row stored with no format is served by its file's extension
-    until the quality task fills one in (the review cards ask for it so), and
-    is held to it: the same clip asked for as a PNG is not."""
+    """A video row stored with no format is served by its file's extension,
+    to its owner and through a share link, until the quality task fills one
+    in (the review cards ask for it so), and is held to it: the same clip
+    asked for as a PNG is not."""
     folder = tmp_path / "refs"
     folder.mkdir()
     clip = folder / "clip.mp4"
@@ -886,17 +921,34 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
 
         served = owner.get(f"/pictures/{pic_id}.mp4")
         as_png = owner.get(f"/pictures/{pic_id}.png")
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
     finally:
         owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        shared = visitor.get(f"http://testserver/share/{link}.mp4")
+        shared_as_png = visitor.get(f"http://testserver/share/{link}.png")
+    finally:
+        visitor.close()
 
     assert (served.status_code, served.content) == (200, clip.read_bytes())
     assert as_png.status_code == 400
+    assert (shared.status_code, shared.content) == (200, clip.read_bytes())
+    assert shared_as_png.status_code == 404
 
 
 def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
     """The original is sent with the type its format maps to, and a format
     the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed."""
+    guessed from the path; neither may be sniffed, and a share link serves the
+    unnamed one unsniffed too."""
     folder = tmp_path / "refs"
     folder.mkdir()
     tif = folder / "scan.tif"
@@ -915,14 +967,28 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
 
         served_tif = owner.get(f"/pictures/{tif_id}.tif")
         served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=unknown_id,
+            watermark=False,
+        )
     finally:
         owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        shared_unknown = visitor.get(f"http://testserver/share/{link}.xyz")
+    finally:
+        visitor.close()
 
     assert served_tif.status_code == 200
     assert served_tif.headers["content-type"] == "image/tiff"
     assert served_unknown.status_code == 200
     assert served_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown):
+    assert shared_unknown.status_code == 200
+    for served in (served_tif, served_unknown, shared_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
 
 

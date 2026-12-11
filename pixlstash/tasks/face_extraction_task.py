@@ -21,7 +21,6 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.face_utils import FaceUtils
@@ -247,6 +246,8 @@ class FaceExtractionTask(BaseTask):
             all_changed: list = []
             pending_flushes: list = []
             for i in range(0, len(self._pictures), self._FLUSH_CHUNK_SIZE):
+                if self._stop_event.is_set():
+                    break
                 chunk = self._pictures[i : i + self._FLUSH_CHUNK_SIZE]
                 changed, bulk_faces, bulk_thumbnail_crops = self._extract_features(
                     chunk,
@@ -256,8 +257,6 @@ class FaceExtractionTask(BaseTask):
                 preload_wait_s = 0.0  # only charge it to the first chunk
                 pending_flushes.append((bulk_faces, bulk_thumbnail_crops))
                 all_changed.extend(changed or [])
-                if self._stop_event.is_set():
-                    break
 
             # Release preloaded numpy arrays immediately - each BGR image can
             # be several MB; a batch of 64 can be 500+ MB held unnecessarily.
@@ -663,9 +662,6 @@ class FaceExtractionTask(BaseTask):
         cap = VideoUtils.open_capture(file_path)
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
             frames: list[tuple[int, np.ndarray]] = []
             inv_scale = 1.0
 
@@ -683,6 +679,11 @@ class FaceExtractionTask(BaseTask):
             ret, frame = cap.read()
             if ret and frame is not None:
                 frames.append((0, reduced(frame)))
+            elif frame_count < 1:
+                # Checked after reading frame 0: a clip saved without its
+                # length reports no frame count but still has that frame.
+                logger.warning("No frames found in video: %s", file_path)
+                return [], 1.0
             step = max(1, frame_count // 3)
             for frame_index in range(step, frame_count, step):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
@@ -768,7 +769,10 @@ class FaceExtractionTask(BaseTask):
                 _batch_paths.append(_p)
                 _batch_imgs.append(_bimg)
         setup_s += time.time() - _setup_start
-        if _batch_imgs:
+        # A stop that landed during init skips detection: a process's first GPU
+        # call can take a minute, and the picture loop below discards the result
+        # once the task is stopped.
+        if _batch_imgs and not self._stop_event.is_set():
             _infer_start = time.time()
             _batch_results = FaceExtractionTask.detect_faces_in_images(
                 self._insightface_app, _batch_imgs
@@ -1003,15 +1007,16 @@ class FaceExtractionTask(BaseTask):
             if need_faces:
                 # Held, not stored as having no face, while its drive is
                 # unplugged: the finder looks only for a picture with no Face
-                # row. Another stage may have held it first.
+                # row. Another stage may have held it first. `nothing_read`
+                # and the `exists` test are shortcuts, not needed for
+                # correctness: a file that was read or is there is in a folder
+                # that is not empty, which the location checks do not hold
+                # unless it cannot be listed. They save a listing per picture.
                 if (
                     nothing_read
                     and not os.path.exists(file_path)
-                    and (
-                        self._db.unprocessable_images.mark_unreachable(
-                            pic.id, file_path
-                        )
-                        or file_location_is_unreachable(file_path, ())
+                    and self._db.unprocessable_images.hold_if_unreachable(
+                        pic.id, file_path
                     )
                 ):
                     continue

@@ -39,7 +39,7 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
@@ -72,6 +72,7 @@ from pixlstash.hub.bootstrap import (
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services.e2e_seed_service import seed_reference_folder
 from pixlstash.services.e2e_workflow_seed import seed_workflows
+from pixlstash.services.library_downgrade import downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchService
 from pixlstash.services.workflow_bindings import migrate_workflow_folder
 from pixlstash.services.workflow_events import announce_changed_workflows
@@ -314,6 +315,15 @@ class VersionResponse(BaseModel):
             "Absent on every other install."
         ),
     )
+    downgrade_to: str | None = Field(
+        default=None,
+        description=(
+            "Dev and rc builds only: the last release, which "
+            "`POST /libraries/active/downgrade` takes the open library down "
+            "to. Null on a final release."
+        ),
+        examples=["2.0.4"],
+    )
 
 
 class SessionStatusResponse(BaseModel):
@@ -322,6 +332,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -1500,6 +1518,7 @@ class Server(
             forwarded_allow_ips=uvicorn_forwarded_allow_ips(
                 self._server_config.get("trusted_proxies") or []
             ),
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -2026,6 +2045,7 @@ class Server(
                 "install_type": install_type,
                 "docker_variant": docker_variant,
                 "desktop_nonce": Server._desktop_nonce_for(request),
+                "downgrade_to": downgrade_target(version),
             }
 
         @self.api.get("/scalar", include_in_schema=False)
@@ -2400,7 +2420,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

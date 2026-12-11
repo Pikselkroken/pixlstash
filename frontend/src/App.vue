@@ -260,6 +260,7 @@ const photosDialogOpen = ref(false);
 // still refreshes it for everything else that reads this ref.
 const installType = ref(defaultInstallType());
 const appVersion = ref("");
+const downgradeTo = ref("");
 const dockerVariant = ref("gpu");
 const loading = ref(null);
 const error = ref(null);
@@ -1059,6 +1060,9 @@ onMounted(async () => {
       if (typeof data?.docker_variant === "string") {
         dockerVariant.value = data.docker_variant;
       }
+      if (typeof data?.downgrade_to === "string") {
+        downgradeTo.value = data.downgrade_to;
+      }
     })
     .catch(() => {});
   // fetchConfig() (GET /users/me/config) and librariesStore.refresh() (GET
@@ -1150,6 +1154,7 @@ defineExpose({
         :check-for-updates="userPrefsStore.checkForUpdates"
         :active-library-name="activeLibraryName"
         :lightbox-open="lightboxOpen"
+        :downgrade-to="downgradeTo"
         @open-settings="openSettingsDialog"
         @detach-lightbox="gridContainer?.detachLightbox()"
         @attach-lightbox="attachLightbox"

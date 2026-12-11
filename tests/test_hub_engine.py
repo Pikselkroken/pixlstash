@@ -1210,7 +1210,7 @@ class TestLoosePermissionsAreReportedOnce:
     def test_a_world_writable_folder_is_warned_about_once(
         self, tmp_path, monkeypatch, caplog
     ):
-        monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
         directory = tmp_path / "lib"
         directory.mkdir()
         os.chmod(directory, 0o777)
@@ -1234,7 +1234,7 @@ class TestLoosePermissionsAreReportedOnce:
     def test_a_mode_loosened_again_after_it_was_tightened_is_warned_about_again(
         self, tmp_path, monkeypatch, caplog
     ):
-        monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
         directory = tmp_path / "lib"
         directory.mkdir(mode=0o700)
         # The vault sits below the hub's folder, as the scratch library does,

@@ -1351,6 +1351,31 @@ def test_full_backfill_emits_once_at_drain_not_per_batch():
         temp_dir.cleanup()
 
 
+def test_a_held_picture_does_not_keep_the_backfill_from_draining():
+    """A held picture is never scored, so the drain gate must not wait for it."""
+    temp_dir, client, server = _setup()
+    try:
+        held = _upload_picture(client, "Bad1.png")
+        scored = _upload_picture(client, "Bad2.png")
+        server.vault._work_planner.stop()
+        for p in (held, scored):
+            _prepare_for_scoring(server, p)  # embedding + NULL score
+        server.vault.db.unprocessable_images.mark_unreachable(
+            held, os.path.join(temp_dir.name, "unmounted", "Bad1.png")
+        )
+
+        events = _capture_smart_score_events(server)
+
+        _set_smart_score(server, scored, 0.6)
+        server.vault._on_task_completed(
+            _fake_smart_score_completion([scored], [scored]), None
+        )
+        assert events == [{"picture_ids": [scored], "fields": ["smart_score"]}]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
 # --------------------------------------------- own-origin edit must not self-pill at drain
 #
 # Regression (#self-pill): when a user's own anomaly-tag edit is the LAST unscored picture

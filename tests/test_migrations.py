@@ -3,6 +3,7 @@ and on an upgrade from the pre-snapshots (v1.4.1) schema with real data."""
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -2717,3 +2718,119 @@ def test_0158_clears_the_thumbnail_of_a_turned_tiff_only():
             "unread.tif": kept,
             "turned.jpg": kept,
         }
+
+
+_REVISION_BEFORE_BOX_TURN = "0163_add_face_detail_bbox"
+
+
+def _seed_segment_boxes(db_path, pictures, box):
+    """Give each picture in *pictures* (``file_path`` -> column overrides) one
+    Segment row carrying *box*, and set the vault back to before 0164.
+    """
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        for path, columns in pictures.items():
+            insert_minimal_row(conn, "picture", file_path=path, **columns)
+            (picture_id,) = conn.execute(
+                "SELECT id FROM picture WHERE file_path = ?", (path,)
+            ).fetchone()
+            insert_minimal_row(
+                conn, "detection", picture_id=picture_id, bbox=json.dumps(box)
+            )
+        conn.execute(
+            "UPDATE alembic_version SET version_num = ?", (_REVISION_BEFORE_BOX_TURN,)
+        )
+        conn.commit()
+
+
+def _segment_boxes(db_path):
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        return {
+            path: json.loads(bbox)
+            for path, bbox in conn.execute(
+                "SELECT picture.file_path, detection.bbox FROM detection "
+                "JOIN picture ON picture.id = detection.picture_id"
+            )
+        }
+
+
+def test_0164_turns_segment_boxes_onto_the_picture_as_shown():
+    """For each orientation 2-8, a photo's Segment box lands on the same pixels
+    of the image ``exif_transpose`` turns; a TIFF, a video, an upright photo and
+    a photo with no stored size keep the box as stored.
+    """
+    from PIL import Image, ImageOps
+
+    width, height = 40, 24
+    stored_box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=width, height=height)
+    pictures = {f"o{o}.jpg": dict(photo, orientation=o) for o in range(2, 9)}
+    pictures.update(
+        {
+            "turned.tif": dict(photo, format="TIFF", orientation=6),
+            "turned.mp4": dict(photo, format="MP4", is_video=1, orientation=6),
+            "upright.jpg": dict(photo, orientation=1),
+            "unsized.jpg": dict(photo, width=None, orientation=6),
+        }
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, pictures, stored_box)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        boxes = _segment_boxes(db_path)
+
+    expected = dict.fromkeys(
+        ("turned.tif", "turned.mp4", "upright.jpg", "unsized.jpg"), stored_box
+    )
+    for orientation in range(2, 9):
+        stored = Image.new("L", (width, height))
+        stored.paste(255, stored_box)
+        stored.getexif()[0x0112] = orientation
+        shown = ImageOps.exif_transpose(stored)
+        expected[f"o{orientation}.jpg"] = list(shown.getbbox())
+    assert boxes == expected
+
+
+def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
+    """A picture named by a rotate in the operation log loses its Segment rows,
+    whatever its orientation; a picture no rotate names keeps its row.
+    """
+    box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=40, height=24)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(
+            db_path,
+            {
+                "rotated.jpg": dict(photo, orientation=6),
+                "rotated_upright.jpg": dict(photo, orientation=1),
+                "kept.jpg": dict(photo, orientation=1),
+            },
+            box,
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rotated_ids = [
+                picture_id
+                for (picture_id,) in conn.execute(
+                    "SELECT id FROM picture WHERE file_path LIKE 'rotated%' ORDER BY id"
+                )
+            ]
+            insert_minimal_row(
+                conn,
+                "operation",
+                op_type="pictures.rotate",
+                target_ids=json.dumps(rotated_ids),
+                status="applied",
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert _segment_boxes(db_path) == {"kept.jpg": box}

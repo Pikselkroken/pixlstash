@@ -19,6 +19,7 @@ from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
 from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
+from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -474,10 +475,15 @@ class ExportUtils:
         Boxes are pixel ``xyxy``; when the export is downscaled the box
         coordinates and reported dimensions are scaled to match the exported
         image. Florence detections carry no confidence, so ``score`` defaults
-        to ``0.0``.
+        to ``0.0``. The dimensions are the picture's as shown, as the boxes
+        are.
         """
-        width = getattr(pic, "width", None)
-        height = getattr(pic, "height", None)
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (None, None)
         objects = []
         for det in detections:
             bbox = det.bbox
@@ -523,8 +529,14 @@ class ExportUtils:
 
         See docs/integration_architecture.md §11.1 for the contract.
         """
-        width = getattr(pic, "width", None) or 0
-        height = getattr(pic, "height", None) or 0
+        # The boxes are on the picture as shown, so they are normalised by
+        # its shown size.
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (0, 0)
 
         def _norm(value, size):
             return max(0, min(1000, int(round(value / size * 1000))))
@@ -1194,6 +1206,8 @@ class ExportUtils:
                         continue
                     try:
                         with Image.open(full_path) as img:
+                            # Face boxes are on the picture as shown.
+                            img = exif_transposed(img)
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
@@ -1578,6 +1592,9 @@ class ExportUtils:
         try:
             params = ExportUtils._parse_export_params(request, background_data)
             token_scope = getattr(request.state, "token_scope", None)
+            # A share link that removes metadata (#3143) cannot ask to keep it.
+            if token_scope is not None and token_scope.strip_metadata:
+                params["keep_generation_data"] = False
             if token_scope is not None and token_scope.watermark:
                 watermark_bytes = get_user_watermark_bytes(
                     server.hub_engine, request.state.auth_user_id

@@ -31,13 +31,15 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from sqlalchemy import event
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
-from pixlstash.tasks import MissingOrientationFinder, OrientationTask
+from pixlstash.services import scrapheap_service
+from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
@@ -404,7 +406,7 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
     drive.mkdir()
     path = _write_corrupt_jpeg(drive / "a.jpg")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         pic_id = _seed_picture(vault, path)
         shutil.rmtree(drive)
 
@@ -413,11 +415,37 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+def test_a_full_registry_still_says_skip_a_file_on_an_unmounted_drive(
+    tmp_path, monkeypatch
+):
+    """Held or not, a picture whose drive is gone is skipped, and its folder is
+    listed once per ask: a second listing is a second wait on a dead mount."""
+    listed = []
+    real = scrapheap_service.file_location_is_unreachable
+
+    def counting(file_path, roots, mount_points=()):
+        listed.append(file_path)
+        return real(file_path, roots, mount_points)
+
+    monkeypatch.setattr(scrapheap_service, "file_location_is_unreachable", counting)
+    gone = str(tmp_path / "drive" / "a.jpg")
+    there = str(_write_corrupt_jpeg(tmp_path / "b.jpg"))
+    registry = UnprocessableImageRegistry(max_entries=1)
+
+    assert registry.hold_if_unreachable(1, gone)
+    assert registry.hold_if_unreachable(1, gone), "already held"
+    assert registry.hold_if_unreachable(2, gone), "registry full"
+    assert not registry.is_suppressed(2)
+    assert not registry.hold_if_unreachable(3, there)
+    assert registry.hold_if_unreachable(None, gone), "no id to hold, still skipped"
+    assert listed == [gone, gone, gone, there, gone]
+
+
 @pytest.fixture(scope="module")
 def unmounted_vault(tmp_path_factory):
     """One vault whose pictures live in a folder that does not exist."""
     root = tmp_path_factory.mktemp("unmounted")
-    with Vault(image_root=str(root)) as vault:
+    with Vault(image_root=str(root / "library")) as vault:
         yield vault, root / "drive"
 
 
@@ -575,9 +603,9 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
     tmp_path, size_recorded
 ):
     """Only an unplugged drive holds a picture back. A file that is there but
-    will not decode gets -1.0 from both score passes and an empty caption,
-    though a stage marked it first: the quality pass's size backfill, or
-    another stage that read it."""
+    will not decode gets -1.0 from both score passes, an empty caption,
+    orientation 1 and the "no face" row, though a stage marked it first: the
+    quality pass's size backfill, or another stage that read it."""
     path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, path)
@@ -598,6 +626,18 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
         DescriptionTask(
             vault.db, _NoCaptionWorkflow(per_picture=True), [pic]
         )._run_task()
+        OrientationTask(vault.db, [pic])._run_task()
+        faces = FaceExtractionTask(
+            vault.db,
+            SimpleNamespace(keep_models_in_memory=True),
+            [SimpleNamespace(id=pic_id, file_path=path, description=None)],
+        )
+        # No model is loaded: a file that will not decode never reaches
+        # detection.
+        faces._init_insightface_app = lambda: None
+        faces._run_task()
+        for write in faces.pending_writes:
+            write.result()
 
         assert vault.db.run_task(
             lambda session: (
@@ -606,8 +646,12 @@ def test_a_picture_that_will_not_decode_in_a_reachable_folder_is_scored(
                 ).first(),
                 session.get(Picture, pic_id).text_score,
                 session.get(Picture, pic_id).description,
+                session.get(Picture, pic_id).orientation,
+                session.exec(
+                    select(Face.face_index, Face.bbox_).where(Face.picture_id == pic_id)
+                ).all(),
             )
-        ) == (-1.0, -1.0, "")
+        ) == (-1.0, -1.0, "", 1, [(-1, None)])
 
 
 def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
@@ -626,7 +670,7 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     (tmp_path / "folder.jpg").mkdir()
     (tmp_path / "b.jpg").write_bytes(b"b")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         unmounted = _seed_picture(vault, str(drive / "a.jpg"))
         not_a_file = _seed_picture(vault, str(tmp_path / "folder.jpg"))
         readable = _seed_picture(vault, str(tmp_path / "b.jpg"))
@@ -681,6 +725,167 @@ def test_a_hash_read_refused_for_permission_holds_the_picture(tmp_path, monkeypa
         MissingPixelShaFinder(vault.db).find_task().run()
 
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_refused_hash_read_is_judged_by_its_own_error(tmp_path, monkeypatch):
+    """The registry reads the reason from the hash read's error. Opening the
+    file again could fail for another reason, here for want of file handles,
+    and would leave a file the server may not read to be retried."""
+    (tmp_path / "a.jpg").write_bytes(b"a")
+
+    def _refused(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    def _no_handles(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _refused)
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _no_handles, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
+
+        MissingPixelShaFinder(vault.db).find_task().run()
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
+    tmp_path, monkeypatch
+):
+    """A file another program keeps open fails the same way on every read. It
+    is read again a few times, then held, and the hash finder runs dry."""
+    (tmp_path / "a.jpg").write_bytes(b"a")
+
+    def _no_handles(_path):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _no_handles)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
+        registry = vault.db.unprocessable_images
+        finder = MissingPixelShaFinder(vault.db)
+
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+            assert not registry.is_suppressed(pic_id)
+            task = finder.find_task()
+            task.run()
+            finder.on_task_complete(task, None)
+
+        assert registry.is_suppressed(pic_id)
+        assert finder.find_task() is None
+
+
+@pytest.mark.parametrize(
+    ("failure", "held"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
+    ],
+    ids=["out-of-file-handles", "permission-denied"],
+)
+def test_an_embedding_read_is_retried_only_when_the_machine_failed(
+    tmp_path, monkeypatch, failure, held
+):
+    """A read that fails for want of file handles says nothing about the file.
+    The picture is not held, so it stays similarity work and is read again. A
+    file the server may not read is held, as the hash stage holds it."""
+    path = tmp_path / "a.png"
+    path.write_bytes(b"a")
+    real_open = Image.open
+
+    def _open(fp, *args, **kwargs):
+        if str(fp) == str(path):
+            raise failure
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", _open)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        registry = vault.db.unprocessable_images
+        assert registry.is_suppressed(pic_id) is held
+        work = _fetch_work_ids(vault, registry.active_suppressed_ids())
+        assert (pic_id in work) is not held
+
+
+def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
+    tmp_path, monkeypatch
+):
+    """The embedding finder has no cursor, so a picture left to retry is picked
+    again at once. Once the reads have failed the limit's number of times the
+    picture is held, and the finder runs dry so a duplicate scan can start."""
+    path = tmp_path / "a.png"
+    path.write_bytes(b"a")
+    real_open = Image.open
+
+    def _open(fp, *args, **kwargs):
+        if str(fp) == str(path):
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", _open)
+    engine = SimpleNamespace(
+        clip_embedding_workflow=SimpleNamespace(suggested_batch_size=lambda: 1)
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+        registry = vault.db.unprocessable_images
+        finder = MissingImageEmbeddingFinder(vault.db, lambda: engine)
+
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+            assert not registry.is_suppressed(pic_id)
+            task = finder.find_task()
+            task._preload_images_task()
+            task._process_preloaded(task._wait_for_preload())
+            finder.on_task_complete(task, None)
+
+        assert registry.is_suppressed(pic_id)
+        assert finder.find_task() is None
+
+
+@pytest.mark.parametrize(
+    ("failure", "held"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
+    ],
+    ids=["out-of-file-handles", "permission-denied"],
+)
+def test_a_failed_load_holds_the_picture_only_when_the_file_can_be_read(
+    tmp_path, monkeypatch, failure, held
+):
+    """The thumbnail, quality, drawn-face and colour stages get only a None back
+    from their loader, so they cannot tell why it failed. The registry reads the
+    file before it holds the picture, and a file the machine cannot open just
+    now is tried again instead of being held for the session."""
+    corrupt_path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
+
+    def _open(file, *args, **kwargs):
+        if os.path.basename(str(file)) == "corrupt.jpg":
+            raise failure
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _open, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, corrupt_path)
+        finder = MissingThumbnailFinder(vault.db, vault.library_picture_path)
+        task = finder.find_task()
+
+        assert task._run_task() == {"changed_count": 0}
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id) is held
+        finder.on_task_complete(task, None)
+        assert (finder.find_task() is None) is held
 
 
 def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
@@ -893,7 +1098,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 ):
     """The registry holds up to 100 000 pictures, more than SQLite allows as
     variables in one statement, so the held set is not bound one id each."""
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
         if make_work is not None:
@@ -931,6 +1136,30 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
             event.remove(vault.db._engine, "connect", _lower_limit)
 
         assert found == (1 if isinstance(found, int) else {free})
+
+
+def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+
+        def _make_work(session):
+            for picture_id in (held, free):
+                _await_tagging(session, picture_id)
+                session.add(Tag(tag="dog", picture_id=picture_id))
+                session.get(Picture, picture_id).description = "A dog."
+            session.commit()
+
+        vault.db.run_task(_make_work)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+
+        progress = vault._build_worker_progress_snapshot()
+
+        assert progress[TaskType.TAGGER.value]["remaining"] == 1
+        assert progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"] == 1
+        assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
 
 
 class _ReadsOnlyFilesThatAreThere:
@@ -976,3 +1205,24 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
     assert (
         vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
     )
+
+
+def test_a_picture_is_held_by_its_library_folder_as_the_purge_judges_it(tmp_path):
+    """A file deleted from a library folder that is there is not held, even
+    when it was the only file in its folder: the purge removes its row. A
+    picture under a library folder that is gone is held until it is back."""
+    library = tmp_path / "library"
+    with Vault(image_root=str(library)) as vault:
+        (library / "emptied").mkdir()
+        assert not vault.db.unprocessable_images.mark_unreachable(
+            1, str(library / "emptied" / "a.jpg")
+        )
+
+    drive = tmp_path / "drive"
+    registry = UnprocessableImageRegistry()
+    registry.use_library_locations(lambda: ((str(drive),), ()))
+    assert registry.mark_unreachable(2, str(drive / "sub" / "b.jpg"))
+    assert registry.is_suppressed(2)
+    drive.mkdir()
+    (drive / "c.jpg").write_bytes(b"c")
+    assert not registry.is_suppressed(2)
