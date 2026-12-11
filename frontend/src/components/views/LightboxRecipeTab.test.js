@@ -1283,7 +1283,9 @@ describe("the lightbox Edit tab", () => {
     expect(stripMenu().querySelector(".ctx-label")).toBeNull();
     expect(stripVerb("clear-picks")).toBeNull();
     expect(stripVerb("save").textContent).toContain("Save picture");
-    expect(stripVerb("delete").textContent.trim()).toMatch(/ Delete$/);
+    expect(stripVerb("delete").textContent.replace("mdi-delete", "").trim()).toBe(
+      "Delete",
+    );
     stripVerb("delete").click();
     await flush();
     expect(wrapper.emitted("delete-picture")).toEqual([[null, { ids: ["3"] }]]);
@@ -1297,6 +1299,18 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.filmstripPicks).toEqual([]);
     expect(stripMenu()).toBeNull();
+    thumb.remove();
+  });
+
+  it("counts every member of a stack shut in the strip in Delete", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png", stack_id: 40, stack_count: 4 },
+    ]);
+    const thumb = document.body.appendChild(document.createElement("button"));
+    await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
+    expect(stripVerb("delete").textContent).toContain("Delete 4 pictures");
+    expect(stripVerb("save").textContent).toContain("Save picture");
     thumb.remove();
   });
 

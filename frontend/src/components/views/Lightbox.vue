@@ -5697,6 +5697,15 @@ const filmstripMenuView = computed(() => {
   const many = count > 1;
   const noun = mediaActionInfo(filmstripRow(menu.ids[0]))?.noun || "picture";
   const pictures = many ? `${count} pictures` : noun;
+  // A stack shut in the strip shows its cover alone, and the grid's delete
+  // takes every member of it: say so in the count.
+  const doomed = menu.ids.reduce((sum, id) => {
+    const row = filmstripRow(id);
+    const stackId = getPictureStackId(row);
+    const shut = stackId && !lightboxExpandedStackIds.value.has(stackId);
+    return sum + (shut ? Math.max(1, getLightboxStackCount(row)) : 1);
+  }, 0);
+  const doomedPictures = doomed > 1 ? `${doomed} pictures` : noun;
   return {
     heading: menu.picked
       ? `${count} ${count === 1 ? "picture" : "pictures"} picked`
@@ -5706,8 +5715,8 @@ const filmstripMenuView = computed(() => {
     saveLabel: `Save ${pictures}`,
     deleteLabel: props.inScrapheap
       ? `Delete ${many ? `${pictures} ` : ""}forever…`
-      : many
-        ? `Delete ${pictures}`
+      : doomed > 1
+        ? `Delete ${doomedPictures}`
         : "Delete",
   };
 });
