@@ -382,3 +382,55 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
   });
 });
+
+// Changing the thumbnail size on a large stacked library stalled for tens of
+// seconds (#3662). Every stacked card reads the stack colours while it renders,
+// and the colour map depended on each row of the grid, so every thumbnail that
+// landed made the next render re-check, and often re-walk, the whole grid.
+describe("useStackOrdering: stack colours depend on the grid, not each row", () => {
+  function countingGrid(n) {
+    const reads = { stack: 0 };
+    const cards = Array.from({ length: n }, (_, i) => {
+      let stackId = Math.floor(i / 2) + 1;
+      return {
+        id: i + 1,
+        get stack_id() {
+          reads.stack += 1;
+          return stackId;
+        },
+        set stack_id(value) {
+          stackId = value;
+        },
+      };
+    });
+    return { cards, reads };
+  }
+
+  it("does not walk the grid again when a row changes in place", () => {
+    const { cards, reads } = countingGrid(500);
+    const stack = makeStack(cards);
+    const first = stack.grid.value[0];
+    stack.getStackCardColor(first);
+    expect(reads.stack).toBeGreaterThan(0);
+
+    reads.stack = 0;
+    stack.grid.value[250].stack_id = 999;
+    stack.getStackCardColor(first);
+    expect(reads.stack).toBeLessThan(5);
+  });
+
+  it("still recolours when a row is replaced", () => {
+    const stack = makeStack([
+      { id: 1, stack_id: 1 },
+      { id: 2, stack_id: 2 },
+    ]);
+    const second = stack.grid.value[1];
+    const before = stack.getStackCardColor(second);
+    // Stack 2 now appears first, so it takes the first stack's colour.
+    stack.grid.value[0] = { id: 1, stack_id: 2 };
+    expect(stack.getStackCardColor(second)).not.toBe(before);
+    expect(stack.getStackCardColor(second)).toBe(
+      stack.getStackCardColor(stack.grid.value[0]),
+    );
+  });
+});

@@ -8461,16 +8461,25 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       return;
     }
     // id → current slot, for results whose slot moved while the batch was in
-    // flight. Built once per batch (not per image) so the write-back stays linear.
+    // flight. Built once per batch (not per image) so the write-back stays linear,
+    // and only when a picture is no longer in its slot: it walks the whole grid,
+    // and a large library asks for thumbnails often, one picture at a time on a
+    // retry (#3662).
     // First occurrence wins: an expanded stack can repeat a picture id, and the
     // leader row is the one a positional write would have targeted.
-    const movedIndexById = new Map();
-    for (let i = 0; i < allGridImages.value.length; i += 1) {
-      const existingId = allGridImages.value[i]?.id;
-      if (existingId == null) continue;
-      const key = String(existingId);
-      if (!movedIndexById.has(key)) movedIndexById.set(key, i);
-    }
+    let movedIndexById = null;
+    const movedIndexOf = (id) => {
+      if (!movedIndexById) {
+        movedIndexById = new Map();
+        for (let i = 0; i < allGridImages.value.length; i += 1) {
+          const existingId = allGridImages.value[i]?.id;
+          if (existingId == null) continue;
+          const key = String(existingId);
+          if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+        }
+      }
+      return movedIndexById.get(String(id));
+    };
     for (let i = 0; i < gridImages.length; i++) {
       const img = gridImages[i];
       // Skip null-id slots: the snapshot was taken before the grid was fully
@@ -8491,7 +8500,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // holds the right picture, so the common no-movement case is unchanged.
       let targetIndex = start + i;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
-        const moved = movedIndexById.get(String(img.id));
+        const moved = movedIndexOf(img.id);
         if (moved === undefined) {
           // Picture left the grid entirely (filtered out, or collapsed into a
           // stack) - nothing to update.
