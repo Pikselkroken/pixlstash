@@ -9,6 +9,7 @@ import { useDedupStore } from "../stores/useDedupStore.js";
 import { useGridFetch } from "./useGridFetch.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
 import { useNoticeStore } from "../stores/useNoticeStore.js";
+import { useOperationStore } from "../stores/useOperationStore.js";
 import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore.js";
 import { filterChips } from "../utils/filterChips.js";
 import {
@@ -845,6 +846,7 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
     ["while a batch the server read before it is in flight", TOTAL, "read-before"],
     ["while a batch the server read after it is in flight", TOTAL, "read-after"],
     ["before the background stream starts", 1_400, "before-stream"],
+    ["while the early tail is in flight", TOTAL, "before-stream"],
   ])(
     "keeps every later picture in its own cell after a delete %s",
     async (_case, total, moment) => {
@@ -877,6 +879,34 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
       await harness.grid.fetchAllGridImages({ force: true });
 
       expect(refs.allGridImages.value.map((row) => row.id)).toEqual(server);
+    },
+  );
+
+  // A move to the Scrapheap takes picture 3 out of the server's list at once,
+  // while the grid keeps its tile, ghosted, until the undo window closes.
+  it.each([
+    ["a background batch", 5200],
+    ["the early tail", TAIL_START],
+  ])(
+    "keeps every later picture in its own cell when a Scrapheap move lands while %s is read",
+    async (_case, movedAt) => {
+      const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
+      let server = all;
+      streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+        if (offset === movedAt && server === all) {
+          server = all.filter((id) => id !== 3);
+          useOperationStore().markGhosted([3]);
+        }
+        const pictures = server
+          .slice(offset, offset + batchLimit)
+          .map((id) => ({ id }));
+        return Promise.resolve({ pictures });
+      });
+      const { grid, refs } = makeHarness();
+
+      await grid.fetchAllGridImages({ force: true });
+
+      expect(refs.allGridImages.value.map((row) => row.id)).toEqual(all);
     },
   );
 });

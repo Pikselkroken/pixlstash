@@ -1,4 +1,4 @@
-import { ref, computed, nextTick } from "vue";
+import { ref, computed, nextTick, toRaw } from "vue";
 import { isReadOnly } from "../utils/apiClient";
 import {
   getPictureCount,
@@ -42,6 +42,7 @@ import { useProjectStore } from "../stores/useProjectStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useInboxStore } from "../stores/useInboxStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
+import { useOperationStore } from "../stores/useOperationStore";
 import { errorDetail } from "../utils/apiError";
 import {
   ALL_PICTURES_ID,
@@ -133,6 +134,7 @@ export function useGridFetch(
   const userPrefsStore = useUserPrefsStore();
   const inboxStore = useInboxStore();
   const noticeStore = useNoticeStore();
+  const operationStore = useOperationStore();
 
   // The three folder facets are one selection in the sidebar; the query wants
   // them as separate params.
@@ -1417,7 +1419,7 @@ export function useGridFetch(
           total > FIRST_BATCH && backgroundGap > TAIL_THRESHOLD;
         // Effective end of the background region: extends to `total` when we
         // skip the early tail so every item is eventually fetched.
-        const lastBatchStart = shouldFetchTailEarly
+        let lastBatchStart = shouldFetchTailEarly
           ? potentialLastBatchStart
           : total;
 
@@ -1485,12 +1487,38 @@ export function useGridFetch(
           });
         }
 
+        // A move to the Scrapheap leaves its rows in the grid, ghosted, while
+        // its undo is open, but takes them out of the server's list at once:
+        // past them, the server's offsets are lower by their count.
+        const ghostsBefore = (end) => {
+          if (!operationStore.ghostPictureIds.length) return 0;
+          const ghosts = new Set(
+            operationStore.ghostPictureIds.map(getPictureId),
+          );
+          const grid = toRaw(allGridImages.value);
+          let count = 0;
+          for (let i = 0; i < Math.min(end, grid.length); i++) {
+            if (ghosts.has(getPictureId(grid[i]?.id))) count += 1;
+          }
+          return count;
+        };
+
         const lastResTimed = await tailReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
         fetchPhaseTimings.tailBatchMs = lastResTimed?.elapsedMs ?? null;
         if (lastResTimed?.body) {
-          const lastPics = lastResTimed?.body?.pictures ?? [];
-          splicePictures(lastPics, potentialLastBatchStart);
+          if (
+            allGridImages.value === streamGrid &&
+            ghostsBefore(potentialLastBatchStart) === 0
+          ) {
+            const lastPics = lastResTimed?.body?.pictures ?? [];
+            splicePictures(lastPics, potentialLastBatchStart);
+          } else {
+            // Rows went or were ghosted while the tail was out, and the server
+            // may have read it on either side of that, so its cells are not
+            // known; the background stream reads to the end instead.
+            lastBatchStart = total;
+          }
         }
 
         lastFetchSuccess.value = { key: fetchKey, at: Date.now() };
@@ -1526,15 +1554,17 @@ export function useGridFetch(
         while (bgOff < lastBatchStart) {
           if (fetchAllGridImages.lastRequestId !== requestId) return;
           followRemovals();
+          const ghosts = ghostsBefore(bgOff);
           const limit = Math.min(BG_BATCH, lastBatchStart - bgOff);
           const bgResTimed = await timeRequest(
             streamPictures(streamQuery, {
-              offset: bgOff,
+              offset: bgOff - ghosts,
               batchLimit: limit,
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
-          if (followRemovals()) continue;
+          // A move or its undo while the batch was out: read it again.
+          if (followRemovals() || ghostsBefore(bgOff) !== ghosts) continue;
           const bgOffset = bgOff;
           bgOff += limit;
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
