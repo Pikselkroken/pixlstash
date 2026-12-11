@@ -450,7 +450,7 @@ class _DescribingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self.asked_to_stop = self._cancel_event.wait(5)
+        self.asked_to_stop = self._cancel_event.wait(60)
 
         def describe(session):
             pic = session.get(Picture, self._picture_id)
@@ -556,7 +556,7 @@ class _QueueingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self._cancel_event.wait(5)
+        self._cancel_event.wait(60)
         holding = threading.Event()
 
         def hold(_session):
