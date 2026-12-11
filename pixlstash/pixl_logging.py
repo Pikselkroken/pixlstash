@@ -33,8 +33,10 @@ class _SuppressFilter(logging_.Filter):
         return not any(msg.startswith(p) for p in _UVICORN_NOISE_PREFIXES)
 
 
-# /share/<token>.<ext> carries the raw token as the file name.
-_SHARE_PATH = re.compile(r"(/share/)[^/?#\s\"]+")
+# /share/<token>.<ext> carries the raw token as the file name. Tokens are
+# secrets.token_urlsafe(32), 43 URL-safe characters; matching only that shape
+# keeps a folder named share in a file path, such as ~/.local/share.
+_SHARE_PATH = re.compile(r"(/share/)[A-Za-z0-9_-]{43}")
 _QUERY_PAIR = re.compile(r"([?&])([^=&#\s\"]+)=([^&#\s\"]*)")
 
 
