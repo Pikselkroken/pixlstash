@@ -61,7 +61,7 @@ from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
     get_tagger_plugin_manager,
@@ -472,6 +472,15 @@ class Vault:
             reference_folder_mount_points=self.reference_folder_mount_points,
             # A regenerated thumbnail is served, so it reads only contained files.
             library_picture_path=self.library_picture_path,
+        )
+        # A picture is held while its library folder is unreachable, judged by
+        # the same folders as the purge, so a picture is held exactly when the
+        # purge keeps it.
+        self.db.unprocessable_images.use_library_locations(
+            lambda: (
+                (self.image_root, *self.reference_folder_roots(validated=False)),
+                self.reference_folder_mount_points(),
+            )
         )
         from pixlstash.tasks import (
             TaskType,
@@ -3016,8 +3025,7 @@ class Vault:
             .where(Picture.file_path.is_not(None))
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3034,8 +3042,7 @@ class Vault:
             .where(Picture.file_path.is_not(None))
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3052,8 +3059,7 @@ class Vault:
             .where(Picture.faces.any())
         )
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3076,10 +3082,7 @@ class Vault:
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3105,10 +3108,7 @@ class Vault:
             )
         )
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3125,10 +3125,7 @@ class Vault:
             .where(Picture.tags.any(has_sentinel))
         )
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3154,10 +3151,7 @@ class Vault:
             .select_from(Picture)
             .where(has_real_tag, no_prediction, Picture.deleted.is_(False))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3168,8 +3162,7 @@ class Vault:
         row can reach 0."""
         stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
         suppressed = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed:
-            stmt = stmt.where(Picture.id.notin_(scope_id_subquery(session, suppressed)))
+        stmt = without_ids(stmt, session, suppressed, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3201,10 +3194,7 @@ class Vault:
             .where(Picture.text_embedding.is_(None))
         )
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
@@ -3219,10 +3209,7 @@ class Vault:
             .where(Picture.deleted.is_(False))
         )
         suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]

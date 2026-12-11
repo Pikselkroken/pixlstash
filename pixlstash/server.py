@@ -332,6 +332,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -2412,7 +2420,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

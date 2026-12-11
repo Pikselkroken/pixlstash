@@ -21,7 +21,6 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.face_utils import FaceUtils
@@ -1016,11 +1015,8 @@ class FaceExtractionTask(BaseTask):
                 if (
                     nothing_read
                     and not os.path.exists(file_path)
-                    and (
-                        self._db.unprocessable_images.mark_unreachable(
-                            pic.id, file_path
-                        )
-                        or file_location_is_unreachable(file_path, ())
+                    and self._db.unprocessable_images.hold_if_unreachable(
+                        pic.id, file_path
                     )
                 ):
                     continue

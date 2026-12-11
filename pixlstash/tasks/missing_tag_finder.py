@@ -11,7 +11,7 @@ from pixlstash.db_models import (
     parse_tag_engine_from_sentinel,
 )
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
 from .base_task_finder import BaseTaskFinder
 from .tag_task import TagTask, taggable_picture_clauses
@@ -161,10 +161,7 @@ class MissingTagFinder(BaseTaskFinder):
             locked_member,
             *taggable_picture_clauses(),
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(
                 selectinload(Picture.tags),

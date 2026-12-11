@@ -8,10 +8,9 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.quality import Quality
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.pixl_logging import get_logger
 
 logger = get_logger(__name__)
@@ -55,11 +54,9 @@ class TextScoreTask(BaseTask):
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
-                registry = getattr(self._db, "unprocessable_images", None)
-                held = registry is not None and registry.mark_unreachable(
+                if self._db.unprocessable_images.hold_if_unreachable(
                     pic.id, str(file_path)
-                )
-                if held or file_location_is_unreachable(str(file_path), ()):
+                ):
                     continue
                 score = -1.0
             else:
@@ -118,10 +115,7 @@ class TextScoreTask(BaseTask):
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.limit(limit)).all()
 
     @staticmethod
@@ -137,10 +131,7 @@ class TextScoreTask(BaseTask):
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]

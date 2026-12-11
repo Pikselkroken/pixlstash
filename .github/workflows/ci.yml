@@ -77,7 +77,11 @@ jobs:
   # ---------------------------------------------------------------------------
   checks:
     name: checks
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the ubuntu-26.04 image (20261207) has no
+    # Ubuntu apt archive in its sources, so the ffmpeg install in
+    # setup-backend and `playwright install --with-deps` cannot find
+    # packages. Move to the next LTS deliberately, after a green run on it.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-backend
@@ -187,7 +191,7 @@ jobs:
   # ---------------------------------------------------------------------------
   warm_models:
     name: warm model cache
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     # A ceiling on the cold path. InsightFace fetches buffalo_l from a GitHub
     # release asset with `requests.get` and no timeout, so a stalled asset would
     # otherwise hold this job - and every shard that `needs:` it - for the
@@ -444,7 +448,7 @@ jobs:
   # ---------------------------------------------------------------------------
   backend:
     name: backend shard ${{ matrix.shard }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     # The shards only read the model cache; `warm_models` is what fills it.
     # Waiting on it is the serialisation that stops eight runners cold-fetching
     # the same weights at once.
@@ -824,7 +828,7 @@ jobs:
   backend_release_sweep:
     name: backend-full block ${{ matrix.shard }} (informational, release-prep only)
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (startsWith(github.head_ref || github.ref_name, 'rc-prep') || startsWith(github.head_ref || github.ref_name, 'release') || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     # Same reason as the gate: read the model cache, never fill it, and never
     # let a failed warming job silently skip the sweep instead of running it.
     needs: warm_models
@@ -877,7 +881,7 @@ jobs:
     # throwaway copy of the committed test-data/ fixture (browse-only: workers
     # disabled, no ML models needed). The fixture is committed release input:
     # its absence is a coverage failure, never permission to skip the lane.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned: see the note on `checks`
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
