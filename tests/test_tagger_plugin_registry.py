@@ -305,6 +305,21 @@ def test_a_plugin_whose_version_raises_does_not_break_tagging(monkeypatch):
     assert workflow.active_model_version() == "stub_tagger@unknown"
 
 
+def test_a_plugin_that_exits_costs_its_tags_not_the_run(monkeypatch):
+    """A SystemExit let out of the workflow fails the whole TagTask."""
+
+    def _exit(*_args, **_kwargs):
+        raise SystemExit(3)
+
+    plugin = _StubTagger()
+    monkeypatch.setattr(plugin, "tag_images", _exit, raising=False)
+    monkeypatch.setattr(plugin, "model_version", _exit, raising=False)
+    workflow = _workflow(monkeypatch, plugin)
+
+    assert workflow.tag_images(["/tmp/a.png"]) == {}
+    assert workflow.active_model_version() == "stub_tagger@unknown"
+
+
 def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     """Unqualified on purpose: it is what feeds_anomaly_score() lets through, and
     changing it would orphan every prediction row already in a vault."""

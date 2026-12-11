@@ -201,7 +201,7 @@ class TaggingWorkflow:
         else:
             try:
                 version = plugin.model_version() or ""
-            except Exception:
+            except (Exception, SystemExit):
                 logger.warning(
                     "[TaggingWorkflow] %r.model_version() failed; predictions will "
                     "be stamped %r and never go stale.",
@@ -572,7 +572,9 @@ class TaggingWorkflow:
                 len(image_paths),
             )
             return {str(p): [] for p in image_paths}
-        except Exception:
+        except (Exception, SystemExit):
+            # SystemExit too: let out, a plugin's sys.exit() would fail the
+            # whole TagTask (BaseTask.run) rather than cost only these results.
             logger.exception(
                 "[TaggingWorkflow] Plugin %r failed during tag_images; returning empty results.",
                 plugin_name,
