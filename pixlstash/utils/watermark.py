@@ -23,6 +23,17 @@ def request_requires_watermark(request) -> bool:
     return bool(token_scope and getattr(token_scope, "watermark", False))
 
 
+def request_requires_metadata_strip(request) -> bool:
+    """Whether every picture served to *request* must leave without metadata.
+
+    True for a scoped token whose grant carries ``strip_metadata`` (#3143):
+    EXIF, XMP and the generation text go, the orientation stays. The owner has
+    no ``token_scope`` and always gets the file as stored.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    return bool(token_scope and getattr(token_scope, "strip_metadata", False))
+
+
 def get_watermark_bytes(user_watermark_image: bytes | None) -> bytes | None:
     """Return *user_watermark_image* when set, the default Watermark.png otherwise.
 

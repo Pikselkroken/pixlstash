@@ -1,4 +1,5 @@
 import gc
+import io
 import time
 from fastapi.testclient import TestClient
 
@@ -8,7 +9,9 @@ import os
 import json
 import psutil
 import tracemalloc
+from PIL import Image
 
+from pixlstash.db_models import Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.server import Server
@@ -30,14 +33,14 @@ def log_resources(label):
         )
 
 
-def setup_server_with_temp_db():
+def setup_server_with_temp_db(workers=True):
     log_resources("Before setup_server_with_temp_db")
     temp_dir = tempfile.TemporaryDirectory()
     image_root = os.path.join(temp_dir.name, "images")
     os.makedirs(image_root, exist_ok=True)
     server_config_path = os.path.join(temp_dir.name, "server-config.json")
     with open(server_config_path, "w") as f:
-        f.write(json.dumps({"port": 8000}))
+        f.write(json.dumps({"port": 8000, "disable_background_workers": not workers}))
     server = Server(server_config_path)
     client = TestClient(server.api)
 
@@ -84,6 +87,126 @@ def test_get_picture_set_metadata_and_members():
         resp = client.get(f"/picture_sets/{set_id}/members")
         assert resp.status_code == 200
         assert resp.json()["picture_ids"] == []
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_set_read_applies_the_listings_filters():
+    """A set read lists what the grid's set view lists for the same filters:
+    a folder filter leaves out the member in another folder. A set named in
+    the query does not narrow the set in the path."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    try:
+        from pixlstash.db_models import Picture, PictureSet, PictureSetMember
+
+        inside = os.path.join(os.sep, "library", "inside")
+
+        def seed(session):
+            kept = Picture(file_path=os.path.join(inside, "kept.jpg"))
+            left = Picture(file_path=os.path.join(os.sep, "library", "out", "a.jpg"))
+            picture_set = PictureSet(name="Folders")
+            other_set = PictureSet(name="Other")
+            session.add_all([kept, left, picture_set, other_set])
+            session.flush()
+            for picture in (kept, left):
+                session.add(
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+                )
+            session.add(PictureSetMember(set_id=other_set.id, picture_id=left.id))
+            ids = picture_set.id, other_set.id, kept.id, left.id
+            session.commit()
+            return ids
+
+        set_id, other_set_id, kept_id, left_id = server.vault.db.run_task(seed)
+        params = {"file_path_prefix": inside}
+        listed = client.get("/pictures", params={**params, "set_id": set_id})
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [kept_id]
+
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [kept_id]
+
+        params = {
+            "stack_state": "unstacked",
+            "set_id": other_set_id,
+            "set_ids": other_set_id,
+        }
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert {p["id"] for p in resp.json()["pictures"]} == {kept_id, left_id}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does():
+    """With stacks collapsed, a stack matches the ComfyUI filters when its
+    members do between them, as in the grid; with a project, the stack is
+    represented by its member inside the project."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    try:
+        from pixlstash.db_models import (
+            Picture,
+            PictureProjectMember,
+            PictureSet,
+            PictureSetMember,
+            PictureStack,
+            Project,
+        )
+
+        def seed(session):
+            stack, project = PictureStack(), Project(name="Shoot")
+            picture_set = PictureSet(name="Stacked")
+            session.add_all([stack, project, picture_set])
+            session.flush()
+            cover = Picture(
+                file_path="cover.jpg",
+                stack_id=stack.id,
+                stack_position=0,
+                comfyui_models=json.dumps(["A"]),
+            )
+            # A picture with no model list is queued for ComfyUI extraction,
+            # which would write "[]" over its LoRAs.
+            second = Picture(
+                file_path="second.jpg",
+                stack_id=stack.id,
+                stack_position=1,
+                comfyui_models=json.dumps([]),
+                comfyui_loras=json.dumps(["X"]),
+            )
+            session.add_all([cover, second])
+            session.flush()
+            for picture in (cover, second):
+                session.add(
+                    PictureSetMember(set_id=picture_set.id, picture_id=picture.id)
+                )
+            session.add(
+                PictureProjectMember(picture_id=second.id, project_id=project.id)
+            )
+            ids = picture_set.id, project.id, cover.id, second.id
+            session.commit()
+            return ids
+
+        set_id, project_id, cover_id, second_id = server.vault.db.run_task(seed)
+        params = {"comfyui_model": "A", "comfyui_lora": "X"}
+        listed = client.get(
+            "/pictures", params={**params, "set_id": set_id, "fields": "grid"}
+        )
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [cover_id]
+
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [cover_id]
+
+        params = {"comfyui_lora": "X", "project_id": project_id}
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [second_id]
     finally:
         server.close()
         temp_dir.cleanup()
@@ -697,6 +820,60 @@ def test_member_routes_refuse_bad_ids_and_empty_replace():
         assert resp.status_code == 200
         assert resp.json() == {"status": "success", "members": 0, "removed": 1}
         assert member_ids() == set()
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_sets_cover_shows_a_photo_stored_on_its_side_upright():
+    """The cover fan shows a photo stored on its side (EXIF 6) as shown."""
+    temp_dir, client, server = setup_server_with_temp_db(workers=False)
+    try:
+        # Shown upright: red above blue. Stored a quarter turn round, the red
+        # is on the left.
+        shown = Image.new("RGB", (80, 120), (0, 0, 255))
+        shown.paste((255, 0, 0), (0, 0, 80, 60))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        shown.transpose(Image.Transpose.ROTATE_90).save(
+            os.path.join(server.vault.image_root, "side.png"), exif=exif
+        )
+
+        def _add(session):
+            picture = Picture(
+                file_path="side.png", format="png", width=120, height=80, orientation=6
+            )
+            session.add(picture)
+            session.commit()
+            return picture.id
+
+        picture_id = server.vault.db.run_task(_add)
+        set_id = client.post("/picture_sets", json={"name": "Sideways"}).json()[
+            "picture_set"
+        ]["id"]
+        added = client.post(f"/picture_sets/{set_id}/members/{picture_id}")
+        assert added.status_code == 200, added.text
+
+        resp = client.get(f"/picture_sets/{set_id}/thumbnail")
+        assert resp.status_code == 200, resp.text
+        cover = Image.open(io.BytesIO(resp.content)).convert("RGB")
+
+        def mean_row(matches):
+            rows = [
+                y
+                for y in range(cover.height)
+                for x in range(cover.width)
+                if matches(cover.getpixel((x, y)))
+            ]
+            assert rows
+            return sum(rows) / len(rows)
+
+        red = mean_row(lambda p: p[0] > 200 and p[1] < 60 and p[2] < 60)
+        blue = mean_row(lambda p: p[2] > 200 and p[0] < 60 and p[1] < 60)
+        # Upright, the halves sit about 90 px apart; sideways, the card's tilt
+        # alone puts about 20 px between them.
+        assert blue - red > 50, (red, blue)
     finally:
         server.close()
         temp_dir.cleanup()

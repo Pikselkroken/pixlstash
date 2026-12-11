@@ -1,5 +1,6 @@
 import functools
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +28,49 @@ from .watch_folder_import_task import WatchFolderImportTask
 
 logger = get_logger(__name__)
 
+UNREADABLE_WATCH_FOLDER_DETAIL = (
+    "PixlStash cannot read this folder. Check that the account it runs as may "
+    "open this folder and every folder above it."
+)
+
+
+def watch_folder_missing(folder: str) -> bool:
+    """Whether nothing, or no directory, is at *folder*.
+
+    Not ``os.path.isdir``, which also says False for a folder behind a parent
+    the server may not enter. Such a folder is not missing: it is there, and
+    :func:`watch_folder_refusal` says the server cannot read it.
+    """
+    try:
+        return not stat.S_ISDIR(os.stat(folder).st_mode)
+    except PermissionError as exc:
+        logger.debug(
+            "Watch folder %s may be there but cannot be looked at: %s", folder, exc
+        )
+        return False
+    except OSError as exc:
+        logger.debug("Watch folder %s reads as missing: %s", folder, exc)
+        return True
+
+
+def _watch_folder_unreadable(resolved: str) -> bool:
+    """Whether the server may not list or enter the folder at *resolved*.
+
+    The folder is opened for listing rather than asked about with
+    ``os.access``: on Windows that reads only the read-only flag, not the
+    folder's access list, and on macOS it does not see a privacy (TCC) denial.
+    ``os.X_OK`` still applies: a folder the server may list but not enter
+    (POSIX ``r`` without ``x``) lists its names, but none of its files can be
+    opened.
+    """
+    try:
+        with os.scandir(resolved):
+            pass
+    except OSError as exc:
+        logger.debug("Watch folder %s cannot be listed: %s", resolved, exc)
+        return True
+    return not os.access(resolved, os.X_OK)
+
 
 def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | None:
     """The library folders and the reference folder roots, or None when they
@@ -53,6 +97,9 @@ def watch_folder_refusal(
     belong to someone else. ``GET /import-folders`` shows the same answer on
     the folder's row, so the list says why a folder imports nothing.
 
+    A folder the server may not list or enter is refused too. The add does not
+    check that, so a folder whose permissions are set later can still be added.
+
     Args:
         entry: The watch folder's row.
         watch_folders: Every watch folder's row; *entry* may not overlap the
@@ -66,6 +113,8 @@ def watch_folder_refusal(
         gives them for the path rules.
     """
     resolved, refusal = resolve_and_validate_folder_path(entry.folder)
+    if refusal is None and _watch_folder_unreadable(resolved):
+        refusal = UNREADABLE_WATCH_FOLDER_DETAIL
     if refusal is not None or overlap_roots is None:
         return resolved, refusal
     roots = overlap_roots()
@@ -149,6 +198,9 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         # folder that stays refused is reported once, and one that was missing
         # in between is reported again. Only the WorkPlanner thread uses it.
         self._refused_by_folder: dict[int, str] = {}
+        # Folder id -> the folders in it the last scan could not list, so the
+        # same set is reported once. Only the WorkPlanner thread uses it.
+        self._unlisted_by_folder: dict[int, frozenset[str]] = {}
 
     def finder_name(self) -> str:
         return "MissingWatchFolderImportFinder"
@@ -185,6 +237,8 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         observed_paths: set[str] = set()
         refused_before = self._refused_by_folder
         self._refused_by_folder = {}
+        unlisted_before = self._unlisted_by_folder
+        self._unlisted_by_folder = {}
         # Read when the first folder needs them, then kept for the pass.
         overlap_roots = None
         if self._vault is not None:
@@ -205,7 +259,7 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             folder = entry.folder
             delete_after_import = bool(entry.delete_after_import)
 
-            if not folder or not os.path.isdir(folder):
+            if not folder or watch_folder_missing(folder):
                 continue
             # Checked on every pass, not only when the folder is added: a saved
             # row can lead somewhere the rules refuse. Walk ``resolved``, the
@@ -226,7 +280,10 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                 self._refused_by_folder[int(entry.id)] = refusal
                 continue
 
-            for root, _, files in os.walk(resolved):
+            # os.walk skips a folder it cannot list without a word; collect
+            # them so the owner learns why its files are not imported.
+            unlisted: list[OSError] = []
+            for root, _, files in os.walk(resolved, onerror=unlisted.append):
                 for file_name in files:
                     file_path = os.path.join(root, file_name)
                     if not self._is_supported_file(file_path):
@@ -247,6 +304,19 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                                 "resolved_folder": resolved,
                             }
                         )
+
+            if unlisted:
+                names = frozenset(str(error.filename) for error in unlisted)
+                if unlisted_before.get(int(entry.id)) != names:
+                    logger.warning(
+                        "MissingWatchFolderImportFinder: cannot list %d "
+                        "folder(s) in watch folder %s, so their files are not "
+                        "imported: %s",
+                        len(names),
+                        folder,
+                        "; ".join(str(error) for error in unlisted),
+                    )
+                self._unlisted_by_folder[int(entry.id)] = names
 
             last_checked_updates[int(entry.id)] = now_ts
 

@@ -60,6 +60,7 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
+    inbox_character_id,
     is_truthy_flag,
     json_id,
     numeric_id,
@@ -1286,10 +1287,9 @@ def register_routes(router, server):
         )
         if character_id_raw == "SCRAPHEAP":
             character_id_raw = None
-        # The Inbox is the unassigned view narrowed to its period, as the
-        # listing reads it (`select_pictures_for_listing`).
-        if request.query_params.get("inbox") is not None:
-            character_id_raw = "UNASSIGNED"
+        character_id_raw = inbox_character_id(
+            request.query_params.get("inbox"), character_id_raw
+        )
         set_mode = normalize_set_mode(set_mode_raw)
         set_filter_ids = collect_set_filter_ids(
             set_id_value=set_id_raw,

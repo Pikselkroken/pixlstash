@@ -91,6 +91,23 @@ def inbox_cutoff(period: Optional[str]) -> Optional[datetime]:
     return None if span is None else datetime.now(timezone.utc) - span
 
 
+def inbox_character_id(inbox: Optional[str], character_id):
+    """The person filter a view reads: the Inbox reads the unassigned view.
+
+    The Inbox is the unassigned view narrowed to its period, whatever person
+    the request names. It is both halves of "unassigned", so a caller that
+    also reads ``unassigned_by`` drops it for the Inbox.
+
+    Args:
+        inbox: The request's ``inbox`` period, or ``None`` for no Inbox.
+        character_id: The person filter the request names.
+
+    Returns:
+        ``"UNASSIGNED"`` for the Inbox, else *character_id* unchanged.
+    """
+    return character_id if inbox is None else "UNASSIGNED"
+
+
 def parse_instant(name: str, raw: Optional[str]) -> Optional[datetime]:
     """An ISO 8601 date or instant from a query param, as an aware UTC datetime.
 
@@ -388,6 +405,13 @@ def is_truthy_flag(raw) -> bool:
 # filed nowhere". Anything else stays a literal tag name, as it always was.
 GROUP_TERM_PREFIX = "__group:"
 GROUP_TERM_NONE = "__group:none"
+
+
+def _within_sqlite_int(value: int) -> int:
+    """``value`` held to SQLite's 64-bit INTEGER range, so binding it cannot
+    overflow the driver. No stored score lies outside it, so a score bound past
+    the range filters like the nearest one inside."""
+    return max(-_SQLITE_MAX_INT - 1, min(value, _SQLITE_MAX_INT))
 
 
 def _group_term_id(term: str) -> Optional[int]:
@@ -707,9 +731,9 @@ class PredicateFilter(BaseModel):
 
         score_range: list[ColumnElement] = []
         if self.min_score is not None:
-            score_range.append(Picture.score >= self.min_score)
+            score_range.append(Picture.score >= _within_sqlite_int(self.min_score))
         if self.max_score is not None:
-            score_range.append(Picture.score <= self.max_score)
+            score_range.append(Picture.score <= _within_sqlite_int(self.max_score))
         if self.unscored:
             # With a range, unscored is added to it ("3-4 plus the unrated"),
             # alone it is the unrated only.

@@ -19,7 +19,11 @@ from pixlstash.db_models.picture import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
-from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    inbox_character_id,
+    is_truthy_flag,
+)
 from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
 from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
@@ -211,11 +215,10 @@ def register_routes(router, server):
         normalize_set_mode(params.get("set_mode"))
         for flag in ("descending", "shared_only", "apply_tag_filter"):
             is_truthy_flag(params.get(flag))
-        # The Inbox is the unassigned view, as the listing reads it.
         _face_cluster_ids(
             server,
             request,
-            "UNASSIGNED" if "inbox" in params else params.get("character_id"),
+            inbox_character_id(params.get("inbox"), params.get("character_id")),
             params.get("face_cluster"),
             params.get("face_cluster_threshold"),
         )

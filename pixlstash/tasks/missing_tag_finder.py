@@ -11,7 +11,7 @@ from pixlstash.db_models import (
     parse_tag_engine_from_sentinel,
 )
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.worker_config import IMAGE_TASK_PIXEL_BUDGET, TAGGER_MAX_INFLIGHT
 from .base_task_finder import BaseTaskFinder
 from .tag_task import TagTask, taggable_picture_clauses
@@ -116,7 +116,9 @@ class MissingTagFinder(BaseTaskFinder):
         )
 
     @staticmethod
-    def fetch_missing_tags(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_tags(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures awaiting tags whose faces are known, by id, none of *suppressed_ids*."""
         pending = select(Tag.picture_id).where(
             Tag.tag >= TAG_PENDING_SENTINEL, Tag.tag < _SENTINEL_RANGE_END
@@ -159,10 +161,7 @@ class MissingTagFinder(BaseTaskFinder):
             locked_member,
             *taggable_picture_clauses(),
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(
                 selectinload(Picture.tags),

@@ -1,11 +1,13 @@
 """Fast unit tests for the Detection model and the COCO-subset export sidecar.
 
 No inference engine or server is needed here - these exercise the bbox-as-JSON
-round-trip, the FK cascade from Picture, and the export sidecar writer.
+round-trip, the FK cascade from Picture, which pictures a detection run
+replaces, and the export sidecar writer.
 """
 
 import io
 import json
+import os
 import zipfile
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine
 
 from pixlstash.db_models import Detection, Picture
+from pixlstash.tasks.detection_task import DetectionTask
 from pixlstash.utils.service.export_utils import ExportUtils
 
 
@@ -100,6 +103,53 @@ def test_detection_cascade_deletes_with_picture():
         session.delete(session.get(Picture, pic_id))
         session.commit()
         assert Detection.find(session, picture_id=pic_id) == []
+
+
+def test_a_detection_run_replaces_only_the_boxes_of_pictures_it_answered_for():
+    """A picture the detector answered with no boxes is cleared; a file it
+    could not read, a chunk that failed and the pictures left after Stop
+    keep the boxes an earlier run stored."""
+    engine = _make_engine()
+    names = ("answered", "unreadable", "failed", "after_stop")
+    with Session(engine) as session:
+        pics = [Picture(file_path=f"{name}.jpg", format="jpg") for name in names]
+        session.add_all(pics)
+        session.commit()
+        ids = [pic.id for pic in pics]
+        for pic_id in ids:
+            session.add(Detection(picture_id=pic_id, label="dog", bbox=[1, 2, 3, 4]))
+        session.commit()
+
+    class _Db:
+        image_root = "/images"
+
+        def run_task(self, func, *args, priority=None):
+            with Session(engine) as session:
+                return func(session, *args)
+
+    def detect_objects(paths, prompt=None):
+        name = os.path.splitext(os.path.basename(paths[0]))[0]
+        if name == "answered":
+            return {paths[0]: []}
+        if name == "unreadable":
+            return {}
+        task.on_cancel()
+        raise RuntimeError("chunk failed")
+
+    inference = SimpleNamespace(
+        detect_objects=detect_objects,
+        florence_service=SimpleNamespace(description_batch_size=lambda: 1),
+    )
+    task = DetectionTask(
+        _Db(),
+        inference,
+        [SimpleNamespace(id=i, file_path=f"{n}.jpg") for i, n in zip(ids, names)],
+    )
+
+    assert task.run()["picture_ids"] == [ids[0]]
+    with Session(engine) as session:
+        kept = [i for i in ids if Detection.find(session, picture_id=i)]
+    assert kept == ids[1:]
 
 
 def _read_zip_json(buf, name):

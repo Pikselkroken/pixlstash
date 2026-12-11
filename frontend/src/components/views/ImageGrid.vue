@@ -1415,7 +1415,7 @@ import {
   squareCropBboxRect,
   coverBboxRect,
 } from "../../utils/squareCrop.js";
-import { errorMessage } from "../../utils/apiError.js";
+import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
 import {
   isSupportedImageFile,
   isSupportedVideoFile,
@@ -1999,6 +1999,9 @@ const exportProgress = reactive({
   message: "",
   cancelRequested: false,
 });
+// Abort unmounts with the grid, so an export poll that gets no answer stops
+// retrying once this is set.
+let gridUnmounted = false;
 
 const pluginProgress = reactive({
   visible: false,
@@ -2744,6 +2747,7 @@ watch(
 );
 
 onUnmounted(() => {
+  gridUnmounted = true;
   window.removeEventListener("resize", triggerFaceOverlayRedraw);
   window.removeEventListener("drop", clearGridDragOverlay, true);
   window.removeEventListener("dragend", clearGridDragOverlay, true);
@@ -3545,16 +3549,6 @@ watch(
   { immediate: true },
 );
 
-// Publish the total number of pictures matching the active filter/sort so the
-// Filter menu header can show a live "N matches" count. allGridImages holds the
-// full fetched set, so its length is the match total.
-watch(
-  () => allGridImages.value.length,
-  (count) => {
-    emit("update:match-count", count);
-  },
-  { immediate: true },
-);
 // ────────────────────────────────────────────────────────────────
 
 function prefetchFullImage(img) {
@@ -7857,7 +7851,7 @@ watch(
 // ============================================================
 // THUMBNAIL TRACKING STATE
 // ============================================================
-// Debounce timer for scroll-triggered fetches
+// Pending timer for scroll-triggered fetches
 let thumbFetchTimeout = null;
 const thumbnailRequestEpoch = ref(0);
 const suppressVisibleThumbFetch = ref({
@@ -8006,6 +8000,22 @@ const gridFetchPending = computed(
 );
 const emptyStateLoading = computed(
   () => gridFetchPending.value || !!imagesError.value,
+);
+
+// Publish the total number of pictures matching the active filter/sort for the
+// "N of M" in the filter strip and the Filter menu header. allGridImages holds
+// the full fetched set, so its length is the match total once a read has
+// answered. While the grid is empty and the card says "Loading…" or "Couldn't
+// load pictures", the count is null (unknown), not 0.
+watch(
+  () =>
+    allGridImages.value.length === 0 && emptyStateLoading.value
+      ? null
+      : allGridImages.value.length,
+  (count) => {
+    emit("update:match-count", count);
+  },
+  { immediate: true },
 );
 
 function retryGridFetch() {
@@ -8526,13 +8536,31 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
 // ============================================================
 // SCROLL + VIEWPORT UPDATE
 // ============================================================
+/**
+ * The part of the render window still to ask for, as `[start, end)`, or null.
+ *
+ * It runs from the first to the last slot no loaded range covers. A scroll
+ * step moves the window a row or two, so the window as a whole is never inside
+ * one loaded range and would otherwise be asked for again in full.
+ */
+function unloadedRenderWindow() {
+  let start = Math.max(0, renderStart.value);
+  let end = Math.min(allGridImages.value.length, renderEnd.value);
+  const loadedAt = (slot) =>
+    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
+  while (start < end && loadedAt(start)) start++;
+  while (end > start && loadedAt(end - 1)) end--;
+  if (start >= end || rangeCovers(pendingRanges, start, end)) return null;
+  return [start, end];
+}
+
 function updateVisibleThumbnails() {
   // Fetch exactly the render window. In square mode renderStart/renderEnd are
   // identical to visibleStart/End ± renderBuffer; in justified mode they are
   // additionally snapped outward to row boundaries, so fetching them keeps the
   // fetch window equal to what is actually painted (anti-blank-tile).
-  let start = Math.max(0, renderStart.value);
-  let end = Math.min(allGridImages.value.length, renderEnd.value);
+  const start = Math.max(0, renderStart.value);
+  const end = Math.min(allGridImages.value.length, renderEnd.value);
   if (shouldSuppressVisibleWindowFetch(start, end)) {
     return;
   }
@@ -8540,23 +8568,26 @@ function updateVisibleThumbnails() {
   // Lazily load members for expanded stacks that have scrolled into view.
   void loadExpandedStacksInView();
 
-  if (rangeCovers(loadedRanges.value, start, end)) return;
-  if (rangeCovers(pendingRanges, start, end)) return;
+  if (!unloadedRenderWindow()) return;
+  scheduleSharedPictureFetch();
 
-  // Debounce fetches to avoid excessive requests
-  if (thumbFetchTimeout) clearTimeout(thumbFetchTimeout);
-
+  // A pending fetch is kept, not restarted: a scroll calls this at every step
+  // for as long as it lasts, so a restarted one would not fire until it
+  // stopped. The window is read when the timer fires, so the fetch asks for
+  // wherever the grid is by then.
+  if (thumbFetchTimeout) return;
   const requestEpoch = thumbnailRequestEpoch.value;
   thumbFetchTimeout = setTimeout(async () => {
     thumbFetchTimeout = null;
     if (requestEpoch !== thumbnailRequestEpoch.value) {
       return;
     }
-    await fetchThumbnailsBatch(start, end, {
+    const range = unloadedRenderWindow();
+    if (!range) return;
+    await fetchThumbnailsBatch(range[0], range[1], {
       reason: "visible-window",
     });
   }, 80);
-  scheduleSharedPictureFetch();
 }
 
 // ============================================================
@@ -9442,15 +9473,30 @@ function selectionCoversView() {
  * The pictures an export sends: the selected ids, or the view's own query when
  * nothing is selected or the selection is the whole view - which is what the
  * toolbar's whole-grid export sent, collapsed stack members and the unloaded
- * tail included.
+ * tail included. A search narrowed to "In text" sends the ids of the pictures
+ * the grid holds, ghosts left out: the server's search has no such filter, so
+ * the query would export every result.
+ *
+ * Null, after a notice, when that narrowed list is empty: an export naming no
+ * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
-  const selectedIds = selectedImageIds.value;
-  if (!selectedIds?.length || selectionCoversView()) {
-    return buildPictureIdsQueryParams();
+  let ids = selectedImageIds.value;
+  if (!ids?.length || selectionCoversView()) {
+    if (!searchStore.textMatchesOnly) return buildPictureIdsQueryParams();
+    const ghosts = ghostedIdSet.value;
+    ids = allGridImages.value
+      .map((img) => getPictureId(img?.id))
+      .filter((id) => id !== null && !ghosts?.has(id));
+    if (!ids.length) {
+      noticeStore.warning("Nothing to export: no pictures in view.", {
+        key: "export-empty",
+      });
+      return null;
+    }
   }
   const params = new URLSearchParams();
-  for (const id of selectedIds) params.append("id", getPictureId(id));
+  for (const id of ids) params.append("id", getPictureId(id));
   return params.toString();
 }
 
@@ -9464,6 +9510,7 @@ async function exportCurrentViewToZip(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   if (exportType) {
     extraParams.append("export_type", exportType);
@@ -9511,8 +9558,10 @@ async function exportCurrentViewToZip(options = {}) {
     }
 
     // No deadline: the server ends every export as completed or failed, and
-    // answers 404 once it has lost the task, so the loop always stops. A
-    // large export can run well past ten minutes.
+    // answers 404 once it has lost the task. A large export can run well past
+    // ten minutes. A status request with no answer is sent again, since the
+    // export runs on without the connection, and Abort or closing the grid
+    // ends the loop while the server stays out of reach.
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
@@ -9521,7 +9570,16 @@ async function exportCurrentViewToZip(options = {}) {
         exportProgress.visible = false;
         return;
       }
-      const statusBody = await getExportStatus(taskId);
+      let statusBody;
+      try {
+        statusBody = await getExportStatus(taskId);
+      } catch (err) {
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
+        console.warn("[EXPORT] No answer to the status poll; retrying.", err);
+        exportProgress.message = "Reconnecting to the server…";
+        await sleep(1000);
+        continue;
+      }
       const status = statusBody?.status;
       exportProgress.status = status || "in_progress";
       exportProgress.processed = statusBody?.processed || 0;
@@ -9595,6 +9653,7 @@ async function exportCurrentViewToFolder(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   extraParams.append("destination", destination);
   if (exportType) {
@@ -9651,7 +9710,16 @@ async function exportCurrentViewToFolder(options = {}) {
         exportProgress.visible = false;
         return;
       }
-      const statusBody = await getExportStatus(taskId);
+      let statusBody;
+      try {
+        statusBody = await getExportStatus(taskId);
+      } catch (err) {
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
+        console.warn("[EXPORT] No answer to the status poll; retrying.", err);
+        exportProgress.message = "Reconnecting to the server…";
+        await sleep(1000);
+        continue;
+      }
       const status = statusBody?.status;
       exportProgress.status = status || "in_progress";
       exportProgress.processed = statusBody?.processed || 0;
