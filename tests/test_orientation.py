@@ -19,6 +19,7 @@ casually undone.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import struct
 
@@ -32,8 +33,10 @@ from pixlstash.utils.image_processing.orientation import (
     ROTATE_180,
     ROTATE_CCW,
     ROTATE_CW,
+    exif_transposed,
     opens_upright,
     read_orientation,
+    readable_exif,
     rotate_orientation,
     supports_in_place_rotation,
     write_orientation,
@@ -726,6 +729,32 @@ def test_a_picture_whose_exif_does_not_parse_imports_and_loads_as_stored(
     assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (30, 40)
     bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
     assert bgr.shape[:2] == (30, 40)
+
+
+@pytest.mark.parametrize("container", ["JPEG", "PNG"])
+def test_exif_that_does_not_parse_is_dropped_whatever_read_it_first(caplog, container):
+    """Pillow parses an image's EXIF once and answers every later
+    ``getexif()`` from that parse, so only the first read raises. Its JPEG
+    reader makes that read on open when the file gives no dpi; the PNG is read
+    by a caller first. Wrong if the copy keeps the block, which raises again
+    when the copy's EXIF is read."""
+    if container == "JPEG":
+        buffer = io.BytesIO()
+        Image.new("RGB", (80, 60)).save(
+            buffer, "JPEG", exif=b"Exif\x00\x00XX*\x00\x08\x00\x00\x00"
+        )
+        data = buffer.getvalue()
+    else:
+        data = _png_whose_exif_does_not_parse("raw-profile-not-hex")
+    with Image.open(io.BytesIO(data)) as img:
+        if container == "PNG":
+            readable_exif(img)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=exif_transposed.__module__):
+            out = exif_transposed(img)
+
+    assert not {"exif", "Raw profile type exif"} & set(out.info)
+    assert "does not parse" in caplog.text
 
 
 @pytest.mark.parametrize(

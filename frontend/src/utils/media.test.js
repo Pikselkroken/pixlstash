@@ -475,6 +475,17 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     })
   })
 
+  it('leaves out a top-level file it could not read, though the drop lists it again', async () => {
+    const drop = entriesDrop(
+      fileEntry('/gone.png', { fail: true }),
+      fileEntry('/kept.png'),
+    )
+
+    const files = await extractSupportedImportFilesFromDataTransfer(drop)
+
+    expect(files.map((file) => file.name)).toEqual(['kept.png'])
+  })
+
   it('reports a folder whose reader cannot be opened', async () => {
     const onUnreadable = vi.fn()
     const broken = {

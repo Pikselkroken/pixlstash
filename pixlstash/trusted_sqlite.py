@@ -235,6 +235,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
+from pixlstash.utils.win32_api import win32 as _win32
 
 logger = get_logger(__name__)
 
@@ -310,9 +311,9 @@ def _require_owned_directory(path: str, *, immediate: bool) -> os.stat_result:
     # Only a tight directory clears the finding. A sticky ancestor is let off,
     # not tight: it can also hold a database, where the finding stands.
     if not exposed:
-        _forget_notice(path, info.st_dev, notice)
+        _forget_notice(path, info.st_dev, "writable")
     elif immediate or not (info.st_mode & stat.S_ISVTX):
-        _log_notice_once(path, info.st_dev, notice)
+        _log_notice_once(path, info.st_dev, "writable", notice)
     return info
 
 
@@ -636,31 +637,35 @@ class _WindowsSecurity:
     dacl_protected: bool = False
 
 
-_notices_logged: set[tuple[int | None, str, str]] = set()
+#: ``(volume, path, problem)`` -> the text last logged for that finding.
+_notices_logged: dict[tuple[int | None, str, str], str] = {}
 
 
-def _log_notice_once(path: str, volume_key: int | None, text: str) -> None:
-    """Log one permission finding, once per volume, path and finding.
+def _log_notice_once(
+    path: str, volume_key: int | None, problem: str, text: str
+) -> None:
+    """Log one permission finding, once per volume, path and problem.
 
     Every guarded open walks the same directories, and the registry's folder
     scan opens every library on each create, attach and relocate, so the same
     finding would otherwise repeat in the log on every one of them. Keyed on
     the volume (the Windows volume serial, POSIX ``st_dev``) as well as the
-    path, so a different drive mounted at the same place is reported again,
-    and on the text, so a changed finding is reported again too. A check that
-    finds the condition gone calls ``_forget_notice``, so a finding that
-    returns is reported again.
+    path, so a different drive mounted at the same place is reported again.
+    *problem* names the kind of finding (``"writable"``, ``"owner"``), so a
+    check that finds it gone can call ``_forget_notice`` without the text,
+    which on Windows names accounts the clean check no longer sees. A finding
+    that returns is then reported again, and so is one whose text changed.
     """
-    key = (volume_key, path, text)
-    if key in _notices_logged:
+    key = (volume_key, path, problem)
+    if _notices_logged.get(key) == text:
         return
-    _notices_logged.add(key)
+    _notices_logged[key] = text
     logger.warning(text)
 
 
-def _forget_notice(path: str, volume_key: int | None, text: str) -> None:
+def _forget_notice(path: str, volume_key: int | None, problem: str) -> None:
     """Forget a finding a check no longer makes, so it is logged if it returns."""
-    _notices_logged.discard((volume_key, path, text))
+    _notices_logged.pop((volume_key, path, problem), None)
 
 
 def _accept_unverifiable_windows_acl(
@@ -679,6 +684,7 @@ def _accept_unverifiable_windows_acl(
     _log_notice_once(
         path,
         volume_serial,
+        "unverifiable",
         f"Could not read the Windows permissions of {path} ({reason}), so "
         "PixlStash cannot tell whether other accounts can change it. Opening "
         "it as usual.",
@@ -702,6 +708,8 @@ def _lock_down_sidecar(
     hard link to one of the user's own files and have *its* DACL rewritten.
     Returns True when the DACL was replaced.
     """
+    if security.dacl_protected:
+        _forget_notice(path, security.volume_serial, "sidecar")
     if expected is None or security.dacl_protected or security.is_volume_root:
         return False
     if _normalise_sid(security.owner_sid) != _normalise_sid(user_sid):
@@ -729,6 +737,7 @@ def _lock_down_sidecar_by_handle(
         _log_notice_once(
             path,
             volume_serial,
+            "sidecar",
             f"Did not restrict SQLite sidecar {path} to this account ({reason}); "
             "it keeps the permissions it was created with.",
         )
@@ -795,6 +804,7 @@ def _lock_down_sidecar_by_handle(
                         )
                     )
                 if control.value & _SE_DACL_PROTECTED:
+                    _forget_notice(path, volume_serial, "sidecar")
                     return False
             finally:
                 _local_free(api, descriptor.value, "security descriptor")
@@ -819,6 +829,7 @@ def _lock_down_sidecar_by_handle(
                 )
     except _UnverifiableWindowsAcl as exc:
         return skip(exc.reason)
+    _forget_notice(path, volume_serial, "sidecar")
     logger.info("Restricted SQLite sidecar %s to this account.", path)
     return True
 
@@ -883,6 +894,16 @@ def _check_windows_acl(
         volume_root=security.is_volume_root,
     )
     serial = security.volume_serial
+    # A finding this check no longer makes is forgotten, so it is logged
+    # again if it returns. One that could not be read may have had no serial.
+    _forget_notice(path, serial, "unverifiable")
+    _forget_notice(path, None, "unverifiable")
+    if verdict.owner_trusted:
+        _forget_notice(path, serial, "owner")
+    if not verdict.writers:
+        _forget_notice(path, serial, "writers")
+    if private and kind == "file" and not verdict.readers:
+        _forget_notice(path, serial, "readers")
     # Never suggest rewriting the permissions of a whole drive.
     drive_root = security.is_volume_root or _is_drive_root(path)
     quoted = f'"{path}"'
@@ -899,6 +920,7 @@ def _check_windows_acl(
         _log_notice_once(
             path,
             serial,
+            "owner",
             f"{path} is owned by "
             f"{_describe_sid(_normalise_sid(security.owner_sid))}, not this "
             f"account ({user_sid}), SYSTEM or Administrators; that is usual for a "
@@ -929,6 +951,7 @@ def _check_windows_acl(
         _log_notice_once(
             path,
             serial,
+            "writers",
             f"{path} {what}, who could then replace the database or add a "
             "WAL/journal file it would read. Opening it as usual." + fix,
         )
@@ -937,6 +960,7 @@ def _check_windows_acl(
         _log_notice_once(
             path,
             serial,
+            "readers",
             f"Credential file {path} can be read by "
             f"{', '.join(_describe_sid(sid) for sid in verdict.readers)}. To "
             f"keep it to your account: icacls {quoted} /inheritance:d and then "
@@ -1029,182 +1053,6 @@ class _SecurityAttributes(ctypes.Structure):
         ("lpSecurityDescriptor", ctypes.c_void_p),
         ("bInheritHandle", ctypes.c_int),
     ]
-
-
-@functools.lru_cache(maxsize=1)
-def _win32() -> types.SimpleNamespace:
-    """advapi32 and kernel32 with explicit signatures, resolved on first use."""
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    void_p = ctypes.c_void_p
-    out_p = ctypes.POINTER(ctypes.c_void_p)
-    dword = ctypes.c_uint32
-    bool_ = ctypes.c_int
-
-    def bind(dll, name, restype, *argtypes):
-        function = getattr(dll, name)
-        function.restype = restype
-        function.argtypes = list(argtypes)
-        return function
-
-    return types.SimpleNamespace(
-        GetNamedSecurityInfoW=bind(
-            advapi32,
-            "GetNamedSecurityInfoW",
-            dword,
-            ctypes.c_wchar_p,
-            ctypes.c_int,
-            dword,
-            out_p,
-            out_p,
-            out_p,
-            out_p,
-            out_p,
-        ),
-        GetAclInformation=bind(
-            advapi32, "GetAclInformation", bool_, void_p, void_p, dword, ctypes.c_int
-        ),
-        GetAce=bind(advapi32, "GetAce", bool_, void_p, dword, out_p),
-        IsValidSid=bind(advapi32, "IsValidSid", bool_, void_p),
-        ConvertSidToStringSidW=bind(
-            advapi32, "ConvertSidToStringSidW", bool_, void_p, out_p
-        ),
-        OpenProcessToken=bind(
-            advapi32, "OpenProcessToken", bool_, void_p, dword, out_p
-        ),
-        GetTokenInformation=bind(
-            advapi32,
-            "GetTokenInformation",
-            bool_,
-            void_p,
-            ctypes.c_int,
-            void_p,
-            dword,
-            ctypes.POINTER(dword),
-        ),
-        GetLengthSid=bind(advapi32, "GetLengthSid", dword, void_p),
-        ConvertStringSidToSidW=bind(
-            advapi32, "ConvertStringSidToSidW", bool_, ctypes.c_wchar_p, out_p
-        ),
-        InitializeAcl=bind(advapi32, "InitializeAcl", bool_, void_p, dword, dword),
-        AddAccessAllowedAceEx=bind(
-            advapi32,
-            "AddAccessAllowedAceEx",
-            bool_,
-            void_p,
-            dword,
-            dword,
-            dword,
-            void_p,
-        ),
-        GetSecurityDescriptorControl=bind(
-            advapi32,
-            "GetSecurityDescriptorControl",
-            bool_,
-            void_p,
-            ctypes.POINTER(ctypes.c_uint16),
-            ctypes.POINTER(dword),
-        ),
-        InitializeSecurityDescriptor=bind(
-            advapi32, "InitializeSecurityDescriptor", bool_, void_p, dword
-        ),
-        SetSecurityDescriptorDacl=bind(
-            advapi32, "SetSecurityDescriptorDacl", bool_, void_p, bool_, void_p, bool_
-        ),
-        SetSecurityDescriptorControl=bind(
-            advapi32,
-            "SetSecurityDescriptorControl",
-            bool_,
-            void_p,
-            ctypes.c_uint16,
-            ctypes.c_uint16,
-        ),
-        CreateFileW=bind(
-            kernel32,
-            "CreateFileW",
-            void_p,
-            ctypes.c_wchar_p,
-            dword,
-            dword,
-            void_p,
-            dword,
-            dword,
-            void_p,
-        ),
-        GetFileInformationByHandle=bind(
-            kernel32, "GetFileInformationByHandle", bool_, void_p, void_p
-        ),
-        GetSecurityInfo=bind(
-            advapi32,
-            "GetSecurityInfo",
-            dword,
-            void_p,
-            ctypes.c_int,
-            dword,
-            out_p,
-            out_p,
-            out_p,
-            out_p,
-            out_p,
-        ),
-        SetSecurityInfo=bind(
-            advapi32,
-            "SetSecurityInfo",
-            dword,
-            void_p,
-            ctypes.c_int,
-            dword,
-            void_p,
-            void_p,
-            void_p,
-            void_p,
-        ),
-        CreateDirectoryW=bind(
-            kernel32, "CreateDirectoryW", bool_, ctypes.c_wchar_p, void_p
-        ),
-        GetCurrentProcess=bind(kernel32, "GetCurrentProcess", void_p),
-        CloseHandle=bind(kernel32, "CloseHandle", bool_, void_p),
-        GetFinalPathNameByHandleW=bind(
-            kernel32,
-            "GetFinalPathNameByHandleW",
-            dword,
-            void_p,
-            ctypes.c_wchar_p,
-            dword,
-            dword,
-        ),
-        SetFileInformationByHandle=bind(
-            kernel32,
-            "SetFileInformationByHandle",
-            bool_,
-            void_p,
-            ctypes.c_int,
-            void_p,
-            dword,
-        ),
-        LocalFree=bind(kernel32, "LocalFree", void_p, void_p),
-        GetVolumePathNameW=bind(
-            kernel32,
-            "GetVolumePathNameW",
-            bool_,
-            ctypes.c_wchar_p,
-            ctypes.c_wchar_p,
-            dword,
-        ),
-        GetVolumeInformationW=bind(
-            kernel32,
-            "GetVolumeInformationW",
-            bool_,
-            ctypes.c_wchar_p,
-            ctypes.c_wchar_p,
-            dword,
-            ctypes.POINTER(dword),
-            ctypes.POINTER(dword),
-            ctypes.POINTER(dword),
-            ctypes.c_wchar_p,
-            dword,
-        ),
-    )
 
 
 def _win_code(code: int) -> str:
@@ -1796,13 +1644,13 @@ def _validate_file(
         f"modify it. Tighten it with chmod g-w,o-w {shlex.quote(path)}"
     )
     if private and mode & 0o077:
-        _log_notice_once(path, info.st_dev, credential)
+        _log_notice_once(path, info.st_dev, "credential", credential)
     elif mode & 0o022:
-        _log_notice_once(path, info.st_dev, writable)
+        _log_notice_once(path, info.st_dev, "writable", writable)
     if not mode & 0o077:
-        _forget_notice(path, info.st_dev, credential)
+        _forget_notice(path, info.st_dev, "credential")
     if not mode & 0o022:
-        _forget_notice(path, info.st_dev, writable)
+        _forget_notice(path, info.st_dev, "writable")
     return info
 
 

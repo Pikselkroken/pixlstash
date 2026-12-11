@@ -38,7 +38,7 @@ from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
 from pixlstash.authz.policy import AccessPolicy, RoutePolicy
 from pixlstash.server import Server
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import ensure_share_target
+from tests.utils import authz_enforcing, ensure_share_target
 
 API = "/api/v1"
 
@@ -120,22 +120,6 @@ def _owner_env():
         tmp.cleanup()
 
 
-@contextlib.contextmanager
-def _enforcing(server):
-    """Flip the already-resolved live gate to enforcing for the block's duration.
-
-    ``resolve_routes`` ran at boot (report-only), so the route-identity map is
-    already built; only the ``enforcing`` flag changes. Restored on exit so the
-    module-shared server is left report-only.
-    """
-    prev = server.authz._enforcing
-    server.authz._enforcing = True
-    try:
-        yield
-    finally:
-        server.authz._enforcing = prev
-
-
 def _bearer(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
@@ -153,7 +137,7 @@ def test_owner_only_reviews_flip_both_directions():
     with _owner_env() as env:
         server, owner, anon = env["server"], env["owner"], env["anon"]
 
-        with _enforcing(server):
+        with authz_enforcing(server):
             # NEGATIVE: unscoped-READ is now denied by the gate.
             r = anon.get(f"{API}/reviews", headers=_bearer(env["unscoped_read"]))
             assert r.status_code == 403, (
@@ -181,7 +165,7 @@ def test_owner_only_tag_health_flip():
     with _owner_env() as env:
         server, owner, anon = env["server"], env["owner"], env["anon"]
 
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = anon.get(f"{API}/tag_health", headers=_bearer(env["unscoped_read"]))
             assert r.status_code == 403, (
                 f"enforcing OWNER_ONLY must 403 unscoped-READ on /tag_health, "
@@ -205,7 +189,7 @@ def test_owner_only_character_set_suggestion_both_directions(monkeypatch):
         url = f"{API}/training/character_set_suggestion"
         params = {"character_id": r.json()["character"]["id"]}
 
-        with _enforcing(env["server"]):
+        with authz_enforcing(env["server"]):
             for label in ("scoped_read", "unscoped_read"):
                 r = anon.get(url, params=params, headers=_bearer(env[label]))
                 assert r.status_code == 403, f"{label}: {r.status_code} {r.text}"
@@ -235,7 +219,7 @@ def test_users_me_auth_tightened_to_owner_only():
     with _owner_env() as env:
         server, owner, anon = env["server"], env["owner"], env["anon"]
 
-        with _enforcing(server):
+        with authz_enforcing(server):
             for label, tok in (
                 ("unscoped", "unscoped_read"),
                 ("scoped", "scoped_read"),
@@ -269,7 +253,7 @@ def test_local_owner_only_remote_cookie_regression():
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
 
-        with _enforcing(server):
+        with authz_enforcing(server):
             # NEGATIVE: remote owner cookie is now denied on locality grounds.
             r = owner.get(f"{API}/filesystem/browse", headers=remote)
             assert _is_locality_403(r), (
@@ -313,7 +297,7 @@ def test_local_owner_only_get_refused_at_the_gate(monkeypatch):
     """
     monkeypatch.setattr(auth, "READ_BLOCKED_GET_PATHS", frozenset())
     with _owner_env() as env:
-        with _enforcing(env["server"]):
+        with authz_enforcing(env["server"]):
             for label in ("scoped_read", "unscoped_read"):
                 r = env["anon"].get(
                     f"{API}/filesystem/browse", headers=_bearer(env[label])
@@ -343,7 +327,7 @@ def test_public_route_still_reachable_when_enforcing():
     gate - PUBLIC-consistency must not turn a genuine public route into a 403."""
     with _owner_env() as env:
         server = env["server"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = env["owner"].get("/version")
             assert r.status_code == 200, (
                 f"enforcing gate must not block a PUBLIC route; got {r.status_code}"

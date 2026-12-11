@@ -2641,8 +2641,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * Send one bulk gesture in requests the server accepts, under one batch id.
    *
    * Each request is atomic; the gesture as a whole is not. The shared batch id
-   * keeps it one undo unit unless another write lands between two requests,
-   * in which case undo refuses rather than reversing past it.
+   * keeps it one undo unit: once another write lands between two requests,
+   * the server refuses the later ones (409) and the gesture stops there.
    *
    * @param {Object[]} actions
    * @param {string} batchId
@@ -2724,6 +2724,7 @@ export const useDedupStore = defineStore("dedup", () => {
     let cleared = 0;
     let returned = 0;
     let recorded = false;
+    let failure = null;
     const gestureId = newOperationBatchId();
     for (const signature of signatures) {
       try {
@@ -2732,7 +2733,7 @@ export const useDedupStore = defineStore("dedup", () => {
         if (result?.group_returned_to_queue) returned += 1;
         if (result?.batch_id) recorded = true;
       } catch (err) {
-        error.value = err;
+        failure = err;
         console.warn(`[dedup] failed to reopen group ${signature}`, err);
         break;
       }
@@ -2744,6 +2745,8 @@ export const useDedupStore = defineStore("dedup", () => {
       // One receipt per GESTURE, mirroring stack(): the batch is one undo step.
       if (recorded) narrateVerdictOperation();
     }
+    // Set after the reload, which clears it, so the caller can report why.
+    if (failure) error.value = failure;
     return { cleared, returned };
   }
 
@@ -3013,6 +3016,7 @@ export const useDedupStore = defineStore("dedup", () => {
       failures: [],
     };
     const seen = new Set();
+    let failure = null;
     autoStackProgress.value = { done: 0, total };
     try {
       for (;;) {
@@ -3032,16 +3036,18 @@ export const useDedupStore = defineStore("dedup", () => {
         report.failures.push(...failures);
         const done = report.results.length + report.failures.length;
         autoStackProgress.value = { done, total: Math.max(total, done) };
-        // A short page is the last one. The seen-set stops a page that only
-        // repeats groups already handled, which would otherwise loop forever.
+        // A page with nothing new is the last one. A short page is not: the
+        // server skips a group an earlier group on the same page folded into
+        // one stack. The seen-set also stops a page that only repeats groups
+        // already handled, which would otherwise loop forever.
         const fresh = [...results, ...failures].filter(
           (item) => !seen.has(item.signature),
         );
         fresh.forEach((item) => seen.add(item.signature));
-        if (results.length + failures.length < AUTO_STACK_PAGE_SIZE) break;
         if (!fresh.length) break;
       }
     } catch (err) {
+      failure = err;
       error.value = err;
       console.warn("[dedup] failed to run the auto-stack", err);
       if (!report.groups) {
@@ -3066,6 +3072,8 @@ export const useDedupStore = defineStore("dedup", () => {
       busy.value = false;
       autoStackProgress.value = null;
     }
+    // Set after the reload, which clears it, so the caller can report why.
+    if (failure) error.value = failure;
     return report;
   }
 

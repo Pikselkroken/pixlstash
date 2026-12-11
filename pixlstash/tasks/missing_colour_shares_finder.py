@@ -6,7 +6,7 @@ from sqlmodel import select
 from pixlstash.db_models.picture import Picture
 from pixlstash.tasks.base_task_finder import SimpleMissingFinder
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 
 class MissingColourSharesFinder(SimpleMissingFinder):
@@ -33,7 +33,9 @@ class MissingColourSharesFinder(SimpleMissingFinder):
         )
 
     @staticmethod
-    def fetch_missing(session, limit: int, suppressed_ids=None) -> list:
+    def fetch_missing(
+        session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
         """Up to *limit* thumbnailed pictures with no colour shares, by id.
 
         *suppressed_ids*, the pictures whose thumbnail could not be read, stay
@@ -48,10 +50,7 @@ class MissingColourSharesFinder(SimpleMissingFinder):
             .where(Picture.thumbnail_width.is_not(None))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(stmt.order_by(Picture.id).limit(limit)).all()
 
     def _create_task(self, pictures: list):
