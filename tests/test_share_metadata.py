@@ -34,6 +34,7 @@ ORIENTATION = 0x0112
 MODEL = 0x0110
 GPS_IFD = 0x8825
 GPS_LATITUDE_REF = 1
+TURNED_COLOUR = (90, 120, 150)
 
 
 def _exif(orientation: int = 1) -> Image.Exif:
@@ -62,6 +63,17 @@ def _real_exif_png() -> bytes:
     buf = BytesIO()
     Image.new("RGB", (40, 20), (200, 10, 30)).save(
         buf, format="PNG", pnginfo=text, exif=_exif()
+    )
+    return buf.getvalue()
+
+
+def _turned_png() -> bytes:
+    """A PNG stored on its side, which no browser turns: ``eXIf`` orientation 6."""
+    text = PngInfo()
+    text.add_text("workflow", '{"nodes": []}')
+    buf = BytesIO()
+    Image.new("RGB", (200, 100), TURNED_COLOUR).save(
+        buf, format="PNG", pnginfo=text, exif=_exif(orientation=6)
     )
     return buf.getvalue()
 
@@ -112,6 +124,7 @@ def env():
                 "text_exif_png": _text_exif_png(),
                 "real_exif_png": _real_exif_png(),
                 "jpeg": _sideways_jpeg(),
+                "turned_png": _turned_png(),
             }
             ids = {
                 "text_exif_png": _upload(
@@ -121,6 +134,9 @@ def env():
                     client, "real-exif.png", files["real_exif_png"], "image/png"
                 ),
                 "jpeg": _upload(client, "side.jpg", files["jpeg"], "image/jpeg"),
+                "turned_png": _upload(
+                    client, "turned.png", files["turned_png"], "image/png"
+                ),
             }
 
             # What the import reads out of a real ComfyUI graph, set directly:
@@ -191,6 +207,17 @@ def test_a_link_that_keeps_metadata_sends_the_file_as_stored(env, route, key):
 def test_a_watermarked_png_that_keeps_metadata_keeps_its_exif(env, route, key):
     served = _metadata(ROUTES[route](env, key, strip_metadata=False, watermark=True))
     assert (served["model"], bool(served["gps"])) == ("PixlCam 9000", True)
+
+
+def test_a_share_link_sends_a_turned_png_upright_with_its_metadata(env):
+    served = _via_share_link(env, "turned_png", strip_metadata=False, watermark=False)
+    assert _metadata(served) == {
+        "size": (100, 200),
+        "model": "PixlCam 9000",
+        "gps": {GPS_LATITUDE_REF: "N"},
+        "orientation": None,
+        "text": ["workflow"],
+    }
 
 
 def test_new_share_links_strip_and_the_owner_can_change_one(env):
