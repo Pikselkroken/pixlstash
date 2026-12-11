@@ -97,14 +97,23 @@ def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path, caplog):
     fresh = scratch / f"{RESTORE_SCRATCH_PREFIX}restore2"
     stranger = scratch / "kept-by-hand"
     owners = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}kept-by-hand"
+    longer = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}capture1-mine"
     elsewhere = tmp_path / "elsewhere"
-    for folder in (old_capture, old_restore, fresh, stranger, owners, elsewhere):
+    for folder in (
+        old_capture,
+        old_restore,
+        fresh,
+        stranger,
+        owners,
+        longer,
+        elsewhere,
+    ):
         folder.mkdir(parents=True)
         (folder / "snapshot.sqlite").write_bytes(b"test-scratch")
     link = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}symlink1"
     link.symlink_to(elsewhere, target_is_directory=True)
     past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
-    for folder in (old_capture, old_restore, stranger, owners, elsewhere):
+    for folder in (old_capture, old_restore, stranger, owners, longer, elsewhere):
         os.utime(folder, (past, past))
 
     with caplog.at_level(
@@ -120,6 +129,7 @@ def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path, caplog):
     assert (fresh / "snapshot.sqlite").exists()
     assert (stranger / "snapshot.sqlite").exists()
     assert (owners / "snapshot.sqlite").exists()
+    assert (longer / "snapshot.sqlite").exists()
     assert link.is_symlink() and (elsewhere / "snapshot.sqlite").exists()
 
 
