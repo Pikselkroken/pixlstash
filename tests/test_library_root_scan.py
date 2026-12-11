@@ -366,6 +366,35 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
     assert os.path.isfile(renamed)
 
 
+def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
+    """A deleted picture's thumbnail from before #1164 sat beside it and goes
+    with it. The scan never indexes that name, so a picture renamed there is
+    not followed, and its file stays."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "legacy-thumb-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
+    b = _make_image(os.path.join(folder, "b.png"), (195, 2, 2))
+    c = os.path.join(folder, "c.webp")
+    Image.new("RGB", (8, 8), color=(195, 3, 3)).save(c, format="WEBP")
+    os.utime(c, (time.time() - 600, time.time() - 600))
+    _make_image(os.path.join(folder, "keep.png"), (195, 4, 4))
+    _run_root_scan(server)
+    (renamed,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/a.png")
+    (thumbnail,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/b.png")
+    _make_image(thumbnail, (195, 5, 5))
+
+    os.remove(a)
+    os.remove(b)
+    os.rename(c, renamed)
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "legacy-thumb-gone/")] == [
+        "legacy-thumb-gone/keep.png"
+    ]
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(thumbnail)
+
+
 def test_a_freshly_written_file_is_left_to_its_writer(server):
     """PixlStash's own import writes the file, then the row. A scan in between
     must not claim the file; the owner's drop is picked up once it settles."""

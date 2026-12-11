@@ -575,16 +575,22 @@ class ImageUtils:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
         Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
-        renders the picture route cached beside a picture in the vault, except
-        one *keep* answers ``True`` for (:meth:`remove_renders`). Both
+        renders the picture route cached beside a picture in the vault. Both
         the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
-        folder. Failures are logged, not raised: the picture is already gone
-        and a stray bitmap is the lesser problem.
+        folder. A render, or the legacy thumbnail beside a library picture,
+        stays when *keep* answers ``True`` for its stored path: the owner may
+        have renamed a picture to that name. Failures are logged, not raised:
+        the picture is already gone and a stray bitmap is the lesser problem.
         """
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
-        candidates += ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        legacy = ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        if legacy and keep is not None and not os.path.isabs(file_path):
+            stem, _ = os.path.splitext(file_path)
+            if keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}"):
+                legacy = []
+        candidates += legacy
         candidates += [
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
