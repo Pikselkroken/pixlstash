@@ -437,7 +437,8 @@ def test_a_full_registry_still_says_skip_a_file_on_an_unmounted_drive(
     assert registry.hold_if_unreachable(2, gone), "registry full"
     assert not registry.is_suppressed(2)
     assert not registry.hold_if_unreachable(3, there)
-    assert listed == [gone, gone, gone, there]
+    assert registry.hold_if_unreachable(None, gone), "no id to hold, still skipped"
+    assert listed == [gone, gone, gone, there, gone]
 
 
 @pytest.fixture(scope="module")

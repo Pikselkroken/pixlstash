@@ -193,10 +193,8 @@ class QualityTask(BaseTask):
                 # A picture on an unplugged drive is held, not scored: the finder
                 # looks only for a missing score, so a sentinel would stay after
                 # the drive is back. Another stage may have held it first.
-                registry = getattr(self._db, "unprocessable_images", None)
-                if not (
-                    registry is not None
-                    and registry.hold_if_unreachable(pic.id, file_path)
+                if not self._db.unprocessable_images.hold_if_unreachable(
+                    pic.id, file_path
                 ):
                     skipped_pics.append(pic)
             else:

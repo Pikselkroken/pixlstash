@@ -54,8 +54,7 @@ class TextScoreTask(BaseTask):
             if img is None:
                 # Held, not scored, while its drive is unplugged: the finder
                 # looks only for a missing score.
-                registry = getattr(self._db, "unprocessable_images", None)
-                if registry is not None and registry.hold_if_unreachable(
+                if self._db.unprocessable_images.hold_if_unreachable(
                     pic.id, str(file_path)
                 ):
                     continue

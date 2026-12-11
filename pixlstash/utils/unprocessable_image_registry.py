@@ -299,11 +299,12 @@ class UnprocessableImageRegistry:
             file_path: Absolute path to the file.
             reason: Short description, for the one-time log line.
         """
-        if picture_id is None or not file_path:
+        if not file_path:
             return False
         if not _location_is_unreachable(str(file_path)):
             return False
-        self._hold_unreachable(int(picture_id), str(file_path), reason)
+        if picture_id is not None:
+            self._hold_unreachable(int(picture_id), str(file_path), reason)
         return True
 
     def _hold_unreachable(self, pid: int, file_path: str, reason: str) -> bool:
