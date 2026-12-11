@@ -157,7 +157,8 @@ const BOUND_SELECTOR = ".grid-scroll-wrapper";
 // The app shell is its own stacking context (visual-language.md §14): inside
 // it the shelf's `--z-dropdown` sits over the grid and under the lightbox and
 // dialogs. Outside the app (a component test) it goes to the page body.
-const shelfHost = document.querySelector(".app-viewport") ?? "body";
+// Looked up when the shelf opens: at setup the shell may not be in the page yet.
+const shelfHost = ref("body");
 
 const root = ref(null);
 const shelf = ref(null);
@@ -230,6 +231,7 @@ async function openShelf() {
     ...(root.value?.querySelectorAll('[data-testid="set-tab"]') ?? []),
   ];
   const focusedAt = resting.indexOf(document.activeElement);
+  shelfHost.value = document.querySelector(".app-viewport") ?? "body";
   open.value = true;
   window.addEventListener("scroll", place, true);
   window.addEventListener("resize", place);

@@ -149,6 +149,24 @@ describe("SetTabs", () => {
     );
   });
 
+  it("puts the shelf in the app shell even when the shell came after the card", async () => {
+    const wrapper = mountTabs({ sets: SETS });
+    // On the app's first render the cards are set up before the shell is in
+    // the page: the shelf must still go into it, under the lightbox.
+    const shell = document.createElement("div");
+    shell.className = "app-viewport";
+    document.body.appendChild(shell);
+    try {
+      await wrapper.get('[data-testid="set-tab-more"]').trigger("click");
+      await flushPromises();
+      expect(shelf().element.parentElement).toBe(shell);
+    } finally {
+      wrapper.unmount();
+      mounted = mounted.filter((w) => w !== wrapper);
+      shell.remove();
+    }
+  });
+
   it("slides out to the right from where the tabs rested", async () => {
     stubLayout({ tabsLeft: 200, shelfWidth: 180 });
     const wrapper = mountTabs({ sets: SETS.slice(0, 2) });
