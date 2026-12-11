@@ -5767,9 +5767,10 @@ function clearFilmstripPicks() {
 async function saveFromFilmstripMenu() {
   const ids = filmstripMenu.value?.ids ?? [];
   closeFilmstripMenu();
-  const rows = ids.map(filmstripRow).filter(Boolean);
-  if (rows.length === 1) await saveMedia(rows[0]);
-  else if (rows.length > 1) await savePictures(rows);
+  // Keep rows that are not loaded: `savePictures` counts them as failures.
+  const rows = ids.map(filmstripRow);
+  if (rows.length === 1 && rows[0]) await saveMedia(rows[0]);
+  else if (rows.length) await savePictures(rows);
 }
 
 // The picks leave the picks as the grid removes them (`removePictures`): a
@@ -6717,7 +6718,8 @@ async function saveMedia(target = null) {
 
 /** Save several pictures at once: one download each, one notice for all. */
 async function savePictures(rows) {
-  const infos = rows.map((row) => mediaActionInfo(row)).filter(Boolean);
+  // `row &&`: mediaActionInfo(null) means the picture on screen.
+  const infos = rows.map((row) => row && mediaActionInfo(row)).filter(Boolean);
   let saved = 0;
   for (const info of infos) {
     try {

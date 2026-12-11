@@ -1315,7 +1315,18 @@ describe("the lightbox Edit tab", () => {
   });
 
   it("counts a picture it cannot save against every one Save offered", async () => {
-    const wrapper = await openOn(7, [{ id: 7, tags: [], format: "png" }]);
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      // No format, so it cannot be downloaded at all.
+      { id: 6, tags: [] },
+      { id: 3, tags: [], format: "png" },
+    ]);
+    const thumb = document.body.appendChild(document.createElement("button"));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    // 99 is picked but not loaded: no row to save from.
+    for (const id of [5, 6, 99, 3]) filmstrip.vm.$emit("pick", { id });
+    await flush();
     const created = URL.createObjectURL;
     const revoked = URL.revokeObjectURL;
     URL.createObjectURL = vi.fn(() => "blob:test-save");
@@ -1323,20 +1334,21 @@ describe("the lightbox Edit tab", () => {
     const notices = useNoticeStore();
     const error = vi.spyOn(notices, "error");
     try {
-      // The second row has no format, so it cannot be downloaded at all.
-      await wrapper.vm.savePictures([
-        { id: 5, format: "png" },
-        { id: 6 },
-        { id: 3, format: "png" },
-      ]);
+      await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
+      expect(stripVerb("save").textContent).toContain("Save 4 pictures");
+      stripVerb("save").click();
+      await flush();
+      await flush();
+      // Only 5 and 3: never the picture on screen in place of the missing one.
       expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
       expect(error).toHaveBeenCalledWith(
-        "Saved 2 of 3 pictures. The rest could not be read.",
+        "Saved 2 of 4 pictures. The rest could not be read.",
         { key: "save-lightbox-media" },
       );
     } finally {
       URL.createObjectURL = created;
       URL.revokeObjectURL = revoked;
+      thumb.remove();
     }
   });
 
