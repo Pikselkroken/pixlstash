@@ -25,6 +25,8 @@ import {
  * @param {Object} deps
  * @param {import("vue").Ref<Array<Object>>} deps.allGridImages
  * @param {import("vue").Ref<Array<Object>>} deps.lastFetchedGridImages
+ * @param {import("vue").Ref<Array<Object>|null>} deps.pendingGridImages - the
+ *   list a fetch parked while the lightbox was open; closing it installs that.
  * @param {import("vue").Ref<Array>} deps.selectedImageIds
  * @param {import("vue").Ref<Array<number>>} deps.viewedSetIds - the sets the
  *   grid is showing, whose tabs would say nothing.
@@ -34,6 +36,7 @@ import {
 export function useGridSetTabs({
   allGridImages,
   lastFetchedGridImages,
+  pendingGridImages,
   selectedImageIds,
   viewedSetIds,
   isReadOnly,
@@ -190,6 +193,17 @@ export function useGridSetTabs({
   // its redo's can answer in either order; only the newer one may write.
   const newestSetIdsRead = new Map();
 
+  /** Every row the grid shows or will show for the given picture ids. */
+  function rowsFor(ids) {
+    return [
+      ...new Set([
+        ...(allGridImages.value || []),
+        ...(lastFetchedGridImages?.value || []),
+        ...(pendingGridImages?.value || []),
+      ]),
+    ].filter((item) => item?.id != null && ids.has(String(item.id)));
+  }
+
   /**
    * Re-read the sets of the named cards, for a `set_ids` event: an undo, a
    * redo or a change made in another window.
@@ -198,13 +212,7 @@ export function useGridSetTabs({
    */
   async function refreshSetIds(pictureIds) {
     if (isReadOnly.value) return;
-    const wanted = new Set((pictureIds || []).map(String));
-    const rows = [
-      ...new Set([
-        ...(allGridImages.value || []),
-        ...(lastFetchedGridImages?.value || []),
-      ]),
-    ].filter((item) => item?.id != null && wanted.has(String(item.id)));
+    const rows = rowsFor(new Set((pictureIds || []).map(String)));
     if (!rows.length) return;
     const ids = [...new Set(rows.map((item) => Number(item.id)))];
     const read = {};
@@ -229,8 +237,8 @@ export function useGridSetTabs({
         setsOf.get(key).push(Number(setId));
       }
     }
-    for (const item of rows) {
-      if (!owned.has(String(item.id))) continue;
+    // Looked up again: a card refresh may have replaced a row meanwhile.
+    for (const item of rowsFor(owned)) {
       item.set_ids = [...(setsOf.get(String(item.id)) || [])].sort(
         (a, b) => a - b,
       );

@@ -35,7 +35,7 @@ function dataTransfer() {
   };
 }
 
-function setup({ selected = [] } = {}) {
+function setup({ selected = [], pending = ref(null) } = {}) {
   setActivePinia(createPinia());
   const entityLists = useEntityListsStore();
   entityLists.$patch((state) => {
@@ -54,6 +54,7 @@ function setup({ selected = [] } = {}) {
     useGridSetTabs({
       allGridImages: images,
       lastFetchedGridImages: images,
+      pendingGridImages: pending,
       selectedImageIds: ref(selected),
       viewedSetIds: ref([]),
       isReadOnly: ref(false),
@@ -157,6 +158,30 @@ describe("useGridSetTabs", () => {
     answerUndo({ 1: [10] });
     await undo;
     expect(images.value[0].set_ids).toEqual([]);
+    scope.stop();
+  });
+
+  it("writes the card that replaced the one it read", async () => {
+    let answer;
+    getPictureSetMembership.mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    const { api, images, scope } = setup();
+    const read = api.refreshSetIds([11]);
+    // A card refresh swaps in new row objects while the read is out.
+    images.value = images.value.map((img) => ({ ...img }));
+    answer({ 2: [11] });
+    await read;
+    expect(images.value[1].set_ids).toEqual([2]);
+    scope.stop();
+  });
+
+  it("writes the list parked for the lightbox's close", async () => {
+    getPictureSetMembership.mockResolvedValueOnce({ 2: [11] });
+    const pending = ref([{ id: 11, set_ids: [] }]);
+    const { api, scope } = setup({ pending });
+    await api.refreshSetIds([11]);
+    expect(pending.value[0].set_ids).toEqual([2]);
     scope.stop();
   });
 });

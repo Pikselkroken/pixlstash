@@ -7141,6 +7141,7 @@ const {
 } = useGridSetTabs({
   allGridImages,
   lastFetchedGridImages,
+  pendingGridImages,
   selectedImageIds,
   viewedSetIds: normalizedSelectedSetIds,
   isReadOnly,
