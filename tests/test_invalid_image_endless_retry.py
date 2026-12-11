@@ -853,10 +853,12 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
-def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path):
+@pytest.mark.parametrize("name", ["a.png", "a.gif"])
+def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, name):
     """Opening a named pipe to read waits for a writer, and the GPU worker
-    waits for the embedding preload."""
-    path = str(tmp_path / "a.png")
+    waits for the embedding preload. A .gif is first opened to check for
+    animation."""
+    path = str(tmp_path / name)
     with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
         pic_id = _seed_picture(vault, path)
         task = ImageEmbeddingTask(

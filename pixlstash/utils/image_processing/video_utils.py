@@ -230,6 +230,7 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
