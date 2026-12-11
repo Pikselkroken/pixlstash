@@ -14,6 +14,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
+import { apiClient } from "../../utils/apiClient";
 import { getStackColor } from "../../utils/utils.js";
 
 vi.mock("../../utils/apiClient", () => ({
@@ -300,5 +301,56 @@ describe("Lightbox stack chip", () => {
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(4);
+  });
+});
+
+describe("Lightbox filmstrip thumbnails", () => {
+  // The server's answer to the batch read, at a version it can move.
+  let version;
+  const thumbsAnswer = async (url, body) => ({
+    data:
+      url === "/pictures/thumbnails"
+        ? Object.fromEntries(
+            body.ids.map((id) => [
+              id,
+              { thumbnail: `/pictures/thumbnails/${id}.webp?v=${version}` },
+            ]),
+          )
+        : {},
+  });
+  const thumbSrcs = (wrapper) =>
+    strip(wrapper)
+      .props("items")
+      .map((item) => item.thumbSrc);
+
+  afterEach(() => apiClient.post.mockReset());
+
+  it("takes a thumb the row came without from the batch read, again on each open", async () => {
+    version = "r1";
+    apiClient.post.mockImplementation(thumbsAnswer);
+    const wrapper = await openLightboxOn(1, [
+      { id: 1, tags: [], thumbnail: "/pictures/thumbnails/1.webp?v=g1" },
+      // Not drawn in the grid yet, so no thumbnail URL of its own.
+      { id: 2, tags: [] },
+    ]);
+    await flush();
+    expect(thumbSrcs(wrapper)).toEqual([
+      "http://test/pictures/thumbnails/1.webp?v=g1",
+      "http://test/pictures/thumbnails/2.webp?v=r1",
+    ]);
+    expect(apiClient.post).toHaveBeenCalledWith("/pictures/thumbnails", {
+      ids: ["2"],
+    });
+
+    // Rebuilt while the lightbox was closed: the next open shows the new one.
+    version = "r2";
+    await wrapper.setProps({ open: false });
+    await flush();
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    expect(thumbSrcs(wrapper)[1]).toBe(
+      "http://test/pictures/thumbnails/2.webp?v=r2",
+    );
   });
 });
