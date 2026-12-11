@@ -1314,6 +1314,32 @@ describe("the lightbox Edit tab", () => {
     thumb.remove();
   });
 
+  it("counts a picture it cannot save against every one Save offered", async () => {
+    const wrapper = await openOn(7, [{ id: 7, tags: [], format: "png" }]);
+    const created = URL.createObjectURL;
+    const revoked = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:test-save");
+    URL.revokeObjectURL = vi.fn();
+    const notices = useNoticeStore();
+    const error = vi.spyOn(notices, "error");
+    try {
+      // The second row has no format, so it cannot be downloaded at all.
+      await wrapper.vm.savePictures([
+        { id: 5, format: "png" },
+        { id: 6 },
+        { id: 3, format: "png" },
+      ]);
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+      expect(error).toHaveBeenCalledWith(
+        "Saved 2 of 3 pictures. The rest could not be read.",
+        { key: "save-lightbox-media" },
+      );
+    } finally {
+      URL.createObjectURL = created;
+      URL.revokeObjectURL = revoked;
+    }
+  });
+
   it("names Delete forever in the Scrapheap and offers no Delete read-only", async () => {
     const wrapper = await openOn(7, [
       { id: 7, tags: [], format: "png" },

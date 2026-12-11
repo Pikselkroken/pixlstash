@@ -6727,13 +6727,15 @@ async function savePictures(rows) {
       console.error("Failed to save a picture from the filmstrip", info.id, err);
     }
   }
-  if (saved === infos.length) {
+  // Count against every row the menu offered, so one with no known format
+  // reads as a failure rather than dropping out of the total.
+  if (saved === rows.length) {
     noticeStore.success(`Download started for ${saved} pictures.`, {
       key: "save-lightbox-media",
     });
   } else {
     noticeStore.error(
-      `Saved ${saved} of ${infos.length} pictures. The rest could not be read.`,
+      `Saved ${saved} of ${rows.length} pictures. The rest could not be read.`,
       { key: "save-lightbox-media" },
     );
   }
