@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from "vue";
 import { getUserConfig, patchUserConfig } from "../../api/config";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { VSwitch } from "vuetify/components";
 import SettingsSection from "./SettingsSection.vue";
 import SettingsChipGrid from "./SettingsChipGrid.vue";
@@ -24,12 +25,7 @@ const noticeStore = useNoticeStore();
 // Reads and edits run one at a time, in order. Each save sends a whole list, so
 // an edit builds its list at its turn from the one the last read or save left,
 // not from the list on screen when it was clicked.
-let turns = Promise.resolve();
-
-function inTurn(step) {
-  turns = turns.then(step);
-  return turns;
-}
+const inTurn = useUserPrefsStore().inSmartScoreTurn;
 
 // ── Tag filter (hidden tags) - moved here from Behaviour ──────────────────────
 const hiddenTags = ref([]);

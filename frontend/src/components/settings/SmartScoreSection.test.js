@@ -35,11 +35,13 @@ function config(penalised) {
   };
 }
 
+let pinia;
+
 function mountSection() {
   return mount(SmartScoreSection, {
     props: { open: true },
     global: {
-      plugins: [createPinia()],
+      plugins: [pinia],
       stubs: { AppSelect: true, Tooltip: true },
     },
   });
@@ -69,7 +71,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   getUserConfig.mockReset();
   patchUserConfig.mockReset();
-  setActivePinia(createPinia());
+  pinia = createPinia();
+  setActivePinia(pinia);
 });
 
 describe("SmartScoreSection: Penalised Tags edits", () => {
@@ -109,5 +112,27 @@ describe("SmartScoreSection: Penalised Tags edits", () => {
 
     expect(savedLists()).toEqual([{ "test-a": 3, "test-b": 4, "test-x": 3 }]);
     expect(labels(wrapper)).toEqual(["test-a", "test-b", "test-x"]);
+  });
+
+  it("a removal still saving when the pane closes is read back on reopen", async () => {
+    let stored = { "test-a": 3, "test-b": 4 };
+    getUserConfig.mockImplementation(async () => config({ ...stored }));
+    const save = deferred();
+    patchUserConfig.mockImplementationOnce(async (partial) => {
+      await save.promise;
+      stored = partial.smart_score_penalised_tags;
+      return {};
+    });
+    const closing = mountSection();
+    await flushPromises();
+
+    await removeButton(closing, "test-a").trigger("click");
+    closing.unmount();
+    const reopened = mountSection();
+    await flushPromises();
+    save.resolve();
+    await flushPromises();
+
+    expect(labels(reopened)).toEqual(["test-b"]);
   });
 });
