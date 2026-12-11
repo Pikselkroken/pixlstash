@@ -42,6 +42,7 @@ from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
 )
 from pixlstash.services.smart_sets import (
+    RULE_KEYS,
     SmartFilterError,
     claim_rows_in_session,
     custom_smart_set_ids_in_session,
@@ -1520,7 +1521,11 @@ def create_router(server) -> APIRouter:
         # query. The set is the path's and ``character_id`` is the likeness
         # sort's subject, so the listing skips them. Collapsed, it picks each
         # stack's leader as the grid does, inside ``project_id``; that filter
-        # alone is applied above, so a read with nothing else skips the listing.
+        # alone is applied above. Every other key goes through the listing's
+        # check, so one it refuses answers 400, but only a key that says which
+        # pictures lists the library: a rule's, or ``shared_only``, which a rule
+        # leaves out because it reads who is asking. A share link's ``token``
+        # is not one.
         not_filters = {
             "info",
             "sort",
@@ -1534,22 +1539,24 @@ def create_router(server) -> APIRouter:
             "base_set_id",
             "character_id",
         }
-        if request.query_params.keys() - not_filters - {"project_id"}:
-            listed_ids = set(
-                select_pictures_for_listing(
-                    server=server,
-                    request=request,
-                    sort=None,
-                    descending=descending,
-                    offset=0,
-                    limit=sys.maxsize,
-                    metadata_fields=["id"],
-                    return_ids_only=True,
-                    exclude_query_params=not_filters,
-                    stack_leaders_only=deduplicate_stacks,
-                )
+        query_keys = request.query_params.keys() - not_filters - {"project_id"}
+        if query_keys:
+            listed_ids = select_pictures_for_listing(
+                server=server,
+                request=request,
+                sort=None,
+                descending=descending,
+                offset=0,
+                limit=sys.maxsize,
+                metadata_fields=["id"],
+                return_ids_only=True,
+                exclude_query_params=not_filters,
+                stack_leaders_only=deduplicate_stacks,
+                check_only=query_keys.isdisjoint(RULE_KEYS | {"shared_only"}),
             )
-            picture_ids = [pid for pid in picture_ids if pid in listed_ids]
+            if listed_ids is not None:
+                listed = set(listed_ids)
+                picture_ids = [pid for pid in picture_ids if pid in listed]
 
         if info:
             set_dict = picture_set.dict()

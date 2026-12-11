@@ -11,6 +11,7 @@ import psutil
 import pytest
 import tracemalloc
 from PIL import Image
+from sqlalchemy import event
 
 from pixlstash.db_models import Picture
 from pixlstash.event_types import EventType
@@ -96,8 +97,10 @@ def test_get_picture_set_metadata_and_members():
 
 @pytest.fixture(scope="module")
 def set_reads():
-    """One server for the set read tests; each seeds its own sets."""
-    temp_dir, client, server = setup_server_with_temp_db()
+    """One server for the set read tests; each seeds its own sets. Background
+    workers are off, so the statements on the engine during a read are the
+    read's own."""
+    temp_dir, client, server = setup_server_with_temp_db(workers=False)
     try:
         yield client, server
     finally:
@@ -208,6 +211,46 @@ def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_reads):
     resp = client.get(f"/picture_sets/{set_id}", params=params)
     assert resp.status_code == 200, resp.text
     assert [p["id"] for p in resp.json()["pictures"]] == [second_id]
+
+
+def test_a_set_read_lists_the_library_only_for_a_filter(set_reads):
+    """A key the listing does not read, such as a share link's ``token``,
+    costs a set read no statement; a key it refuses still answers 400."""
+    client, server = set_reads
+    from pixlstash.db_models import PictureSet, PictureSetMember
+
+    def seed(session):
+        picture, picture_set = Picture(file_path="member.jpg"), PictureSet(name="Read")
+        session.add_all([picture, picture_set])
+        session.flush()
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
+        ids = picture_set.id, picture.id
+        session.commit()
+        return ids
+
+    set_id, picture_id = server.vault.db.run_task(seed)
+    engine = server.vault.db._engine
+
+    def statements_of(params):
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            resp = client.get(f"/picture_sets/{set_id}", params=params)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [picture_id]
+        return statements
+
+    plain = statements_of({})
+    assert statements_of({"_": "1"}) == plain
+
+    resp = client.get(f"/picture_sets/{set_id}", params={"full_sha": "x"})
+    assert resp.status_code == 400, resp.text
 
 
 def test_add_and_remove_picture_from_set():
