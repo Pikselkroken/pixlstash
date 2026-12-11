@@ -394,7 +394,8 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      if (file) fallbackFiles.push(file);
     }
   }
 
