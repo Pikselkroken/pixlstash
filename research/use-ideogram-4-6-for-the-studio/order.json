@@ -1,0 +1,62 @@
+{
+  "at": "2026-12-11T05:30:28.110Z",
+  "cause": "after the question was approved and the first ideas filed",
+  "order": [
+    "9-add-contact-shadows-to-the-single-pass-c",
+    "10-ask-the-owner-to-blind-pick-single-pass",
+    "12-stop-a-person-splitting-in-two-when-the",
+    "11-give-the-people-in-the-single-pass-compo"
+  ],
+  "notes": {
+    "9-add-contact-shadows-to-the-single-pass-c": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "Missing contact shadows are the main look fault left in the best route, so fixing them matters most.",
+      "why": {
+        "impact": "Judges and the owner both named floating feet as what makes C5 lose to b546.",
+        "odds": "C5 showed Ideogram will not draw the shadow and C4's feet edits changed too little, but a post-filter does not depend on the model; a fake shadow may still look fake.",
+        "time": "A small plugin plus segmentation masks on six existing takes and one blind page.",
+        "path": "Its result decides whether the wider blind pick (10) should show the shadowed version."
+      }
+    },
+    "10-ask-the-owner-to-blind-pick-single-pass": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "Says whether C5's 4-of-6 win holds beyond two scenes; best run once 9 is known, so one page shows the final version.",
+      "why": {
+        "impact": "It decides whether Studio composites should switch to Ideogram at all.",
+        "odds": "The owner picked Ideogram 4 of 6 but the model judges disagreed, so the other scenes could go either way.",
+        "time": "39 renders at about 40 s each, plus the owner's time on one page.",
+        "path": "Nothing waits on it, but asking the owner twice is wasteful, so it follows 9."
+      }
+    },
+    "12-stop-a-person-splitting-in-two-when-the": {
+      "impact": 2,
+      "odds": 2,
+      "time": 1,
+      "line": "A cheap caption fix for the remaining extra person and the wrong coat.",
+      "why": {
+        "impact": "Only one extra in six takes is left, but a doubled person ruins that picture.",
+        "odds": "Head-only references alone did not fix it in C5; moving the outfit words into the box only is untried.",
+        "time": "Six takes per variant on the existing C5 script.",
+        "path": "Independent of the others."
+      }
+    },
+    "11-give-the-people-in-the-single-pass-compo": {
+      "impact": 2,
+      "odds": 1,
+      "time": 1,
+      "line": "Quick to try, but bigger boxes may push people together and cost the in-box count.",
+      "why": {
+        "impact": "Small and flat was a secondary complaint after the missing shadows.",
+        "odds": "The model already closed gaps between boxes on its own; larger boxes may make that worse.",
+        "time": "Six takes on the existing C5 script.",
+        "path": "Independent of the others."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
