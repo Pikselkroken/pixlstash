@@ -113,6 +113,7 @@ def upgrade() -> None:
             and not is_video
             and width
             and height
+            and bbox
         ):
             box = _shown_box(json.loads(bbox), orientation, width, height)
             updates.append({"id": det_id, "bbox": json.dumps(box)})
