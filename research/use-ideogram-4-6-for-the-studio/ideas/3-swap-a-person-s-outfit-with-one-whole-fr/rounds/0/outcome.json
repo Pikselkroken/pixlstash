@@ -1,0 +1,12 @@
+{
+  "idea": "3-swap-a-person-s-outfit-with-one-whole-fr",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "Measurements favoured Ideogram (outfits 14/15, garment match 0.754 against 0.663), but the owner judged both routes bad on all three blind pairs.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

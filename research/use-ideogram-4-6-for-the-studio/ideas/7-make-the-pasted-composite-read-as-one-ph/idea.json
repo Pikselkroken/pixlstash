@@ -1,0 +1,10 @@
+{
+  "id": "7-make-the-pasted-composite-read-as-one-ph",
+  "number": 7,
+  "title": "Make the pasted composite read as one photograph",
+  "body": "Round C4: starting from C3's results, try seven ways to fix the pasted look: a whole-frame Ideogram edit, Qwen 2.1 img2img, a Qwen single pass with depth ControlNet, Ideogram edits of the feet, blur and grain, and an edit of a band around each outline. Three judge sittings compared them with b546.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.173Z",
+  "reopenings": []
+}

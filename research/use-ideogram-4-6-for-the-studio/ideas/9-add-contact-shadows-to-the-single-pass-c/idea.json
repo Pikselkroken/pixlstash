@@ -1,0 +1,10 @@
+{
+  "id": "9-add-contact-shadows-to-the-single-pass-c",
+  "number": 9,
+  "title": "Add contact shadows to the single-pass composite with a shadow post-filter",
+  "body": "After the C5 single-pass composite (one Ideogram edit that draws every person onto the real location), draw a soft shadow on the ground under each person's feet with a small image plugin, using the person's box and a segmentation mask. Judges and the owner said the people float because they have no contact shadow; C5 showed Ideogram does not draw one even when asked, and C4 showed that Ideogram edits of the feet change too little. A post-filter is automatic and works on any scene. To tell whether it worked: run the six Red Lion and café takes with and without the shadow, ask the owner for blind picks against b546 (the current best composite), and count how often the judges still say 'floating' or 'pasted in'. Success is the shadowed version winning at least 5 of 6 owner picks against b546 without hurting face likeness (0.69).",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.173Z",
+  "reopenings": []
+}

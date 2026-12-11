@@ -1,0 +1,10 @@
+{
+  "id": "5-place-people-with-a-box-layout-in-ideogr",
+  "number": 5,
+  "title": "Place people with a box layout in Ideogram's edit mode",
+  "body": "Round C1: test whether Ideogram 4.6's edit mode, which is documented to have no boxes, still honours a compositional_deconstruction block of boxes saying where each person stands.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.172Z",
+  "reopenings": []
+}

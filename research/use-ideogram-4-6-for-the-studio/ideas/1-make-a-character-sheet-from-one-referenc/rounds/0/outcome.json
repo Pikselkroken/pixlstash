@@ -1,0 +1,12 @@
+{
+  "idea": "1-make-a-character-sheet-from-one-referenc",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "Panels scored 0.77 to the reference against MOSS's 0.13-0.24, so the sheet shows the right person.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

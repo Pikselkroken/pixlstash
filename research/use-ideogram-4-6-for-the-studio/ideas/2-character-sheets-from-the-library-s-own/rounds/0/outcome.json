@@ -1,0 +1,12 @@
+{
+  "idea": "2-character-sheets-from-the-library-s-own",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "positive",
+  "finding": "The 'mix' caption gave layout 57/57 and 0.75 mean likeness, as close to the person's other pictures as the reference itself; edits kept 0.94-0.98 but could not make expressions, and a second reference photo made it worse.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

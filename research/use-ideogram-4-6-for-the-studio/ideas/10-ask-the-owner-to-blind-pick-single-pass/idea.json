@@ -1,0 +1,10 @@
+{
+  "id": "10-ask-the-owner-to-blind-pick-single-pass",
+  "number": 10,
+  "title": "Ask the owner to blind-pick single-pass composites on all thirteen scenes",
+  "body": "The owner's blind picks favoured the Ideogram single pass (C5) on 4 of 6 shots, but only two scenes were shown, and the model judges disagreed. Run the C5 recipe on all 13 composite scenes from C3 with three seeds, next to b546, and give the owner one blind page of pairs. This tells whether the C5 win holds beyond the Red Lion pub and the café, which is what decides whether Studio composites should switch to Ideogram. It works if the owner picks the Ideogram take in clearly more than half of the pairs; it fails if b546 wins on the new scenes.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.173Z",
+  "reopenings": []
+}

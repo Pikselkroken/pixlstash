@@ -1,0 +1,12 @@
+{
+  "idea": "4-inpaint-and-outpaint-with-ideogram-4-6-i",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "Ideogram failed 17/18 outpaints and turned a face inpaint into a new person; Qwen 2.1 stays, with a reference-picture inpaint as a possible extra.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

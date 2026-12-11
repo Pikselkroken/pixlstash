@@ -1,0 +1,10 @@
+{
+  "id": "4-inpaint-and-outpaint-with-ideogram-4-6-i",
+  "number": 4,
+  "title": "Inpaint and outpaint with Ideogram 4.6 instead of Qwen 2.1",
+  "body": "Round I1: run object, removal and face inpaints and outpaints on all sides with Ideogram 4.6 and with the shipped Qwen 2.1 built-ins, and compare seams, faces and failures.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.172Z",
+  "reopenings": []
+}

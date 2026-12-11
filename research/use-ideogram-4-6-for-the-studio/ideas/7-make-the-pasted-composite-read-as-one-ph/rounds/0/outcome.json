@@ -1,0 +1,12 @@
+{
+  "idea": "7-make-the-pasted-composite-read-as-one-ph",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "negative",
+  "finding": "No arm closed the gap: the best ('hand') kept content and beat the C3 chain, but b546 still won 28-29 of 36, and there is no local Ideogram ControlNet.",
+  "wouldSettle": null,
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

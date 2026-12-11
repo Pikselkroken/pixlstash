@@ -1,0 +1,10 @@
+{
+  "id": "8-draw-all-the-people-in-one-ideogram-edit",
+  "number": 8,
+  "title": "Draw all the people in one Ideogram edit of the real location",
+  "body": "Round C5: one Ideogram 4.6 edit with the location as image 1 and a tight head crop of each person as images 2..N, a magic caption plus 'exactly N people', and a box block whose entries only point at 'the man from image k'; then the #546 head swap.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.173Z",
+  "reopenings": []
+}

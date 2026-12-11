@@ -1,0 +1,10 @@
+{
+  "id": "12-stop-a-person-splitting-in-two-when-the",
+  "number": 12,
+  "title": "Stop a person splitting in two when the words give them clothes their reference does not show",
+  "body": "In C5, Bernhard was drawn twice in Red Lion: once in the cap and overalls the words asked for, once with his reference's glasses. In the café, Beth wore her reference's coat instead of the raincoat in the words. The model seems to treat the reference picture and the outfit words as two different people when they disagree. Try giving a head-only reference cut above the collar together with the outfit only in the box entry, or dropping the outfit words when the reference already shows clothes. Count extra people and outfit matches over the six takes; it works if extras drop to zero and the outfit follows the words in at least 5 of 6 takes.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-11T05:30:04.173Z",
+  "reopenings": []
+}

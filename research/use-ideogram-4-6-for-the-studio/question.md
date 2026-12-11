@@ -1,0 +1,1 @@
+Can a Studio composite route built on Ideogram 4.6, run locally, place several people from their reference pictures into a real location so that the owner prefers it in a blind pick over the current best route (b546), while keeping their faces (InsightFace likeness to the reference) and the requested layout?
