@@ -1181,18 +1181,16 @@ def create_router(server) -> APIRouter:
         # pre-existing stacks and reconciles the whole stack's set/project
         # membership, so the snapshot has to cover those siblings too.
         context = operation_log_service.request_context(request)
-        (stack_id, changed_ids), _operation = (
-            operation_log_service.run_recorded_metadata_task(
-                server.vault,
-                create_or_assign_stack,
-                picture_ids,
-                name,
-                op_type="stacks.create",
-                picture_ids=picture_ids,
-                expand_stacks=True,
-                summary=f"Stacked {len(picture_ids)} picture(s)",
-                **context,
-            )
+        (stack_id, changed_ids), _ = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            create_or_assign_stack,
+            picture_ids,
+            name,
+            op_type="stacks.create",
+            picture_ids=picture_ids,
+            expand_stacks=True,
+            summary=f"Stacked {len(picture_ids)} picture(s)",
+            **context,
         )
         _announce_membership_change(context, changed_ids)
         server.vault.likeness_rankings.clear()
@@ -1458,19 +1456,17 @@ def create_router(server) -> APIRouter:
         # _apply_removal` passes `include_deleted=True` for exactly this hazard;
         # this route now agrees with its sibling.
         context = operation_log_service.request_context(request)
-        (stack, changed_ids), _operation = (
-            operation_log_service.run_recorded_metadata_task(
-                server.vault,
-                remove_members,
-                stack_id,
-                picture_ids,
-                op_type="stacks.dissolve",
-                picture_ids=picture_ids,
-                expand_stacks=True,
-                expand_stacks_include_deleted=True,
-                summary=f"Unstacked {len(picture_ids)} picture(s)",
-                **context,
-            )
+        (stack, changed_ids), _ = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            remove_members,
+            stack_id,
+            picture_ids,
+            op_type="stacks.dissolve",
+            picture_ids=picture_ids,
+            expand_stacks=True,
+            expand_stacks_include_deleted=True,
+            summary=f"Unstacked {len(picture_ids)} picture(s)",
+            **context,
         )
         _announce_membership_change(context, changed_ids)
         server.vault.likeness_rankings.clear()
