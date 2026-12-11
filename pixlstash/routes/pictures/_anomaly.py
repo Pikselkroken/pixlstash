@@ -25,6 +25,7 @@ from pixlstash.tasks.anomaly_region_task import (
     AnomalyRegionOutcome,
     AnomalyRegionTask,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.service.caption_utils import sanitise_tag
 
 from PIL import Image, UnidentifiedImageError
@@ -33,10 +34,12 @@ from PIL import Image, UnidentifiedImageError
 logger = get_logger(__name__)
 
 # Bounded in-process LRU cache for computed regions, keyed by
-# (picture_id, sanitised tag, tagger version). A full Grad-CAM pass per request
-# is wasteful; the result is deterministic for a given picture+tag+model, so it
-# is cheap to memoise. lru_cache does not fit (the image bytes are not part of
-# the key and are not hashable), so a small OrderedDict LRU is used instead.
+# (picture_id, sanitised tag, tagger version, file mtime). The mtime is there
+# because a rotate rewrites the file in place and the region turns with it. A
+# full Grad-CAM pass per request is wasteful; the result is deterministic for a
+# given picture+tag+model, so it is cheap to memoise. lru_cache does not fit
+# (the image bytes are not part of the key and are not hashable), so a small
+# OrderedDict LRU is used instead.
 _ANOMALY_REGION_CACHE_MAX = 512
 _anomaly_region_cache: "OrderedDict[tuple, dict]" = OrderedDict()
 _anomaly_region_cache_lock = threading.Lock()
@@ -156,10 +159,6 @@ def register_routes(router, server):
             )
 
         tag_key = sanitise_tag(tag_clean)
-        cached = _cache_get((pic_id, tag_key, int(service.version())))
-        if cached is not None:
-            return {"picture_id": pic_id, "tag": tag_clean, **cached}
-
         rel_path = picture_service.fetch_picture_file_path(server.vault.db, pic_id)
         if rel_path is None:
             raise HTTPException(status_code=404, detail="Picture not found")
@@ -170,9 +169,15 @@ def register_routes(router, server):
                 status_code=404, detail=f"File not found for picture id={pic_id}"
             )
 
+        file_mtime_ns = os.stat(file_path).st_mtime_ns
+        cached = _cache_get((pic_id, tag_key, int(service.version()), file_mtime_ns))
+        if cached is not None:
+            return {"picture_id": pic_id, "tag": tag_clean, **cached}
+
         try:
             with Image.open(file_path) as pil_img:
-                rgb_image = pil_img.convert("RGB")
+                # The review card lays the region over the picture as shown.
+                rgb_image = exif_transposed(pil_img).convert("RGB")
         except UnidentifiedImageError as exc:
             # The picture is not a still image PIL can decode (e.g. a video that
             # still carries anomaly tags). There is nothing to localise, so the
@@ -224,5 +229,5 @@ def register_routes(router, server):
                 detail=f"Unknown anomaly tag: '{tag_clean}'",
             )
 
-        _cache_put((pic_id, tag_key, result.version), result.region)
+        _cache_put((pic_id, tag_key, result.version, file_mtime_ns), result.region)
         return {"picture_id": pic_id, "tag": tag_clean, **result.region}
