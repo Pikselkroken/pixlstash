@@ -43,11 +43,13 @@ from pixlstash.services.folder_structure_commit_service import _build_managed_pi
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.vault import Vault
 from tests.utils import (
     MIGRATIONS_DIR,
     insert_minimal_row,
+    named_pipe,
     run_alembic,
     upload_pictures_and_wait,
 )
@@ -151,21 +153,33 @@ class TestPictureIsVideoImport:
             )
 
 
+def test_the_bgr_loader_reads_a_picture_under_pillows_limit(tmp_path, monkeypatch):
+    """Skin detailing reads its picture through this loader."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    path = tmp_path / "picture.png"
+    Image.new("RGB", (40, 20), (255, 0, 0)).save(path)
+
+    bgr = ImageUtils.load_image_or_video_bgr(str(path))
+
+    assert bgr.shape == (20, 40, 3)
+    assert bgr[0, 0].tolist() == [0, 0, 255]
+
+
 @pytest.mark.parametrize(
     "load",
     [
         ImageUtils.load_image_or_video,
+        ImageUtils.load_image_or_video_bgr,
         lambda path: ImageUtils.load_image_reduced(path, 256),
         ImageUtils.load_metadata,
         lambda path: FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8]),
-        lambda path: FaceUtils.crop_face_bbox_exact(path, [0, 0, 8, 8]),
     ],
     ids=[
         "load_image_or_video",
+        "load_image_or_video_bgr",
         "load_image_reduced",
         "load_metadata",
         "face_crop",
-        "face_crop_exact",
     ],
 )
 def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
@@ -181,6 +195,29 @@ def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
 
     assert load(str(refused)) is None
     assert load(str(clip)) is not None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
+    """Opening a named pipe to read waits for a writer, so one at a picture's
+    path would hold a picture route or a background task for good."""
+    path = str(tmp_path / "picture.png")
+
+    with named_pipe(path) as freed:
+        read = [
+            ImageUtils.load_image_or_video(path),
+            ImageUtils.load_image_reduced(path, 256),
+            ImageUtils.load_image_bgr_reduced(path, 256)[0],
+            ImageUtils.extract_embedded_metadata(path),
+            VideoUtils.extract_embedded_metadata(path),
+            ImageUtils.frame_count(path),
+            ImageUtils.load_metadata(path),
+            read_orientation(path),
+            VideoUtils.open_capture(path).isOpened(),
+        ]
+
+    assert freed == [], "a reader opened the named pipe"
+    assert read == [None, None, None, {}, {}, None, None, 1, False]
 
 
 def _write_clip(path, side: int) -> str:
@@ -205,7 +242,6 @@ def _write_clip(path, side: int) -> str:
             is not None
         ),
         lambda path: ImageLoadingDatasetPrepper([path])[0] is not None,
-        lambda path: FaceUtils.crop_face_bbox_exact(path, [0, 0, 8, 8]) is not None,
     ],
     ids=[
         "first_frame",
@@ -214,7 +250,6 @@ def _write_clip(path, side: int) -> str:
         "load_metadata",
         "face_crop",
         "tagger_dataset",
-        "face_crop_exact",
     ],
 )
 def test_no_frame_is_read_from_a_video_larger_than_pillow_allows_a_picture(

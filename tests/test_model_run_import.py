@@ -30,7 +30,6 @@ import json
 import os
 import shutil
 import sqlite3
-import struct
 from types import SimpleNamespace
 
 import pytest
@@ -52,33 +51,26 @@ from pixlstash.services.stack_detector import set_cover
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
+from tests.utils import tensor_entry, write_safetensors
 
 
 class Crash(BaseException):
     """A process death. See the note in ``tests/test_model_move.py``."""
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
 def write_adapter(path, *, name=None, seed=b"", tag_frequency=None):
     """A header-only safetensors with LoRA markers, so it parses as an adapter."""
-    header = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _tensor([16, 8])
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
     metadata = {"format": "pt"}
     if name:
         metadata["ss_output_name"] = name
     if tag_frequency:
         metadata["ss_tag_frequency"] = json.dumps(tag_frequency)
-    header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
     # The seed goes in the payload, so two steps of one run are two different
     # files. Without it every step would hash identically and `model.sha256`
     # being UNIQUE would collapse the whole run into one row.
-    with open(path, "wb") as handle:
-        handle.write(struct.pack("<Q", len(blob)) + blob + seed)
-    return str(path)
+    return write_safetensors(path, header, metadata, payload=seed)
 
 
 @pytest.fixture

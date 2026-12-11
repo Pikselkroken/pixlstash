@@ -372,8 +372,8 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
         r.getMessage() for r in caplog.records if r.name == smart_set_refresher.__name__
     ]
     refusal = (
-        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
-        f"{refused!r}:"
+        f"Smart set {set_id} is not refreshed in library "
+        f"{server.vault.library_uuid}: the listing refuses its filter {refused!r}:"
     )
     assert len(warnings) == 2
     assert all(warning.startswith(refusal) for warning in warnings)
@@ -381,7 +381,8 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
 
 def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     """The owner sees why a smart set stopped changing: the listing's own
-    refusal from the last refresh, gone once the rule is accepted again."""
+    refusal from the last refresh, gone once the rule is accepted again, and
+    the save check's refusal for a rule no refresh has tried yet."""
     server, client = env
     accepted = "tag=smart-refused-list"
     refused = f"{accepted}&tag_confidence_below=hat%3A1.5"
@@ -406,14 +407,37 @@ def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     refresh_smart_sets(server, [set_id])
     store(accepted)
     refresh_smart_sets(server, [set_id])
+    # As after a restart: no refresh has seen this rule, and it is refused.
     store(refused)
-    assert _row(client, set_id)["smart"]["refused"] is None
+    assert _row(client, set_id)["smart"]["refused"].startswith(
+        "Invalid tag confidence 'hat:1.5'"
+    )
 
 
-def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
+def test_a_refused_rule_is_logged_once_in_each_library(
+    env, caplog, tmp_path, monkeypatch
+):
     """Set ids start again in each library, so a set with the same id and rule
-    in another library is another set: its refusal is logged there too."""
+    in another library is another set: its refusal is logged there too, and
+    each line names its library."""
     server, _ = env
+    # The module's refresher runs passes of its own, in whichever library is
+    # open when its timer fires. Keep it out while this test switches library:
+    # no new events reach it, a pending pass is dropped, a running one ends.
+    # The next event after the test schedules a pass as usual.
+    refresher = server.smart_set_refresher
+    monkeypatch.setattr(server, "smart_set_refresher", None)
+    deadline = time.monotonic() + 10
+    while True:
+        with refresher._lock:
+            if refresher._timer is not None:
+                refresher._timer.cancel()
+                refresher._timer = None
+            refresher._rerun = False
+            if not refresher._running:
+                break
+        assert time.monotonic() < deadline, "the module's refresh pass never ended"
+        time.sleep(0.01)
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
     def add_refused_set(session, set_id=None):
@@ -427,24 +451,31 @@ def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
         return int(picture_set.id)
 
     original = server.library_registry.active_library()
-    other = server.library_registry.create(str(tmp_path / "other"), "Other")
     with caplog.at_level(logging.WARNING, logger=smart_set_refresher.__name__):
         set_id = server.vault.db.run_task(add_refused_set)
         refresh_smart_sets(server, [set_id])
-        server.library_switch.switch_to(other.uuid)
+        # The module's server is shared: forget the library this test adds.
+        other = server.library_registry.create(str(tmp_path / "other"), "Other")
         try:
+            server.library_switch.switch_to(other.uuid)
             assert server.vault.db.run_task(add_refused_set, set_id) == set_id
             refresh_smart_sets(server, [set_id])
             refresh_smart_sets(server, [set_id])
         finally:
             server.library_switch.switch_to(original.uuid)
+            server.library_registry.forget(other.id)
         refresh_smart_sets(server, [set_id])
-    refusal = (
-        f"Smart set {set_id} is not refreshed: the listing refuses its filter "
-        f"{refused!r}:"
-    )
-    logged = [r for r in caplog.records if r.getMessage().startswith(refusal)]
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(f"Smart set {set_id} is not refreshed")
+    ]
     assert len(logged) == 2
+    for message, library in zip(logged, (original, other)):
+        assert message.startswith(
+            f"Smart set {set_id} is not refreshed in library {library.uuid}: "
+            f"the listing refuses its filter {refused!r}:"
+        )
 
 
 def test_a_sets_projects_scope_its_filter(env):

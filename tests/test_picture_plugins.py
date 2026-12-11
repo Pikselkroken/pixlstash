@@ -1159,6 +1159,46 @@ class WellFormed(ImagePlugin):
         assert [schema["name"] for schema in manager.list_plugins()] == ["wellformed"]
 
 
+def test_a_user_plugin_calling_sys_exit_is_a_load_error_not_a_server_exit():
+    """A sys.exit() at import or in the schema costs only that one file."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        user_dir = os.path.join(temp_dir, "user")
+        on_import = _write(user_dir, "exits_on_import.py", "import sys\nsys.exit(3)\n")
+        in_schema = _write(
+            user_dir,
+            "exits_in_schema.py",
+            """
+import sys
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+
+class Quitter(ImagePlugin):
+    name = "quitter"
+
+    def parameter_schema(self):
+        sys.exit(3)
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+""",
+        )
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        errors = {error["file"]: error["message"] for error in manager.list_errors()}
+        assert errors == {
+            on_import: "Failed to import plugin module: SystemExit: 3",
+            in_schema: "Failed to initialize plugin: SystemExit: 3",
+        }
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
 def test_registry_ignores_a_plugin_class_the_file_only_imported():
     """A user file importing another plugin for reference must not ship it."""
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -1414,6 +1454,28 @@ def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
     assert [
         data["ids"] for event, data in events if event == EventType.PICTURE_IMPORTED
     ] == [[7]]
+
+
+def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
+    """A SystemExit leaving the worker thread stops the event loop."""
+    from pixlstash.event_types import EventType
+
+    def apply(*_args, **_kwargs):
+        sys.exit(3)
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    with pytest.raises(RuntimeError, match="^SystemExit: 3$"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
+    assert [data["status"] for data in progress] == ["started", "failed"]
+    assert progress[-1]["message"] == "SystemExit: 3"
 
 
 def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(

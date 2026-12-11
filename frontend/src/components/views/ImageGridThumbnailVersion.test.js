@@ -258,6 +258,83 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
     wrapper.unmount();
   });
 
+  it("asks a scroll step only for the slots no loaded range covers", async () => {
+    // A scroll step moves the window a row or two, so it straddles the ranges
+    // earlier steps loaded without fitting inside any one of them.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: null,
+      tags: [],
+    }));
+    vm.visibleStart = 150;
+    vm.visibleEnd = 200;
+    await settle(wrapper);
+    const start = vm.renderStart;
+    const end = vm.renderEnd;
+    const middle = Math.floor((start + end) / 2);
+    await vm.fetchThumbnailsBatch(start, middle);
+    await vm.fetchThumbnailsBatch(middle, end - 3);
+    apiPost.mockClear();
+
+    vm.updateVisibleThumbnails();
+    await new Promise((r) => setTimeout(r, 150));
+
+    const askedIds = apiPost.mock.calls
+      .filter(([url]) => String(url).includes("/pictures/thumbnails"))
+      .map(([, body]) => body.ids);
+    // Picture ids are slot + 1: the three slots left at the end of the window.
+    expect(askedIds).toEqual([[end - 2, end - 1, end].map(String)]);
+    wrapper.unmount();
+  });
+
+  it("asks for thumbnails while a scroll is still going", async () => {
+    // A scroll moves the window every frame for as long as it lasts, far more
+    // often than the fetch delay.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vm.allGridImages = Array.from({ length: 2000 }, (_, i) => ({
+        id: i + 1,
+        idx: i,
+        format: "jpg",
+        imported_at: "2026-08-01T10:00:00",
+        thumbnail: null,
+        tags: [],
+      }));
+      await vi.advanceTimersByTimeAsync(400);
+      apiPost.mockClear();
+      const askedIds = () =>
+        apiPost.mock.calls
+          .filter(([url]) => String(url).includes("/pictures/thumbnails"))
+          .flatMap(([, body]) => body.ids);
+
+      for (let step = 1; step <= 8; step++) {
+        vm.visibleStart = step * 50;
+        vm.visibleEnd = step * 50 + 50;
+        await vm.$nextTick();
+        vm.updateVisibleThumbnails();
+        await vi.advanceTimersByTimeAsync(16);
+      }
+      expect(askedIds().length).toBeGreaterThan(0);
+
+      // Once it stops, the window it stopped on is asked for too. Picture ids
+      // are slot + 1, so the window's last slot is id renderEnd.
+      await vi.advanceTimersByTimeAsync(150);
+      expect(askedIds()).toContain(String(vm.renderEnd));
+    } finally {
+      vi.useRealTimers();
+    }
+    wrapper.unmount();
+  });
+
   it("does not re-fetch a range it has already loaded", async () => {
     // Applying the server URL changes `allGridImages`, and the range bookkeeping
     // must not read that as work still outstanding.

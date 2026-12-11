@@ -36,6 +36,7 @@ from pixlstash.db_models import TAG_PENDING_SENTINEL, Picture, Tag
 from pixlstash.db_models.tag import is_tag_sentinel
 from pixlstash.hub.registry import LibraryError, LibraryNotFoundError
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import operation_log_service
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -231,6 +232,12 @@ def register_routes(router, server):
                 # the source soft delete so a switch cannot retarget either
                 # the copy's source files or the ids being moved to Scrapheap.
                 source = server.vault
+                # The Scrapheap step refuses to add to a batch another change
+                # is newer than, which would leave the copies made by then.
+                source.db.run_immediate_read_task(
+                    operation_log_service.enforce_batch_is_latest,
+                    operation_log_service.request_context(request)["batch_id"],
+                )
                 rows, locked = source.db.run_immediate_read_task(
                     _read_source, payload.picture_ids
                 )

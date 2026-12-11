@@ -199,6 +199,12 @@
               </button>
             </div>
           </v-menu>
+          <span
+            v-if="store.defaultFolder?.refused"
+            class="mf-refused"
+            role="status"
+            >Not scanned. {{ store.defaultFolder.refused }}</span
+          >
         </div>
       </section>
 
@@ -275,6 +281,14 @@
               </button>
             </div>
           </v-menu>
+          <span
+            v-if="
+              store.downloadFolder?.refused && !store.downloadFolder.is_default
+            "
+            class="mf-refused"
+            role="status"
+            >Not scanned. {{ store.downloadFolder.refused }}</span
+          >
         </div>
       </section>
 
@@ -329,6 +343,9 @@
               v-bind="blockedAttrs(forgetReason(folder))"
               @click="onForget(folder)"
             />
+            <span v-if="folder.refused" class="mf-refused" role="status"
+              >Not scanned. {{ folder.refused }}</span
+            >
           </li>
         </ul>
       </div>
@@ -777,6 +794,14 @@ watch(
   color: rgba(var(--v-theme-on-surface), 0.7);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Last in the row and across every column, so it takes a line of its own
+   under the path. */
+.mf-refused {
+  grid-column: 1 / -1;
+  font-size: var(--text-xs);
+  color: rgb(var(--v-theme-surface-error));
 }
 
 /* A permanent, never-changing label is not attention, so it takes the neutral
