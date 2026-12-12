@@ -100,6 +100,9 @@ class TaskRunner:
         self._cancel_generation = 0
         self._preempt_generation = 0
         self._preempt_reason = ""
+        # Each preempt's reason by the generation it started, so a task is
+        # refused naming the preempt that caught it. The last 64 are kept.
+        self._preempt_reasons: dict[int, str] = {}
         self._closed = False
         self._on_task_complete_callbacks: list[
             Callable[[BaseTask, Optional[BaseException]], None]
@@ -249,6 +252,8 @@ class TaskRunner:
                 self._preempted[task.id] = reason
             self._preempt_generation += 1
             self._preempt_reason = reason
+            self._preempt_reasons[self._preempt_generation] = reason
+            self._preempt_reasons.pop(self._preempt_generation - 64, None)
         for task in running:
             try:
                 task.on_cancel()
@@ -448,29 +453,49 @@ class TaskRunner:
         )
         timer = threading.Timer(delay, self._requeue, args=(task.id, work_queue))
         timer.daemon = True
+        # Under the lock the cancels bump their generation under: a task
+        # already cancelled is not set aside to wait out its backoff first.
         with self._active_task_lock:
-            self._requeued[task.id] = (timer, task)
+            refusal = self._refusal_locked(task)
+            if refusal is None:
+                self._requeued[task.id] = (timer, task)
+        if refusal is not None:
+            self._cancel_queued_task(task, refusal)
+            return False, None
         timer.start()
         return False, None
 
-    def _refusal_locked(self, task: BaseTask) -> Optional[str]:
+    def _refusal_locked(
+        self, task: BaseTask, leased_in: Optional[int] = None
+    ) -> Optional[str]:
         """Why *task*, about to start, must be cancelled; None if it may run.
 
         Call under ``_active_task_lock``, which the cancels bump their
         generation under: either they find the task registered or it finds
         the bumped generation here.
+
+        Args:
+            task: The task about to start.
+            leased_in: For a CPU-queue task granted GPU memory, the preempt
+                generation read before it asked. A preempt since then did not
+                see it, as it was not running yet.
         """
         if self._stop.is_set():
             return "runner stopped before the task ran"
         cancel_generation, preempt_generation = task._runner_generations
         if cancel_generation != self._cancel_generation:
             return "drained from the queue"
+        if task.queue_type != QueueType.GPU:
+            preempt_generation = leased_in
         if (
-            preempt_generation != self._preempt_generation
-            and task.queue_type == QueueType.GPU
+            preempt_generation is not None
+            and preempt_generation != self._preempt_generation
             and not self._interactive(task)
         ):
-            return self._preempt_reason
+            # The first preempt after it, not the newest.
+            return self._preempt_reasons.get(
+                preempt_generation + 1, self._preempt_reason
+            )
         return None
 
     def _release_lease(self, task: BaseTask, lease: Lease) -> None:
@@ -725,6 +750,8 @@ class TaskRunner:
             work_queue.qsize(),
         )
 
+        with self._active_task_lock:
+            asked_in = self._preempt_generation
         run_now, lease = self._admit(task, work_queue)
         if not run_now:
             return
@@ -739,7 +766,9 @@ class TaskRunner:
         error: Optional[BaseException] = None
         thread_ident = threading.current_thread().ident
         with self._active_task_lock:
-            refusal = self._refusal_locked(task)
+            refusal = self._refusal_locked(
+                task, asked_in if lease is not None and not lease.on_cpu else None
+            )
             if refusal is None:
                 self._active_tasks[thread_ident] = task
                 if lease is not None and not lease.on_cpu:
