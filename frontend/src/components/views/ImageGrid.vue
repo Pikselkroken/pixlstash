@@ -21,6 +21,7 @@
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
+    :in-scrapheap="isScrapheapView"
     :availablePlugins="availablePlugins"
     :comfyuiProgress="comfyuiProgress"
     :comfyuiProgressPercent="comfyuiProgressPercent"
@@ -8854,11 +8855,12 @@ let lightboxDeleteBusy = false;
  * behind leaves the grid the same way a grid delete's does, and the lightbox's
  * receipt carries the Undo.
  * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean}} [options] - from a key held down.
+ * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
+ *   held down; `ids` in place of `img`, the filmstrip menu's picks.
  */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const id = img?.id;
-  if (id == null || lightboxDeleteBusy) return;
+  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!ids.length || lightboxDeleteBusy) return;
   // Delete forever asks first: a held key must not open its confirm again the
   // moment it is cancelled.
   if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
@@ -8870,7 +8872,7 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
     // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
     // once it is confirmed.
     const removed = await deleteSelected(
-      [id],
+      ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
     );
