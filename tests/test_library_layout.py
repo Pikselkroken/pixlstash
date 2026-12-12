@@ -2688,7 +2688,7 @@ def test_a_destination_on_another_volume_is_refused_rather_than_attempted(
 ):
     """A mount point inside the library is not a slow move, it is no move:
     ``publish_no_clobber`` claims the name with ``os.link`` and then
-    ``os.replace``, and both raise EXDEV. So it has to leave the plan, or the
+    ``os.replace`` (on Windows, ``os.rename``), and each raises EXDEV. So it has to leave the plan, or the
     file silently stays put while the pass reports a clean finish.
 
     Forced through ``same_device``, which exists as its own function for exactly

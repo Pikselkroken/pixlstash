@@ -334,6 +334,16 @@ def test_a_file_written_at_the_source_name_after_the_check_is_not_unlinked(
     assert not _taken_aside(str(source))
 
 
+def test_a_source_with_a_long_name_is_unlinked(tmp_path):
+    """A name near the 255-byte limit still has room to be taken aside."""
+    source = tmp_path / ("a" * 228 + ".safetensors")
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+
+    assert mover_module.unlink_source(str(source), copied) is True
+    assert os.listdir(tmp_path) == []
+
+
 def test_a_source_that_cannot_be_removed_is_reported_as_kept(
     two_folders, cross_device, monkeypatch
 ):
@@ -1024,31 +1034,35 @@ def test_a_destination_created_at_publication_time_is_refused_not_clobbered(
 def test_a_publication_that_cannot_drop_its_source_leaves_the_name_free(
     two_folders, monkeypatch, force_copy
 ):
-    """The half-state the old single ``os.rename`` could not produce.
+    """The half-state a single ``os.rename`` could not produce.
 
-    Publication is a claim and then a drop, and on Windows the drop is what
-    fails: a file another process holds open cannot be unlinked, and that is
-    exactly what ComfyUI does with a loaded model. Leaving the claim behind would
-    put an unregistered copy at the destination *and* make that name refuse every
-    later move of the same model - a move that fails and then cannot be retried.
-    So the claim is removed and the failure reported.
+    On POSIX, publication is a claim and then a drop, and the drop can fail: a
+    folder refuses the deletion, as a read-only folder does. Leaving the claim
+    behind would put an unregistered copy at the destination *and* make that name
+    refuse every later move of the same model - a move that fails and then cannot
+    be retried. So the claim is removed and the failure reported. Windows
+    publishes with one ``os.rename``, which fails on a file another process holds
+    open, as ComfyUI holds a loaded model; there nothing is claimed, and the name
+    has to be free all the same.
     """
     if force_copy:
         monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
 
-    # Only the *drop* fails - the first unlink of the run. The rollback's own
-    # unlink has to work, which is the whole thing under test, and patching
-    # ``os.unlink`` wholesale would break it and pass for the wrong reason.
-    real_unlink = os.unlink
-    dropped = []
+    # Only the publication fails: the first rename of the run on Windows, the
+    # first unlink (the drop) elsewhere. The rollback's own unlink has to work,
+    # which is the whole thing under test, and patching ``os.unlink`` wholesale
+    # would break it and pass for the wrong reason.
+    refused = "rename" if os.name == "nt" else "unlink"
+    real_call = getattr(os, refused)
+    calls = []
 
-    def refuse_the_first_unlink(path):
-        dropped.append(path)
-        if len(dropped) == 1:
+    def refuse_the_first_call(path, *rest):
+        calls.append(path)
+        if len(calls) == 1:
             raise PermissionError(f"{path} is held open by another process")
-        real_unlink(path)
+        real_call(path, *rest)
 
-    monkeypatch.setattr(mover_module.os, "unlink", refuse_the_first_unlink)
+    monkeypatch.setattr(mover_module.os, refused, refuse_the_first_call)
     with open(two_folders["source_path"], "rb") as handle:
         source_bytes = handle.read()
 
@@ -1135,6 +1149,21 @@ def test_the_reservation_refuses_a_taken_name_too(two_folders, monkeypatch):
     with open(two_folders["destination_path"], "rb") as handle:
         assert handle.read() == arrived
     assert os.path.exists(partial), "the caller still owns its own copy"
+
+
+def test_a_symlink_is_published_as_the_link(tmp_path):
+    """A symlink moves as itself, as a rename moves it, and not as a second
+    name for the file it points at."""
+    real = tmp_path / "real.safetensors"
+    real.write_bytes(b"weights")
+    link = tmp_path / "link.safetensors"
+    os.symlink(real, link)
+    published = str(tmp_path / "moved.safetensors")
+
+    mover_module.publish_no_clobber(str(link), published)
+
+    assert os.readlink(published) == str(real)
+    assert not os.path.lexists(link)
 
 
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
