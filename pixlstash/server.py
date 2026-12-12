@@ -200,7 +200,7 @@ from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
-from pixlstash.routes._helpers import SearchUploadLengthMiddleware
+from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
@@ -954,6 +954,10 @@ class Server(
         if _lan_ip and _lan_ip not in ("127.0.0.1", "localhost"):
             _cors_hosts.append(re.escape(_lan_ip))
         self.allow_origin_regex = r"^https?\://(" + "|".join(_cors_hosts) + r")(:\d+)?$"
+        # Added first, so it sits inside every BaseHTTPMiddleware: their task
+        # group wraps the limit's 413 in an ExceptionGroup, which FastAPI
+        # 0.138 answers as a 400 body-parsing error.
+        self.api.add_middleware(RequestBodyLimit)
         self.api.add_middleware(
             CORSMiddleware,
             allow_origins=self.allow_origins,

@@ -7,6 +7,10 @@ open_clip_torch==3.3.0
 # flattens lazily-included routers through fastapi.routing.iter_route_contexts,
 # which first appears in 0.138.0. On 0.135–0.137 the server does not start.
 fastapi==0.138.0
+# >=1.6.0 is a floor: RequestBodyLimitMiddleware first ships in 1.6.0.
+# Pinned above it: 1.6.0 cuts request.url.path at a decoded "?" or "#",
+# and the read-token check compares that path.
+starlette==1.10.0
 uvicorn==0.53.0
 uvicorn[standard]==0.53.0
 setuptools==84.1.0

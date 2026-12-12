@@ -13,6 +13,9 @@ Coverage
 7. Global rate limiter blocks the unauthenticated login path after _LIMIT hits.
 8. All picture data uploaded before token issuance survives every attack attempt
    intact (scores, filenames).
+9. A request body over the server-wide limit is refused with 413 before the
+   route reads it all, on the login page and the read-safe POSTs alike; the
+   import and search uploads that bound their own bodies are left to them.
 
 Environment sharing
 -------------------
@@ -77,6 +80,7 @@ from sqlmodel import Session, delete, select, update
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
+import pixlstash.routes._helpers as helpers_module
 import pixlstash.routes.picture_sets as picture_sets_module
 import pixlstash.routes.pictures._listing as listing_module
 import pixlstash.utils.rate_limiter as rl_module
@@ -6080,3 +6084,112 @@ class TestDataIntegrityUnderAttack(_SharedPictureLibrary):
         _assert_pictures_intact(
             library_env.owner_client, library_env.picture_ids, library_env.scores
         )
+
+
+# ---------------------------------------------------------------------------
+# 9. Request bodies over the server-wide limit
+# ---------------------------------------------------------------------------
+
+# Small enough that a test body passes it with a few kilobytes, so the shared
+# server is never asked to read 128 MiB.
+_TEST_BODY_LIMIT = 4096
+
+
+def _chunks(body: bytes, size: int = 1024):
+    """Yield *body* in pieces so the client sends it with no Content-Length."""
+    for start in range(0, len(body), size):
+        yield body[start : start + size]
+
+
+def _multipart_file(size: int) -> dict:
+    return {"file": ("big.png", b"\0" * size, "image/png")}
+
+
+class TestRequestBodyLimit(_SharedPictureLibrary):
+    """A body over ``REQUEST_BODY_MAX_BYTES`` gets 413 whoever sends it.
+
+    ``/login`` needs no credential and a share link's READ token may POST the
+    read-safe paths, so the limit holds for both.
+    The limit is lowered for each test; the routes left to their own caps are
+    shown reading a body past it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _small_limit(self, monkeypatch):
+        monkeypatch.setattr(helpers_module, "REQUEST_BODY_MAX_BYTES", _TEST_BODY_LIMIT)
+
+    def test_login_refuses_a_body_over_the_limit(self, library_env):
+        client = TestClient(library_env.server.api)
+        body = {"username": "owner", "password": "x" * (_TEST_BODY_LIMIT + 1)}
+
+        r = client.post(f"{API}/login", json=body)
+        assert r.status_code == 413, r.text
+
+        # No Content-Length: the bytes are counted as they arrive.
+        r = client.post(
+            f"{API}/login",
+            content=_chunks(json.dumps(body).encode()),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+
+        r = client.post(
+            f"{API}/login",
+            json={"username": "owner", "password": "example-owner-password"},
+        )
+        assert r.status_code == 200, r.text
+
+    def test_a_read_token_post_over_the_limit_is_refused(self, library_env):
+        client = bearer_client(library_env.server, library_env.read_token)
+        path = f"{API}/pictures/tags/summary"
+        padded = library_env.picture_ids * _TEST_BODY_LIMIT
+        assert len(json.dumps({"picture_ids": padded})) > _TEST_BODY_LIMIT
+
+        r = client.post(path, json={"picture_ids": padded})
+        assert r.status_code == 413, r.text
+
+        r = client.post(path, json={"picture_ids": library_env.picture_ids})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == len(library_env.picture_ids)
+
+    def test_routes_with_their_own_caps_read_past_the_limit(self, library_env):
+        """FastAPI parses a form or file body in full before it validates the
+        fields or runs the handler, so each answer here comes after the whole
+        body was read."""
+        owner = library_env.owner_client
+        api = library_env.server.api
+        big = _multipart_file(_TEST_BODY_LIMIT * 4)
+
+        path = f"{API}/pictures/import"
+        assert_real_route(api, "POST", path, template=path)
+        r = owner.post(path, files=big, data={"project_id": "not-a-number"})
+        assert r.status_code == 422, r.text
+
+        path = f"{API}/pictures/import/staging/test-missing/files"
+        assert_real_route(
+            api,
+            "POST",
+            path,
+            template=f"{API}/pictures/import/staging/{{staging_id}}/files",
+        )
+        r = owner.post(path, files=big)
+        assert r.status_code == 404, r.text
+
+        path = f"{API}/pictures/face-search"
+        assert_real_route(api, "POST", path, template=path)
+        r = bearer_client(library_env.server, library_env.read_token).post(
+            path,
+            params={"source_character_id": 0},
+            files={"files": big["file"]},
+        )
+        assert r.status_code == 422, r.text
+
+    def test_a_route_beside_the_exempt_ones_is_still_limited(self, library_env):
+        path = f"{API}/pictures/import/staging"
+        assert_real_route(library_env.server.api, "POST", path, template=path)
+        # A project id no int parses, so without the limit this is a 422 and
+        # opens no session.
+        r = library_env.owner_client.post(
+            path, json={"project_id": "x" * (_TEST_BODY_LIMIT + 1)}
+        )
+        assert r.status_code == 413, r.text

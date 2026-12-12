@@ -8,6 +8,8 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from PIL import Image
 from sqlmodel import Session, select
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
+from starlette.routing import compile_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pixlstash.pixl_logging import get_logger
@@ -248,6 +250,52 @@ def _is_search_upload_path(path: str) -> bool:
     """Return True for the three similarity-search routes, with or without the API prefix."""
     stripped = path.removeprefix("/api/v1").rstrip("/")
     return stripped in _SEARCH_UPLOAD_SUFFIXES
+
+
+# The largest request body the server reads. Above the largest bodies the app
+# sends: a ComfyUI workflow import or convert carries two documents of up to
+# 32 MiB each, and the membership and thumbnail reads post a whole selection's
+# ids (about 10 bytes an id).
+REQUEST_BODY_MAX_BYTES = 128 * 1024 * 1024
+
+# The two import routes are owner-only uploads of files up to 20 GB each, so
+# they are left out of the limit.
+_BODY_LIMIT_EXEMPT_PATHS = tuple(
+    compile_path(template)[0]
+    for template in (
+        "/api/v1/pictures/import",
+        "/api/v1/pictures/import/staging/{staging_id}/files",
+    )
+)
+
+
+class RequestBodyLimit:
+    """Refuse a request body over ``REQUEST_BODY_MAX_BYTES`` with 413.
+
+    Starlette's ``RequestBodyLimitMiddleware`` counts the bytes as the route
+    reads them, so a body with no ``Content-Length`` is stopped too. It holds
+    ``/login`` and the read-safe POSTs a share link may make. The import routes
+    and the three search uploads are left out (``_body_limit_exempt``).
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or _body_limit_exempt(scope):
+            await self.app(scope, receive, send)
+            return
+        limited = RequestBodyLimitMiddleware(self.app, REQUEST_BODY_MAX_BYTES)
+        await limited(scope, receive, send)
+
+
+def _body_limit_exempt(scope: Scope) -> bool:
+    """Return True for a POST to a route that bounds its own body."""
+    path = scope["path"]
+    return scope["method"] == "POST" and (
+        _is_search_upload_path(path)
+        or any(shape.fullmatch(path) for shape in _BODY_LIMIT_EXEMPT_PATHS)
+    )
 
 
 def check_search_upload_bytes(raw_bytes: bytes, idx: int) -> bytes:
