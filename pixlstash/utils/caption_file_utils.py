@@ -29,7 +29,6 @@ from pixlstash.utils.path_utils import (
     is_within,
     open_within,
     real_path,
-    require_regular_file,
     resolve_path_within,
 )
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
@@ -590,7 +589,7 @@ def attach_sidecars(
     return tags
 
 
-def write_sidecar(path: str, content: str) -> float | None:
+def write_sidecar(path: str, content: str, folder: str) -> float | None:
     """Write *content* to *path* atomically (temp file + rename).
 
     Returns the modification time of the written file as a Unix timestamp, or
@@ -605,10 +604,13 @@ def write_sidecar(path: str, content: str) -> float | None:
     that is the mark an earlier read left for a character it could not
     decode, and writing it would lose the character the file still holds.
     Returns ``None`` then, as for a failed write.
+
+    *folder* is the folder the caption is in, as for `read_caption_text`: the
+    compare read does not follow a link out of it, and a file it does not read
+    is written over.
     """
     try:
-        require_regular_file(path)
-        with open(path, "rb") as fh:
+        with open_within(path, real_path(folder)) as fh:
             raw = fh.read()
         if _decode_caption(raw, path) == content:
             return get_sidecar_mtime(path)

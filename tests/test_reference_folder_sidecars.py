@@ -148,12 +148,29 @@ def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
     target = tmp_path / "photo_tags.txt"
 
     with named_pipe(str(target)) as freed:
-        written = write_sidecar(str(target), "cat, dog")
+        written = write_sidecar(str(target), "cat, dog", str(tmp_path))
         content = target.read_text(encoding="utf-8")
 
     assert freed == [], "the compare read opened the named pipe"
     assert written is not None
     assert content == "cat, dog"
+
+
+def test_write_sidecar_does_not_compare_through_a_link_out_of_its_folder(tmp_path):
+    """The compare read is bounded by the folder, as the import's read is, so
+    whether a link out of it is written over does not depend on what the file
+    it leads to holds. That file is left as it is."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write(str(tmp_path / "secret.txt"), "test-hunter2")
+    link = folder / "photo_tags.txt"
+    os.symlink(tmp_path / "secret.txt", link)
+
+    assert write_sidecar(str(link), "test-hunter2", str(folder)) is not None
+
+    assert not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "test-hunter2"
+    assert (tmp_path / "secret.txt").read_text(encoding="utf-8") == "test-hunter2"
 
 
 def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
@@ -162,7 +179,7 @@ def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
     target = tmp_path / "photo_tags.txt"
     target.write_bytes("café, dog".encode("cp1252"))
 
-    written = write_sidecar(str(target), "cat, dog")
+    written = write_sidecar(str(target), "cat, dog", str(tmp_path))
 
     assert written is not None
     assert target.read_text(encoding="utf-8") == "cat, dog"
@@ -177,7 +194,7 @@ def test_write_sidecar_does_not_write_u_fffd_over_a_caption_that_is_not_utf8(
     target.write_bytes("café, dog".encode("cp1252"))
 
     with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
-        assert write_sidecar(str(target), "caf\ufffd, dog, cat") is None
+        assert write_sidecar(str(target), "caf\ufffd, dog, cat", str(tmp_path)) is None
 
     assert target.read_bytes() == "café, dog".encode("cp1252")
     assert any(
@@ -191,7 +208,7 @@ def test_write_sidecar_leaves_a_cp1252_caption_that_holds_the_text(tmp_path):
     target = tmp_path / "photo_tags.txt"
     target.write_bytes("café, dog".encode("cp1252"))
 
-    assert write_sidecar(str(target), "café, dog") is not None
+    assert write_sidecar(str(target), "café, dog", str(tmp_path)) is not None
     assert target.read_bytes() == "café, dog".encode("cp1252")
 
 
