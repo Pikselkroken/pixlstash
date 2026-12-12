@@ -905,15 +905,20 @@ export async function submitGuestScores(payload) {
  * {@link getExportStatus}, which eventually yields a `download_url` for
  * {@link downloadExport}.
  *
- * @param {string} [query=""] - pre-encoded selection/filter query string.
+ * A selection's ids go in the request body: one `id=` per picture in the URL
+ * can make it longer than a proxy accepts (#3496).
+ *
+ * @param {string} [query=""] - pre-encoded filter and option query string.
+ * @param {Array<number|string>|null} [pictureIds=null] - the selection's ids,
+ *   or null to export what `query` names.
  * @returns {Promise<Object>} the response body, whose `task_id` drives polling.
  */
-export async function startExport(query = "") {
-  return unwrap(apiClient.get(
-    query
-      ? `/pictures/export?${query}`
-      : `/pictures/export`,
-  ));
+export async function startExport(query = "", pictureIds = null) {
+  const url = query ? `/pictures/export?${query}` : `/pictures/export`;
+  if (pictureIds) {
+    return unwrap(apiClient.post(url, { picture_ids: pictureIds }));
+  }
+  return unwrap(apiClient.get(url));
 }
 
 /**
@@ -925,11 +930,19 @@ export async function startExport(query = "") {
  * file manager once done. Poll the same {@link getExportStatus}; a completed
  * folder export never gets a `download_url`.
  *
- * @param {string} query - pre-encoded selection/filter query string,
+ * @param {string} query - pre-encoded filter and option query string,
  *   including `destination`.
+ * @param {Array<number|string>|null} [pictureIds=null] - the selection's ids,
+ *   sent in the body as {@link startExport} sends them, or null to export
+ *   what `query` names.
  * @returns {Promise<Object>} the response body, whose `task_id` drives polling.
  */
-export async function startFolderExport(query) {
+export async function startFolderExport(query, pictureIds = null) {
+  if (pictureIds) {
+    return unwrap(apiClient.post(`/pictures/export/folder/selection?${query}`, {
+      picture_ids: pictureIds,
+    }));
+  }
   return unwrap(apiClient.post(`/pictures/export/folder?${query}`));
 }
 

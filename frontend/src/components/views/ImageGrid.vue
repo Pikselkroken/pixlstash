@@ -9612,7 +9612,8 @@ function selectionCoversView() {
  * toolbar's whole-grid export sent, collapsed stack members and the unloaded
  * tail included. A search narrowed to "In text" sends the ids of the pictures
  * the grid holds, ghosts left out: the server's search has no such filter, so
- * the query would export every result.
+ * the query would export every result. Returned as `{ query, ids }`, with
+ * `ids` null when the query names the pictures.
  *
  * Null, after a notice, when that narrowed list is empty: an export naming no
  * picture and no query is read by the server as the whole library.
@@ -9620,7 +9621,9 @@ function selectionCoversView() {
 function exportPictureParams() {
   let ids = selectedImageIds.value;
   if (!ids?.length || selectionCoversView()) {
-    if (!searchStore.textMatchesOnly) return buildPictureIdsQueryParams();
+    if (!searchStore.textMatchesOnly) {
+      return { query: buildPictureIdsQueryParams(), ids: null };
+    }
     const ghosts = ghostedIdSet.value;
     ids = allGridImages.value
       .map((img) => getPictureId(img?.id))
@@ -9632,9 +9635,7 @@ function exportPictureParams() {
       return null;
     }
   }
-  const params = new URLSearchParams();
-  for (const id of ids) params.append("id", getPictureId(id));
-  return params.toString();
+  return { query: "", ids: ids.map(getPictureId) };
 }
 
 async function exportCurrentViewToZip(options = {}) {
@@ -9646,8 +9647,8 @@ async function exportCurrentViewToZip(options = {}) {
   const resolution = options.resolution || "original";
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
-  const params = exportPictureParams();
-  if (params === null) return;
+  const selection = exportPictureParams();
+  if (selection === null) return;
   const extraParams = new URLSearchParams();
   if (exportType) {
     extraParams.append("export_type", exportType);
@@ -9678,7 +9679,9 @@ async function exportCurrentViewToZip(options = {}) {
     extraParams.append("keep_generation_data", "true");
   }
   const extraParamString = extraParams.toString();
-  const exportQuery = [params, extraParamString].filter(Boolean).join("&");
+  const exportQuery = [selection.query, extraParamString]
+    .filter(Boolean)
+    .join("&");
 
   try {
     exportProgress.visible = true;
@@ -9688,7 +9691,7 @@ async function exportCurrentViewToZip(options = {}) {
     exportProgress.message = "Preparing export...";
     exportProgress.cancelRequested = false;
 
-    const startBody = await startExport(exportQuery);
+    const startBody = await startExport(exportQuery, selection.ids);
     const taskId = startBody?.task_id;
     if (!taskId) {
       throw new Error("Missing task_id from export response.");
@@ -9789,8 +9792,8 @@ async function exportCurrentViewToFolder(options = {}) {
   const resolution = options.resolution || "original";
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
-  const params = exportPictureParams();
-  if (params === null) return;
+  const selection = exportPictureParams();
+  if (selection === null) return;
   const extraParams = new URLSearchParams();
   extraParams.append("destination", destination);
   if (exportType) {
@@ -9822,7 +9825,9 @@ async function exportCurrentViewToFolder(options = {}) {
     extraParams.append("keep_generation_data", "true");
   }
   const extraParamString = extraParams.toString();
-  const exportQuery = [params, extraParamString].filter(Boolean).join("&");
+  const exportQuery = [selection.query, extraParamString]
+    .filter(Boolean)
+    .join("&");
 
   try {
     exportProgress.visible = true;
@@ -9832,7 +9837,7 @@ async function exportCurrentViewToFolder(options = {}) {
     exportProgress.message = "Preparing export...";
     exportProgress.cancelRequested = false;
 
-    const startBody = await startFolderExport(exportQuery);
+    const startBody = await startFolderExport(exportQuery, selection.ids);
     const taskId = startBody?.task_id;
     if (!taskId) {
       throw new Error("Missing task_id from export response.");

@@ -73,7 +73,7 @@ const kinds = [
       download_url: ZIP_URL,
     }),
     requests: () =>
-      apiGet.mock.calls
+      [...apiGet.mock.calls, ...apiPost.mock.calls]
         .map(([url]) => String(url))
         .filter((url) => url.startsWith("/pictures/export?")),
     expectFinished: () => {
@@ -94,7 +94,7 @@ const kinds = [
     requests: () =>
       apiPost.mock.calls
         .map(([url]) => String(url))
-        .filter((url) => url.startsWith("/pictures/export/folder?")),
+        .filter((url) => url.startsWith("/pictures/export/folder")),
     expectFinished: (processed) => {
       expect(posted).toEqual([
         {
@@ -145,7 +145,7 @@ beforeEach(() => {
     return { data: path.includes("/count") ? { count: 0 } : [] };
   });
   apiPost.mockReset().mockImplementation(async (url) => ({
-    data: String(url).startsWith("/pictures/export/folder?")
+    data: String(url).startsWith("/pictures/export")
       ? { task_id: TASK_ID }
       : {},
   }));
@@ -289,6 +289,8 @@ describe.each(kinds)("$name", (kind) => {
 });
 
 // The result pill's "In text" switch narrows a text search in the grid only.
+// The ids go in the request body: one `id=` per picture in the URL can make
+// it longer than a proxy accepts (#3496).
 it("exports only the matches of a search narrowed to In text", async () => {
   searchRows.mockResolvedValue([
     { id: 1, text_match: true },
@@ -307,10 +309,29 @@ it("exports only the matches of a search narrowed to In text", async () => {
 
   await wrapper.vm.exportCurrentViewToZip({});
 
-  const started = apiGet.mock.calls
-    .map(([url]) => String(url))
-    .find((url) => url.startsWith("/pictures/export?"));
-  const params = new URLSearchParams(started.split("?")[1]);
-  expect(params.getAll("id")).toEqual(["3"]);
+  const started = apiPost.mock.calls.filter(([url]) =>
+    String(url).startsWith("/pictures/export?"),
+  );
+  expect(started.map(([, body]) => body)).toEqual([{ picture_ids: ["3"] }]);
+  const params = new URLSearchParams(started[0][0].split("?")[1]);
+  expect(params.has("id")).toBe(false);
   expect(params.get("query")).toBeNull();
+});
+
+it("exports a selection to a folder naming its ids in the body", async () => {
+  await mountGrid();
+  wrapper.vm.selectedImageIds = [2];
+  exportStatus.mockResolvedValue(kinds[1].completed(1));
+
+  await wrapper.vm.exportCurrentViewToFolder({ destination: DESTINATION });
+
+  const started = apiPost.mock.calls.filter(([url]) =>
+    String(url).startsWith("/pictures/export/folder"),
+  );
+  expect(started.map(([url, body]) => [url.split("?")[0], body])).toEqual([
+    ["/pictures/export/folder/selection", { picture_ids: ["2"] }],
+  ]);
+  const params = new URLSearchParams(started[0][0].split("?")[1]);
+  expect(params.get("destination")).toBe(DESTINATION);
+  expect(params.has("id")).toBe(false);
 });
