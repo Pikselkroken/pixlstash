@@ -432,10 +432,10 @@
                 </template>
                 <template v-else>
                   <img
-                    v-if="fullImageSrc && !fullImageError"
-                    :key="fullImageSrc"
+                    v-if="shownImageSrc && !fullImageError"
+                    :key="shownImageSrc"
                     ref="imgRef"
-                    :src="fullImageSrc"
+                    :src="shownImageSrc"
                     :alt="image.description || 'Full Image'"
                     class="lightbox-img"
                     :draggable="!isZoomed"
@@ -1438,6 +1438,7 @@ import {
   setInternalDragPayload,
   dedupeDetections,
   displayedAspectRatio,
+  preloadBitmap,
 } from "../../utils/media.js";
 import {
   API_BASE_URL,
@@ -5094,6 +5095,40 @@ const fullImageSrc = computed(() => {
   }
   return buildFullImageSrc(image.value);
 });
+
+// How long the outgoing picture stays up while the next one loads (#3774).
+// ponytail: one flat ceiling; past it the new picture shows as it streams in.
+const LIGHTBOX_SWAP_WAIT_MS = 2000;
+
+// The URL the <img> shows. Stepping to the next picture used to swap the keyed
+// <img> at once, so the stage stood empty until the new file arrived and
+// decoded. Now the picture on screen stays until the next one is decoded, and
+// the two change in one frame. With nothing decoded on screen (first open,
+// after a video, a broken or half-loaded picture) there is nothing to hold, so
+// the new URL goes in at once and streams in as before.
+const shownImageSrc = ref("");
+watch(
+  fullImageSrc,
+  (src) => {
+    const el = imgRef.value;
+    if (!src || !el?.complete || !el.naturalWidth) {
+      shownImageSrc.value = src;
+      return;
+    }
+    if (src === shownImageSrc.value) return;
+    void preloadBitmap(src, LIGHTBOX_SWAP_WAIT_MS).then(() => {
+      // Overtaken: the reader stepped on again meanwhile.
+      if (fullImageSrc.value === src) shownImageSrc.value = src;
+    });
+  },
+  { immediate: true },
+);
+
+/** The <img> only once it shows the open picture, never the outgoing one. */
+function openPictureImgEl() {
+  const el = imgRef.value;
+  return el && el.getAttribute("src") === fullImageSrc.value ? el : null;
+}
 const lightboxDims = ref({
   width: 1,
   height: 1,
@@ -6137,16 +6172,19 @@ function scheduleLightboxDimsUpdate() {
 }
 
 function updateLightboxDims() {
-  if (imgRef.value) {
-    const rect = imgRef.value.getBoundingClientRect();
-    const width = imgRef.value.clientWidth || rect.width || 1;
-    const height = imgRef.value.clientHeight || rect.height || 1;
+  // The outgoing picture is not measured: the boxes and the zoom wait for the
+  // open one's load event.
+  const img = openPictureImgEl();
+  if (img) {
+    const rect = img.getBoundingClientRect();
+    const width = img.clientWidth || rect.width || 1;
+    const height = img.clientHeight || rect.height || 1;
     lightboxDims.value.width = width;
     lightboxDims.value.height = height;
-    lightboxDims.value.naturalWidth = imgRef.value.naturalWidth;
-    lightboxDims.value.naturalHeight = imgRef.value.naturalHeight;
-    lightboxDims.value.offsetX = imgRef.value.offsetLeft || 0;
-    lightboxDims.value.offsetY = imgRef.value.offsetTop || 0;
+    lightboxDims.value.naturalWidth = img.naturalWidth;
+    lightboxDims.value.naturalHeight = img.naturalHeight;
+    lightboxDims.value.offsetX = img.offsetLeft || 0;
+    lightboxDims.value.offsetY = img.offsetTop || 0;
   } else if (videoRef.value) {
     const rect = videoRef.value.getBoundingClientRect();
     const width = videoRef.value.clientWidth || rect.width || 1;
@@ -6782,6 +6820,10 @@ function preloadAdjacentImages() {
     if (!url) return [];
     const probe = new Image();
     probe.src = url;
+    // Decoded ahead too, so stepping onto it swaps in at once (#3774).
+    probe.decode?.().catch((err) => {
+      console.debug(`Could not decode neighbour ${url} ahead`, err);
+    });
     return [probe];
   });
 }
@@ -7219,7 +7261,7 @@ function copyAvailability() {
       };
     }
   } else {
-    const el = imgRef.value;
+    const el = openPictureImgEl();
     if (!el?.complete || !el.naturalWidth || !el.naturalHeight) {
       return {
         available: false,
@@ -7235,7 +7277,8 @@ async function renderMediaPng(target = null) {
   if (!info || String(info.id) !== String(image.value?.id)) {
     throw new Error("That media is no longer displayed.");
   }
-  const source = info.mediaKind === "video" ? videoRef.value : imgRef.value;
+  const source =
+    info.mediaKind === "video" ? videoRef.value : openPictureImgEl();
   const width =
     info.mediaKind === "video" ? source?.videoWidth : source?.naturalWidth;
   const height =
