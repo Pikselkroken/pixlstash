@@ -500,8 +500,10 @@ def test_a_removal_is_not_made_in_a_folder_that_dropped_after_the_walk(
         os.rename(folder_dir, away)
 
     database = _WriteBetween(server.vault.db, "_load_move_journal", share_drops)
-    result = _run_scan(server, folder_id, folder_dir, database=database)
-    os.rename(away, folder_dir)
+    try:
+        result = _run_scan(server, folder_id, folder_dir, database=database)
+    finally:
+        os.rename(away, folder_dir)
 
     assert database.fired, "the share must drop inside the window under test"
     assert result["removed_count"] == 0, result
@@ -1666,8 +1668,10 @@ def test_the_purge_sweep_keeps_the_rows_of_a_folder_that_dropped_before_its_writ
         "pixlstash.tasks.missing_file_purge_task.file_location_is_unreachable",
         share_answers_once,
     )
-    result = _purge_with(server, server.vault.db, [pic])
-    os.rename(away, folder_dir)
+    try:
+        result = _purge_with(server, server.vault.db, [pic])
+    finally:
+        os.rename(away, folder_dir)
 
     assert answers == [False], "the share must answer the location check"
     assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
