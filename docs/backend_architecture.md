@@ -1907,6 +1907,12 @@ combined, 0 pixels different.
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
   seeded program freckles for the `amount` (0-1.10; 1.10 draws every program freckle of the full face, and the judged half face is 0.67) and `nose` (0-1) dials, and the 0-1 `size` (a few program freckles grow much larger), `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness) and `colour` (warmer, more saturated freckles and map) dials. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials` numbers into it. `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 24 records (faded / red / healed, each with a seed).
+  `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
+  outline where the average face fits a real one worst; placed in that band, a blemish that looked right on one
+  face landed on the hair, past the jaw or by the ear on another. Moles keep the band (`mole_skin`): they are
+  placed by hand on a real face. A layer saved before this keeps its records until its count changes or it is
+  reshuffled. A face turned near profile can still put a mark of either kind off the face: its far side fits
+  poorly.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
   them (`apply.check_strength`, `check_layer`). Do not widen one without a new judged round.

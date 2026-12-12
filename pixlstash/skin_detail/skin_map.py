@@ -98,7 +98,8 @@ def _frozen(a):
 @functools.cache
 def skin_mask(edge_erode=EDGE_ERODE):
     """1 on skin of the standard face map, 0 on features and outside the face; soft edges. edge_erode 0 keeps
-    the band along the outline (moles and blemishes may sit right up to the jaw and hairline)."""
+    the band along the outline (moles may sit right up to the jaw and hairline). Blemishes are placed on the
+    default, trimmed mask."""
     hull = cv2.convexHull(UV_PX.astype(np.float32)).astype(np.int32)
     m = np.zeros((MAP, MAP), np.uint8)
     cv2.fillConvexPoly(m, hull, 1)
@@ -112,7 +113,7 @@ def skin_mask(edge_erode=EDGE_ERODE):
 
 
 def mole_skin():
-    """Where moles and blemishes may be drawn: the skin mask without the outline band."""
+    """Where moles and blemishes may be drawn: the skin mask with the outline band kept."""
     return skin_mask(0)
 
 
