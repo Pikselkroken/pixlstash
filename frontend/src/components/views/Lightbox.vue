@@ -6827,7 +6827,8 @@ function preloadAdjacentImages() {
     // Decoded ahead too, so stepping onto it swaps in at once (#3774).
     probe.decode?.().catch((err) => {
       console.warn(
-        `Could not decode neighbour ${url} ahead; it decodes when shown`,
+        "Could not decode neighbour %s ahead; it decodes when shown",
+        url,
         err,
       );
     });
