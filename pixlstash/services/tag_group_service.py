@@ -152,31 +152,18 @@ def _picture_counts(*, within=None, unfiled_only: bool = False):
     member row names. Pending-retag sentinels and pictures in the Scrapheap
     never count, and a tag only binned pictures carry is left out.
     """
+    # A list of ids, not a join: joined, SQLite starts from the pictures even
+    # when *within* names a few tags, and probes every picture for each of them.
+    outside_scrapheap = select(Picture.id).where(Picture.deleted.is_(False))
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
-        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
+        Tag.picture_id.in_(outside_scrapheap),
+        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True),
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    # The rows on pictures in the Scrapheap are subtracted from the tag index's
-    # counts, so only the binned pictures are looked up. They are read
-    # unnarrowed: a tag outside the narrowed set has no positive count and the
-    # sum drops it, while narrowed, SQLite probes each binned picture for every
-    # tag *within* names.
-    binned = (
-        select(Tag.tag, -func.count())
-        .join(Picture, Picture.id == Tag.picture_id)
-        .where(Picture.deleted.is_(True))
-    )
-    counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
-    pictures = func.sum(counted.c.pictures)
-    return (
-        select(counted.c.tag, pictures.label("pictures"))
-        .group_by(counted.c.tag)
-        .having(pictures > 0)
-        .subquery()
-    )
+    return stmt.group_by(Tag.tag).subquery()
 
 
 def list_tags_in_session(
