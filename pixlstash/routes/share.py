@@ -124,7 +124,10 @@ def create_router(server) -> APIRouter:
                 return Response(
                     content=content,
                     media_type=out_mime,
-                    headers={"Cache-Control": "no-cache, must-revalidate"},
+                    headers={
+                        "Cache-Control": "no-cache, must-revalidate",
+                        "X-Content-Type-Options": "nosniff",
+                    },
                 )
             except Exception as exc:
                 logger.error(
