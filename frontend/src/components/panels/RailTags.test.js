@@ -9,6 +9,7 @@ import { createPinia, setActivePinia } from "pinia";
 const bulkFetchTags = vi.fn();
 const listTagPredictions = vi.fn();
 const addPictureTag = vi.fn(async () => ({}));
+const bulkAddTag = vi.fn(async () => ({}));
 const bulkRemoveTag = vi.fn(async () => ({}));
 const confirmTagPrediction = vi.fn(async () => ({}));
 const fetchTagSummary = vi.fn();
@@ -17,6 +18,7 @@ vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...a) => bulkFetchTags(...a),
   listTagPredictions: (...a) => listTagPredictions(...a),
   addPictureTag: (...a) => addPictureTag(...a),
+  bulkAddTag: (...a) => bulkAddTag(...a),
   bulkRemoveTag: (...a) => bulkRemoveTag(...a),
   confirmTagPrediction: (...a) => confirmTagPrediction(...a),
   rejectTagPrediction: (...a) => rejectTagPrediction(...a),
@@ -92,6 +94,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   for (const fn of [
     addPictureTag,
+    bulkAddTag,
     bulkRemoveTag,
     confirmTagPrediction,
     rejectTagPrediction,
@@ -135,8 +138,8 @@ describe("several pictures' tags", () => {
     const wrapper = await mountTags([1, 2, 3]);
     await chip(wrapper, "photo").find(".rail-chip__label").trigger("click");
     await flush();
-    expect(addPictureTag.mock.calls.map(([id, tag]) => [id, tag])).toEqual([
-      [3, "photo"],
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[3], "photo"],
     ]);
     // A tag on all of them has nothing to add: its click selects it.
     const man = chip(wrapper, "man").find(".rail-chip__label");
@@ -155,7 +158,7 @@ describe("several pictures' tags", () => {
 
   it("take the next tag while the last is still being written", async () => {
     let finish;
-    addPictureTag.mockImplementation(() => new Promise((r) => (finish = r)));
+    bulkAddTag.mockImplementation(() => new Promise((r) => (finish = r)));
     const wrapper = await mountTags([1, 2, 3]);
     const input = wrapper.find(".rail-tags__input");
     await input.setValue("rain");
@@ -196,13 +199,11 @@ describe("several pictures' tags", () => {
     // Tab completes and writes nothing; Enter then adds it to all.
     await input.trigger("keydown", { key: "Tab" });
     expect(input.element.value).toBe("film grain");
-    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(bulkAddTag).not.toHaveBeenCalled();
     await input.trigger("keydown", { key: "Enter" });
     await flush();
-    expect(addPictureTag.mock.calls.map(([id, tag]) => [id, tag])).toEqual([
-      [1, "film grain"],
-      [2, "film grain"],
-      [3, "film grain"],
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[1, 2, 3], "film grain"],
     ]);
     expect(document.activeElement).toBe(input.element);
   });
@@ -614,7 +615,7 @@ describe("selecting several pictures' tags", () => {
     await photo.trigger("click", { ctrlKey: true });
     await photo.trigger("click", { shiftKey: true });
     await photo.trigger("click", { metaKey: true });
-    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(bulkAddTag).not.toHaveBeenCalled();
     expect(chip(wrapper, "photo").classes()).toContain("rail-chip--selected");
     await chip(wrapper, "man").find(".rail-chip__label").trigger("click");
     expect(wrapper.find(".rail-tags__selbar").text()).toContain("2 selected");
@@ -1168,7 +1169,7 @@ describe("a large selection's tags (#3323)", () => {
     );
     await chip(wrapper, "night").find(".rail-chip__label").trigger("click");
     await flush();
-    expect(addPictureTag).not.toHaveBeenCalled();
+    expect(bulkAddTag).not.toHaveBeenCalled();
     expect(
       chip(wrapper, "night").find(".rail-chip__label").attributes("aria-pressed"),
     ).toBe("true");
