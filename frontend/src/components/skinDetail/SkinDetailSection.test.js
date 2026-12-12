@@ -416,7 +416,7 @@ describe("SkinDetailSection", () => {
   });
 
   // Letting go of a slider saves it, with no Save link to find. A burst of keyboard steps is one save,
-  // and its Undo puts back the strength from before the burst.
+  // and the row's Undo puts back the strength from before the burst. No notice is shown for it.
   it("a strength is saved when the slider is let go, and Undo puts it back", async () => {
     // The server keeps what it is sent, so Undo cannot pass by re-sending what was already saved.
     let sets = SETS;
@@ -445,11 +445,9 @@ describe("SkinDetailSection", () => {
       ],
     });
     expect(wrapper.find('[data-testid="skin-detail-save-set"]').exists()).toBe(false);
-    const saved = notices.notices.find((n) => n.key === "skin-detail-strength-1-8");
-    expect(saved.text).toBe("Saved Blemishes · six at 0.60 in Everyday.");
-    expect(saved.action.label).toBe("Undo");
+    expect(notices.notices).toEqual([]);
 
-    notices.invokeAction(saved.id);
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
     await settle();
     expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(2);
     expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
@@ -470,7 +468,6 @@ describe("SkinDetailSection", () => {
     });
     const wrapper = mountSection();
     await settle();
-    const notices = useNoticeStore();
     const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
     input.element.value = "0.6";
     await input.trigger("change");
@@ -479,16 +476,15 @@ describe("SkinDetailSection", () => {
     input.element.value = "0.4";
     await input.trigger("input");
     await input.trigger("change");
-    const saved = notices.notices.find((n) => n.key === "skin-detail-strength-1-8");
-    notices.invokeAction(saved.id);
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
     await new Promise((r) => setTimeout(r, 600));
     await settle();
     expect(skinApi.patchSkinSet.mock.calls.map(([, , body]) => body.layers[1].strength)).toEqual([0.6, 0.8]);
     expect(wrapper.get('[data-testid="skin-detail-strength-8"]').element.value).toBe("0.8");
   });
 
-  // The row has its own Undo, right after the layer name, for as long as the set is open. It takes
-  // the notice with it, and moves the focus to the slider since the button goes.
+  // The row has its own Undo, right after the layer name, for as long as the set is open. It moves
+  // the focus to the slider since the button goes.
   it("a saved strength offers Undo on its row, beside the name", async () => {
     let sets = SETS;
     skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
@@ -498,7 +494,6 @@ describe("SkinDetailSection", () => {
     });
     const wrapper = mountSection();
     await settle();
-    const notices = useNoticeStore();
     expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
     const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
     input.element.value = "0.6";
@@ -520,7 +515,6 @@ describe("SkinDetailSection", () => {
       ],
     });
     expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
-    expect(notices.notices.some((n) => n.key === "skin-detail-strength-1-8")).toBe(false);
     expect(document.activeElement).toBe(wrapper.get('[data-testid="skin-detail-strength-8"]').element);
   });
 
@@ -538,7 +532,7 @@ describe("SkinDetailSection", () => {
     await settle();
     expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(1);
     expect(notices.notices.some((n) => n.key === "skin-detail-save" && n.level === "error")).toBe(true);
-    expect(notices.notices.some((n) => n.key === "skin-detail-strength-1-8")).toBe(false);
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
     expect(wrapper.vm.drafts).toEqual({});
   });
 

@@ -127,14 +127,14 @@
               }}</v-icon>
               <span class="skin-detail__label">
                 <span class="skin-detail__name">{{ layer.name }}</span>
-                <!-- The last saved visibility change of this layer, taken back here or on the notice. -->
+                <!-- Takes back the last saved visibility change of this layer. -->
                 <button
                   v-if="undoable[layer.id]"
                   type="button"
                   class="skin-detail__edit"
                   :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
                   :data-testid="`skin-detail-undo-${layer.id}`"
-                  @click="undoStrength(undoable[layer.id], true)"
+                  @click="undoStrength(undoable[layer.id])"
                 >
                   <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
                   Undo
@@ -625,9 +625,9 @@ onUnmounted(() => {
 // ---- strengths -------------------------------------------------------------
 
 // A strength is saved when the slider is let go. Keyboard steps each fire a change, so a burst on one
-// layer is saved once, STRENGTH_SAVE_MS after the last step, and its Undo goes back to before the burst.
+// layer is saved once, STRENGTH_SAVE_MS after the last step, and its row's Undo goes back to before the burst.
 const STRENGTH_SAVE_MS = 500;
-/** Strengths let go of and not saved yet: layerId -> {setId, setName, layerId, name, value, before, timer}. */
+/** Strengths let go of and not saved yet: layerId -> {setId, layerId, name, value, before, timer}. */
 const pendingStrengths = new Map();
 // Every save runs after the one before it lands. A membership save sends the whole set, read when it
 // runs, so two saves in flight cannot each put back the strength the other changed.
@@ -644,7 +644,6 @@ function commitStrength(layer, value) {
   if (!set) return;
   const pending = pendingStrengths.get(layer.id) ?? {
     setId: set.id,
-    setName: set.name,
     layerId: layer.id,
     name: layer.name,
     before: layer.strength,
@@ -669,7 +668,7 @@ function dropDraft(setId, layerId) {
 
 /** Saves one layer's strength in its set and offers Undo. `before` null is the Undo itself, which
  * also replaces a change to that layer still waiting to be saved. */
-function saveStrength({ setId, setName, layerId, name, value, before }) {
+function saveStrength({ setId, layerId, name, value, before }) {
   clearTimeout(pendingStrengths.get(layerId)?.timer);
   pendingStrengths.delete(layerId);
   return queueSave(async () => {
@@ -692,26 +691,19 @@ function saveStrength({ setId, setName, layerId, name, value, before }) {
     // Saved, or not and the error says so: either way the slider shows what the set holds.
     dropDraft(setId, layerId);
     if (!ok || before == null || before === value) return;
-    const saved = { setId, setName, layerId, name, value, before };
-    if (selectedSetId.value === setId) undoable.value = { ...undoable.value, [layerId]: saved };
-    noticeStore.success(`Saved ${name} at ${fmt(value)} in ${setName}.`, {
-      key: undoKey(saved),
-      action: { label: "Undo", handler: () => undoStrength(saved) },
-    });
+    // The row's Undo is the only one: no notice for a save that worked.
+    if (selectedSetId.value === setId) {
+      undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
+    }
   });
 }
 
-function undoKey({ setId, layerId }) {
-  return `skin-detail-strength-${setId}-${layerId}`;
-}
-
-/** Puts a layer back to its strength before `saved`, from its row or its notice; the other one goes. */
-function undoStrength(saved, fromRow = false) {
-  noticeStore.dismissByKey(undoKey(saved));
+/** Puts a layer back to its strength before `saved`, from the Undo on its row. */
+function undoStrength(saved) {
   const { [saved.layerId]: _done, ...rest } = undoable.value;
   undoable.value = rest;
   // The row's Undo button goes with it: the layer's slider takes the focus.
-  if (fromRow) nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
+  nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
   return saveStrength({ ...saved, value: saved.before, before: null });
 }
 
