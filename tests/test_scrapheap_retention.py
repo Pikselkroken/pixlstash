@@ -2489,7 +2489,19 @@ def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
     assert _ledger_flags_for(server, gone) == [True]
 
 
-@pytest.mark.parametrize("broken", ["link-loop", "name-too-long"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param(
+            "link-loop",
+            marks=pytest.mark.skipif(
+                os.name == "nt",
+                reason="a symlink needs a privilege Windows runners may lack",
+            ),
+        ),
+        "name-too-long",
+    ],
+)
 def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, broken):
     """A subfolder that became a link to itself, or a stored name too long for
     the file system, cannot hold the file, so the picture is purged as a

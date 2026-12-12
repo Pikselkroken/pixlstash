@@ -1301,8 +1301,14 @@ class ImageUtils:
         return f"{version}-{digest}"
 
     @staticmethod
-    def calculate_hash_from_bytes(image_bytes: bytes) -> str:
-        """Compute a content hash for raw image bytes."""
+    def calculate_hash_from_bytes(
+        image_bytes: bytes, source_label: Optional[str] = None
+    ) -> str:
+        """Compute a content hash for raw image bytes.
+
+        *source_label* names the file in the debug log line, as
+        :meth:`calculate_hash_from_file` does.
+        """
         file_size = len(image_bytes)
 
         def _read_chunk(offset, size):
@@ -1311,6 +1317,7 @@ class ImageUtils:
         return ImageUtils._calculate_sha256_digest(
             file_size=file_size,
             read_chunk=_read_chunk,
+            source_label=source_label,
         )
 
     @staticmethod

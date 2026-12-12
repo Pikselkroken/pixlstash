@@ -402,11 +402,11 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         real_calculate_hash = ImageUtils.calculate_hash_from_bytes
         failed_once = {"done": False}
 
-        def flaky_calculate_hash(image_bytes):
+        def flaky_calculate_hash(image_bytes, source_label=None):
             if not failed_once["done"] and image_bytes == target_bytes:
                 failed_once["done"] = True
                 raise PermissionError("[Errno 13] Permission denied (simulated)")
-            return real_calculate_hash(image_bytes)
+            return real_calculate_hash(image_bytes, source_label)
 
         monkeypatch.setattr(
             ImageUtils,
@@ -758,9 +758,9 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         task = finder._find_task_from_db(rows)
         real_calculate_hash = ImageUtils.calculate_hash_from_bytes
 
-        def hash_then_stop(image_bytes):
+        def hash_then_stop(image_bytes, source_label=None):
             task.on_cancel()
-            return real_calculate_hash(image_bytes)
+            return real_calculate_hash(image_bytes, source_label)
 
         # The stop lands while the first file is read, so it is imported.
         monkeypatch.setattr(

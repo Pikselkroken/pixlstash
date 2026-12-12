@@ -437,6 +437,45 @@ def _capture_stack_events(server) -> list[dict]:
     return emitted
 
 
+def test_stacking_names_the_pictures_whose_set_tabs_may_change():
+    """Stacking gives every member the union of the stack's sets, so the
+    routes that stack name the members for a ``set_ids`` re-read (#3701)."""
+    temp_dir, client, server = _setup_direct()
+    try:
+        emitted: list[dict] = []
+        original = server.vault.notify
+
+        def record(event_type, data=None):
+            if (
+                event_type == EventType.CHANGED_PICTURES
+                and isinstance(data, dict)
+                and data.get("fields") == ["set_ids"]
+            ):
+                emitted.append(data)
+            return original(event_type, data)
+
+        server.vault.notify = record
+        a, b, c = _insert_loose(server, ["still"] * 3)
+
+        resp = client.post(
+            "/stacks", json={"picture_ids": [a, b]}, headers={"X-Client-Id": "tab-1"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert [e["picture_ids"] for e in emitted] == [sorted([a, b])]
+        assert emitted[0]["origin_client_id"] == "tab-1"
+        emitted.clear()
+
+        resp = client.post(
+            f"/stacks/{resp.json()['id']}/members", json={"picture_ids": [c]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert [e["picture_ids"] for e in emitted] == [sorted([a, b, c])]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_the_stacks_routes_announce_every_picture_whose_stack_changed():
     """Other tabs learn about a stack change, for the whole affected stack.
 

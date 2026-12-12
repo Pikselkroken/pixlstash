@@ -4864,6 +4864,7 @@ async function applyRotatedCards(pictureIds) {
     ),
   ];
   if (!ids.length) return;
+  lightboxRef.value?.forgetFilmstripThumbs?.(ids);
 
   let thumbData;
   let records;
