@@ -24,6 +24,7 @@ standing up a server would cost 1.35 s and prove nothing extra. The route half
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
@@ -1163,6 +1164,103 @@ def test_a_symlink_is_published_as_the_link(tmp_path):
 
     assert os.readlink(published) == str(real)
     assert not os.path.lexists(link)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes with one rename")
+def test_a_file_saved_at_the_old_name_after_the_link_is_kept(tmp_path, monkeypatch):
+    """Between the link and the drop, another program saves over the old name,
+    as an editor saving in place does: that file is not the one that moved."""
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"the moved file")
+    real_claim = mover_module._claim_destination
+
+    def claim_then_save_over_the_old_name(temporary_path, destination_path):
+        linked = real_claim(temporary_path, destination_path)
+        saved = tmp_path / "saved.tmp"
+        saved.write_bytes(b"another file")
+        os.replace(saved, temporary_path)
+        return linked
+
+    monkeypatch.setattr(
+        mover_module, "_claim_destination", claim_then_save_over_the_old_name
+    )
+
+    mover_module.publish_no_clobber(str(source), str(tmp_path / "moved.png"))
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {
+        "cat.png": b"another file",
+        "moved.png": b"the moved file",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes with one rename")
+def test_a_file_saved_at_the_new_name_before_the_rollback_is_kept(
+    tmp_path, monkeypatch
+):
+    """The drop fails, and before the claim is given back another program has
+    saved over the new name: the rollback must not remove that file."""
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"the moved file")
+    destination = tmp_path / "moved.png"
+    real_unlink = os.unlink
+    calls = []
+
+    def save_over_the_new_name_and_refuse_the_drop(path, *rest, **kwargs):
+        calls.append(path)
+        if len(calls) > 1:
+            return real_unlink(path, *rest, **kwargs)
+        saved = tmp_path / "saved.tmp"
+        saved.write_bytes(b"another file")
+        os.replace(saved, destination)
+        raise PermissionError(f"{path} is in a read-only folder")
+
+    monkeypatch.setattr(
+        mover_module.os, "unlink", save_over_the_new_name_and_refuse_the_drop
+    )
+
+    with pytest.raises(PermissionError):
+        mover_module.publish_no_clobber(str(source), str(destination))
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {
+        "cat.png": b"the moved file",
+        "moved.png": b"another file",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes with one rename")
+def test_a_file_saved_over_the_reservation_is_kept_when_the_rename_fails(
+    tmp_path, monkeypatch
+):
+    """Without hard links the name is reserved with an empty file, and a move
+    to another drive then fails its rename with EXDEV: a file another program
+    saved over the reservation meanwhile is not the reservation."""
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"the moved file")
+    destination = tmp_path / "moved.png"
+    real_replace = os.replace
+
+    def no_hard_links(*args, **kwargs):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    def save_over_the_reservation_and_refuse(temporary_path, destination_path):
+        saved = tmp_path / "saved.tmp"
+        saved.write_bytes(b"another file")
+        real_replace(saved, destination_path)
+        raise OSError(errno.EXDEV, "Invalid cross-device link", temporary_path)
+
+    monkeypatch.setattr(mover_module.os, "link", no_hard_links)
+    monkeypatch.setattr(
+        mover_module.os, "replace", save_over_the_reservation_and_refuse
+    )
+
+    with pytest.raises(OSError) as raised:
+        mover_module.publish_no_clobber(str(source), str(destination))
+
+    assert raised.value.errno == errno.EXDEV
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {
+        "cat.png": b"the moved file",
+        "moved.png": b"another file",
+    }
 
 
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
