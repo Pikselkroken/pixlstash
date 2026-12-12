@@ -21,6 +21,7 @@
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
+    :in-scrapheap="isScrapheapView"
     :availablePlugins="availablePlugins"
     :comfyuiProgress="comfyuiProgress"
     :comfyuiProgressPercent="comfyuiProgressPercent"
@@ -598,7 +599,7 @@
         <div
           v-for="(img, idx) in gridImagesToRender"
           :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
-          :style="[getStackCardStyle(img), getJustifiedCardStyle(img, idx)]"
+          :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
             {
@@ -641,6 +642,14 @@
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
         >
+          <!-- An open stack's mat: a solid surface in the stack's hue in
+               the gap round each member, one owner per gap. -->
+          <div
+            v-if="stackDecorByLocalIdx[idx]"
+            class="stack-run-mark"
+            aria-hidden="true"
+            v-bind="stackDecorByLocalIdx[idx].mat"
+          ></div>
           <div
             :class="[
               'thumbnail-card',
@@ -678,14 +687,13 @@
                   handleStackReorderDragLeave(img, $event)
               "
             >
-              <!-- Top-left permanent badges (top→bottom): stack count, new run,
-                   stack place, problem, reference folder, lock, share -->
+              <!-- Top-left permanent badges (top→bottom): stack tab, new run,
+                   problem, reference folder, lock, share -->
               <div
                 v-if="
                   isThumbnailReady(img.id) &&
                   img.thumbnail &&
-                  (shouldShowStackBadge(img) ||
-                    getOpenStackPlace(img) ||
+                  (stackTabOf(img) ||
                     newBatch.isNew(img.id) ||
                     (gridStore.showProblemIcon && hasPenalisedTags(img)) ||
                     img.reference_folder_id ||
@@ -694,13 +702,16 @@
                 "
                 class="thumbnail-top-left-badges"
               >
-                <!-- The stack count leads: it is permanent, so leading means it
+                <!-- The stack tab leads: it is permanent, so leading means it
                      never moves, and the top-right corner belongs to the score
-                     strip alone. -->
+                     strip alone. With a stack hue it is the tab in the stack's
+                     mat colour: the count on a closed stack, and on every
+                     member of an open one its place, "2 / 5". -->
                 <StackBadge
-                  v-if="shouldShowStackBadge(img)"
-                  :count="getStackBadgeCount(img)"
-                  :tint="getStackBadgeTint(img)"
+                  v-if="stackTabOf(img)"
+                  :count="stackTabOf(img).count"
+                  :position="stackTabOf(img).position"
+                  :hue="getStackMatHue(img)"
                   @activate="toggleStackExpand(img)"
                   @mouseenter.stop="prefetchStackMembers(img)"
                 />
@@ -711,24 +722,6 @@
                   class="new-run-chip"
                   data-testid="new-run-chip"
                   ><Tooltip text="Made by your last run" activator="parent" />New</span
-                >
-                <!-- Every picture of an open stack carries its place, so the
-                     order is visible before anyone hovers: the signal that the
-                     order exists and can be changed. -->
-                <span
-                  v-if="getOpenStackPlace(img)"
-                  class="stack-position-chip"
-                  :class="{
-                    'stack-position-chip--cover':
-                      getOpenStackPlace(img).position === 0,
-                  }"
-                  ><Tooltip
-                    :text="`${stackOrdinal(getOpenStackPlace(img).position + 1)} of ${getOpenStackPlace(img).count} in this stack`"
-                    activator="parent" /><v-icon
-                    v-if="getOpenStackPlace(img).position === 0"
-                    class="stack-position-chip__star"
-                    >mdi-star</v-icon
-                  >{{ getOpenStackPlace(img).position + 1 }}</span
                 >
                 <div
                   v-if="gridStore.showProblemIcon && hasPenalisedTags(img)"
@@ -1004,11 +997,13 @@
                   aria-hidden="true"
                 ></div>
               </template>
-              <!-- Stack band overlay (top+bottom color stripe for compact mode) -->
+              <!-- The justified grid's seam above an open stack's member, where
+                   no other open stack is across it. -->
               <div
-                v-if="getStackBandStyle(img)"
-                class="stack-band-overlay"
-                :style="getStackBandStyle(img)"
+                v-if="stackDecorByLocalIdx[idx]?.seam"
+                class="stack-run-seam"
+                aria-hidden="true"
+                :style="stackDecorByLocalIdx[idx].seam"
               ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
@@ -1017,22 +1012,12 @@
               <StackEdgeTicks
                 v-if="shouldShowStackBadge(img) && stackDeckEdgesFit"
                 :count="getStackBadgeCount(img)"
+                :hue="getStackMatHue(img)"
               />
-              <!-- Once a stack is expanded its members look like any other
-                   picture, so the one that the collapsed tile stands for has to
-                   say so. Without this, expanding a stack loses the answer to
-                   "which of these is the keeper". -->
-              <span
-                v-if="isExpandedStackCover(img)"
-                class="stack-cover-flag"
-                ><Tooltip
-                  text="This picture is the stack's cover"
-                  activator="parent"
-                />Cover</span
-              >
-              <!-- Move earlier / Make cover / Move later, on the hovered or
-                   focused picture of an open stack only. Not tab stops: the
-                   keys on each tooltip do the same from the keyboard. -->
+              <!-- "← 2 of 5 · Make cover →", on the hovered or focused picture
+                   of an open stack only: the place shows here and nowhere at
+                   rest. Not tab stops: the keys on each tooltip do the same
+                   from the keyboard. -->
               <div
                 v-if="!isReadOnly && getOpenStackPlace(img)"
                 class="stack-order-bar"
@@ -1058,6 +1043,10 @@
                   />
                   <v-icon>mdi-arrow-left</v-icon>
                 </button>
+                <span class="stack-order-place"
+                  >{{ getOpenStackPlace(img).position + 1 }} of
+                  {{ getOpenStackPlace(img).count }}</span
+                >
                 <button
                   v-if="getOpenStackPlace(img).position > 0"
                   type="button"
@@ -1069,7 +1058,7 @@
                     :text="`Make this the cover (${stackKeyHints.cover})`"
                     activator="parent"
                   />
-                  <v-icon>mdi-star-outline</v-icon>
+                  <v-icon>mdi-image-multiple</v-icon>
                   <span class="stack-order-btn__label">Make cover</span>
                 </button>
                 <button
@@ -1195,29 +1184,6 @@
         </AppButton>
         <AppButton variant="ghost" @click="handleGuestConsentRejected">
           No thanks
-        </AppButton>
-      </template>
-    </v-snackbar>
-
-    <!-- Clear impossible tags result + Undo -->
-    <v-snackbar
-      v-model="impossibleSnackbarVisible"
-      location="bottom"
-      :timeout="8000"
-      color="surface"
-      elevation="4"
-    >
-      <span>{{ impossibleSnackbarText }}</span>
-      <template #actions>
-        <AppButton
-          v-if="lastImpossibleRemoved.length"
-          variant="ghost"
-          @click="handleUndoImpossibleTags"
-        >
-          Undo
-        </AppButton>
-        <AppButton variant="ghost" @click="impossibleSnackbarVisible = false">
-          Dismiss
         </AppButton>
       </template>
     </v-snackbar>
@@ -1551,6 +1517,8 @@ import {
   everySlotHasPicture,
   rangeCovers,
   sleep,
+  spanGaps,
+  stackEdgeStripe,
 } from "../../utils/utils.js";
 import {
   isLockedRefusal,
@@ -1565,7 +1533,6 @@ import {
 } from "../../utils/tags.js";
 import {
   getStackBadgeCount,
-  stackOrdinal,
   getPictureStackId,
   getStackPositionValue,
   selectNewestStackMember,
@@ -1885,19 +1852,6 @@ const badgeCssVars = computed(() => {
   };
 });
 
-/**
- * Whether this tile is the cover of a stack the user has expanded.
- *
- * Only meaningful while the stack is expanded: collapsed, the cover IS the
- * tile, so flagging it would be noise.
- *
- * @param {Object} img
- * @returns {boolean}
- */
-function isExpandedStackCover(img) {
-  return isStackExpandedForImage(img) && getStackPositionValue(img) === 0;
-}
-
 /** The reorder keys, as the handle tooltips name them. */
 const stackKeyHints = computed(() => {
   const mod = isApplePlatform() ? "⌘" : "Ctrl+";
@@ -1921,10 +1875,6 @@ const allGridImages = ref([]);
 
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
-const impossibleSnackbarVisible = ref(false);
-const impossibleSnackbarText = ref("");
-// Stash of the last clear's removed {picture_id, tag} pairs, for Undo.
-const lastImpossibleRemoved = ref([]);
 
 async function handleClearImpossibleTags() {
   const pictureIds = selectedPictureIds();
@@ -1939,35 +1889,48 @@ async function handleClearImpossibleTags() {
     const body = await clearImpossibleTags(pictureIds, filters);
     const removed = Array.isArray(body?.removed) ? body.removed : [];
     const count = typeof body?.count === "number" ? body.count : removed.length;
-    lastImpossibleRemoved.value = removed;
-    impossibleSnackbarText.value =
+    noticeStore.success(
       count > 0
         ? `Removed ${count} tag${count === 1 ? "" : "s"}`
-        : "No impossible tags found";
-    impossibleSnackbarVisible.value = true;
+        : "No impossible tags found",
+      {
+        key: "impossible-tags",
+        action: removed.length
+          ? {
+              label: "Undo",
+              handler: () => {
+                handleUndoImpossibleTags(removed);
+              },
+            }
+          : null,
+      },
+    );
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to clear impossible tags:", e);
-    lastImpossibleRemoved.value = [];
-    impossibleSnackbarText.value = "Failed to clear impossible tags";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to clear impossible tags. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+    });
   } finally {
     clearingImpossibleTags.value = false;
   }
 }
 
-async function handleUndoImpossibleTags() {
-  const pairs = lastImpossibleRemoved.value;
-  if (!Array.isArray(pairs) || !pairs.length) return;
+async function handleUndoImpossibleTags(pairs) {
   try {
     await restoreImpossibleTags(pairs);
-    impossibleSnackbarVisible.value = false;
-    lastImpossibleRemoved.value = [];
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to restore impossible tags:", e);
-    impossibleSnackbarText.value = "Failed to undo";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to undo. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+      action: {
+        label: "Retry",
+        handler: () => {
+          handleUndoImpossibleTags(pairs);
+        },
+      },
+    });
   }
 }
 
@@ -2597,11 +2560,16 @@ function buildThumbnailInfoKey(imageId, infoKey) {
   return `${imageId}-${infoKey}`;
 }
 
-function measureTextWidth(text, el) {
+// `font` is the element's resolved CSS font shorthand; pass `undefined` to
+// resolve it here. Resolving per CALL means one getComputedStyle per call —
+// callers in a loop must hoist it and pass it in, or every measurement forces
+// a synchronous style recalculation (see setThumbnailInfoRef's scheduling
+// note: these reads must never interleave with Vue's patch mutations).
+function measureTextWidth(text, el, font) {
   if (!textMeasureContext || !el) return 0;
-  const font = getInfoFont(el);
-  if (font) {
-    textMeasureContext.font = font;
+  const resolved = font !== undefined ? font : getInfoFont(el);
+  if (resolved) {
+    textMeasureContext.font = resolved;
   }
   return textMeasureContext.measureText(text).width;
 }
@@ -2610,13 +2578,15 @@ function truncateTextToFit(fullText, el) {
   if (!fullText || !el) return "";
   const maxWidth = el.clientWidth || 0;
   if (!maxWidth) return fullText;
-  if (measureTextWidth(fullText, el) <= maxWidth) return fullText;
+  // One getComputedStyle for the whole word loop, not one per word.
+  const font = getInfoFont(el);
+  if (measureTextWidth(fullText, el, font) <= maxWidth) return fullText;
   const words = fullText.split(/\s+/).filter(Boolean);
   if (!words.length) return "";
   let current = "";
   for (const word of words) {
     const next = current ? `${current} ${word}` : word;
-    if (measureTextWidth(next, el) <= maxWidth) {
+    if (measureTextWidth(next, el, font) <= maxWidth) {
       current = next;
     } else {
       break;
@@ -2639,12 +2609,37 @@ function updateThumbnailInfoDisplay(key, fullText, el) {
   }
 }
 
+// Template ref callback: Vue calls function refs unconditionally on EVERY
+// patch of every card (an inline arrow is a new identity each render), so a
+// single selection change — which re-renders the grid several times over —
+// runs this ~300× per render. Measuring the text inside it (getComputedStyle
+// + clientWidth per word, interleaved with Vue's DOM mutations) forced a
+// synchronous style recalculation per read against an ever-growing dirty set:
+// quadratic in selection size, seconds per click (the "deselection is slow"
+// hunt, Dec 2026). Keep the callback O(1) bookkeeping and measure in ONE
+// coalesced batch on the next frame, when style/layout has settled and the
+// reads that follow are cheap.
+let thumbnailInfoRefreshScheduled = false;
+function scheduleThumbnailInfoRefresh() {
+  if (thumbnailInfoRefreshScheduled) return;
+  thumbnailInfoRefreshScheduled = true;
+  const run = () => {
+    thumbnailInfoRefreshScheduled = false;
+    refreshAllThumbnailInfoDisplays();
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(run);
+  } else {
+    setTimeout(run, 16);
+  }
+}
+
 function setThumbnailInfoRef(imageId, infoKey, fullText, el) {
   const key = buildThumbnailInfoKey(imageId, infoKey);
   if (el) {
     thumbnailInfoRefs[key] = el;
     thumbnailInfoFullMap[key] = fullText || "";
-    updateThumbnailInfoDisplay(key, fullText || "", el);
+    scheduleThumbnailInfoRefresh();
   } else {
     delete thumbnailInfoRefs[key];
     delete thumbnailInfoFullMap[key];
@@ -4239,7 +4234,7 @@ function showLockedDeleteNotice(message) {
     // user retrying a locked selection gets one card with a count, not a stack.
     key: "delete-skipped-locked",
     // The ordinary `warning` window, restated explicitly for one reason: to opt
-    // out of the action⇒sticky default (§6 rule 1). This card reports what just
+    // out of the longer action window (§6 rule 1). This card reports what just
     // happened to the current selection; it is not a companion to the unlock,
     // which is several clicks deep in a sidebar context menu and will outlast
     // any sane notice. It should be long gone by then. The reading-time floor
@@ -4413,10 +4408,7 @@ async function deleteSelected(
   if (moveTo) {
     // Copying can take time, so say that it started.
     // Same key as the outcome, which replaces this card when it lands.
-    noticeStore.info(`Moving to ${moveTo.name}…`, {
-      key: "pictures-move",
-      timeout: 0,
-    });
+    noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
   // Retain confirmed successes if a later chunk fails or loses its response.
@@ -6347,8 +6339,8 @@ onUnmounted(() => {
 const newBatch = useNewBatchStore();
 
 // The locked-delete cards (`showLockedDeleteNotice`) are scoped to the context
-// they describe: the sentence is about THIS selection in THIS view, and it
-// carries an action, so it is sticky and nothing would otherwise take it down.
+// they describe: the sentence is about THIS selection in THIS view, and its
+// timeout alone does not know when that selection changes.
 // The signature is everything the message asserts - which pictures are selected,
 // where they are being viewed, and which sets are locked. Change any of them and
 // the card is describing the past, so it goes. Unlocking the set is the
@@ -6435,6 +6427,128 @@ const justifiedInfoRowExtra = computed(() =>
 const stackDeckEdgesFit = computed(
   () => !isJustifiedMode.value && !gridStore.compactMode,
 );
+
+/**
+ * The open-stack mat's attributes for the tile at `localIdx`, or null.
+ *
+ * Its neighbours are the tiles beside it on the same row. Across a row break
+ * there is none, so the mat closes at a row end as it does at the end of the
+ * run: rounded in the square grid, and the whole seam in the justified grid.
+ *
+ * @param {Object} img
+ * @param {number} localIdx
+ * @returns {{class: Object, style: Object}|null}
+ */
+function getStackMat(img, localIdx) {
+  const tiles = gridImagesToRender.value;
+  const row = gridRowOf(gridImageLayoutIndex(img, localIdx));
+  const beside = (step) => {
+    const other = tiles[localIdx + step];
+    // Before the justified layout is packed no row is known, so every tile
+    // closes its own mat rather than joining a neighbour that may not be on
+    // its row.
+    if (!other || row === null) return null;
+    return gridRowOf(gridImageLayoutIndex(other, localIdx + step)) === row
+      ? other
+      : null;
+  };
+  return getStackRunMark(img, beside(-1), beside(1));
+}
+
+/** The grid row of a layout index, or null when the layout is not packed. */
+function gridRowOf(index) {
+  if (!isJustifiedMode.value) {
+    return Math.floor(index / Math.max(1, gridStore.columns || 1));
+  }
+  const starts = justifiedLayout.value?.rowStarts;
+  return starts?.length ? rowOfIndex(starts, index) : null;
+}
+
+// How far the seam above an open stack's member reaches past it on each side,
+// in px: the `left` and `right` of `.stack-run-seam` in ImageGrid.css.
+const STACK_SEAM_OUTSET = 1;
+
+/** The first layout index of justified row `row`, and the one after its last. */
+function gridRowRange(row) {
+  const layout = justifiedLayout.value;
+  const starts = layout?.rowStarts;
+  if (!starts?.length || row < 0 || row >= starts.length) return null;
+  return [starts[row], starts[row + 1] ?? layout.itemScaledWidths.length];
+}
+
+/** A justified tile's span along its row, in px from the row's start. */
+function gridTileSpan(index, rowStart) {
+  const widths = justifiedLayout.value.itemScaledWidths;
+  let x = 0;
+  for (let j = rowStart; j < index; j += 1) x += widths[j] + JUSTIFIED_ROW_GAP;
+  return [x, x + widths[index]];
+}
+
+// The rendered tiles by layout index, so an open stack's edge can look at the
+// row above it.
+const renderedTileByLayoutIndex = computed(() => {
+  const tiles = new Map();
+  gridImagesToRender.value.forEach((img, localIdx) =>
+    tiles.set(gridImageLayoutIndex(img, localIdx), img),
+  );
+  return tiles;
+});
+
+/**
+ * The seam above a justified-grid member, as a background image: filled
+ * where it faces no member of another open stack. A member's mat takes only
+ * the lower half of that seam, so beside another stack each gets 1px; facing
+ * anything else the stack fills it all. Each tile of another stack counts 1px
+ * wider at each end, as far as that stack's mat reaches into the seam beside
+ * it, so this one never paints into its half at a corner.
+ */
+function stackSeamAbove(index, row, stackId) {
+  const own = gridRowRange(row);
+  const [x0, x1] = gridTileSpan(index, own[0]);
+  const span = [x0 - STACK_SEAM_OUTSET, x1 + STACK_SEAM_OUTSET];
+  const others = [];
+  const range = gridRowRange(row - 1);
+  for (let j = range?.[0] ?? 0; j < (range?.[1] ?? 0); j += 1) {
+    const other = renderedTileByLayoutIndex.value.get(j);
+    if (!other || !isStackExpandedForImage(other)) continue;
+    if (getPictureStackId(other) === stackId) continue;
+    const [a, b] = gridTileSpan(j, range[0]);
+    others.push([a - STACK_SEAM_OUTSET, b + STACK_SEAM_OUTSET]);
+  }
+  return stackEdgeStripe(span, spanGaps(span, others));
+}
+
+/**
+ * The open-stack decoration of every rendered tile, by local index: the mat's
+ * attributes and, in the justified grid, the seam above the member
+ * (stackSeamAbove). The square grid's gutter is all mat, so it needs none.
+ */
+const stackDecorByLocalIdx = computed(() =>
+  gridImagesToRender.value.map((img, localIdx) => {
+    const mat = getStackMat(img, localIdx);
+    if (!mat) return null;
+    if (!isJustifiedMode.value) return { mat, seam: null };
+    const index = gridImageLayoutIndex(img, localIdx);
+    const row = gridRowOf(index);
+    const backgroundImage =
+      row === null
+        ? stackEdgeStripe([0, 1], [[0, 1]])
+        : stackSeamAbove(index, row, getPictureStackId(img));
+    return { mat, seam: { ...mat.style, backgroundImage } };
+  }),
+);
+
+/**
+ * The stack tab a tile wears, or null: on every member of an open stack its
+ * place ("2 / 5"), and on a closed stack its count.
+ */
+function stackTabOf(img) {
+  const place = getOpenStackPlace(img);
+  if (place) return { count: place.count, position: place.position + 1 };
+  return shouldShowStackBadge(img)
+    ? { count: getStackBadgeCount(img), position: null }
+    : null;
+}
 
 function gridImageLayoutIndex(img, localIdx) {
   return Number.isFinite(img?.idx) ? img.idx : renderStart.value + localIdx;
@@ -7069,9 +7183,8 @@ const {
   selectedStackId,
   selectedMultipleStackIds,
   mapGridImages,
-  getStackCardStyle,
-  getStackBandStyle,
-  getStackBadgeTint,
+  getStackRunMark,
+  getStackMatHue,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
   refreshExpandedStacksAfterFetch,
@@ -7111,6 +7224,7 @@ const {
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    imagesLoading,
   },
   props,
   emit,
@@ -7136,6 +7250,7 @@ const {
 // Set tabs on the cards, and dropping a set onto a card (#3320).
 const {
   cardSetTabs,
+  refreshSetIds,
   openSetFromTab,
   setDropFor,
   handleSetDragOver,
@@ -7144,6 +7259,7 @@ const {
 } = useGridSetTabs({
   allGridImages,
   lastFetchedGridImages,
+  pendingGridImages,
   selectedImageIds,
   viewedSetIds: normalizedSelectedSetIds,
   isReadOnly,
@@ -8461,16 +8577,25 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       return;
     }
     // id → current slot, for results whose slot moved while the batch was in
-    // flight. Built once per batch (not per image) so the write-back stays linear.
+    // flight. Built once per batch (not per image) so the write-back stays linear,
+    // and only when a picture is no longer in its slot: it walks the whole grid,
+    // and a large library asks for thumbnails often, one picture at a time on a
+    // retry (#3662).
     // First occurrence wins: an expanded stack can repeat a picture id, and the
     // leader row is the one a positional write would have targeted.
-    const movedIndexById = new Map();
-    for (let i = 0; i < allGridImages.value.length; i += 1) {
-      const existingId = allGridImages.value[i]?.id;
-      if (existingId == null) continue;
-      const key = String(existingId);
-      if (!movedIndexById.has(key)) movedIndexById.set(key, i);
-    }
+    let movedIndexById = null;
+    const movedIndexOf = (id) => {
+      if (!movedIndexById) {
+        movedIndexById = new Map();
+        for (let i = 0; i < allGridImages.value.length; i += 1) {
+          const existingId = allGridImages.value[i]?.id;
+          if (existingId == null) continue;
+          const key = String(existingId);
+          if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+        }
+      }
+      return movedIndexById.get(String(id));
+    };
     for (let i = 0; i < gridImages.length; i++) {
       const img = gridImages[i];
       // Skip null-id slots: the snapshot was taken before the grid was fully
@@ -8491,7 +8616,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // holds the right picture, so the common no-movement case is unchanged.
       let targetIndex = start + i;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
-        const moved = movedIndexById.get(String(img.id));
+        const moved = movedIndexOf(img.id);
         if (moved === undefined) {
           // Picture left the grid entirely (filtered out, or collapsed into a
           // stack) - nothing to update.
@@ -8849,11 +8974,12 @@ let lightboxDeleteBusy = false;
  * behind leaves the grid the same way a grid delete's does, and the lightbox's
  * receipt carries the Undo.
  * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean}} [options] - from a key held down.
+ * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
+ *   held down; `ids` in place of `img`, the filmstrip menu's picks.
  */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const id = img?.id;
-  if (id == null || lightboxDeleteBusy) return;
+  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!ids.length || lightboxDeleteBusy) return;
   // Delete forever asks first: a held key must not open its confirm again the
   // moment it is cancelled.
   if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
@@ -8865,7 +8991,7 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
     // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
     // once it is confirmed.
     const removed = await deleteSelected(
-      [id],
+      ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
     );
@@ -9089,6 +9215,8 @@ defineExpose({
   // `stack_count` is derived per stack and is absent from a card's /metadata
   // read, so the per-card refresh cannot repair it.
   refreshStackFacets,
+  // The set tabs' reconcile, for the same reason: `set_ids` is a listing value.
+  refreshSetIds,
   // Same shape, different value: a card's thumbnail URL comes from the batch
   // thumbnail endpoint and is absent from /metadata, so refreshGridImage alone
   // cannot repair a tile whose FILE changed (an in-place rotate, or an undo of

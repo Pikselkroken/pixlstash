@@ -961,7 +961,7 @@ def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
             lambda _server, _ids: [(video, first_frame, "MP4", source)],
         )
 
-        def fake_import(_server, sources, entries, *, stack=True):
+        def fake_import(_server, sources, entries, *, stack=True, **_kwargs):
             captured["entries"] = entries
             captured["stack"] = stack
             return [8], [], [8]

@@ -894,37 +894,113 @@
           @apply-crop="applyCrop"
         />
 
-        <!-- Right-click on a filmstrip thumb: Compare, greyed with its reason
-             until two are picked. -->
+        <!-- Right-click on a filmstrip thumb: the picks when it is one of
+             them, else that thumb alone. Every verb says how many. -->
         <Teleport to="body">
           <div
-            v-if="filmstripMenu"
+            v-if="filmstripMenuView"
             ref="filmstripMenuRef"
             class="filmstrip-ctx-menu ctx-menu ctx-menu--on-dark"
             :style="{ left: `${filmstripMenu.x}px`, top: `${filmstripMenu.y}px` }"
             role="menu"
             tabindex="-1"
           >
+            <div
+              v-if="filmstripMenuView.heading"
+              class="ctx-label section-label"
+            >
+              {{ filmstripMenuView.heading }}
+            </div>
             <button
               class="ctx-item"
               role="menuitem"
               type="button"
-              :disabled="!!filmstripCompareReason"
+              data-verb="compare"
+              :disabled="!!filmstripMenuView.compareReason"
               @click="compareFromFilmstripMenu"
             >
               <Tooltip
                 :text="
-                  filmstripCompareReason ||
+                  filmstripMenuView.compareReason ||
                   'Lay one picture over the other, cut at a slider'
                 "
                 activator="parent"
               />
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
-              Compare
-              <span v-if="filmstripCompareReason" class="ctx-meta">{{
-                COMPARE_NOTES[filmstripCompareReason] || "Ctrl-click another"
+              {{ filmstripMenuView.compareLabel }}
+              <span v-if="filmstripMenuView.compareReason" class="ctx-meta">{{
+                FILMSTRIP_COMPARE_NOTES[filmstripMenuView.compareReason] ||
+                "Ctrl-click another"
               }}</span>
             </button>
+            <button
+              class="ctx-item"
+              role="menuitem"
+              type="button"
+              data-verb="save"
+              @click="saveFromFilmstripMenu"
+            >
+              <Tooltip text="Save to your device" activator="parent" />
+              <v-icon class="ctx-icon">mdi-download</v-icon>
+              {{ filmstripMenuView.saveLabel }}
+            </button>
+            <button
+              v-if="!isReadOnly"
+              class="ctx-item"
+              role="menuitem"
+              type="button"
+              data-verb="stack"
+              :disabled="!!filmstripMenuView.stackReason"
+              @click="stackFromFilmstripMenu"
+            >
+              <Tooltip
+                :text="
+                  filmstripMenuView.stackReason ||
+                  'Stack these pictures under one cover'
+                "
+                activator="parent"
+              />
+              <v-icon class="ctx-icon">mdi-layers</v-icon>
+              {{ filmstripMenuView.stackLabel }}
+              <span v-if="filmstripMenuView.stackReason" class="ctx-meta">{{
+                FILMSTRIP_STACK_NOTES[filmstripMenuView.stackReason]
+              }}</span>
+            </button>
+            <template v-if="filmstripMenu.picked">
+              <div class="ctx-sep" role="separator" />
+              <button
+                class="ctx-item"
+                role="menuitem"
+                type="button"
+                data-verb="clear-picks"
+                @click="clearFilmstripPicks"
+              >
+                <v-icon class="ctx-icon">mdi-close</v-icon>
+                Clear picks
+                <span class="ctx-shortcut" aria-hidden="true">Esc</span>
+              </button>
+            </template>
+            <template v-if="!isReadOnly">
+              <div class="ctx-sep" role="separator" />
+              <button
+                class="ctx-item ctx-item--danger"
+                role="menuitem"
+                type="button"
+                data-verb="delete"
+                @click="deleteFromFilmstripMenu"
+              >
+                <Tooltip
+                  :text="
+                    inScrapheap
+                      ? 'Delete from the library for good'
+                      : 'Move to the Scrapheap'
+                  "
+                  activator="parent"
+                />
+                <v-icon class="ctx-icon">mdi-delete</v-icon>
+                {{ filmstripMenuView.deleteLabel }}
+              </button>
+            </template>
           </div>
         </Teleport>
 
@@ -947,6 +1023,7 @@
         :picked-ids="filmstripPicks"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
+        @pick-range="onFilmstripPickRange"
         @context-menu="onFilmstripContextMenu"
         @toggle-expand="toggleFilmstripStackExpand"
         @prefetch="prefetchFilmstripStackMembers"
@@ -1377,13 +1454,18 @@ import {
   fetchWaveform,
   fetchVideoCopyStatus,
   requestVideoCopy,
+  getThumbnails,
 } from "../../api/pictures";
 import {
   listCharacters,
   getCharacterName,
   addCharacterFacesByFaceId,
 } from "../../api/characters";
-import { listStackPictures, setStackOrder } from "../../api/stacks";
+import {
+  createStack,
+  listStackPictures,
+  setStackOrder,
+} from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
 import { recipeForPanel } from "../../utils/pictureRecipe.js";
 import { listProjects } from "../../api/projects";
@@ -1541,6 +1623,8 @@ const props = defineProps({
   showProblemIcon: { type: Boolean, default: true },
   // False from the Scrapheap, which shows no heart: click and H both go inert.
   favouritable: { type: Boolean, default: true },
+  // The Scrapheap, where the filmstrip menu's Delete is Delete forever.
+  inScrapheap: { type: Boolean, default: false },
   availablePlugins: { type: Array, default: () => [] },
   comfyuiProgress: { type: Object, default: null },
   comfyuiProgressPercent: { type: Number, default: 0 },
@@ -3371,6 +3455,7 @@ function pickSurvivor(list, currentId, gone) {
 function removePictures(ids) {
   const gone = new Set((ids ?? []).map(String));
   if (!gone.size) return true;
+  filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
   // The reader may have stepped on while the delete was in flight: then the
   // picture on screen stays, and only the sequence loses the deleted one.
@@ -4472,6 +4557,12 @@ watch(open, (value) => {
   revealInFilmstrip();
 });
 
+// Picture id -> the batch read's thumbnail URL, for filmstrip items that came
+// without one (stack members read here, rows the grid has not drawn); null
+// while the read is out. The read's `?v=` moves when a thumbnail is rebuilt,
+// which a plain URL the browser keeps for an hour would not show.
+const filmstripThumbs = ref(new Map());
+
 const filmstripCanvasData = computed(() => {
   const images = filmstripImages.value;
   const safeCurrentIndex = filmstripCurrentIndex.value ?? -1;
@@ -4505,23 +4596,17 @@ const filmstripCanvasData = computed(() => {
 
     // Pre-compute all display fields for LightboxFilmstrip
     const thumbSrc = (() => {
-      if (item.thumbnail) {
-        const thumbnail = String(item.thumbnail);
-        if (!thumbnail) return "";
-        if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
-        if (thumbnail.startsWith("/")) {
-          return appendShareToken(
-            backendUrl.value ? `${backendUrl.value}${thumbnail}` : thumbnail,
-          );
-        }
-        return appendShareToken(thumbnail);
-      }
-      if (item.id != null && backendUrl.value) {
+      const thumbnail = String(
+        item.thumbnail || filmstripThumbs.value.get(String(item.id)) || "",
+      );
+      if (!thumbnail) return "";
+      if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
+      if (thumbnail.startsWith("/")) {
         return appendShareToken(
-          `${backendUrl.value}/pictures/thumbnails/${item.id}.webp`,
+          backendUrl.value ? `${backendUrl.value}${thumbnail}` : thumbnail,
         );
       }
-      return "";
+      return appendShareToken(thumbnail);
     })();
     const stackColor = getLightboxStackColor(item);
     const stackTileStyle = (() => {
@@ -4565,6 +4650,42 @@ const filmstripCanvasData = computed(() => {
 });
 
 const filmstripCanvasWindow = computed(() => filmstripCanvasData.value.items);
+
+watch(
+  () => (open.value ? filmstripCanvasWindow.value : null),
+  (items) => {
+    if (!items) {
+      // A fresh map per open: the next open reads current versions, and a read
+      // still out lands in a map nothing draws from.
+      filmstripThumbs.value = new Map();
+      return;
+    }
+    const thumbs = filmstripThumbs.value;
+    const ids = [
+      ...new Set(
+        items
+          .filter((item) => !item.thumbnail && item.id != null)
+          .map((item) => String(item.id)),
+      ),
+    ].filter((id) => !thumbs.has(id));
+    if (!ids.length) return;
+    for (const id of ids) thumbs.set(id, null);
+    getThumbnails(ids)
+      .catch((e) => {
+        console.warn("Couldn't read the filmstrip thumbnails", ids, e);
+        return {};
+      })
+      .then((answer) => {
+        // An id the read has no URL for keeps the plain one.
+        for (const id of ids) {
+          thumbs.set(
+            id,
+            answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
+          );
+        }
+      });
+  },
+);
 
 // ── Boxes on demand ────────────────────────────────────────────────────────
 //
@@ -5556,61 +5677,184 @@ watch(
   { immediate: true },
 );
 
-// ── Filmstrip picks: Ctrl/Cmd-click, for Compare ─────────────────────────
-// Ids, in the order picked, two at most: a third pick drops the oldest. The
-// first Ctrl-click picks the picture on screen too, so one Ctrl-click on
-// another thumb makes a pair.
+// ── Filmstrip picks: Ctrl/Cmd-click, Shift-click ─────────────────────────
+// Ids, in the order picked, as many as the reader picks. The picture on
+// screen is never picked for them: Compare with one pick lays the picture on
+// screen under it, so a Delete of the picks never takes it unasked. Only a
+// Shift-click run that starts on it takes it, as the reader asked.
 const filmstripPicks = ref([]);
 
 function onFilmstripPick(item) {
   const id = item?.id == null ? "" : String(item.id);
   if (!id) return;
-  let picks = filmstripPicks.value;
-  const current = image.value?.id == null ? "" : String(image.value.id);
-  if (!picks.length && current && current !== id) picks = [current];
+  const picks = filmstripPicks.value;
   filmstripPicks.value = picks.includes(id)
     ? picks.filter((pick) => pick !== id)
-    : [...picks, id].slice(-2);
+    : [...picks, id];
 }
 
-const filmstripCompareReason = computed(() => {
-  if (filmstripPicks.value.length !== 2) {
-    return "Ctrl-click a picture in the filmstrip to compare it with this one";
+// Shift-click adds the run of thumbs from the last pick, or from the picture
+// on screen when nothing is picked, up to this one. They are added in the
+// direction of the run, so the thumb clicked is the last pick and the next
+// Shift-click carries on from it.
+function onFilmstripPickRange(item) {
+  const id = item?.id == null ? "" : String(item.id);
+  if (!id) return;
+  const picks = filmstripPicks.value;
+  const anchor = picks.length
+    ? picks[picks.length - 1]
+    : String(image.value?.id ?? "");
+  const order = filmstripIndexById.value;
+  const from = order.get(anchor);
+  const to = order.get(id);
+  if (from == null || to == null) {
+    if (!picks.includes(id)) filmstripPicks.value = [...picks, id];
+    return;
+  }
+  const run = filmstripImages.value
+    .slice(Math.min(from, to), Math.max(from, to) + 1)
+    .map((item) => (item?.id == null ? "" : String(item.id)))
+    .filter((runId) => runId && !picks.includes(runId));
+  if (to < from) run.reverse();
+  if (run.length) filmstripPicks.value = [...picks, ...run];
+}
+
+const FILMSTRIP_PICK_REASON =
+  "Ctrl-click a picture in the filmstrip to compare it with this one";
+const FILMSTRIP_PICK_TWO_REASON =
+  "Compare takes two pictures, or one to lay over this one";
+const FILMSTRIP_COMPARE_NOTES = {
+  ...COMPARE_NOTES,
+  [FILMSTRIP_PICK_TWO_REASON]: "Pick two",
+};
+
+/** A filmstrip picture's row by id, or null when the lightbox has none. */
+function filmstripRow(id) {
+  return (
+    filmstripImageById.value.get(String(id)) ||
+    allImageById.value.get(String(id)) ||
+    null
+  );
+}
+
+/** What Compare lays over what for these ids: two as they are, one over the
+ * picture on screen, else null. */
+function filmstripComparePair(ids) {
+  if (ids.length === 2) return ids;
+  const current = image.value?.id == null ? "" : String(image.value.id);
+  if (ids.length === 1 && current && ids[0] !== current) {
+    return [current, ids[0]];
+  }
+  return null;
+}
+
+function filmstripCompareReasonFor(ids) {
+  const pair = filmstripComparePair(ids);
+  if (!pair) {
+    return ids.length > 2 ? FILMSTRIP_PICK_TWO_REASON : FILMSTRIP_PICK_REASON;
   }
   // A pick whose row is not in the lightbox's lists is taken for a picture
   // here; `startCompare` reads both by id and refuses a video there.
-  const rows = filmstripPicks.value.map(
-    (id) =>
-      filmstripImageById.value.get(id) ||
-      allImageById.value.get(id) || { id, format: "png" },
+  return compareBlockReason(
+    pair.map((id) => filmstripRow(id) || { id, format: "png" }),
   );
-  return compareBlockReason(rows);
-});
-
-async function compareFilmstripPicks() {
-  if (filmstripCompareReason.value) return;
-  const [beforeId, afterId] = filmstripPicks.value;
-  // Kept on a refusal (a video among them), so a pick can be swapped out.
-  if (await startCompare(beforeId, afterId)) filmstripPicks.value = [];
 }
 
-// The filmstrip's right-click menu: `{x, y, invoker}` while open.
+const FILMSTRIP_STACK_PICK_REASON =
+  "Ctrl-click or Shift-click thumbs to pick the pictures to stack";
+const FILMSTRIP_STACK_SAME_REASON = "These pictures are already one stack";
+const FILMSTRIP_STACK_NOTES = {
+  [FILMSTRIP_STACK_PICK_REASON]: "Pick two or more",
+  [FILMSTRIP_STACK_SAME_REASON]: "Already stacked",
+};
+
+function filmstripStackReasonFor(ids) {
+  if (ids.length < 2) return FILMSTRIP_STACK_PICK_REASON;
+  const stackIds = new Set(
+    ids.map((id) => getPictureStackId(filmstripRow(id))),
+  );
+  if (stackIds.size === 1 && !stackIds.has(null)) {
+    return FILMSTRIP_STACK_SAME_REASON;
+  }
+  return null;
+}
+
+const filmstripCompareReason = computed(() =>
+  filmstripCompareReasonFor(filmstripPicks.value),
+);
+
+async function compareFilmstrip(ids) {
+  if (filmstripCompareReasonFor(ids)) return false;
+  const [beforeId, afterId] = filmstripComparePair(ids);
+  return startCompare(beforeId, afterId);
+}
+
+async function compareFilmstripPicks() {
+  // Kept on a refusal (a video among them), so a pick can be swapped out.
+  if (await compareFilmstrip(filmstripPicks.value)) filmstripPicks.value = [];
+}
+
+// The filmstrip's right-click menu: `{x, y, invoker, ids, picked}` while
+// open. It acts on the picks when the thumb is one of them, else on that
+// thumb alone, as a file manager does.
 const filmstripMenu = ref(null);
 const filmstripMenuRef = ref(null);
-// Room for the one row, so a thumb at the bottom keeps its menu on screen.
-const FILMSTRIP_MENU_ROOM_PX = 56;
+
+const filmstripMenuView = computed(() => {
+  const menu = filmstripMenu.value;
+  if (!menu) return null;
+  const count = menu.ids.length;
+  const many = count > 1;
+  const noun = mediaActionInfo(filmstripRow(menu.ids[0]))?.noun || "picture";
+  const pictures = many ? `${count} pictures` : noun;
+  // A stack shut in the strip shows its cover alone, and the grid's delete
+  // takes every member of it: say so in the count.
+  const doomed = menu.ids.reduce((sum, id) => {
+    const row = filmstripRow(id);
+    const stackId = getPictureStackId(row);
+    const shut = stackId && !lightboxExpandedStackIds.value.has(stackId);
+    return sum + (shut ? Math.max(1, getLightboxStackCount(row)) : 1);
+  }, 0);
+  const doomedPictures = doomed > 1 ? `${doomed} pictures` : noun;
+  return {
+    heading: menu.picked
+      ? `${count} ${count === 1 ? "picture" : "pictures"} picked`
+      : "",
+    compareLabel: count === 1 ? "Compare with the picture on screen" : "Compare",
+    compareReason: filmstripCompareReasonFor(menu.ids),
+    saveLabel: `Save ${pictures}`,
+    // The server merges a shut stack whole, so count its members too.
+    stackLabel: doomed > 1 ? `Stack ${doomedPictures}` : "Stack",
+    stackReason: filmstripStackReasonFor(menu.ids),
+    deleteLabel: props.inScrapheap
+      ? `Delete ${many ? `${pictures} ` : ""}forever…`
+      : doomed > 1
+        ? `Delete ${doomedPictures}`
+        : "Delete",
+  };
+});
 
 function onFilmstripContextMenu(item, event) {
   if (item?.id == null) return;
-  // Right-click picks the thumb, as a Ctrl-click does: one right-click on
-  // another picture makes a pair with the one on screen.
-  if (!filmstripPicks.value.includes(String(item.id))) onFilmstripPick(item);
+  const id = String(item.id);
+  const picked = filmstripPicks.value.includes(id);
   filmstripMenu.value = {
     x: event.clientX,
-    y: Math.min(event.clientY, window.innerHeight - FILMSTRIP_MENU_ROOM_PX),
+    y: event.clientY,
     invoker: event.currentTarget,
+    ids: picked ? [...filmstripPicks.value] : [id],
+    picked,
   };
-  nextTick(() => filmstripMenuRef.value?.focus());
+  nextTick(() => {
+    const el = filmstripMenuRef.value;
+    const menu = filmstripMenu.value;
+    if (!el || !menu) return;
+    // Opened from the strip at the foot of the screen: keep it all on screen.
+    const rect = el.getBoundingClientRect();
+    menu.x = Math.max(0, Math.min(menu.x, window.innerWidth - rect.width));
+    menu.y = Math.max(0, Math.min(menu.y, window.innerHeight - rect.height));
+    el.focus();
+  });
 }
 
 function closeFilmstripMenu() {
@@ -5619,9 +5863,134 @@ function closeFilmstripMenu() {
   invoker?.focus?.();
 }
 
-function compareFromFilmstripMenu() {
+async function compareFromFilmstripMenu() {
+  const menu = filmstripMenu.value;
   filmstripMenu.value = null;
-  compareFilmstripPicks();
+  if (!menu) return;
+  if ((await compareFilmstrip(menu.ids)) && menu.picked) {
+    filmstripPicks.value = [];
+  }
+}
+
+function clearFilmstripPicks() {
+  filmstripPicks.value = [];
+  closeFilmstripMenu();
+}
+
+async function saveFromFilmstripMenu() {
+  const ids = filmstripMenu.value?.ids ?? [];
+  closeFilmstripMenu();
+  // Keep rows that are not loaded: `savePictures` counts them as failures.
+  const rows = ids.map(filmstripRow);
+  if (rows.length === 1 && rows[0]) await saveMedia(rows[0]);
+  else if (rows.length) await savePictures(rows);
+}
+
+// Stacks the pictures in the strip's order: a merge of stacks keeps the one
+// that comes first there. The server picks the cover itself, by score.
+async function stackFromFilmstripMenu() {
+  const menu = filmstripMenu.value;
+  filmstripMenu.value = null;
+  // Most of the thumbs are about to fold under the cover.
+  lightboxCanvasRef.value?.focus?.();
+  if (!menu || isReadOnly.value || filmstripStackReasonFor(menu.ids)) return;
+  const order = filmstripIndexById.value;
+  const at = (id) => order.get(id) ?? Infinity;
+  const ids = [...menu.ids].sort((a, b) => at(a) - at(b));
+  let stack;
+  try {
+    stack = await createStack(ids.map(Number));
+  } catch (err) {
+    console.error(
+      `Failed to stack pictures ${ids.join(", ")} from the filmstrip`,
+      err,
+    );
+    noticeStore.error(
+      `Couldn't stack those pictures. ${errorDetail(err) || "Try again."}`,
+      { key: "filmstrip-stack" },
+    );
+    return;
+  }
+  const stacked = new Set(ids);
+  filmstripPicks.value = filmstripPicks.value.filter((id) => !stacked.has(id));
+  placeNewLightboxStack(stack);
+  emit("lightbox-change", {
+    imageId: image.value?.id ?? null,
+    fields: { stack: true },
+    stackId: String(stack.id),
+  });
+}
+
+/**
+ * Show a stack made here at once. The strip draws the snapshot frozen on
+ * open, which the grid's refetch does not reach until the lightbox closes, so
+ * every member takes its new place there: the stack folds under the cover the
+ * server chose, and a picture on screen that folded away stays shown with its
+ * stack opened for it.
+ *
+ * @param {Object} stack - the `POST /stacks` response, members in stack order.
+ */
+function placeNewLightboxStack(stack) {
+  const memberIds = Array.isArray(stack?.picture_ids)
+    ? stack.picture_ids.map(String)
+    : [];
+  if (stack?.id == null || memberIds.length < 2) return;
+  const stackId = String(stack.id);
+  const count = memberIds.length;
+  const placeById = new Map(
+    memberIds.map((id, position) => [
+      id,
+      {
+        stack_id: stack.id,
+        stackId: stack.id,
+        stack_position: position,
+        stackPosition: position,
+        stack_count: count,
+        stackCount: count,
+      },
+    ]),
+  );
+  // Stacks merged into this one leave their cached members behind.
+  const touched = new Set([stackId]);
+  const place = (item) => {
+    const where = placeById.get(String(item?.id));
+    if (!where) return item;
+    const before = getPictureStackId(item);
+    if (before) touched.add(before);
+    return { ...item, ...where };
+  };
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(place);
+  const shown = placeById.get(String(image.value?.id));
+  if (shown) Object.assign(image.value, shown);
+  const nextMembers = new Map(lightboxExpandedStackMembers.value);
+  for (const key of touched) nextMembers.delete(key);
+  lightboxExpandedStackMembers.value = nextMembers;
+  // Re-record each stack's signature, or the next grid repaint reads the new
+  // stack as a restructure and sends the reader to its cover.
+  const signatures = new Map(lightboxStackSignatures.value);
+  for (const key of signatures.keys()) {
+    signatures.set(key, getLightboxStackSignature(key));
+  }
+  lightboxStackSignatures.value = signatures;
+  if (lightboxExpandedStackIds.value.has(stackId)) {
+    void ensureLightboxStackMembersLoaded(
+      stackId,
+      allImageById.value.get(memberIds[0]) ?? null,
+      { force: true },
+    );
+  }
+  void ensureLightboxFilmstripForImage();
+}
+
+// The picks leave the picks as the grid removes them (`removePictures`): a
+// locked one, which stays, stays picked.
+function deleteFromFilmstripMenu() {
+  const ids = filmstripMenu.value?.ids ?? [];
+  filmstripMenu.value = null;
+  // The thumb it was opened on may be about to go.
+  lightboxCanvasRef.value?.focus?.();
+  if (ids.length) emit("delete-picture", null, { ids });
 }
 
 // The stage resizes with the window and when the rail opens or shuts beside
@@ -6554,6 +6923,33 @@ async function saveMedia(target = null) {
       { key: "save-lightbox-media" },
     );
     return false;
+  }
+}
+
+/** Save several pictures at once: one download each, one notice for all. */
+async function savePictures(rows) {
+  // `row &&`: mediaActionInfo(null) means the picture on screen.
+  const infos = rows.map((row) => row && mediaActionInfo(row)).filter(Boolean);
+  let saved = 0;
+  for (const info of infos) {
+    try {
+      triggerMediaDownload(await fetchOriginalMedia(info), info.filename);
+      saved += 1;
+    } catch (err) {
+      console.error("Failed to save a picture from the filmstrip", info.id, err);
+    }
+  }
+  // Count against every row the menu offered, so one with no known format
+  // reads as a failure rather than dropping out of the total.
+  if (saved === rows.length) {
+    noticeStore.success(`Download started for ${saved} pictures.`, {
+      key: "save-lightbox-media",
+    });
+  } else {
+    noticeStore.error(
+      `Saved ${saved} of ${rows.length} pictures. The rest could not be read.`,
+      { key: "save-lightbox-media" },
+    );
   }
 }
 

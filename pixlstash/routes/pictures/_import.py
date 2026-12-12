@@ -58,6 +58,9 @@ from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 
 from ._helpers import (
     _create_picture_imports,
@@ -1010,48 +1013,57 @@ def register_routes(router, server):
                         ).all()
                         changed_ids = []
                         replaced_ids = []
-                        for pic in pics:
-                            tag_values = mapping.get(pic.id) or set()
-                            if not tag_values:
-                                continue
-                            existing_values = {
-                                (row[0] if isinstance(row, tuple) else row or "")
-                                .strip()
-                                .lower()
-                                for row in session.exec(
-                                    select(Tag.tag).where(Tag.picture_id == pic.id)
-                                ).all()
-                            }
-                            changed = False
-                            if pic.id in replace_ids:
-                                # For duplicate imports with sidecar captions,
-                                # replace old tags with sidecar-provided tags.
-                                session.exec(
-                                    delete(Tag).where(Tag.picture_id == pic.id)
-                                )
-                                for tag_value in sorted(tag_values):
-                                    session.add(Tag(tag=tag_value, picture_id=pic.id))
-                                replaced_ids.append(pic.id)
-                                changed = True
-                            else:
-                                if any(is_tag_sentinel(v) for v in existing_values):
+                        with invalidate_on_anomaly_change(
+                            session,
+                            [pic.id for pic in pics],
+                            context="upload sidecar tags",
+                        ):
+                            for pic in pics:
+                                tag_values = mapping.get(pic.id) or set()
+                                if not tag_values:
+                                    continue
+                                existing_values = {
+                                    (row[0] if isinstance(row, tuple) else row or "")
+                                    .strip()
+                                    .lower()
+                                    for row in session.exec(
+                                        select(Tag.tag).where(Tag.picture_id == pic.id)
+                                    ).all()
+                                }
+                                changed = False
+                                if pic.id in replace_ids:
+                                    # For duplicate imports with sidecar captions,
+                                    # replace old tags with sidecar-provided tags.
                                     session.exec(
-                                        delete(Tag).where(
-                                            Tag.picture_id == pic.id,
-                                            Tag.tag.like(
-                                                TAG_SENTINEL_LIKE_PATTERN,
-                                                escape=TAG_SENTINEL_ESCAPE_CHAR,
-                                            ),
-                                        )
+                                        delete(Tag).where(Tag.picture_id == pic.id)
                                     )
+                                    for tag_value in sorted(tag_values):
+                                        session.add(
+                                            Tag(tag=tag_value, picture_id=pic.id)
+                                        )
+                                    replaced_ids.append(pic.id)
                                     changed = True
-                                for tag_value in sorted(tag_values):
-                                    if tag_value in existing_values:
-                                        continue
-                                    session.add(Tag(tag=tag_value, picture_id=pic.id))
-                                    changed = True
-                            if changed:
-                                changed_ids.append(pic.id)
+                                else:
+                                    if any(is_tag_sentinel(v) for v in existing_values):
+                                        session.exec(
+                                            delete(Tag).where(
+                                                Tag.picture_id == pic.id,
+                                                Tag.tag.like(
+                                                    TAG_SENTINEL_LIKE_PATTERN,
+                                                    escape=TAG_SENTINEL_ESCAPE_CHAR,
+                                                ),
+                                            )
+                                        )
+                                        changed = True
+                                    for tag_value in sorted(tag_values):
+                                        if tag_value in existing_values:
+                                            continue
+                                        session.add(
+                                            Tag(tag=tag_value, picture_id=pic.id)
+                                        )
+                                        changed = True
+                                if changed:
+                                    changed_ids.append(pic.id)
                         session.commit()
                         vault.db.tag_resets.mark_reset(replaced_ids)
                         return changed_ids
@@ -1115,13 +1127,6 @@ def register_routes(router, server):
                         all_imported_ids,
                         project_id,
                     )
-                    # The timestamp goes first: the next import drops a task
-                    # that is no longer in progress once it is past the grace.
-                    server.import_tasks[task_id]["last_update_epoch_ms"] = int(
-                        time.time() * 1000
-                    )
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -1150,11 +1155,6 @@ def register_routes(router, server):
                             },
                         )
                 else:
-                    server.import_tasks[task_id]["last_update_epoch_ms"] = int(
-                        time.time() * 1000
-                    )
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -1163,6 +1163,15 @@ def register_routes(router, server):
                             "change_kind": "updated",
                         },
                     )
+                # Completed only after the announcements: a caller that polls
+                # until then may watch for events of its own next. The
+                # timestamp goes first: the next import drops a task that is no
+                # longer in progress once it is past the grace.
+                server.import_tasks[task_id]["last_update_epoch_ms"] = int(
+                    time.time() * 1000
+                )
+                server.import_tasks[task_id]["status"] = "completed"
+                server.import_tasks[task_id]["stage"] = "completed"
                 logger.info("Import task completed: task_id=%s", task_id)
             except Exception as exc:
                 server.import_tasks[task_id]["last_update_epoch_ms"] = int(
@@ -1882,9 +1891,10 @@ def register_routes(router, server):
                 if parsed:
                     sidecar_tags_by_key[sidecar_key] = parsed
 
-        # Guard against committing more than the vault can hold: the background
-        # import copies each staged file into the canonical vault location before
-        # the staging dir is removed, so it briefly needs room for both.
+        # Guard against committing more than the vault can hold. The background
+        # import moves each staged file into the library, so the files need no
+        # more room than they take already; the 10% is headroom for thumbnails
+        # and the database.
         try:
             staged_bytes = sum(
                 os.path.getsize(entry["file_path"])
@@ -1892,7 +1902,7 @@ def register_routes(router, server):
                 if entry.get("file_path") and os.path.isfile(entry["file_path"])
             )
             free_bytes = shutil.disk_usage(server.vault.image_root).free
-            if int(staged_bytes * 1.1) > free_bytes:
+            if int(staged_bytes * 0.1) > free_bytes:
                 raise HTTPException(
                     status_code=507,
                     detail=(

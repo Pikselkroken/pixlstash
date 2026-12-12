@@ -616,6 +616,9 @@ export async function previewScrapheapDelete(
  * with the destruction preview and refuses this call without it (400 when it is
  * missing, 409 when it is spent, expired, or for a different selection).
  *
+ * The route answers only when every picture is gone, which for a large heap
+ * takes longer than the client's default timeout, so the request has none.
+ *
  * @param {Object} [options]
  * @param {Array<number|string>} [options.pictureIds]
  * @param {boolean} [options.includeProtected=false]
@@ -632,11 +635,13 @@ export async function purgeScrapheap({
     confirm_token: confirmToken,
   };
   if (pictureIds) data.picture_ids = pictureIds;
-  return unwrap(apiClient.delete(`/pictures/scrapheap`, { data }));
+  return unwrap(apiClient.delete(`/pictures/scrapheap`, { data, timeout: 0 }));
 }
 
 /**
  * Restore pictures from the scrapheap; omit the ids to restore all of them.
+ * Like the purge, the route answers only when it has finished, so the request
+ * has no client timeout.
  * @param {Array<number|string>} [pictureIds]
  * @returns {Promise<Object>} the response body.
  */
@@ -644,6 +649,7 @@ export async function restoreScrapheap(pictureIds) {
   return unwrap(apiClient.post(
     `/pictures/scrapheap/restore`,
     pictureIds ? { picture_ids: pictureIds } : undefined,
+    { timeout: 0 },
   ));
 }
 

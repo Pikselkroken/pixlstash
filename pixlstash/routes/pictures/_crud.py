@@ -72,6 +72,7 @@ from pixlstash.utils.watermark import request_requires_metadata_strip
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.service.smart_score_invalidation import (
     invalidate_on_anchor_change,
+    invalidate_on_anomaly_change,
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -1406,9 +1407,14 @@ def register_routes(router, server):
                         old_tags = session.exec(
                             select(Tag.tag).where(Tag.picture_id == pid)
                         ).all()
-                        session.exec(delete(Tag).where(Tag.picture_id == pid))
-                        session.add_all([Tag(picture_id=pid, tag=t) for t in new_tags])
-                        session.flush()
+                        with invalidate_on_anomaly_change(
+                            session, [pid], context="replace picture tags"
+                        ):
+                            session.exec(delete(Tag).where(Tag.picture_id == pid))
+                            session.add_all(
+                                [Tag(picture_id=pid, tag=t) for t in new_tags]
+                            )
+                            session.flush()
                         return list(old_tags)
 
                     old_tags, _ = operation_log_service.run_recorded_metadata_task(

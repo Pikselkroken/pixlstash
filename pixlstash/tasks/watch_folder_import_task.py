@@ -203,19 +203,19 @@ class WatchFolderImportTask(BaseTask):
         except BaseException:
             # The finder offers the batch again, and each retry would write
             # another copy, which the library scan then indexes as a picture.
-            self._remove_unsaved_copies()
+            unsaved, self._unsaved = self._unsaved, []
+            self._remove_unsaved_copies(unsaved)
             raise
 
-    def _remove_unsaved_copies(self) -> None:
-        """Remove the library files and thumbnails of the pictures not saved.
+    def _remove_unsaved_copies(self, unsaved: list[Picture]) -> None:
+        """Remove the library files and thumbnails of *unsaved*, pictures not saved.
 
-        A batch slower than the library scan's settle window can have a copy
-        indexed by that scan before the save fails. That copy is the scan's
+        An import slower than the library scan's settle window can have a copy
+        indexed by that scan before the import fails. That copy is the scan's
         picture now, and the retry finds it by its hash, so it stays. A file
         that will not go is logged, so the error that stopped the import is
         the one raised.
         """
-        unsaved, self._unsaved = self._unsaved, []
         if not unsaved:
             return
 
@@ -247,7 +247,7 @@ class WatchFolderImportTask(BaseTask):
             if pic.file_path in indexed:
                 logger.warning(
                     "Keeping %s, written for watched file %s: the library scan "
-                    "indexed it before the save failed",
+                    "indexed it before its import failed",
                     copy,
                     pic.original_file_name,
                 )
@@ -352,11 +352,10 @@ class WatchFolderImportTask(BaseTask):
                 continue
             with source:
                 try:
-                    pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    image_bytes = source.read()
+                    pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
                     # The sampled hash leaves most of a large file unread, so a
                     # file is a copy of another only when their full hashes agree.
-                    source.seek(0)
-                    image_bytes = source.read()
                     size_bytes = len(image_bytes)
                     full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                 except Exception as exc:
@@ -389,6 +388,9 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
+                # A copy written but not yet in self._unsaved, which nothing else
+                # removes if this file's import fails.
+                unlisted = None
                 try:
                     if full_sha in pass_full_shas:
                         logger.info(
@@ -403,7 +405,7 @@ class WatchFolderImportTask(BaseTask):
                     ) or datetime.fromtimestamp(
                         os.fstat(source.fileno()).st_mtime, tz=timezone.utc
                     )
-                    pic = ImageUtils.create_picture_from_bytes(
+                    pic = unlisted = ImageUtils.create_picture_from_bytes(
                         image_root_path=self._db.image_root,
                         image_bytes=image_bytes,
                         pixel_sha=pixel_sha,
@@ -428,6 +430,7 @@ class WatchFolderImportTask(BaseTask):
                     attach_sidecars(pic, file_path, folder, resolved=True)
 
                     self._unsaved.append(pic)
+                    unlisted = None
                     pass_full_shas[full_sha] = file_path
 
                     # A manual workflow's run tags its output's name (#1688).
@@ -448,6 +451,8 @@ class WatchFolderImportTask(BaseTask):
                         exc,
                     )
                     failed_paths.append(file_path)
+                    if unlisted is not None:
+                        self._remove_unsaved_copies([unlisted])
                 finally:
                     self._processed_count += 1
 

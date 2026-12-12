@@ -442,4 +442,53 @@ describe("SkinDetailSection", () => {
     await settle();
     expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
   });
+
+  // A layer already on the picture is left out of Apply and named, until the
+  // user ticks Draw again. With every layer already on, Apply has nothing to do.
+  it("layers already on the picture are named and drawn again only when asked", async () => {
+    skinApi.previewSkinDetail.mockResolvedValue({ blob: new Blob(["x"]), drawn: 0, skipped: 0, applied: [7, 8] });
+    const wrapper = mountSection();
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+
+    expect(wrapper.get('[data-testid="skin-detail-already-on"]').text()).toBe(
+      "Moles · face and Blemishes · six are already on this picture, so Apply leaves them out.",
+    );
+    expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeDefined();
+
+    await wrapper.get('[data-testid="skin-detail-reapply"]').setValue(true);
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, reapply: true },
+    });
+    expect(wrapper.get('[data-testid="skin-detail-already-on"]').text()).toBe(
+      "Moles · face and Blemishes · six are already on this picture. Apply draws them again.",
+    );
+    const apply = wrapper.get('[data-testid="skin-detail-apply"]');
+    expect(apply.attributes("disabled")).toBeUndefined();
+    await apply.trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(JSON.parse(request.parameters.people)).toEqual({
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, reapply: true },
+    });
+  });
+
+  // One layer on: the other is still drawn, so Apply stays on and the note names one.
+  it("with one layer already on, Apply still draws the other", async () => {
+    skinApi.previewSkinDetail.mockResolvedValue({ blob: new Blob(["x"]), drawn: 1, skipped: 0, applied: [7] });
+    const wrapper = mountSection();
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-already-on"]').text()).toBe(
+      "Moles · face is already on this picture, so Apply leaves it out.",
+    );
+    expect(wrapper.get('[data-testid="skin-detail-reapply"]').element.closest("label").textContent.trim()).toBe(
+      "Draw it again",
+    );
+    expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeUndefined();
+  });
 });

@@ -1,4 +1,4 @@
-"""Tests for the Stacks API: create, read, reorder, and auto-delete on last removal."""
+"""Tests for the Stacks API: create, read, reorder, auto-delete, and what it announces."""
 
 import gc
 import json
@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureStack
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -412,6 +413,102 @@ def test_a_still_leads_a_stack_it_shares_with_a_video():
         resp = client.post("/stacks", json={"picture_ids": [clip_b, clip_c, photo_c]})
         assert resp.status_code == 200, resp.text
         assert resp.json()["picture_ids"][0] == clip_b
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _capture_stack_events(server) -> list[dict]:
+    """Record the payload of every stack-membership announcement, in order."""
+    emitted: list[dict] = []
+    original = server.vault.notify
+
+    def record(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and "stack_id" in (data.get("fields") or [])
+        ):
+            emitted.append(data)
+        return original(event_type, data)
+
+    server.vault.notify = record
+    return emitted
+
+
+def test_the_stacks_routes_announce_every_picture_whose_stack_changed():
+    """Other tabs learn about a stack change, for the whole affected stack.
+
+    A merge moves every member of the stacks merged in, and a removal
+    renumbers or unstacks every member, Scrapheap ones included. Announcing
+    only the ids the request named would leave those cards stale in another
+    tab. One server for the whole contract: a stand-up is the expensive part.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        emitted = _capture_stack_events(server)
+        a, b, c, d, e = _insert_loose(server, ["still"] * 5)
+
+        # Create from loose pictures. No X-Client-Id: the envelope says so.
+        resp = client.post("/stacks", json={"picture_ids": [a, b]})
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b])
+        assert emitted[0]["fields"] == ["stack_count", "stack_id"]
+        assert emitted[0]["change_kind"] == "updated"
+        assert emitted[0]["source"] == "external"
+        assert emitted[0]["origin_client_id"] is None
+        emitted.clear()
+
+        # Append through POST /stacks, from a tab: the origin is echoed, and
+        # the existing member is named too because its badge count changed.
+        resp = client.post(
+            "/stacks",
+            json={"picture_ids": [a, c]},
+            headers={"X-Client-Id": "tab-1"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c])
+        assert emitted[0]["source"] == "ui"
+        assert emitted[0]["origin_client_id"] == "tab-1"
+        emitted.clear()
+
+        # Add members through POST /stacks/{id}/members.
+        stack_abc = resp.json()["id"]
+        resp = client.post(f"/stacks/{stack_abc}/members", json={"picture_ids": [d]})
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c, d])
+        emitted.clear()
+
+        # A merge names every member of both stacks, the Scrapheap one too,
+        # not just the two pictures the request named.
+        _other, other_ids = _make_stack_directly(server, 3, deleted_positions={2})
+        resp = client.post("/stacks", json={"picture_ids": [a, other_ids[0]]})
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c, d, *other_ids])
+        emitted.clear()
+
+        # Remove one member, plus a loose picture that is in no stack: the
+        # loose one changes nothing, so only the stack's rows are named.
+        merged = resp.json()["id"]
+        resp = _delete_members(client, merged, [b, e])
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c, d, *other_ids])
+        emitted.clear()
+
+        # Dissolve: the set is read before the change, so the members the
+        # dissolve unstacks are still named.
+        stack_id, pair = _make_stack_directly(server, 2)
+        resp = _delete_members(client, stack_id, pair)
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("stack_id") is None
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted(pair)
     finally:
         server.close()
         temp_dir.cleanup()
