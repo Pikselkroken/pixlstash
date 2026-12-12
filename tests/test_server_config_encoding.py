@@ -10,7 +10,9 @@ cp1251 the way Windows does, for the module under test only.
 """
 
 import builtins
+import errno
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,3 +60,29 @@ def test_cli_does_not_rerun_first_run_setup_over_a_non_ascii_path(
     monkeypatch.setattr(app_module, "open", _cp1251_open, raising=False)
 
     assert app_module._should_prompt_bootstrap(str(path), False) is False
+
+
+def test_setup_cut_short_leaves_the_saved_config_as_it_was(tmp_path, monkeypatch):
+    """Every later start parses this file and stops if it cannot.
+
+    The disk filling up part-way through the write stands in for a kill or a
+    power cut, which a test cannot stage.
+    """
+    path = tmp_path / "server-config.json"
+    path.write_text(json.dumps({"image_root": LIBRARY, "port": 9999}), encoding="utf-8")
+    saved = path.read_text(encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(builtins, "input", lambda _prompt: "")
+
+    def fill_the_disk_half_way(obj, handle, *args, **kwargs):
+        text = json.dumps(obj, *args, **kwargs)
+        handle.write(text[: len(text) // 2])
+        handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(json, "dump", fill_the_disk_half_way)
+
+    with pytest.raises(OSError):
+        app_module._bootstrap_server_config(str(path), force=True)
+
+    assert path.read_text(encoding="utf-8") == saved

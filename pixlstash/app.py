@@ -36,6 +36,7 @@ from pixlstash.startup_permissions import (  # noqa: E402
     repair_permission_issues,
 )
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError  # noqa: E402
+from pixlstash.utils.atomic_write import write_json_atomic  # noqa: E402
 
 logger = get_logger(__name__)
 
@@ -494,8 +495,7 @@ def _bootstrap_server_config(server_config_path: str, force: bool = False) -> bo
     config["port"] = port
     config["require_ssl"] = require_ssl
     config["cookie_secure"] = require_ssl
-    with open(server_config_path, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
+    write_json_atomic(server_config_path, config)
 
     print(f"\nSaved setup to: {server_config_path}")
     print("You can rerun this wizard later with --bootstrap.\n")
