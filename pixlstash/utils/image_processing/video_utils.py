@@ -386,10 +386,15 @@ class VideoUtils:
         check spares every read after it.
 
         Anything but a regular file, such as a named pipe, is not opened at
-        all: opening a pipe waits for a writer.
+        all: opening a pipe waits for a writer. A missing file, such as a
+        video on an unplugged drive, is logged only at DEBUG: its callers
+        handle the closed capture, as for any video that does not open.
         """
         try:
             require_regular_file(file_path)
+        except FileNotFoundError as exc:
+            logger.debug("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         except OSError as exc:
             logger.warning("Not reading %s: %s", file_path, exc)
             return cv2.VideoCapture()

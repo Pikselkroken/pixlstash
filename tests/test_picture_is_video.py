@@ -23,6 +23,7 @@ import contextlib
 import gc
 import glob
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -238,6 +239,18 @@ def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
         None,
         None,
     ]
+
+
+def test_opening_a_missing_video_logs_no_warning(tmp_path, caplog):
+    """A missing video, such as one on an unplugged drive, is a capture that
+    does not open, which callers handle, not a warning on each read."""
+    path = str(tmp_path / "gone.mp4")
+
+    with caplog.at_level(logging.DEBUG):
+        opened = VideoUtils.open_capture(path).isOpened()
+
+    assert opened is False
+    assert [r.levelname for r in caplog.records if path in r.getMessage()] == ["DEBUG"]
 
 
 def _write_clip(path, side: int) -> str:

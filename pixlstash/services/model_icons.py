@@ -38,6 +38,7 @@ import hashlib
 import os
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.model_mover import discard_partial
 from pixlstash.utils.path_utils import resolve_path_within
 
 logger = get_logger(__name__)
@@ -153,9 +154,13 @@ def store_icon(hub_path: str, data: bytes) -> str:
     # a truncated file under a name that claims to be the hash of its content -
     # which every later reader would then trust.
     partial = f"{target}.partial"
-    with open(partial, "wb") as handle:
-        handle.write(data)
-    os.replace(partial, target)
+    try:
+        with open(partial, "wb") as handle:
+            handle.write(data)
+        os.replace(partial, target)
+    except OSError:
+        discard_partial(partial)
+        raise
     logger.info("Stored model icon %s (%d bytes).", digest[:12], len(data))
     return digest
 

@@ -475,6 +475,29 @@ def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
     assert not path.exists()
 
 
+def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
+    monkeypatch, tmp_path
+):
+    """Wrong if a failed save leaves a .partial file beside the scorer."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+
+    def refuse(source, target):
+        raise PermissionError(13, "Permission denied", target)
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with serve_bytes(b"\0" * 64) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert os.listdir(tmp_path) == []
+
+
 def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch, tmp_path
 ):

@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureLikenessQueue
 from pixlstash.services.builtin_models import builtin_model_dir
+from pixlstash.services.model_mover import discard_partial
 from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -471,9 +472,13 @@ class ImageEmbeddingTask(BaseTask):
                 # Renamed into place, so a cut-off write never leaves a short
                 # file under the scorer's name.
                 partial = f"{model_path}.partial"
-                with open(partial, "wb") as file_handle:
-                    file_handle.write(body)
-                os.replace(partial, model_path)
+                try:
+                    with open(partial, "wb") as file_handle:
+                        file_handle.write(body)
+                    os.replace(partial, model_path)
+                except OSError:
+                    discard_partial(partial)
+                    raise
 
             with open(model_path, "rb") as file_handle:
                 weights = file_handle.read()
