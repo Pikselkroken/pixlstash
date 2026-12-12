@@ -1475,6 +1475,63 @@ describe("the lightbox Edit tab", () => {
     thumb.remove();
   });
 
+  // The detached Lightbox's own window never closes while the reader stacks in
+  // the main window's grid, so the change cannot wait for close (#3773).
+  it("folds a stack made in another window, and an unstack", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    // The server picked 9 as the cover; 8 is a member this strip never held.
+    gridRows = [
+      { id: 9, stack_id: 60, stack_position: 0, stack_count: 3 },
+      { id: 5, stack_id: 60, stack_position: 1, stack_count: 3 },
+    ];
+    getMock.mockClear();
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
+    await flush();
+    await flush();
+    const reads = getMock.mock.calls
+      .map(([url]) => url)
+      .filter((url) => url.startsWith("/pictures?id="));
+    expect(reads).toEqual(["/pictures?id=5&id=9&fields=grid"]);
+    let strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(3);
+    // The same signal again is the same change, read once.
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
+    await flush();
+    expect(
+      getMock.mock.calls.filter(([url]) => url.startsWith("/pictures?id=")),
+    ).toHaveLength(1);
+    // Unstacked in the other window: the pictures stand alone again.
+    gridRows = [
+      { id: 9, stack_id: null, stack_position: null, stack_count: null },
+      { id: 5, stack_id: null, stack_position: null, stack_count: null },
+    ];
+    await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [5, 9] } });
+    await flush();
+    await flush();
+    strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 5, 3, 9]);
+  });
+
+  it("reads nothing for a stack change among pictures it does not hold", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+    ]);
+    getMock.mockClear();
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [40, 41] } });
+    await flush();
+    expect(
+      getMock.mock.calls.filter(([url]) => url.startsWith("/pictures?id=")),
+    ).toHaveLength(0);
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 5]);
+  });
+
   it("keeps the strip and the picks when the server refuses a stack", async () => {
     const wrapper = await openOn(7, [
       { id: 7, tags: [], format: "png" },

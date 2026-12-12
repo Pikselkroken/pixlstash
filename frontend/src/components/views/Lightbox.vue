@@ -1616,6 +1616,9 @@ const props = defineProps({
   orientationUpdate: { type: Object, default: () => ({}) },
   // Signals a "Detect faces again" landed for the named pictures (`faces`).
   facesUpdate: { type: Object, default: () => ({}) },
+  // Signals pictures were stacked, merged or unstacked in another tab or
+  // window (`stack_id`).
+  stackUpdate: { type: Object, default: () => ({}) },
   // Signals the live stream reopened, so any of the signals above may have
   // been missed.
   resync: { type: Object, default: () => ({}) },
@@ -1660,6 +1663,7 @@ const {
   textUpdate,
   orientationUpdate,
   facesUpdate,
+  stackUpdate,
   resync,
   showStacks,
   showProblemIcon,
@@ -5942,23 +5946,43 @@ function placeNewLightboxStack(stack) {
     ? stack.picture_ids.map(String)
     : [];
   if (stack?.id == null || memberIds.length < 2) return;
-  const stackId = String(stack.id);
   const count = memberIds.length;
-  const placeById = new Map(
-    memberIds.map((id, position) => [
-      id,
-      {
-        stack_id: stack.id,
-        stackId: stack.id,
-        stack_position: position,
-        stackPosition: position,
-        stack_count: count,
-        stackCount: count,
-      },
-    ]),
+  placeLightboxStackMembers(
+    new Map(
+      memberIds.map((id, position) => [
+        id,
+        stackPlace(stack.id, position, count),
+      ]),
+    ),
   );
-  // Stacks merged into this one leave their cached members behind.
-  const touched = new Set([stackId]);
+}
+
+/** A picture's stack fields, in both spellings; a null stack unstacks it. */
+function stackPlace(stackId, position, count) {
+  return {
+    stack_id: stackId,
+    stackId,
+    stack_position: position,
+    stackPosition: position,
+    stack_count: count,
+    stackCount: count,
+  };
+}
+
+/**
+ * Give pictures their new stack places in the frozen snapshot and on screen.
+ *
+ * @param {Map<string, Object>} placeById - picture id to its `stackPlace`.
+ */
+function placeLightboxStackMembers(placeById) {
+  // The stacks pictures went into, each with a member to read its count from.
+  const memberByStack = new Map();
+  for (const [id, where] of placeById) {
+    const stackId = getPictureStackId(where);
+    if (stackId && !memberByStack.has(stackId)) memberByStack.set(stackId, id);
+  }
+  // Stacks merged into these, or left, leave their cached members behind.
+  const touched = new Set(memberByStack.keys());
   const place = (item) => {
     const where = placeById.get(String(item?.id));
     if (!where) return item;
@@ -5969,7 +5993,11 @@ function placeNewLightboxStack(stack) {
   const frozen = frozenAllImages.value;
   if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(place);
   const shown = placeById.get(String(image.value?.id));
-  if (shown) Object.assign(image.value, shown);
+  if (shown) {
+    const before = getPictureStackId(image.value);
+    if (before) touched.add(before);
+    Object.assign(image.value, shown);
+  }
   const nextMembers = new Map(lightboxExpandedStackMembers.value);
   for (const key of touched) nextMembers.delete(key);
   lightboxExpandedStackMembers.value = nextMembers;
@@ -5980,14 +6008,60 @@ function placeNewLightboxStack(stack) {
     signatures.set(key, getLightboxStackSignature(key));
   }
   lightboxStackSignatures.value = signatures;
-  if (lightboxExpandedStackIds.value.has(stackId)) {
+  for (const [stackId, memberId] of memberByStack) {
+    if (!lightboxExpandedStackIds.value.has(stackId)) continue;
     void ensureLightboxStackMembersLoaded(
       stackId,
-      allImageById.value.get(memberIds[0]) ?? null,
+      allImageById.value.get(memberId) ?? null,
       { force: true },
     );
   }
   void ensureLightboxFilmstripForImage();
+}
+
+/**
+ * Fold a stack change made in another tab or window (#3773): the grid in the
+ * main window while this is the detached Lightbox, or the other way round.
+ * Like a stack made here, it cannot wait for close: the detached window's
+ * Lightbox never closes while the reader works in the grid. The event names
+ * the pictures, not their stacks, so the ones this Lightbox holds are re-read.
+ *
+ * @param {Array<number|string>} pictureIds - every picture the change moved.
+ */
+async function placeStackChangeFromElsewhere(pictureIds) {
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  if (image.value?.id != null) held.add(String(image.value.id));
+  const ids = [...new Set((pictureIds ?? []).map(String))].filter((id) =>
+    held.has(id),
+  );
+  if (!ids.length) return;
+  let rows;
+  try {
+    rows = await listPicturesByIds(ids, { fields: "grid" });
+  } catch (err) {
+    console.error(
+      `Could not re-read pictures ${ids.join(", ")} after a stack change elsewhere; the filmstrip keeps their old stacks until the lightbox closes`,
+      err,
+    );
+    return;
+  }
+  if (!open.value || !Array.isArray(rows) || !rows.length) return;
+  const placeById = new Map();
+  for (const row of rows) {
+    if (row?.id == null) continue;
+    const stackId = getPictureStackId(row);
+    placeById.set(
+      String(row.id),
+      stackId
+        ? stackPlace(
+            row.stack_id ?? row.stackId,
+            row.stack_position ?? row.stackPosition ?? null,
+            row.stack_count ?? row.stackCount ?? null,
+          )
+        : stackPlace(null, null, null),
+    );
+  }
+  if (placeById.size) placeLightboxStackMembers(placeById);
 }
 
 // The picks leave the picks as the grid removes them (`removePictures`): a
@@ -6799,6 +6873,17 @@ onPictureSignal(facesUpdate, "named", fetchFaceBboxes);
 // macrotask, and Vue drains the pre-flush queue on the microtask between them.
 onPictureSignal(orientationUpdate, "named", (id) => {
   void refreshAfterTurn(id);
+});
+
+// Stacked, merged or unstacked in another tab or window. Every picture the
+// strip holds counts, not only the one on screen.
+let lastStackUpdateKey = 0;
+watch(stackUpdate, (payload) => {
+  const key = payload?.key || 0;
+  if (!key || key === lastStackUpdateKey) return;
+  lastStackUpdateKey = key;
+  if (!open.value) return;
+  void placeStackChangeFromElsewhere(payload.pictureIds);
 });
 
 // The live stream reopened without replaying what it missed, which can be any
