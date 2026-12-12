@@ -730,9 +730,6 @@ class ImageUtils:
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        except Image.DecompressionBombError as exc:
-            logger.warning("Not reading %s: %s", file_path, exc)
-            return None
         except Exception as exc:
             logger.debug(
                 "Could not load image %s via PIL fallback (%s); returning None.",

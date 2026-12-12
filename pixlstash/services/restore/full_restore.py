@@ -562,17 +562,20 @@ class FullRestoreMixin:
                 # orderly stop could fall between them, since closing the vault
                 # lets the running job finish but drops the queued ones. That
                 # left every pre-restore token live, and nothing clears them at
-                # the next boot. A kill inside this job still can. The swap has
-                # released the engine lock, so a session on the re-created
-                # engine is safe here.
-                with Session(db._engine) as session:
-                    self._clear_guest_state(session)
-                # In the single-database arrangement the clear above already
-                # emptied the token table, and a task on ``db`` from inside its
-                # own writer job would wait for itself.
+                # the next boot. A kill inside this job still can.
+                # The hub's tokens first: they are the live ones, since
+                # ``sanitize_vault_file`` already scrubbed the snapshot's own
+                # token and guest rows, so a failed guest clear cannot leave
+                # them working. In the single-database arrangement the guest
+                # clear below empties the token table instead, and a task on
+                # ``db`` from inside its own writer job would wait for itself.
                 auth_service = getattr(self._vault, "auth_service", None)
                 if auth_service is not None and auth_service._db is not db:
                     self._clear_hub_api_tokens()
+                # The swap has released the engine lock, so a session on the
+                # re-created engine is safe here.
+                with Session(db._engine) as session:
+                    self._clear_guest_state(session)
 
             def _post_restore_cleanup(session):
                 # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
@@ -953,8 +956,8 @@ class FullRestoreMixin:
         free integer primary key, so a row left behind would come to describe
         whichever token is created next.
 
-        Runs inside the swap's own writer job, right after
-        ``_swap_database`` has returned - the swap has therefore completed and
+        Runs inside the swap's own writer job, after ``_swap_database`` has
+        returned and the hub's tokens are revoked - the swap has therefore completed and
         released ``exclusive_engine_access``, and this session is opened on the
         re-created engine.  Nothing here runs while the engine lock is held.
         One job, so an orderly server stop, which lets the running writer job

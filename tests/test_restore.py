@@ -5177,9 +5177,9 @@ def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monke
 
     service = server.vault.restore_service
     original_swap = service._swap_database
-    # The guest-state clear runs inside the swap job, after the swap and before
-    # the hub revoke; blocking it holds the restore with the new library in
-    # place and the old credentials not yet revoked.
+    # The guest-state clear runs inside the swap job, after the swap and the
+    # hub revoke; blocking it holds the restore with the new library in place
+    # and the old session not yet reset.
     original_clear = service._clear_guest_state
     entered_queue_gap = threading.Event()
     release_token_clear = threading.Event()
