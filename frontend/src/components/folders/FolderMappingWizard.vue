@@ -78,6 +78,8 @@ const libraryExists = ref(false);
 const autoCommit = ref(false);
 const building = ref(false);
 const buildError = ref("");
+// A discard on its way to the server; a second close waits for its answer.
+let discarding = false;
 // Bumped on every open, so the step components mount fresh each time rather
 // than showing the previous open's answer.
 const session = ref(0);
@@ -305,6 +307,8 @@ function close() {
     // The dialog stays open until the server says yes. A refusal (an import
     // still holds the library) is shown here, so the owner knows the folder
     // was not given back and can close again once the work has finished.
+    if (discarding) return;
+    discarding = true;
     buildError.value = "";
     discardLibrary(pending)
       .then(() => {
@@ -319,6 +323,9 @@ function close() {
         buildError.value = `Could not give the folder back. ${
           errorDetail(error) || "Try closing again."
         }`;
+      })
+      .finally(() => {
+        discarding = false;
       });
     return;
   }

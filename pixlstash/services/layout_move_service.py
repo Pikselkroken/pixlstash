@@ -852,8 +852,8 @@ def pictures_at_renders(
     followed it, or the scan could not because the picture has a copy or the
     scan never indexes the name. A render or a thumbnail is re-encoded, so it
     never holds a picture's bytes. A file that cannot be read is kept, and so
-    is every file while a row has neither a hash nor a size: that row could
-    hold any of them.
+    is every file while any row in the library has neither a hash nor a size
+    (no code writes one today): that row could hold any of them.
 
     A caller passes a whole batch of old paths: ``lower(file_path)`` has no
     index, so each query reads the whole table, and there is one query per

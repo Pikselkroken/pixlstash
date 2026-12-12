@@ -852,6 +852,19 @@ describe("a folder still waiting on the question", () => {
     );
   });
 
+  it("sends one discard when the dialog is closed twice quickly", async () => {
+    pending();
+    discardLibrary.mockResolvedValue({ uuid: "scratch", name: "PixlStash" });
+    const wrapper = mountWizard();
+
+    const dialog = wrapper.findComponent(AppDialog);
+    dialog.vm.$emit("close");
+    dialog.vm.$emit("close");
+    await settle();
+
+    expect(discardLibrary).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves a real library alone when the dialog is closed", async () => {
     const libraries = useLibrariesStore();
     libraries.importingUuid = "";
