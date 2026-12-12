@@ -1361,6 +1361,35 @@ def test_the_tag_list_and_the_board_count_a_tag_alike(client, server):
     assert [row["count"] for row in board] == [tag_list["same-count"]]
 
 
+def test_a_share_links_tag_list_counts_only_its_own_pictures(client, server):
+    """A set link's ``GET /tags`` counts a tag on its own pictures only, and
+    leaves out its pictures in the Scrapheap; the owner counts every picture
+    outside the Scrapheap."""
+    inside = _upload(client)
+    inside_binned = _upload(client)
+    outside = _upload(client)
+    for pic in (inside, inside_binned, outside):
+        _seed_tags(server, pic, ["scope-count"])
+    r = client.post(f"{API}/picture_sets", json={"name": "Scope count"})
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    for pic in (inside, inside_binned):
+        r = client.post(f"{API}/picture_sets/{set_id}/members/{pic}")
+        assert r.status_code in {200, 201, 204}, r.text
+    assert client.delete(f"{API}/pictures/{inside_binned}").status_code == 200
+    token = mint_read_token(
+        client, "scope-count", resource_type="picture_set", resource_id=set_id
+    )
+
+    def counts(reader):
+        r = reader.get(f"{API}/tags")
+        assert r.status_code == 200, r.text
+        return {row["tag"]: row["count"] for row in r.json()}
+
+    assert counts(bearer_client(server, token))["scope-count"] == 1
+    assert counts(client)["scope-count"] == 2
+
+
 def test_the_listing_answers_by_group_none_and_all(client, server):
     meta = _create(client, "Meta")
     first = _upload(client)

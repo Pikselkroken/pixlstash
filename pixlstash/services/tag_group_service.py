@@ -153,21 +153,43 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
     Pending-retag sentinels and pictures in the Scrapheap never count, and a
     tag only binned pictures carry is left out.
     """
-    # A list of ids, not a join: joined, SQLite starts from the pictures even
-    # when *within* names a few tags, and probes every picture for each of them.
-    # *pictures* narrows the list itself, so a small scope drives the read.
-    counted = select(Picture.id).where(Picture.deleted.is_(False))
-    if pictures is not None:
-        counted = counted.where(Picture.id.in_(pictures))
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
-        Tag.picture_id.in_(counted),
-        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True),
+        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
     if unfiled_only:
         stmt = stmt.where(~Tag.tag.in_(select(TagGroupMember.tag)))
-    return stmt.group_by(Tag.tag).subquery()
+    if pictures is not None:
+        # A share scope: a list of ids, not a join, so a small scope drives the
+        # read. Joined, SQLite starts from the pictures and probes every one.
+        stmt = stmt.where(
+            Tag.picture_id.in_(
+                select(Picture.id).where(
+                    Picture.deleted.is_(False), Picture.id.in_(pictures)
+                )
+            )
+        )
+        return stmt.group_by(Tag.tag).subquery()
+    # The whole library: count from the tag index alone and subtract the rows
+    # on binned pictures, so only those pictures are looked up. Looking up the
+    # picture of every counted row instead made the board 3-20x slower on a
+    # large library (#3747). The binned rows are read unnarrowed: a tag outside
+    # *within* has no positive count and the HAVING drops it, while narrowed,
+    # SQLite probes each binned picture for every tag *within* names.
+    binned = (
+        select(Tag.tag, -func.count())
+        .join(Picture, Picture.id == Tag.picture_id)
+        .where(Picture.deleted.is_(True))
+    )
+    counted = union_all(stmt.group_by(Tag.tag), binned.group_by(Tag.tag)).subquery()
+    total = func.sum(counted.c.pictures)
+    return (
+        select(counted.c.tag.label("tag"), total.label("pictures"))
+        .group_by(counted.c.tag)
+        .having(total > 0)
+        .subquery()
+    )
 
 
 def list_tags_in_session(
