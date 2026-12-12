@@ -386,9 +386,7 @@ class VideoUtils:
         check spares every read after it.
 
         Anything but a regular file, such as a named pipe, is not opened at
-        all: opening a pipe waits for a writer. A missing file, such as a
-        video on an unplugged drive, is logged only at DEBUG: its callers
-        handle the closed capture, as for any video that does not open.
+        all: opening a pipe waits for a writer.
         """
         try:
             require_regular_file(file_path)
