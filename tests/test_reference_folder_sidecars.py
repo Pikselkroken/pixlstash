@@ -2207,6 +2207,59 @@ def test_a_copy_to_another_drive_takes_the_next_name_when_its_source_goes(
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
 
 
+def test_a_copy_to_another_drive_that_cannot_be_published_stays_when_its_source_goes(
+    server, tmp_path, monkeypatch, caplog
+):
+    """A copy that cannot be put at its name is removed while the picture is
+    still in place. Once another program has removed the picture after its
+    bytes were copied, the copy is the one left of it, so it stays, and the
+    warning names it."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+    remove_the_source = False
+
+    def copy_then_maybe_remove_the_source(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        if remove_the_source:
+            os.remove(src)
+        return copied
+
+    def refuse_to_publish_the_copy(src, dst):
+        if src != img:
+            raise PermissionError(errno.EACCES, "Permission denied", dst)
+        publish_no_clobber(src, dst)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, copy_then_maybe_remove_the_source)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber",
+        refuse_to_publish_the_copy,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+    assert (_contents(source_dir), _contents(dest_dir)) == ({"cat.png": picture}, {})
+
+    remove_the_source = True
+    with caplog.at_level(logging.WARNING, logger="pixlstash.routes.reference_folders"):
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    assert resp.status_code == 500, resp.text
+
+    assert _contents(source_dir) == {}
+    kept = _contents(dest_dir)
+    assert list(kept.values()) == [picture]
+    assert os.path.join(dest_dir, *kept) in caplog.text
+
+
 @pytest.mark.skipif(
     os.name != "nt" or sys.version_info < (3, 12),
     reason="named streams are an NTFS feature that copy2 keeps from Python 3.12",

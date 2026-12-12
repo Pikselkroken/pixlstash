@@ -506,6 +506,20 @@ def create_router(server) -> APIRouter:
             raise
         return staged, copied
 
+    def _discard_copy(source: str, staged: str, copied: tuple | None) -> None:
+        """Remove *staged*, the copy of *source*, while *source* is still the
+        file that was copied. Otherwise the copy holds the only bytes left of
+        that file, so it stays."""
+        if file_signature(source) == copied:
+            discard_partial(staged)
+            return
+        logger.warning(
+            "Kept %s, the only copy left of %s: that file was gone or replaced"
+            " once it was copied.",
+            staged,
+            source,
+        )
+
     def _move_file(
         source: str, destination: str, unpublished: list | None = None
     ) -> None:
@@ -522,7 +536,7 @@ def create_router(server) -> APIRouter:
         *unpublished*: a copy the taken name refused then waits there, and the
         next call publishes that copy instead of copying *source* again, which
         may be gone or replaced by then. The caller removes a copy still
-        waiting when it gives up.
+        waiting when it gives up, unless *source* is gone or replaced.
 
         Raises:
             FileExistsError: If *destination* is taken; nothing was moved.
@@ -550,12 +564,12 @@ def create_router(server) -> APIRouter:
             publish_no_clobber(staged, destination)
         except FileExistsError:
             if unpublished is None:
-                discard_partial(staged)
+                _discard_copy(source, staged, copied)
             else:
                 unpublished.append((staged, copied))
             raise
         except Exception:
-            discard_partial(staged)
+            _discard_copy(source, staged, copied)
             raise
         if unlink_source(source, copied):
             return
@@ -591,7 +605,8 @@ def create_router(server) -> APIRouter:
         *sidecar_suffixes* is there either. The next name is tried when
         another writer took one between the check and the move. A copy that
         a taken name refused, here or in the caller's *unpublished*, goes to
-        the next name, and is removed if none takes it.
+        the next name, and is removed if none takes it while *source_path* is
+        still the file that was copied.
 
         Returns:
             The path the file now has.
@@ -628,8 +643,8 @@ def create_router(server) -> APIRouter:
                         )
                 counter += 1
         finally:
-            for staged, _ in unpublished:
-                discard_partial(staged)
+            for staged, copied in unpublished:
+                _discard_copy(source_path, staged, copied)
 
     def _carry_cached_files(pairs) -> None:
         """Carry each moved picture's thumbnail and derived files to its new
