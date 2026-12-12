@@ -253,6 +253,12 @@ def validate_policy_declarations(
             problems.append(
                 f"{method} {path}: id_resolver is only valid on a *_SCOPED policy"
             )
+        # The gate iterates these names; a string would yield its letters.
+        if isinstance(route_policy.character_query_params, str):
+            problems.append(
+                f"{method} {path}: character_query_params must be a tuple of "
+                "names, not a string"
+            )
     return problems
 
 

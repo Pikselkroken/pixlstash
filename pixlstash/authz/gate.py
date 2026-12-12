@@ -84,7 +84,7 @@ from pixlstash.authz.policy import (
     validate_policy_declarations,
 )
 from pixlstash.authz.registry import CONDITIONALLY_MOUNTED_ROUTES, ROUTE_POLICIES
-from pixlstash.route_inventory import iter_api_route_contexts
+from pixlstash.route_inventory import iter_api_query_params, iter_api_route_contexts
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_character_ids
 
 if TYPE_CHECKING:
@@ -293,6 +293,7 @@ class AuthzGate:
         undeclared, dead = self.resolve_routes(app)
         authoring_problems = validate_policy_declarations(self._registry)
         authoring_problems += self._scoped_id_param_problems(app)
+        authoring_problems += self._character_query_param_problems(app)
         authoring_problems += self._id_resolver_problems()
         public_drift = self._public_consistency_problems()
 
@@ -960,6 +961,28 @@ class AuthzGate:
                     problems.append(
                         f"{method} {path}: id_param {route_policy.id_param!r} is "
                         "not a parameter of the route template"
+                    )
+        return problems
+
+    def _character_query_param_problems(self, app) -> list[str]:
+        """Return ``character_query_params`` names their route does not read.
+
+        The gate checks only the names declared, so a misspelt one would leave
+        the person the route reads unchecked.
+        """
+        mounted = {(method, path) for method, path, _ in iter_api_route_contexts(app)}
+        read: dict[tuple[str, str], set[str]] = {}
+        for method, path, name in iter_api_query_params(app):
+            read.setdefault((method, path), set()).add(name)
+        problems: list[str] = []
+        for key, route_policy in self._registry.items():
+            if key not in mounted:
+                continue
+            for name in route_policy.character_query_params:
+                if name not in read.get(key, set()):
+                    problems.append(
+                        f"{key[0]} {key[1]}: character_query_params {name!r} is "
+                        "not a query parameter of the route"
                     )
         return problems
 

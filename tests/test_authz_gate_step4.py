@@ -35,12 +35,16 @@ import tempfile
 import types
 
 import pytest
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from sqlmodel import select
 from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+from pixlstash.authz.policy import (
+    AccessPolicy,
+    RoutePolicy,
+    validate_policy_declarations,
+)
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
 from pixlstash.tasks.task_type import TaskType
@@ -451,6 +455,43 @@ def test_character_query_params_checks_every_named_character():
     # Owner (no scope header) is not checked.
     r = client.get(url, params={"reference_character_id": "8"})
     assert r.status_code == 200, r.text
+
+
+def test_character_query_params_declaration_is_checked_at_boot():
+    """The gate checks only the names declared, so a bare string (read one
+    letter at a time) or a name the route does not read leaves the person
+    unchecked; either fails boot."""
+    bare = validate_policy_declarations(
+        {
+            ("GET", "/x"): RoutePolicy(
+                AccessPolicy.ANY_TOKEN, character_query_params="reference_character_id"
+            )
+        }
+    )
+    assert any("not a string" in problem for problem in bare), bare
+
+    def boot(names):
+        registry = {
+            ("GET", "/api/v1/step4-decoy/score"): RoutePolicy(
+                AccessPolicy.ANY_TOKEN, character_query_params=names
+            ),
+        }
+        gate = AuthzGate(registry=registry, enforcing=False, auth=None, server=None)
+        router = APIRouter()
+
+        @router.get("/score")
+        async def _score(reference_character_id: int = Query(...)):
+            return {"ok": True}
+
+        app = FastAPI()
+        app.include_router(
+            router, prefix="/api/v1/step4-decoy", dependencies=[Depends(gate)]
+        )
+        gate.enforce_startup(app)
+
+    boot(("reference_character_id",))
+    with pytest.raises(RuntimeError, match="'reference_charcter_id' is not a query"):
+        boot(("reference_charcter_id",))
 
 
 def test_anti_vacuity_guard_recognises_the_spa_catch_all():
