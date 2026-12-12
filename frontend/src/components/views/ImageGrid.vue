@@ -598,7 +598,7 @@
         <div
           v-for="(img, idx) in gridImagesToRender"
           :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
-          :style="[getStackCardStyle(img), getJustifiedCardStyle(img, idx)]"
+          :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
             {
@@ -641,6 +641,26 @@
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
         >
+          <!-- An open stack's mark (#3670): an outline round the run of
+               members and a faint fill behind them, in the stack's hue. -->
+          <div
+            v-if="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+            class="stack-run-mark"
+            aria-hidden="true"
+            v-bind="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+          ></div>
           <div
             :class="[
               'thumbnail-card',
@@ -1004,12 +1024,6 @@
                   aria-hidden="true"
                 ></div>
               </template>
-              <!-- Stack band overlay (top+bottom color stripe for compact mode) -->
-              <div
-                v-if="getStackBandStyle(img)"
-                class="stack-band-overlay"
-                :style="getStackBandStyle(img)"
-              ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
                    about the tile, and hiding it until hover is what made stacks
@@ -7069,8 +7083,7 @@ const {
   selectedStackId,
   selectedMultipleStackIds,
   mapGridImages,
-  getStackCardStyle,
-  getStackBandStyle,
+  getStackRunMark,
   getStackBadgeTint,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,

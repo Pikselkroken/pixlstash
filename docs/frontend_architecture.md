@@ -4261,9 +4261,10 @@ General-purpose helpers.
 | `formatUserDate(dateStr, format)` | Format ISO date string with user-selected format: `us`, `british`, `eu`, `ymd-slash`, `ymd-dot`, `ymd-jp`, `locale`, `iso`. UTC-aware (appends `Z` to bare ISO strings). |
 | `formatIsoDate(dateStr)` | Shorthand for `formatUserDate(str, 'iso')`. |
 | `getStackThreshold(value)` | Clamp to `[0.5, 0.99999]` with default 0.9. |
-| `getStackColor(stackIndex, row, col)` | HSL colour for stack border from 8-hue palette. |
+| `getStackColor(stackIndex)` | HSL colour for a stack from the 8-hue palette, at one fixed lightness. |
+| `getStackHue(color)` | The hue of an `hsl()` stack colour, or null. The grid's open-stack outline and fill are drawn from the hue alone, at the theme's `--stack-mark-*` lightness and alpha. |
 | `faceBoxColor(idx)` | Colour from a 10-colour palette for face bounding boxes. |
-| `applyStackBackgroundAlpha(color)` | Convert HSL/RGB to HSLA/RGBA with 0.6 alpha. |
+| `applyStackBackgroundAlpha(color)` | Convert HSL/RGB to HSLA/RGBA with 0.6 alpha. Used by the lightbox filmstrip's open-stack wash. |
 | `getStackColorIndexFromId(stackId)` | Convert stack ID to a numeric palette index. |
 | `normalizePluginProgressMessage(msg, fallback)` | Strip JSON-encoding artefacts and escape sequences from plugin status strings. |
 | `formatComfyuiExecutionErrorMessage(error)` | Format ComfyUI execution error payloads for human display. |
