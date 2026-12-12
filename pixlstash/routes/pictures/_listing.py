@@ -1031,7 +1031,7 @@ def select_pictures_for_listing(
             # narrowing.
             if existing_ids is not None:
                 query_params["id"] = [
-                    i for i in existing_ids if int(i) in shared_id_set
+                    i for i in existing_ids if numeric_id(str(i)) in shared_id_set
                 ]
             else:
                 query_params["id"] = [str(i) for i in shared_id_set]
