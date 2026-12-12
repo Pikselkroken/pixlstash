@@ -3532,8 +3532,25 @@ watch(
     if (!open.value || !entry) return;
     if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
     deletedHere.pop();
-    frozenAllImages.value = entry.images;
-    lightboxExpandedStackMembers.value = entry.members;
+    // The order from before the delete, with each picture that stayed as it
+    // is now: a rating or heart given since then is kept.
+    const byId = (list) =>
+      new Map((list ?? []).map((item) => [String(item?.id), item]));
+    const rows = byId(lightboxImages.value);
+    frozenAllImages.value = entry.images.map(
+      (item) => rows.get(String(item?.id)) ?? item,
+    );
+    const nextMembers = new Map();
+    for (const [stackId, members] of entry.members) {
+      const now = byId(lightboxExpandedStackMembers.value.get(stackId)?.images);
+      nextMembers.set(stackId, {
+        ...members,
+        images: (members?.images ?? []).map(
+          (m) => now.get(String(m?.id)) ?? m,
+        ),
+      });
+    }
+    lightboxExpandedStackMembers.value = nextMembers;
     const signatures = new Map(lightboxStackSignatures.value);
     for (const key of signatures.keys()) {
       signatures.set(key, getLightboxStackSignature(key));

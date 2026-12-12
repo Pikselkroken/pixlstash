@@ -22,7 +22,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
-import { ref } from "vue";
+import { ref, toRaw, watchEffect } from "vue";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
@@ -290,6 +290,39 @@ describe("ImageGrid - the server owns the thumbnail URL", () => {
       .map(([, body]) => body.ids);
     // Picture ids are slot + 1: the three slots left at the end of the window.
     expect(askedIds).toEqual([[end - 2, end - 1, end].map(String)]);
+    wrapper.unmount();
+  });
+
+  it("checks the window against the loaded ranges without reading them reactively", async () => {
+    // Every scroll step checks each slot of the window against the loaded
+    // ranges, and a long scroll leaves one range per step behind it.
+    const wrapper = mountGrid();
+    await settle(wrapper);
+    const vm = wrapper.vm;
+    vm.allGridImages = Array.from({ length: 400 }, (_, i) => ({
+      id: i + 1,
+      idx: i,
+      format: "jpg",
+      imported_at: "2026-08-01T10:00:00",
+      thumbnail: null,
+      tags: [],
+    }));
+    vm.visibleStart = 150;
+    vm.visibleEnd = 200;
+    await settle(wrapper);
+    vm.loadedRanges = Array.from({ length: 400 }, (_, i) => [i, i + 1]);
+    const ranges = toRaw(vm.loadedRanges);
+    const rangeObjects = new Set([ranges, ...ranges]);
+    let reactiveReads = 0;
+
+    const stop = watchEffect(() => vm.updateVisibleThumbnails(), {
+      onTrack: (event) => {
+        if (rangeObjects.has(event.target)) reactiveReads += 1;
+      },
+    });
+    stop();
+
+    expect(reactiveReads).toBe(0);
     wrapper.unmount();
   });
 
