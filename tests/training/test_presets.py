@@ -40,6 +40,7 @@ def test_every_shipped_preset_passes_its_schema():
         "zimage-turbo",
         "chroma1-base",
         "flux2-klein-9b-base",
+        "ideogram-4-6",
         "krea2-raw",
         "minimax-h3-image",
         "minimax-h3-image-model",
@@ -61,11 +62,12 @@ def test_only_the_h3_motion_recipe_trains_on_clips():
     assert motion["locked"]["datasets[*].auto_frame_count"] is True
 
 
-def test_only_h3_recipes_caption_in_prose_and_the_rest_in_tags():
-    """MiniMax H3 is prompted in sentences, so its datasets take descriptions;
-    a recipe that names no caption form keeps the tags it always had."""
+def test_only_h3_and_ideogram_recipes_caption_in_prose_and_the_rest_in_tags():
+    """MiniMax H3 and Ideogram 4.6 are prompted in sentences, so their datasets
+    take descriptions; a recipe that names no caption form keeps its tags."""
     modes = {p["id"]: presets.caption_mode(p) for p in presets.list_presets()}
     assert {pid for pid, mode in modes.items() if mode == "description"} == {
+        "ideogram-4-6",
         "minimax-h3-image",
         "minimax-h3-image-model",
         "minimax-h3-motion",
@@ -206,6 +208,42 @@ def test_the_h3_image_recipe_needs_the_ai_toolkit_that_ships_its_class():
     with pytest.raises(presets.NoProfileFits) as raised:
         _resolve(recipe, vram_mb=28_979, pins={"datasets[*].resolution": [2048]})
     assert raised.value.budget == "profile"
+
+
+def test_the_ideogram_4_6_recipe_needs_the_ai_toolkit_that_loads_its_files():
+    """Ideogram 4.6 shares the ideogram4 folder with Ideogram 4, so the folder
+    alone would offer the recipe to a checkout without it. 0.14.0 and 0.14.1
+    trees exist with and without its int8 file loading; every 0.14.2 tree has
+    it. The files load as they are only under convrot8, and previews are drawn
+    as the 12-step distill draws. Ten pictures train 750 steps by default: a
+    reported character run had the likeness at 500 and overfit after 1000."""
+    recipe = presets.get_preset("ideogram-4-6")
+    assert recipe["requires_arch"] == "ideogram4"
+    assert recipe["locked"]["model.arch"] == "ideogram4.6"
+    assert recipe["locked"]["model.name_or_path"] == (
+        "ideogram-ai/Ideogram-4.6-dev-Comfy"
+    )
+    assert recipe["locked"]["model.assistant_lora_path"] == (
+        "ostris/ideogram_4_training_adapter/ideogram46_training_adapter_v1.safetensors"
+    )
+    assert install.offered(recipe, ["ideogram4"], "0.14.2")
+    assert install.offered(recipe, ["ideogram4"], "0.15.0")
+    assert not install.offered(recipe, ["ideogram4"], "0.14.1")
+    assert not install.offered(recipe, ["z_image"], "0.14.2")
+    preview = recipe["preview"][recipe["inference_target"]]
+    assert preview["sample.sample_steps"] == 12
+    assert preview["sample.guidance_scale"] == 1
+    for profile in recipe["hardware_profiles"].values():
+        settings = profile["settings"]
+        assert (settings["model.qtype"], settings["model.qtype_te"]) == (
+            "convrot8",
+            "convrot8",
+        )
+    steps = presets.resolved_values(_resolve(recipe, picture_count=10))
+    assert steps["train.steps"] == 750
+    # A 16 GB card trains it with layers in RAM; a 24 GB card does not need to.
+    assert _resolve(recipe, vram_mb=_16GB)["profile"] == "q8_offload"
+    assert _resolve(recipe, vram_mb=_24GB)["profile"] == "q8_low_vram"
 
 
 def test_a_recipe_minimum_must_be_a_version():

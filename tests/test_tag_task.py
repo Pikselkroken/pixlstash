@@ -1,3 +1,4 @@
+import os
 import threading
 
 import pytest
@@ -17,6 +18,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     QUALITY_CROP_TAG_WHITELIST,
 )
 from pixlstash.tasks.tag_task import TagTask
+from tests.utils import named_pipe
 
 
 def test_centre_crop_whitelist_excludes_face_tags():
@@ -232,6 +234,20 @@ def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
     assert img.size == (4, 4)
     assert undecodable is False
     assert registry.marked == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_at_a_video_path_is_not_read(tmp_path):
+    """Opening a named pipe to read waits for a writer, and the tag task reads
+    on the background worker."""
+    path = str(tmp_path / "clip.mp4")
+    task = _task_for(_FakeDb(str(tmp_path), _RecordingRegistry()))
+
+    with named_pipe(path) as freed:
+        loaded = task._load_pic(Picture(id=4, file_path=path))
+
+    assert freed == [], "the tag task opened the named pipe"
+    assert loaded == (path, None, False)
 
 
 def test_transient_error_classifier():

@@ -133,15 +133,18 @@ def _move_trained_attachment(
         entity = (ENTITY_SET, run["set_id"])
     else:
         return
+    # The target first: `replace_attachments` refuses a whole write that names
+    # a set or character gone from the vault, and a refused move must leave
+    # the entity on the model that had it.
+    held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
+    kept = [(a["entity_type"], a["entity_id"]) for a in held]
+    if entity not in kept:
+        replace_attachments(vault, new_sha, kept + [entity])
     for old_sha in old_shas:
         held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
         kept = [(a["entity_type"], a["entity_id"]) for a in held]
         if entity in kept:
             replace_attachments(vault, old_sha, [e for e in kept if e != entity])
-    held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
-    kept = [(a["entity_type"], a["entity_id"]) for a in held]
-    if entity not in kept:
-        replace_attachments(vault, new_sha, kept + [entity])
 
 
 def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
@@ -151,13 +154,14 @@ def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
     Returns:
         The stack's member ids in their new order, cover first.
     """
-    ordered = set_cover(vault._hub, target["stack_id"], target["id"])
+    # The attachment before the cover, so a refused move leaves the cover
+    # where it was too.
     if target["sha256"]:
         # Every other model of the run, not the cover of the target's
         # stack: a final already on the shelf keeps the stack it was in.
         others = {row["sha256"] for row in rows} - {target["sha256"], None}
         _move_trained_attachment(vault, run, others, target["sha256"])
-    return ordered
+    return set_cover(vault._hub, target["stack_id"], target["id"])
 
 
 def _uncovered_run_lora(hub, run_id: int):
@@ -675,8 +679,9 @@ class Vault:
     def ensure_ready(self):
         """Initialise the picture tagger so the planner can process work immediately.
 
-        Call this at server startup. Tests that do not need the tagger can skip it;
-        tagger init is also triggered lazily by get_worker_future().
+        Call this at server startup, and before work that needs the engine
+        without waiting on a worker, as a one-shot import does. Tests that do
+        not need the tagger can skip it.
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
@@ -2319,6 +2324,7 @@ class Vault:
                         "change_kind": "added",
                     },
                 )
+            task.announced.set()  # notify logs a listener's error, never raises
             return
 
         if task.type == "DetectionTask":

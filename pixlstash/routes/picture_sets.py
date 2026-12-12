@@ -53,6 +53,7 @@ from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.routes.pictures import select_pictures_for_listing
 from pixlstash.routes.pictures._helpers import (
     _enrich_stack_counts,
+    _get_hidden_tags_from_request,
     _narrow_stack_fields,
     _token_scope_clause,
 )
@@ -78,7 +79,6 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
     refusal_reason,
@@ -88,7 +88,7 @@ from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
-    is_truthy_flag,
+    json_id,
     numeric_id,
 )
 
@@ -327,6 +327,25 @@ def _in_scope_stack_mates(
 def create_router(server) -> APIRouter:
     router = APIRouter()
 
+    def _announce_set_ids(picture_ids, origin_client_id) -> None:
+        """Name the pictures whose sets changed.
+
+        A card's set tabs read ``set_ids``, a listing-only value that the
+        blanket ``updated`` event does not lead the grid to re-read.
+        """
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": list(picture_ids),
+                "source": "ui",
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+                "fields": ["set_ids"],
+            },
+        )
+
     def _ensure_unique_set_name(session, name: str, project_ids, exclude_set_id=None):
         """Raises 409 if a set with the same name (case-insensitive) already
         exists in **any** of the given projects.  Unscoped sets (no projects) are
@@ -416,22 +435,6 @@ def create_router(server) -> APIRouter:
                 PictureProjectMember.picture_id == Picture.id
             )
         )
-
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        # Owner only, as _get_hidden_tags_from_request in pictures/_helpers.py.
-        if not (
-            is_truthy_flag(request.query_params.get("apply_tag_filter"))
-            and server.auth.is_unscoped_owner_request(request)
-        ):
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
 
     def _hidden_tag_condition(hidden_tags: list[str]):
         """SQL predicate: the correlated ``Picture`` carries no hidden tag.
@@ -523,7 +526,7 @@ def create_router(server) -> APIRouter:
         # A scoped token may read the set but must not learn which *other*
         # projects it belongs to (issue #125 / R1).
         visible_projects = visible_project_ids(server, request)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         project_filter = None
         set_project_id_filter = None  # filters which sets are returned
@@ -1139,7 +1142,7 @@ def create_router(server) -> APIRouter:
         thumbnail_cache_version = 18
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_key = "|".join(sorted(tag for tag in hidden_tags if tag))
         scope_clause = _token_scope_clause(request)
         # The file is streamed after this handler returns, so a share link
@@ -1484,7 +1487,7 @@ def create_router(server) -> APIRouter:
         )
         if not picture_set:
             raise HTTPException(status_code=404, detail="Picture set not found")
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         def filter_hidden_ids(session, ids):
             return _filter_hidden_picture_ids(session, ids, hidden_tags)
@@ -1520,7 +1523,9 @@ def create_router(server) -> APIRouter:
         # query. The set is the path's and ``character_id`` is the likeness
         # sort's subject, so the listing skips them. Collapsed, it picks each
         # stack's leader as the grid does, inside ``project_id``; that filter
-        # alone is applied above, so a read with nothing else skips the listing.
+        # alone is applied above, so a read with nothing else skips the listing,
+        # and so does one whose other keys filter nothing (a cache-buster): the
+        # key check names those, and refuses with 400 a key the listing refuses.
         not_filters = {
             "info",
             "sort",
@@ -1534,20 +1539,23 @@ def create_router(server) -> APIRouter:
             "base_set_id",
             "character_id",
         }
-        if request.query_params.keys() - not_filters - {"project_id"}:
+        listing_args = dict(
+            server=server,
+            request=request,
+            sort=None,
+            descending=descending,
+            offset=0,
+            limit=sys.maxsize,
+            metadata_fields=["id"],
+            exclude_query_params=not_filters,
+            stack_leaders_only=deduplicate_stacks,
+        )
+        filter_keys = request.query_params.keys() - not_filters - {"project_id"}
+        if filter_keys and filter_keys - select_pictures_for_listing(
+            **listing_args, check_only=True
+        ):
             listed_ids = set(
-                select_pictures_for_listing(
-                    server=server,
-                    request=request,
-                    sort=None,
-                    descending=descending,
-                    offset=0,
-                    limit=sys.maxsize,
-                    metadata_fields=["id"],
-                    return_ids_only=True,
-                    exclude_query_params=not_filters,
-                    stack_leaders_only=deduplicate_stacks,
-                )
+                select_pictures_for_listing(**listing_args, return_ids_only=True)
             )
             picture_ids = [pid for pid in picture_ids if pid in listed_ids]
 
@@ -1919,7 +1927,9 @@ def create_router(server) -> APIRouter:
         ),
         response_model=PictureSetDeleteResponse,
     )
-    def delete_picture_set(id: int):
+    def delete_picture_set(id: int, request: Request):
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+
         def delete_set(session, id):
             picture_set = session.get(PictureSet, id)
             if not picture_set:
@@ -1928,16 +1938,21 @@ def create_router(server) -> APIRouter:
             # friction so a misclick can't destroy a frozen eval set).
             enforce_set_not_locked(session, picture_set, "delete a locked set")
             run_keys = _building_run_keys(picture_set.building)
+            member_ids = session.exec(
+                select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
+            ).all()
             lift_children(session, set_id=id)
             session.delete(picture_set)
             session.commit()
-            return run_keys
+            return run_keys, member_ids
 
-        run_keys = server.vault.db.run_task(
+        deleted = server.vault.db.run_task(
             delete_set, id, priority=DBPriority.IMMEDIATE
         )
-        if run_keys is None:
+        if deleted is None:
             raise HTTPException(status_code=404, detail="Picture set not found")
+        run_keys, member_ids = deleted
+        _announce_set_ids(member_ids, origin_client_id)
         server.vault.revoke_share_links("picture_set", [id])
         # A training set still being built takes its sheet runs with it. The
         # sheets they already drew stay in the Scrapheap, where they were filed.
@@ -2063,7 +2078,7 @@ def create_router(server) -> APIRouter:
 
         # Set membership is stack-atomic, so the snapshot expands to the whole
         # stack - otherwise undo would leave the stack siblings in the set.
-        success, _operation = operation_log_service.run_recorded_metadata_task(
+        success, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             add_member,
             id,
@@ -2085,6 +2100,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2141,7 +2158,7 @@ def create_router(server) -> APIRouter:
 
         # Stack-atomic like the add above: the removal takes the whole stack out,
         # so the snapshot has to cover the whole stack too.
-        success, _operation = operation_log_service.run_recorded_metadata_task(
+        success, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             remove_member,
             id,
@@ -2154,6 +2171,8 @@ def create_router(server) -> APIRouter:
             **operation_log_service.request_context(request),
         )
         if success:
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2178,7 +2197,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
@@ -2229,7 +2248,7 @@ def create_router(server) -> APIRouter:
             session.flush()
             return added
 
-        added, _operation = operation_log_service.run_recorded_metadata_task(
+        added, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             bulk_add,
             id,
@@ -2252,6 +2271,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             # Same as the single-picture add: a character's reference set
             # changing changes that character.
             if _find_reference_character_id_for_set(id) is not None:
@@ -2284,7 +2305,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
@@ -2363,7 +2384,7 @@ def create_router(server) -> APIRouter:
                 select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
             ).all()
 
-        result, _operation = operation_log_service.run_recorded_metadata_task(
+        result, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             bulk_replace,
             id,
@@ -2386,6 +2407,8 @@ def create_router(server) -> APIRouter:
                 "change_kind": "updated",
             },
         )
+        if operation is not None:
+            _announce_set_ids(operation["target_ids"], origin_client_id)
         return {"status": "success", **result}
 
     return router
