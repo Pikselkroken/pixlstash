@@ -957,6 +957,7 @@ class ReferenceFolderScanTask(BaseTask):
                             self._db.image_root,
                             old_path,
                             lambda stored: stored.casefold() in pictures,
+                            sibling=False,
                         )
                 if self._revoke_removed is not None:
                     self._revoke_removed("picture", removed_ids)

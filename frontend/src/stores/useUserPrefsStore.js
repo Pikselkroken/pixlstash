@@ -173,9 +173,13 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   // kept here: a save still running then finishes before the next open reads.
   let smartScoreTurns = Promise.resolve();
 
+  // A step that fails rejects only its own turn, which goes to the caller. The
+  // chain itself carries on, so one failed save does not block every later
+  // read and save until a reload.
   function inSmartScoreTurn(step) {
-    smartScoreTurns = smartScoreTurns.then(step);
-    return smartScoreTurns;
+    const turn = smartScoreTurns.then(step);
+    smartScoreTurns = turn.catch(() => undefined);
+    return turn;
   }
 
   // Guarded setters. Each of these preferences drives a watcher (persisting to

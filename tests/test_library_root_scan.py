@@ -368,9 +368,10 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
 
 
 def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
-    """A deleted picture's thumbnail from before #1164 sat beside it and goes
-    with it. The scan never indexes that name, so a picture renamed there is
-    not followed, and its file stays."""
+    """The scan never indexes a legacy thumbnail's name, so a picture renamed
+    there is not followed, and its file stays. A file at a deleted picture's
+    legacy thumbnail name stays too: it may be another tool's. Its cached
+    thumbnail goes."""
     root = server.vault.image_root
     folder = os.path.join(root, "legacy-thumb-gone")
     a = _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
@@ -381,13 +382,16 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server)
     _make_image(os.path.join(folder, "keep.png"), (195, 4, 4))
     _run_root_scan(server)
     (renamed,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/a.png")
-    (thumbnail,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/b.png")
-    _make_image(thumbnail, (195, 5, 5))
+    (sibling,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/b.png")
+    _make_image(sibling, (195, 5, 5))
+    thumbnail = ImageUtils.get_thumbnail_path(root, "legacy-thumb-gone/b.png")
+    _make_image(thumbnail, (195, 6, 6))
 
     os.remove(a)
     os.remove(b)
     os.rename(c, renamed)
     _run_root_scan(server)
+    assert os.path.isfile(sibling)
 
     assert [p.file_path for p in _managed(server, "legacy-thumb-gone/")] == [
         "legacy-thumb-gone/keep.png"

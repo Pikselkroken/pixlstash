@@ -13,6 +13,7 @@ vi.mock("vuetify/components", () => ({
 
 vi.mock("../../api/skinDetail.js", () => ({
   getSkinDetail: vi.fn(),
+  getSkinDetailOriginal: vi.fn(),
   createSkinSet: vi.fn(),
   patchSkinSet: vi.fn(),
   deleteSkinSet: vi.fn(),
@@ -38,6 +39,7 @@ import SkinDetailSection from "./SkinDetailSection.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 // Limits chosen so that no value in the component could be a coincidence:
 // the mole range here is 0.3 to 0.7, not the 0.4 to 0.65 default.
@@ -81,6 +83,7 @@ beforeEach(() => {
   picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }]);
   charactersApi.getCharacterName.mockResolvedValue({ name: "The Botanist" });
   skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: SETS });
+  skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: null, format: null });
   skinApi.previewSkinDetail.mockResolvedValue({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
   skinApi.copySkinLayer.mockResolvedValue(undefined);
   skinApi.deleteSkinSet.mockResolvedValue({ deleted_set: 1, deleted_layers: [] });
@@ -414,6 +417,166 @@ describe("SkinDetailSection", () => {
     expect(wrapper.vm.drafts).toEqual({ 8: 0.3 });
   });
 
+  // Letting go of a slider saves it, with no Save link to find. A burst of keyboard steps is one save,
+  // and the row's Undo puts back the strength from before the burst. No notice is shown for it.
+  it("a strength is saved when the slider is let go, and Undo puts it back", async () => {
+    // The server keeps what it is sent, so Undo cannot pass by re-sending what was already saved.
+    let sets = SETS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const notices = useNoticeStore();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    for (const value of ["0.7", "0.6"]) {
+      input.element.value = value;
+      await input.trigger("input");
+      await input.trigger("change");
+    }
+    expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(1);
+    expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.5 },
+        { layer_id: 8, strength: 0.6 },
+      ],
+    });
+    expect(wrapper.find('[data-testid="skin-detail-save-set"]').exists()).toBe(false);
+    expect(notices.notices).toEqual([]);
+
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(2);
+    expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.5 },
+        { layer_id: 8, strength: 0.8 },
+      ],
+    });
+  });
+
+  // Undo is the last word: a drag still waiting to be saved when it is pressed is not saved after it.
+  it("Undo pressed while a newer drag waits is not overwritten by that drag", async () => {
+    let sets = SETS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.6";
+    await input.trigger("input");
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    input.element.value = "0.4";
+    await input.trigger("input");
+    await input.trigger("change");
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinSet.mock.calls.map(([, , body]) => body.layers[1].strength)).toEqual([0.6, 0.8]);
+    expect(wrapper.get('[data-testid="skin-detail-strength-8"]').element.value).toBe("0.8");
+  });
+
+  // The row has its own Undo, right after the layer name, for as long as the set is open. It moves
+  // the focus to the slider since the button goes.
+  it("a saved strength offers Undo on its row, beside the name", async () => {
+    let sets = SETS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.6";
+    await input.trigger("input");
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+
+    const undo = wrapper.get('[data-testid="skin-detail-undo-8"]');
+    expect(undo.element.previousElementSibling.classList.contains("skin-detail__name")).toBe(true);
+    expect(undo.attributes("aria-label")).toBe("Undo Blemishes · six visibility, back to 0.80");
+    expect(wrapper.find('[data-testid="skin-detail-undo-7"]').exists()).toBe(false);
+
+    // An Undo that fails to save keeps its button, so it can be pressed again.
+    skinApi.patchSkinSet.mockRejectedValueOnce(new Error("offline"));
+    await undo.trigger("click");
+    await settle();
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.5 },
+        { layer_id: 8, strength: 0.8 },
+      ],
+    });
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="skin-detail-strength-8"]').element);
+  });
+
+  // A drag made while the save before it is still out starts from that save's value, so its Undo
+  // goes back one step and not past it.
+  it("Undo of a drag made during an earlier save goes back to that save's value", async () => {
+    let sets = SETS;
+    let land = null;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      if (!land) await new Promise((resolve) => (land = resolve));
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.6";
+    await input.trigger("input");
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    // The 0.6 save is out and has not landed when the slider is let go at 0.4.
+    input.element.value = "0.4";
+    await input.trigger("input");
+    await input.trigger("change");
+    land();
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
+    await settle();
+    expect(skinApi.patchSkinSet.mock.calls.map(([, , body]) => body.layers[1].strength)).toEqual([0.6, 0.4, 0.6]);
+  });
+
+  // A save that fails says so and the slider goes back to what the set holds, not an unsaved value.
+  it("a failed strength save puts the slider back to the saved strength", async () => {
+    skinApi.patchSkinSet.mockRejectedValue(new Error("offline"));
+    const wrapper = mountSection();
+    await settle();
+    const notices = useNoticeStore();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.3";
+    await input.trigger("input");
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(1);
+    expect(notices.notices.some((n) => n.key === "skin-detail-save" && n.level === "error")).toBe(true);
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
+    expect(wrapper.vm.drafts).toEqual({});
+  });
+
   // The person picker answers in text; choosing the second person shows that person.
   it("choosing another person shows that person's sets", async () => {
     picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 5 }]);
@@ -490,5 +653,48 @@ describe("SkinDetailSection", () => {
       "Draw it again",
     );
     expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeUndefined();
+  });
+
+  // A result of an earlier Apply is worked on through its original: its people,
+  // preview, mole editor and Apply all use the original, so a hidden layer is gone
+  // from the next result instead of staying drawn underneath.
+  it("a skin-detail result is drawn on its original, and Apply names the picture on screen", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png" });
+    const wrapper = mountSection();
+    await settle();
+    expect(skinApi.getSkinDetailOriginal).toHaveBeenCalledWith(42);
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledWith(41);
+    // The mole editor places rings on the original.
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    expect(wrapper.getComponent(SkinDetailLayerEditor).props("pictureId")).toBe(41);
+    expect(picturesApi.pictureMediaUrl).toHaveBeenLastCalledWith(41, "png");
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+
+    await wrapper.get('[data-testid="skin-detail-eye-8"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] },
+    });
+
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(request.pictureIds).toEqual([41]);
+    expect(request.shownId).toBe(42);
+  });
+
+  // Any other picture is its own original.
+  it("a picture that is not a result is drawn on itself", async () => {
+    const wrapper = mountSection();
+    await settle();
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledWith(42);
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(request.pictureIds).toEqual([42]);
+    expect(request.shownId).toBe(42);
   });
 });

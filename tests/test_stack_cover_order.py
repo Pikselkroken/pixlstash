@@ -23,6 +23,7 @@ from pixlstash.services import comfyui_service
 from pixlstash.stacking import (
     DEFAULT_STACK_COVER_ORDER,
     normalize_stack_cover_order,
+    parse_stack_tags_from_filename,
 )
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -103,6 +104,12 @@ def _stack(client, picture_ids):
     resp = client.post("/stacks", json={"picture_ids": picture_ids})
     assert resp.status_code == 200, resp.text
     return resp.json()["id"], resp.json()["picture_ids"]
+
+
+def test_a_stack_tag_with_an_odd_digit_in_a_file_name_is_ignored():
+    """A watch-folder file name "stack_³" passes ``isdigit()``, not ``int()``."""
+    assert parse_stack_tags_from_filename("a__stack_³__src_7.png") == (None, 7)
+    assert parse_stack_tags_from_filename("a__stack_12.png") == (12, None)
 
 
 def test_an_order_names_every_signal_once():
