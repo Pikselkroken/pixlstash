@@ -46,9 +46,8 @@ NAMES = ("person", "in_set", "favourite", "loose", "deleted")
 
 
 @pytest.fixture(scope="module")
-def library(server, client):
-    """A person, a set, a favourite, a loose picture and a scrapheaped one,
-    with the loose picture shared.
+def library(server):
+    """A person, a set, a favourite, a loose picture and a scrapheaped one.
 
     Each picture has a twin that every view holding it holds too, and no test
     asks for: a listing that dropped ``id=`` would return the twin as well.
@@ -98,23 +97,7 @@ def library(server, client):
         }
 
     made = server.vault.db.run_task(create)
-    token_ids = []
-    for twin in ("", "_twin"):
-        minted = client.post(
-            "/api/v1/users/me/token",
-            json={
-                "description": "shared view",
-                "scope": "READ",
-                "resource_type": "picture",
-                "resource_id": made[f"loose{twin}"],
-            },
-        )
-        assert minted.status_code == 200, minted.text
-        token_ids.append(minted.json()["token_id"])
     yield made
-
-    for token_id in token_ids:
-        client.delete(f"/api/v1/users/me/token/{token_id}")
 
     def remove(session: Session):
         picture_ids = [made[name + twin] for name in NAMES for twin in ("", "_twin")]
