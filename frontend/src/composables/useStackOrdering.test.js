@@ -101,6 +101,43 @@ describe("useStackOrdering: the order an open stack offers", () => {
 
 // The lightbox's filmstrip draws an open stack in stack order, cover first,
 // whatever the grid is sorted by; the grid has to lay it out the same way.
+describe("useStackOrdering: the mark round an open stack (#3670)", () => {
+  const run = [member(1, 0, { stackIndex: 4 }), member(2, 1), member(3, 2)];
+  const other = { id: 9, stack_id: 8 };
+
+  it("draws the outline's sides only where the run starts and ends", () => {
+    const stack = makeStack(run);
+    const sides = (img, prev, next) =>
+      stack.getStackRunMark(img, prev, next).class;
+    expect(sides(run[0], other, run[1])).toEqual({
+      "stack-run-mark--start": true,
+      "stack-run-mark--end": false,
+    });
+    expect(sides(run[1], run[0], run[2])).toEqual({
+      "stack-run-mark--start": false,
+      "stack-run-mark--end": false,
+    });
+    expect(sides(run[2], run[1], undefined)).toEqual({
+      "stack-run-mark--start": false,
+      "stack-run-mark--end": true,
+    });
+  });
+
+  it("passes the stack's hue only, so no row can change its lightness", () => {
+    const stack = makeStack(run);
+    expect(stack.getStackRunMark(run[0], other, run[1]).style).toEqual({
+      "--stack-hue": 183,
+    });
+  });
+
+  it("draws nothing for a closed stack or a colour it cannot read", () => {
+    const stack = makeStack(run);
+    expect(stack.getStackRunMark(other, null, null)).toBeNull();
+    const odd = member(4, 3, { stackColor: "#3b82f6" });
+    expect(stack.getStackRunMark(odd, run[2], null)).toBeNull();
+  });
+});
+
 describe("useStackOrdering: an open stack's layout under a sort", () => {
   const ids = (stack) => stack.grid.value.map((img) => img.id);
   const badges = (stack) =>
@@ -357,7 +394,7 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     expect(grid.value[0].stack_id).toBe(9);
     expect(grid.value.map((img) => img.idx)).toEqual([0, 1, 2, 3, 4]);
     expect(deps.preserveScrollOnNextFetch.value).toBe(true);
-    expect(refetch).toHaveBeenCalledWith({ force: true });
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
   });
 
   it("keeps the placeholders when a picture is removed mid-stream", async () => {
@@ -379,6 +416,58 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     const { grid, refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }]);
     expect(grid.value.map((img) => img.id)).toEqual([1, 3]);
     expect(grid.value[0].stack_id).toBe(9);
-    expect(refetch).toHaveBeenCalledWith({ force: true });
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
+  });
+});
+
+// Changing the thumbnail size on a large stacked library stalled for tens of
+// seconds (#3662). Every stacked card reads the stack colours while it renders,
+// and the colour map depended on each row of the grid, so every thumbnail that
+// landed made the next render re-check, and often re-walk, the whole grid.
+describe("useStackOrdering: stack colours depend on the grid, not each row", () => {
+  function countingGrid(n) {
+    const reads = { stack: 0 };
+    const cards = Array.from({ length: n }, (_, i) => {
+      let stackId = Math.floor(i / 2) + 1;
+      return {
+        id: i + 1,
+        get stack_id() {
+          reads.stack += 1;
+          return stackId;
+        },
+        set stack_id(value) {
+          stackId = value;
+        },
+      };
+    });
+    return { cards, reads };
+  }
+
+  it("does not walk the grid again when a row changes in place", () => {
+    const { cards, reads } = countingGrid(500);
+    const stack = makeStack(cards);
+    const first = stack.grid.value[0];
+    stack.getStackCardColor(first);
+    expect(reads.stack).toBeGreaterThan(0);
+
+    reads.stack = 0;
+    stack.grid.value[250].stack_id = 999;
+    stack.getStackCardColor(first);
+    expect(reads.stack).toBeLessThan(5);
+  });
+
+  it("still recolours when a row is replaced", () => {
+    const stack = makeStack([
+      { id: 1, stack_id: 1 },
+      { id: 2, stack_id: 2 },
+    ]);
+    const second = stack.grid.value[1];
+    const before = stack.getStackCardColor(second);
+    // Stack 2 now appears first, so it takes the first stack's colour.
+    stack.grid.value[0] = { id: 1, stack_id: 2 };
+    expect(stack.getStackCardColor(second)).not.toBe(before);
+    expect(stack.getStackCardColor(second)).toBe(
+      stack.getStackCardColor(stack.grid.value[0]),
+    );
   });
 });

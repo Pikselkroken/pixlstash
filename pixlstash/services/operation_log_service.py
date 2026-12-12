@@ -725,6 +725,62 @@ def record_operation_in_session(
     )
 
 
+def _latest_undoable(session: Session) -> Optional[Operation]:
+    """The newest applied undoable operation, or ``None`` when there is none."""
+    return session.exec(
+        select(Operation)
+        .where(Operation.status == STATUS_APPLIED)
+        .where(Operation.undoable.is_(True))
+        .order_by(Operation.id.desc())
+        .limit(1)
+    ).first()
+
+
+def enforce_batch_is_latest(session: Session, batch_id: Optional[str]) -> None:
+    """Refuse to add to a batch once another change is newer than it.
+
+    Undo takes a batch only while it is whole at the top of the applied history
+    (:func:`_enforce_latest_undo_unit`). A gesture sent as several requests
+    shares one batch id, so a request arriving after another undoable change
+    would split the batch around that change and leave neither undoable. A
+    batch with no applied rows yet is new and always accepted.
+
+    Args:
+        session: Pre-opened DB session, inside the writer task about to record.
+        batch_id: The batch the new row would join, or ``None``.
+
+    Raises:
+        HTTPException: ``409`` when the batch has applied rows but the newest
+            applied undoable operation is not one of them.
+    """
+    if batch_id is None:
+        return
+    latest = _latest_undoable(session)
+    if latest is None or latest.batch_id == batch_id:
+        return
+    joined = session.exec(
+        select(Operation.id)
+        .where(Operation.batch_id == batch_id)
+        .where(Operation.status == STATUS_APPLIED)
+        .where(Operation.undoable.is_(True))
+        .limit(1)
+    ).first()
+    if joined is None:
+        return
+    logger.info(
+        "operation_log: refused to add to batch %s; operation %s is newer",
+        batch_id,
+        latest.id,
+    )
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "Another change was saved while this action was running, so it "
+            "stopped here; what it already did can still be undone"
+        ),
+    )
+
+
 def _append_operation_row(
     session: Session,
     *,
@@ -745,7 +801,12 @@ def _append_operation_row(
 
     Shared by the picture-diff recorder and :func:`record_payload_operation_in_session`,
     so a non-picture operation invalidates redo exactly as a picture one does.
+
+    Raises:
+        HTTPException: ``409`` from :func:`enforce_batch_is_latest`.
     """
+    if undoable:
+        enforce_batch_is_latest(session, batch_id)
     # A new operation invalidates the redo stack: anything previously undone can
     # no longer be replayed onto a history that has moved on. The rows stay -
     # this is an append-only audit log - only their status marker advances.
@@ -899,6 +960,11 @@ def run_recorded_metadata_task(
             )
 
         try:
+            # Before ``work``: a callback may change files (a rotate turns the
+            # original), and the rollback after a refused append restores only
+            # the database.
+            if undoable:
+                enforce_batch_is_latest(session, batch_id)
             ids = _normalize_ids(picture_ids)
             if resolve_picture_ids is not None:
                 ids = _normalize_ids([*ids, *(resolve_picture_ids(session) or ())])
@@ -2199,13 +2265,7 @@ def _select_undo_target(session: Session, operation_id: Optional[int]) -> Operat
             )
         _enforce_latest_undo_unit(session, operation)
         return operation
-    operation = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    operation = _latest_undoable(session)
     if operation is None:
         raise OperationLogError("Nothing to undo")
     _enforce_latest_undo_unit(session, operation)
@@ -2219,13 +2279,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
     applied history. Otherwise restoring an older member can overwrite a newer,
     unrelated mutation while leaving that newer operation marked applied.
     """
-    latest = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    latest = _latest_undoable(session)
     if latest is None:
         raise OperationLogError("Nothing to undo")
 
@@ -2437,13 +2491,7 @@ def list_operations_in_session(
 
 def undo_state_in_session(session: Session) -> dict:
     """What the Ctrl+Z / Ctrl+Shift+Z affordances should show right now."""
-    next_undo = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-        .limit(1)
-    ).first()
+    next_undo = _latest_undoable(session)
     next_redo = _next_redo_in_session(session)
     return {
         "can_undo": next_undo is not None,

@@ -20,6 +20,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.watermark import request_requires_metadata_strip
 
@@ -887,7 +888,8 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
     ``character_id`` is NULL and *no* face assigned to any character - the same
     EXISTS/NOT-EXISTS clause used by the picture-scoring queries (see
     ``pixlstash.scoring``). A numeric id matches pictures having a Face
-    with that ``character_id``.
+    with that ``character_id``. Any other value names no one and matches
+    nothing.
     """
     base = (
         select(Face.picture_id)
@@ -907,7 +909,10 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
             )
         )
     else:
-        query = base.where(Face.character_id == int(character_id))
+        person_id = numeric_id(character_id)
+        if person_id is None:
+            return set()
+        query = base.where(Face.character_id == person_id)
     rows = session.exec(query).all()
     return {int(r[0]) for r in rows if r[0] is not None}
 

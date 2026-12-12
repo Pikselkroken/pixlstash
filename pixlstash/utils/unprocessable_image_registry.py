@@ -45,20 +45,26 @@ _ERROR_SHARING_VIOLATION = 32
 _UNREACHABLE = object()
 
 
-def _location_is_unreachable(file_path: str) -> bool:
+def _location_is_unreachable(
+    file_path: str, locations: "tuple[tuple[str, ...], tuple[str, ...]]"
+) -> bool:
     """``scrapheap_service.file_location_is_unreachable``, imported locally.
 
     Local because the import is a cycle: ``database`` imports this registry and
     ``scrapheap_service`` imports ``database``. One definition of "the location
     is missing or empty, so say nothing about the file" is worth the indirect
     import, because between them the two decide whether a picture is held or
-    purged. Without the library folders it reads the file's own folder, which
+    purged. *locations* is ``(roots, mount_points)``, as the purge passes
+    them, and is required so that no caller judges without them by mistake:
+    use :meth:`UnprocessableImageRegistry.location_is_unreachable`. Without
+    the library folders it reads the file's own folder, which
     is missing or empty whenever the library folder holding it is, so every
-    picture the purge keeps is held here.
+    picture the purge keeps is held here, and so is a deleted file that was
+    the only one in its folder.
     """
     from pixlstash.services.scrapheap_service import file_location_is_unreachable
 
-    return file_location_is_unreachable(file_path, ())
+    return file_location_is_unreachable(file_path, *locations)
 
 
 def read_error_is_transient(exc: BaseException) -> bool:
@@ -117,6 +123,11 @@ class UnprocessableImageRegistry:
         self._active_cache: "tuple[float, frozenset[int]] | None" = None
         # picture_id -> reads that failed for a reason that clears by itself.
         self._transient_misses: dict[int, int] = {}
+        # Reads ``(roots, mount_points)`` (see `use_library_locations`), the
+        # last answer, and when it was read.
+        self._read_library_locations = None
+        self._library_locations: "tuple[tuple[str, ...], tuple[str, ...]]" = ((), ())
+        self._library_locations_read_at: "float | None" = None
 
     @staticmethod
     def _stat_signature(file_path: str) -> "tuple[int, int] | None":
@@ -129,6 +140,43 @@ class UnprocessableImageRegistry:
             )
             return None
         return (stat.st_mtime_ns, stat.st_size)
+
+    def use_library_locations(self, read_locations) -> None:
+        """Judge locations by the library folders, as the missing-file purge does.
+
+        Args:
+            read_locations: Returns ``(roots, mount_points)``: the image root
+                with ``Vault.reference_folder_roots`` and
+                ``Vault.reference_folder_mount_points``. It reads the database.
+        """
+        self._read_library_locations = read_locations
+
+    def location_is_unreachable(self, file_path: str) -> bool:
+        """Whether *file_path*'s location is missing or empty, judged by the
+        library folder holding it, as the missing-file purge judges it.
+
+        The library folders are read again at most every
+        :attr:`ACTIVE_CACHE_TTL_S`. Never call this under ``self._lock`` or
+        inside a database session: it may read the database. `_entry_is_live`
+        runs in both, so it judges by the folders as last read here.
+        """
+        read = self._read_library_locations
+        read_at = self._library_locations_read_at
+        if read is not None and (
+            read_at is None or time.monotonic() - read_at >= self.ACTIVE_CACHE_TTL_S
+        ):
+            try:
+                self._library_locations = read()
+            except Exception as exc:
+                logger.warning(
+                    "UnprocessableImageRegistry: could not read the library "
+                    "folders, so %s is judged by the folders last read (%s): %s",
+                    file_path,
+                    self._library_locations,
+                    exc,
+                )
+            self._library_locations_read_at = time.monotonic()
+        return _location_is_unreachable(file_path, self._library_locations)
 
     def retry_after_read_error(
         self, picture_id: int, file_path: str, error: BaseException
@@ -263,6 +311,9 @@ class UnprocessableImageRegistry:
         is back, so remounting the drive returns the picture to every stage
         with its pending work intact.
 
+        A stage that only needs to know whether to skip the picture calls
+        :meth:`hold_if_unreachable` instead.
+
         Args:
             picture_id: The picture whose file could not be reached.
             file_path: Absolute path to the file, used to watch its parent.
@@ -273,11 +324,44 @@ class UnprocessableImageRegistry:
         """
         if picture_id is None or not file_path:
             return False
-        if not _location_is_unreachable(str(file_path)):
+        # May read the database (the library folders): do not call while
+        # holding a database session; see `location_is_unreachable`.
+        if not self.location_is_unreachable(str(file_path)):
             # The directory is there, so the file is genuinely absent or
             # unopenable for some other reason - not this registry's case.
             return False
-        pid = int(picture_id)
+        return self._hold_unreachable(int(picture_id), str(file_path), reason)
+
+    def hold_if_unreachable(
+        self, picture_id: "int | None", file_path: "str | None", *, reason: str = ""
+    ) -> bool:
+        """Hold *picture_id* if its file's location is gone; ``True`` if it is.
+
+        The question every stage asks before it writes a "nothing here" value
+        for a file it could not read. ``True`` means skip the picture and write
+        nothing: it is held now, was held before by another stage, or the
+        registry is full. In the last case it is not held, so the next sweep
+        picks it again, but writing a sentinel would still be wrong. The
+        location is listed once, which on a dead mount is one timeout.
+
+        Args:
+            picture_id: The picture whose file could not be read.
+            file_path: Absolute path to the file.
+            reason: Short description, for the one-time log line.
+        """
+        if not file_path:
+            return False
+        if not self.location_is_unreachable(str(file_path)):
+            return False
+        if picture_id is not None:
+            self._hold_unreachable(int(picture_id), str(file_path), reason)
+        return True
+
+    def _hold_unreachable(self, pid: int, file_path: str, reason: str) -> bool:
+        """Record *pid* as held for an unreachable location already checked.
+
+        Returns ``True`` if a new mark was recorded.
+        """
         with self._lock:
             if pid in self._entries:
                 return False
@@ -293,7 +377,7 @@ class UnprocessableImageRegistry:
                 return False
             # No signature: an unreachable file cannot be stat'd, and the
             # sentinel is what `_entry_is_live` reads to pick its predicate.
-            self._entries[pid] = (str(file_path), _UNREACHABLE, _UNREACHABLE)
+            self._entries[pid] = (file_path, _UNREACHABLE, _UNREACHABLE)
             self._active_cache = None
         logger.warning(
             "Unreachable image: picture id=%s path=%s - its location is not "
@@ -314,7 +398,7 @@ class UnprocessableImageRegistry:
         one that failed, and is dropped when it is rewritten or repaired.
         """
         if mtime_ns is _UNREACHABLE:
-            return _location_is_unreachable(path)
+            return _location_is_unreachable(path, self._library_locations)
         signature = self._stat_signature(path)
         return signature is not None and signature == (mtime_ns, size)
 

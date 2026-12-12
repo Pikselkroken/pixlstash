@@ -338,8 +338,8 @@ class StagingStatusResponse(BaseModel):
 
     staging_id: str
     stage: str
-    """One of ``staging`` / ``importing`` / ``completed`` / ``failed`` /
-    ``cancelled``."""
+    """One of ``staging`` / ``committing`` / ``importing`` / ``completed`` /
+    ``failed`` / ``cancelled``."""
 
     staged: int
     total: int
@@ -1823,6 +1823,18 @@ def register_routes(router, server):
                 status_code=409,
                 detail=f"Staging session already handed off (stage={session['stage']})",
             )
+        # The checks below can outlast a proxy's or the client's timeout. A
+        # poll meanwhile reads "committing", so a client whose commit got no
+        # answer waits instead of taking it for one that never started and
+        # discarding the files it hands off. A refused commit is put back.
+        session["stage"] = "committing"
+        try:
+            return _hand_off_staging_session(request, session, staging_id)
+        finally:
+            if session["stage"] == "committing":
+                session["stage"] = "staging"
+
+    def _hand_off_staging_session(request: Request, session: dict, staging_id: str):
         staged_files: list[dict] = session["staged_files"]
         if not staged_files:
             raise HTTPException(status_code=400, detail="No staged files to import")
@@ -1870,9 +1882,10 @@ def register_routes(router, server):
                 if parsed:
                     sidecar_tags_by_key[sidecar_key] = parsed
 
-        # Guard against committing more than the vault can hold: the background
-        # import copies each staged file into the canonical vault location before
-        # the staging dir is removed, so it briefly needs room for both.
+        # Guard against committing more than the vault can hold. The background
+        # import moves each staged file into the library, so the files need no
+        # more room than they take already; the 10% is headroom for thumbnails
+        # and the database.
         try:
             staged_bytes = sum(
                 os.path.getsize(entry["file_path"])
@@ -1880,7 +1893,7 @@ def register_routes(router, server):
                 if entry.get("file_path") and os.path.isfile(entry["file_path"])
             )
             free_bytes = shutil.disk_usage(server.vault.image_root).free
-            if int(staged_bytes * 1.1) > free_bytes:
+            if int(staged_bytes * 0.1) > free_bytes:
                 raise HTTPException(
                     status_code=507,
                     detail=(

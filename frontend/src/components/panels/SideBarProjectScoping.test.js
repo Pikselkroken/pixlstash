@@ -577,6 +577,24 @@ describe("Find in library (#2448)", () => {
     wrapper.unmount();
   });
 
+  it("keeps an input method's Escape in an empty field, and lets a plain one go", async () => {
+    // The field reads empty while a composition is under way, and the app's
+    // window Escape would leave whatever is open around it.
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    const find = wrapper.find('[data-testid="sidebar-find"]');
+    // The sidebar's root stands in for the window: the mount is detached.
+    const reached = vi.fn();
+    wrapper.element.addEventListener("keydown", reached);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "Escape", ...init });
+    }
+    expect(reached).not.toHaveBeenCalled();
+    await find.trigger("keydown", { key: "Escape" });
+    expect(reached).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("underlines a Folders project that matches by name", async () => {
     const wrapper = mountSidebar();
     await refreshAndSettle(wrapper);

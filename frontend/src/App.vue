@@ -1036,13 +1036,11 @@ watch(
 // --- Lifecycle ---
 onMounted(async () => {
   markStart("pixlstash:app-mounted-to-interactive");
-  // A full restore that failed after its socket closed reloaded this tab. The
-  // card stays until dismissed, since the user may have looked away meanwhile.
+  // A full restore that failed after its socket closed reloaded this tab.
   const restoreFailure = takeFullRestoreFailure();
   if (restoreFailure) {
     noticeStore.error(`Restore failed: ${restoreFailure}`, {
       key: "full-restore-failure",
-      timeout: 0,
     });
   }
   // Start the app-wide tasks poll so the title bar's Tasks pill is live

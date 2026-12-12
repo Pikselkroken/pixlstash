@@ -21,6 +21,7 @@
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
+    :in-scrapheap="isScrapheapView"
     :availablePlugins="availablePlugins"
     :comfyuiProgress="comfyuiProgress"
     :comfyuiProgressPercent="comfyuiProgressPercent"
@@ -598,7 +599,7 @@
         <div
           v-for="(img, idx) in gridImagesToRender"
           :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
-          :style="[getStackCardStyle(img), getJustifiedCardStyle(img, idx)]"
+          :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
             {
@@ -641,6 +642,26 @@
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
         >
+          <!-- An open stack's mark (#3670): an outline round the run of
+               members and a faint fill behind them, in the stack's hue. -->
+          <div
+            v-if="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+            class="stack-run-mark"
+            aria-hidden="true"
+            v-bind="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+          ></div>
           <div
             :class="[
               'thumbnail-card',
@@ -1004,12 +1025,6 @@
                   aria-hidden="true"
                 ></div>
               </template>
-              <!-- Stack band overlay (top+bottom color stripe for compact mode) -->
-              <div
-                v-if="getStackBandStyle(img)"
-                class="stack-band-overlay"
-                :style="getStackBandStyle(img)"
-              ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
                    about the tile, and hiding it until hover is what made stacks
@@ -1195,29 +1210,6 @@
         </AppButton>
         <AppButton variant="ghost" @click="handleGuestConsentRejected">
           No thanks
-        </AppButton>
-      </template>
-    </v-snackbar>
-
-    <!-- Clear impossible tags result + Undo -->
-    <v-snackbar
-      v-model="impossibleSnackbarVisible"
-      location="bottom"
-      :timeout="8000"
-      color="surface"
-      elevation="4"
-    >
-      <span>{{ impossibleSnackbarText }}</span>
-      <template #actions>
-        <AppButton
-          v-if="lastImpossibleRemoved.length"
-          variant="ghost"
-          @click="handleUndoImpossibleTags"
-        >
-          Undo
-        </AppButton>
-        <AppButton variant="ghost" @click="impossibleSnackbarVisible = false">
-          Dismiss
         </AppButton>
       </template>
     </v-snackbar>
@@ -1415,7 +1407,7 @@ import {
   squareCropBboxRect,
   coverBboxRect,
 } from "../../utils/squareCrop.js";
-import { errorMessage } from "../../utils/apiError.js";
+import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
 import {
   isSupportedImageFile,
   isSupportedVideoFile,
@@ -1921,10 +1913,6 @@ const allGridImages = ref([]);
 
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
-const impossibleSnackbarVisible = ref(false);
-const impossibleSnackbarText = ref("");
-// Stash of the last clear's removed {picture_id, tag} pairs, for Undo.
-const lastImpossibleRemoved = ref([]);
 
 async function handleClearImpossibleTags() {
   const pictureIds = selectedPictureIds();
@@ -1939,35 +1927,48 @@ async function handleClearImpossibleTags() {
     const body = await clearImpossibleTags(pictureIds, filters);
     const removed = Array.isArray(body?.removed) ? body.removed : [];
     const count = typeof body?.count === "number" ? body.count : removed.length;
-    lastImpossibleRemoved.value = removed;
-    impossibleSnackbarText.value =
+    noticeStore.success(
       count > 0
         ? `Removed ${count} tag${count === 1 ? "" : "s"}`
-        : "No impossible tags found";
-    impossibleSnackbarVisible.value = true;
+        : "No impossible tags found",
+      {
+        key: "impossible-tags",
+        action: removed.length
+          ? {
+              label: "Undo",
+              handler: () => {
+                handleUndoImpossibleTags(removed);
+              },
+            }
+          : null,
+      },
+    );
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to clear impossible tags:", e);
-    lastImpossibleRemoved.value = [];
-    impossibleSnackbarText.value = "Failed to clear impossible tags";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to clear impossible tags. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+    });
   } finally {
     clearingImpossibleTags.value = false;
   }
 }
 
-async function handleUndoImpossibleTags() {
-  const pairs = lastImpossibleRemoved.value;
-  if (!Array.isArray(pairs) || !pairs.length) return;
+async function handleUndoImpossibleTags(pairs) {
   try {
     await restoreImpossibleTags(pairs);
-    impossibleSnackbarVisible.value = false;
-    lastImpossibleRemoved.value = [];
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to restore impossible tags:", e);
-    impossibleSnackbarText.value = "Failed to undo";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to undo. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+      action: {
+        label: "Retry",
+        handler: () => {
+          handleUndoImpossibleTags(pairs);
+        },
+      },
+    });
   }
 }
 
@@ -1999,6 +2000,9 @@ const exportProgress = reactive({
   message: "",
   cancelRequested: false,
 });
+// Abort unmounts with the grid, so an export poll that gets no answer stops
+// retrying once this is set.
+let gridUnmounted = false;
 
 const pluginProgress = reactive({
   visible: false,
@@ -2744,6 +2748,7 @@ watch(
 );
 
 onUnmounted(() => {
+  gridUnmounted = true;
   window.removeEventListener("resize", triggerFaceOverlayRedraw);
   window.removeEventListener("drop", clearGridDragOverlay, true);
   window.removeEventListener("dragend", clearGridDragOverlay, true);
@@ -4235,7 +4240,7 @@ function showLockedDeleteNotice(message) {
     // user retrying a locked selection gets one card with a count, not a stack.
     key: "delete-skipped-locked",
     // The ordinary `warning` window, restated explicitly for one reason: to opt
-    // out of the action⇒sticky default (§6 rule 1). This card reports what just
+    // out of the longer action window (§6 rule 1). This card reports what just
     // happened to the current selection; it is not a companion to the unlock,
     // which is several clicks deep in a sidebar context menu and will outlast
     // any sane notice. It should be long gone by then. The reading-time floor
@@ -4409,10 +4414,7 @@ async function deleteSelected(
   if (moveTo) {
     // Copying can take time, so say that it started.
     // Same key as the outcome, which replaces this card when it lands.
-    noticeStore.info(`Moving to ${moveTo.name}…`, {
-      key: "pictures-move",
-      timeout: 0,
-    });
+    noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
   // Retain confirmed successes if a later chunk fails or loses its response.
@@ -6343,8 +6345,8 @@ onUnmounted(() => {
 const newBatch = useNewBatchStore();
 
 // The locked-delete cards (`showLockedDeleteNotice`) are scoped to the context
-// they describe: the sentence is about THIS selection in THIS view, and it
-// carries an action, so it is sticky and nothing would otherwise take it down.
+// they describe: the sentence is about THIS selection in THIS view, and its
+// timeout alone does not know when that selection changes.
 // The signature is everything the message asserts - which pictures are selected,
 // where they are being viewed, and which sets are locked. Change any of them and
 // the card is describing the past, so it goes. Unlocking the set is the
@@ -7065,8 +7067,7 @@ const {
   selectedStackId,
   selectedMultipleStackIds,
   mapGridImages,
-  getStackCardStyle,
-  getStackBandStyle,
+  getStackRunMark,
   getStackBadgeTint,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
@@ -8459,16 +8460,25 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       return;
     }
     // id → current slot, for results whose slot moved while the batch was in
-    // flight. Built once per batch (not per image) so the write-back stays linear.
+    // flight. Built once per batch (not per image) so the write-back stays linear,
+    // and only when a picture is no longer in its slot: it walks the whole grid,
+    // and a large library asks for thumbnails often, one picture at a time on a
+    // retry (#3662).
     // First occurrence wins: an expanded stack can repeat a picture id, and the
     // leader row is the one a positional write would have targeted.
-    const movedIndexById = new Map();
-    for (let i = 0; i < allGridImages.value.length; i += 1) {
-      const existingId = allGridImages.value[i]?.id;
-      if (existingId == null) continue;
-      const key = String(existingId);
-      if (!movedIndexById.has(key)) movedIndexById.set(key, i);
-    }
+    let movedIndexById = null;
+    const movedIndexOf = (id) => {
+      if (!movedIndexById) {
+        movedIndexById = new Map();
+        for (let i = 0; i < allGridImages.value.length; i += 1) {
+          const existingId = allGridImages.value[i]?.id;
+          if (existingId == null) continue;
+          const key = String(existingId);
+          if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+        }
+      }
+      return movedIndexById.get(String(id));
+    };
     for (let i = 0; i < gridImages.length; i++) {
       const img = gridImages[i];
       // Skip null-id slots: the snapshot was taken before the grid was fully
@@ -8489,7 +8499,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // holds the right picture, so the common no-movement case is unchanged.
       let targetIndex = start + i;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
-        const moved = movedIndexById.get(String(img.id));
+        const moved = movedIndexOf(img.id);
         if (moved === undefined) {
           // Picture left the grid entirely (filtered out, or collapsed into a
           // stack) - nothing to update.
@@ -8847,11 +8857,12 @@ let lightboxDeleteBusy = false;
  * behind leaves the grid the same way a grid delete's does, and the lightbox's
  * receipt carries the Undo.
  * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean}} [options] - from a key held down.
+ * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
+ *   held down; `ids` in place of `img`, the filmstrip menu's picks.
  */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const id = img?.id;
-  if (id == null || lightboxDeleteBusy) return;
+  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!ids.length || lightboxDeleteBusy) return;
   // Delete forever asks first: a held key must not open its confirm again the
   // moment it is cancelled.
   if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
@@ -8863,7 +8874,7 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
     // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
     // once it is confirmed.
     const removed = await deleteSelected(
-      [id],
+      ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
     );
@@ -9558,8 +9569,10 @@ async function exportCurrentViewToZip(options = {}) {
     }
 
     // No deadline: the server ends every export as completed or failed, and
-    // answers 404 once it has lost the task, so the loop always stops. A
-    // large export can run well past ten minutes.
+    // answers 404 once it has lost the task. A large export can run well past
+    // ten minutes. A status request with no answer is sent again, since the
+    // export runs on without the connection, and Abort or closing the grid
+    // ends the loop while the server stays out of reach.
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
@@ -9568,7 +9581,16 @@ async function exportCurrentViewToZip(options = {}) {
         exportProgress.visible = false;
         return;
       }
-      const statusBody = await getExportStatus(taskId);
+      let statusBody;
+      try {
+        statusBody = await getExportStatus(taskId);
+      } catch (err) {
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
+        console.warn("[EXPORT] No answer to the status poll; retrying.", err);
+        exportProgress.message = "Reconnecting to the server…";
+        await sleep(1000);
+        continue;
+      }
       const status = statusBody?.status;
       exportProgress.status = status || "in_progress";
       exportProgress.processed = statusBody?.processed || 0;
@@ -9699,7 +9721,16 @@ async function exportCurrentViewToFolder(options = {}) {
         exportProgress.visible = false;
         return;
       }
-      const statusBody = await getExportStatus(taskId);
+      let statusBody;
+      try {
+        statusBody = await getExportStatus(taskId);
+      } catch (err) {
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
+        console.warn("[EXPORT] No answer to the status poll; retrying.", err);
+        exportProgress.message = "Reconnecting to the server…";
+        await sleep(1000);
+        continue;
+      }
       const status = statusBody?.status;
       exportProgress.status = status || "in_progress";
       exportProgress.processed = statusBody?.processed || 0;

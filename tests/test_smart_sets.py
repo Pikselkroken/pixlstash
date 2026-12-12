@@ -381,7 +381,8 @@ def test_a_rule_refused_again_after_a_refresh_succeeds_is_logged_again(env, capl
 
 def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     """The owner sees why a smart set stopped changing: the listing's own
-    refusal from the last refresh, gone once the rule is accepted again."""
+    refusal from the last refresh, gone once the rule is accepted again, and
+    the save check's refusal for a rule no refresh has tried yet."""
     server, client = env
     accepted = "tag=smart-refused-list"
     refused = f"{accepted}&tag_confidence_below=hat%3A1.5"
@@ -406,15 +407,37 @@ def test_the_set_list_says_why_the_refresh_refused_a_stored_rule(env):
     refresh_smart_sets(server, [set_id])
     store(accepted)
     refresh_smart_sets(server, [set_id])
+    # As after a restart: no refresh has seen this rule, and it is refused.
     store(refused)
-    assert _row(client, set_id)["smart"]["refused"] is None
+    assert _row(client, set_id)["smart"]["refused"].startswith(
+        "Invalid tag confidence 'hat:1.5'"
+    )
 
 
-def test_a_refused_rule_is_logged_once_in_each_library(env, caplog, tmp_path):
+def test_a_refused_rule_is_logged_once_in_each_library(
+    env, caplog, tmp_path, monkeypatch
+):
     """Set ids start again in each library, so a set with the same id and rule
     in another library is another set: its refusal is logged there too, and
     each line names its library."""
     server, _ = env
+    # The module's refresher runs passes of its own, in whichever library is
+    # open when its timer fires. Keep it out while this test switches library:
+    # no new events reach it, a pending pass is dropped, a running one ends.
+    # The next event after the test schedules a pass as usual.
+    refresher = server.smart_set_refresher
+    monkeypatch.setattr(server, "smart_set_refresher", None)
+    deadline = time.monotonic() + 10
+    while True:
+        with refresher._lock:
+            if refresher._timer is not None:
+                refresher._timer.cancel()
+                refresher._timer = None
+            refresher._rerun = False
+            if not refresher._running:
+                break
+        assert time.monotonic() < deadline, "the module's refresh pass never ended"
+        time.sleep(0.01)
     refused = "tag=smart-refused-library&tag_confidence_below=hat%3A1.5"
 
     def add_refused_set(session, set_id=None):
@@ -566,6 +589,19 @@ def test_a_character_ids_value_that_is_no_person_id_is_ignored(
         assert answers[0] == answers[1], path
 
 
+@pytest.mark.parametrize("person", [pytest.param(str(2**63), id="past-64-bits"), "٣"])
+def test_the_stats_refuse_a_person_id_that_is_no_number(env, person):
+    """The stats refuse "nobody" already. The first is past what a database
+    id holds, and ``int()`` would read the second as person 3."""
+    _, client = env
+    for character_id in (person, "nobody"):
+        r = client.get("/pictures/stats", params={"character_id": character_id})
+        assert (r.status_code, r.json().get("detail")) == (
+            400,
+            "Invalid character_id",
+        ), character_id
+
+
 @pytest.mark.parametrize(
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )
@@ -589,12 +625,68 @@ def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
 
 def test_the_likeness_sort_refuses_reference_person_zero(env):
     """No person has id 0. Read as no reference, a 0 would have the count
-    count every picture with a face while the listing stays empty."""
+    count every picture with a face while the listing stays empty. A set's
+    listing refuses it the same way."""
     _, client = env
     params = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "0"}
-    for path in ("/pictures", "/pictures/count"):
+    r = client.post("/picture_sets", json={"name": f"Zero likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    for path in ("/pictures", "/pictures/count", f"/picture_sets/{set_id}"):
         r = client.get(path, params=params)
         assert r.status_code == 400, (path, r.text)
+
+
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
+    """A person matches no face, and a reference must name someone, as the
+    listing answers them."""
+    server, client = env
+    alike, other = _pictures(server, "set-likeness", [3, 3])
+    r = client.post("/characters", json={"name": f"Set likeness {uuid.uuid4()}"})
+    assert r.status_code == 200, r.text
+    reference = r.json()["character"]["id"]
+
+    def add_faces(session):
+        for picture_id, character_id in ((alike, reference), (other, None)):
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character_id,
+                    bbox=[0, 0, 10, 10],
+                    features=np.ones(3, dtype=np.float32).tobytes(),
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+    r = client.post("/picture_sets", json={"name": f"Set likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(
+        f"/picture_sets/{set_id}/members", json={"picture_ids": [alike, other]}
+    )
+    assert r.status_code in (200, 201), r.text
+
+    def pictures(**params):
+        r = client.get(
+            f"/picture_sets/{set_id}", params={"sort": "CHARACTER_LIKENESS", **params}
+        )
+        assert r.status_code == 200, (params, r.text)
+        return [picture["id"] for picture in r.json()["pictures"]]
+
+    assert pictures(character_id=person, reference_character_id=reference) == []
+    assert pictures(character_id=reference, reference_character_id=reference) == [alike]
+    r = client.get(
+        f"/picture_sets/{set_id}",
+        params={"sort": "CHARACTER_LIKENESS", "reference_character_id": person},
+    )
+    assert (r.status_code, r.json().get("detail")) == (
+        400,
+        "reference_character_id must be a person's id",
+    )
 
 
 def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
