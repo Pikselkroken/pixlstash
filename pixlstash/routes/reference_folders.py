@@ -474,8 +474,9 @@ def create_router(server) -> APIRouter:
         leaves out the picture's, so a long one still fits. The source goes
         last, once the copy holds the name, and only while it is still the
         file that was copied; one that cannot be removed takes its copy away
-        again. A source removed, or replaced by another file, once the copy has
-        opened it counts as moved: the copy has all its bytes.
+        again, if the copy is still the file at that name. A source removed, or
+        replaced by another file, once the copy has opened it counts as moved:
+        the copy has all its bytes.
 
         Raises:
             FileExistsError: If *destination* is taken; nothing was moved.
@@ -522,6 +523,7 @@ def create_router(server) -> APIRouter:
         except Exception:
             discard_partial(staged)
             raise
+        published = file_signature(destination)
         if unlink_source(source, copied):
             return
         if file_signature(source) != copied:
@@ -533,14 +535,12 @@ def create_router(server) -> APIRouter:
                 destination,
             )
             return
-        try:
-            os.remove(destination)
-        except OSError as exc:
+        if not unlink_source(destination, published):
             logger.warning(
-                "Could not remove %s after a failed move of %s onto it: %s",
+                "Kept %s after a failed move of %s onto it: another file took its"
+                " name, or it could not be removed.",
                 destination,
                 source,
-                exc,
             )
         raise OSError(f"Could not remove {source} once it was copied.")
 

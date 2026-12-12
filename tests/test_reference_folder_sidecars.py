@@ -35,6 +35,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
+from pixlstash.services.model_mover import unlink_source
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
@@ -2059,6 +2060,43 @@ def test_a_copy_to_another_drive_keeps_a_file_saved_at_the_source_name(
         {"cat.png": picture},
     )
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
+def test_a_failed_copy_to_another_drive_keeps_a_file_saved_over_the_copy(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves a file over the picture's copy on another drive,
+    and the picture then cannot be removed. The move fails and both files
+    stay."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    kept = []
+
+    def save_over_the_copy_and_keep_the_source(path, copied):
+        if not kept:
+            kept.append(path)
+            _save_by_rename(os.path.join(dest_dir, "cat.png"))
+            return False
+        return unlink_source(path, copied)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.unlink_source",
+        save_over_the_copy_and_keep_the_source,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": picture},
+        {"cat.png": b"another file"},
+    )
 
 
 @pytest.mark.skipif(
