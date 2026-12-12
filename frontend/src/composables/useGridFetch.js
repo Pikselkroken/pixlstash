@@ -33,6 +33,7 @@ import {
   workflowFilterParams,
   colourFilterParams,
   dateFilterParams,
+  faceClusterFilterParams,
 } from "../stores/useFilterStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -296,10 +297,9 @@ export function useGridFetch(
   // The Likeness filter's cluster: only in one person's view, which is the
   // only view whose clusters it numbers.
   function _appendFaceClusterParams(params) {
-    const pick = filterStore.faceClusterFilter;
-    if (!pick) return;
-    params.set("face_cluster", String(pick.cluster));
-    params.set("face_cluster_threshold", String(pick.threshold));
+    faceClusterFilterParams(filterStore).forEach(([name, value]) =>
+      params.set(name, value),
+    );
   }
 
   function _appendSelectionParams(
@@ -688,7 +688,9 @@ export function useGridFetch(
     };
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
-    const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    // A debounced call brings the intent it was asked with (`preserveScroll`).
+    const fetchStartedWithPreserveScroll =
+      options?.preserveScroll === true || preserveScrollOnNextFetch.value;
     let scrollAnchor = null;
     const fetchKey = buildGridFetchKey();
     if (
@@ -749,7 +751,9 @@ export function useGridFetch(
       sortedFetchStartedAt = getNowMs();
       startSmartScoreProgress(loadId, activeSortKey);
     }
-    const requestId = Date.now();
+    // The load's own number, not the clock: two loads can start in one
+    // millisecond, and the older must still see that it was overtaken.
+    const requestId = loadId;
     fetchAllGridImages.lastRequestId = requestId;
     // A suggestion search's ranked list and its picture rows, cached in
     // `cache` against the subject `id` (under `key`) so neither slider costs a
@@ -979,7 +983,11 @@ export function useGridFetch(
         // Unlike the id-list/search modes below, streaming writes allGridImages
         // through its own return paths and never reaches the shared lightboxOpen
         // guard. Defer the whole reconcile to lightbox close instead.
-        if (lightboxOpen.value) {
+        // Only a reload is deferred: the grid's first load has no sequence to
+        // protect, and a lightbox opened from the URL (a reload, the detached
+        // window) needs it for its filmstrip. The detached window's lightbox
+        // never closes, so a deferred first load would never arrive (#3713).
+        if (lightboxOpen.value && hasLoadedOnce.value) {
           pendingLightboxGridRefresh.value = true;
           // We started the sort progress bar above but are deferring this fetch
           // to lightbox-close, so it will never reach the completion below.
@@ -1251,12 +1259,11 @@ export function useGridFetch(
         // from the top while the person waits (#3337). `break stream` hands
         // the rows to the shared path after this branch. The pictures on
         // screen now count as already seen, so nothing flashes as new.
-        // ponytail: whole-list read, so only up to IN_PLACE_MAX cards; a
-        // larger grid keeps the placeholder stream and its first-page speed.
-        const IN_PLACE_MAX = 20000;
+        // Any size (#3417): the placeholder stream blanks a grid the person
+        // is looking at and refills it from the top, and on a large library
+        // a few stacks in a row kept it blank for minutes.
         if (
           fetchStartedWithPreserveScroll &&
-          allGridImages.value.length <= IN_PLACE_MAX &&
           allGridImages.value.some((img) => img?.id != null)
         ) {
           fetchMode = "stream-in-place";
@@ -1424,18 +1431,18 @@ export function useGridFetch(
           }),
         );
         // Tail batch: for collections where the gap exceeds TAIL_THRESHOLD.
-        // `.catch` keeps it from becoming an unhandled rejection if we bail out
-        // (stale requestId) before awaiting it below.
-        const tailReqPromise = (
-          shouldFetchTailEarly
-            ? timeRequest(
-                streamPictures(streamQuery, {
-                  offset: potentialLastBatchStart,
-                  batchLimit: LAST_BATCH,
-                }),
-              )
-            : Promise.resolve(null)
-        ).catch(() => null);
+        // The side `.catch` keeps it from becoming an unhandled rejection if we
+        // bail out (stale requestId, failed first batch) before awaiting it
+        // below; the await itself still throws, so a failed tail fails the load.
+        const tailReqPromise = shouldFetchTailEarly
+          ? timeRequest(
+              streamPictures(streamQuery, {
+                offset: potentialLastBatchStart,
+                batchLimit: LAST_BATCH,
+              }),
+            )
+          : Promise.resolve(null);
+        tailReqPromise.catch(() => {});
 
         const firstResTimed = await firstReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
@@ -1618,6 +1625,8 @@ export function useGridFetch(
       syncExpandAllStacksFromFetchedImages();
       images = collapseStackImages(images);
       const shouldHighlight = highlightNextFetch.value && hasLoadedOnce.value;
+      // Read before this load counts as loaded: see the streaming branch.
+      const parkForLightbox = lightboxOpen.value && hasLoadedOnce.value;
       const nextIdSet = new Set(
         Array.isArray(images)
           ? images
@@ -1656,7 +1665,7 @@ export function useGridFetch(
           scrollWrapper.value.scrollTop,
         );
       }
-      if (lightboxOpen.value) {
+      if (parkForLightbox) {
         // Don't replace allGridImages while the lightbox is open - the filmstrip
         // and prev/next navigation read from it directly. Store the fetched
         // result and apply it once the lightbox closes.
@@ -1896,6 +1905,9 @@ export function useGridFetch(
   // The calls a debounce window folds into one keep any force among them
   // (#3417). A plain debounce runs with the last call's options, so an
   // unforced call just after a stack dropped the stack's forced refetch.
+  // The same holds for `preserveScroll`: a caller that must keep the place
+  // passes it, because the `preserveScrollOnNextFetch` flag is read only
+  // when the window closes, and a live update in between can clear it.
   let debouncedOptions = null;
   const runDebouncedFetch = debounce(() => {
     const options = debouncedOptions;
@@ -1908,6 +1920,9 @@ export function useGridFetch(
         ...debouncedOptions,
         ...options,
         force: debouncedOptions?.force === true || options.force === true,
+        preserveScroll:
+          debouncedOptions?.preserveScroll === true ||
+          options.preserveScroll === true,
       };
     }
     runDebouncedFetch();

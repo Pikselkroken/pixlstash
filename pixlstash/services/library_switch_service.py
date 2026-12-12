@@ -86,6 +86,15 @@ class LibrarySwitchError(LibraryError):
     """A switch was refused or failed, with the session left on its old library."""
 
 
+def _busy_error(busy: str) -> LibrarySwitchError:
+    """The refusal for a switch that *busy* work holds the library against."""
+    return LibrarySwitchError(
+        f"This library is busy: {busy}. Switching now would leave that work "
+        "writing into the other library, so it waits. Let it finish, or stop "
+        "it, then switch."
+    )
+
+
 def _bring_up(vault, label: str) -> None:
     """Build the inference engine, then start the vault's background workers.
 
@@ -266,6 +275,12 @@ class LibrarySwitchService:
             if target.is_active:
                 logger.info("Library %s is already active; nothing to do", target.name)
                 return target
+            # Asked before the drain: `begin_switch` turns every request away
+            # until the readers are gone, and the work named here holds its
+            # lease for minutes, so the wait could only end in this refusal.
+            busy = self._what_is_holding_the_library()
+            if busy:
+                raise _busy_error(busy)
             try:
                 self._server.library_coordinator.begin_switch()
             except RuntimeError as exc:
@@ -277,11 +292,7 @@ class LibrarySwitchService:
                 # sentence to hand the owner, so name the work instead.
                 busy = self._what_is_holding_the_library()
                 if busy:
-                    raise LibrarySwitchError(
-                        f"This library is busy: {busy}. Switching now would "
-                        "leave that work writing into the other library, so it "
-                        "waits. Let it finish, or stop it, then switch."
-                    ) from exc
+                    raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
             try:
                 return self._swap(target)

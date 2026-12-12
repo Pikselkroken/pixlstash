@@ -22,6 +22,7 @@ from pixlstash.routes.pictures._serving import (
     strip_shared_metadata,
 )
 from pixlstash.services import share_service
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,9 @@ def create_router(server) -> APIRouter:
             return _not_found
 
         apply_wm = bool(getattr(matched_token, "watermark", False))
+        if apply_wm and pic.is_video:
+            logger.info("Refused shared video id=%s to a watermark link", pic_id)
+            return HTMLResponse(content=VIDEO_WATERMARK_REFUSAL, status_code=403)
         wm_bytes = (
             share_service.get_user_watermark_bytes(
                 server.hub_engine, matched_token.user_id

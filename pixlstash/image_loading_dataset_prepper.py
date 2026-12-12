@@ -41,11 +41,6 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
                 if not cap.isOpened():
                     logger.error(f"Could not open video file: {img_path}")
                     return None
-                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                if frame_count < 1:
-                    logger.error(f"No frames found in video: {img_path}")
-                    cap.release()
-                    return None
                 frame_indices = [0]
                 images = []
                 for idx_frame in frame_indices:

@@ -21,6 +21,7 @@
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
+    :in-scrapheap="isScrapheapView"
     :availablePlugins="availablePlugins"
     :comfyuiProgress="comfyuiProgress"
     :comfyuiProgressPercent="comfyuiProgressPercent"
@@ -598,7 +599,7 @@
         <div
           v-for="(img, idx) in gridImagesToRender"
           :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
-          :style="[getStackCardStyle(img), getJustifiedCardStyle(img, idx)]"
+          :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
             {
@@ -641,6 +642,26 @@
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
         >
+          <!-- An open stack's mark (#3670): an outline round the run of
+               members and a faint fill behind them, in the stack's hue. -->
+          <div
+            v-if="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+            class="stack-run-mark"
+            aria-hidden="true"
+            v-bind="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+          ></div>
           <div
             :class="[
               'thumbnail-card',
@@ -1004,12 +1025,6 @@
                   aria-hidden="true"
                 ></div>
               </template>
-              <!-- Stack band overlay (top+bottom color stripe for compact mode) -->
-              <div
-                v-if="getStackBandStyle(img)"
-                class="stack-band-overlay"
-                :style="getStackBandStyle(img)"
-              ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
                    about the tile, and hiding it until hover is what made stacks
@@ -1195,29 +1210,6 @@
         </AppButton>
         <AppButton variant="ghost" @click="handleGuestConsentRejected">
           No thanks
-        </AppButton>
-      </template>
-    </v-snackbar>
-
-    <!-- Clear impossible tags result + Undo -->
-    <v-snackbar
-      v-model="impossibleSnackbarVisible"
-      location="bottom"
-      :timeout="8000"
-      color="surface"
-      elevation="4"
-    >
-      <span>{{ impossibleSnackbarText }}</span>
-      <template #actions>
-        <AppButton
-          v-if="lastImpossibleRemoved.length"
-          variant="ghost"
-          @click="handleUndoImpossibleTags"
-        >
-          Undo
-        </AppButton>
-        <AppButton variant="ghost" @click="impossibleSnackbarVisible = false">
-          Dismiss
         </AppButton>
       </template>
     </v-snackbar>
@@ -1921,10 +1913,6 @@ const allGridImages = ref([]);
 
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
-const impossibleSnackbarVisible = ref(false);
-const impossibleSnackbarText = ref("");
-// Stash of the last clear's removed {picture_id, tag} pairs, for Undo.
-const lastImpossibleRemoved = ref([]);
 
 async function handleClearImpossibleTags() {
   const pictureIds = selectedPictureIds();
@@ -1939,35 +1927,48 @@ async function handleClearImpossibleTags() {
     const body = await clearImpossibleTags(pictureIds, filters);
     const removed = Array.isArray(body?.removed) ? body.removed : [];
     const count = typeof body?.count === "number" ? body.count : removed.length;
-    lastImpossibleRemoved.value = removed;
-    impossibleSnackbarText.value =
+    noticeStore.success(
       count > 0
         ? `Removed ${count} tag${count === 1 ? "" : "s"}`
-        : "No impossible tags found";
-    impossibleSnackbarVisible.value = true;
+        : "No impossible tags found",
+      {
+        key: "impossible-tags",
+        action: removed.length
+          ? {
+              label: "Undo",
+              handler: () => {
+                handleUndoImpossibleTags(removed);
+              },
+            }
+          : null,
+      },
+    );
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to clear impossible tags:", e);
-    lastImpossibleRemoved.value = [];
-    impossibleSnackbarText.value = "Failed to clear impossible tags";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to clear impossible tags. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+    });
   } finally {
     clearingImpossibleTags.value = false;
   }
 }
 
-async function handleUndoImpossibleTags() {
-  const pairs = lastImpossibleRemoved.value;
-  if (!Array.isArray(pairs) || !pairs.length) return;
+async function handleUndoImpossibleTags(pairs) {
   try {
     await restoreImpossibleTags(pairs);
-    impossibleSnackbarVisible.value = false;
-    lastImpossibleRemoved.value = [];
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to restore impossible tags:", e);
-    impossibleSnackbarText.value = "Failed to undo";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to undo. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+      action: {
+        label: "Retry",
+        handler: () => {
+          handleUndoImpossibleTags(pairs);
+        },
+      },
+    });
   }
 }
 
@@ -2597,11 +2598,16 @@ function buildThumbnailInfoKey(imageId, infoKey) {
   return `${imageId}-${infoKey}`;
 }
 
-function measureTextWidth(text, el) {
+// `font` is the element's resolved CSS font shorthand; pass `undefined` to
+// resolve it here. Resolving per CALL means one getComputedStyle per call —
+// callers in a loop must hoist it and pass it in, or every measurement forces
+// a synchronous style recalculation (see setThumbnailInfoRef's scheduling
+// note: these reads must never interleave with Vue's patch mutations).
+function measureTextWidth(text, el, font) {
   if (!textMeasureContext || !el) return 0;
-  const font = getInfoFont(el);
-  if (font) {
-    textMeasureContext.font = font;
+  const resolved = font !== undefined ? font : getInfoFont(el);
+  if (resolved) {
+    textMeasureContext.font = resolved;
   }
   return textMeasureContext.measureText(text).width;
 }
@@ -2610,13 +2616,15 @@ function truncateTextToFit(fullText, el) {
   if (!fullText || !el) return "";
   const maxWidth = el.clientWidth || 0;
   if (!maxWidth) return fullText;
-  if (measureTextWidth(fullText, el) <= maxWidth) return fullText;
+  // One getComputedStyle for the whole word loop, not one per word.
+  const font = getInfoFont(el);
+  if (measureTextWidth(fullText, el, font) <= maxWidth) return fullText;
   const words = fullText.split(/\s+/).filter(Boolean);
   if (!words.length) return "";
   let current = "";
   for (const word of words) {
     const next = current ? `${current} ${word}` : word;
-    if (measureTextWidth(next, el) <= maxWidth) {
+    if (measureTextWidth(next, el, font) <= maxWidth) {
       current = next;
     } else {
       break;
@@ -2639,12 +2647,37 @@ function updateThumbnailInfoDisplay(key, fullText, el) {
   }
 }
 
+// Template ref callback: Vue calls function refs unconditionally on EVERY
+// patch of every card (an inline arrow is a new identity each render), so a
+// single selection change — which re-renders the grid several times over —
+// runs this ~300× per render. Measuring the text inside it (getComputedStyle
+// + clientWidth per word, interleaved with Vue's DOM mutations) forced a
+// synchronous style recalculation per read against an ever-growing dirty set:
+// quadratic in selection size, seconds per click (the "deselection is slow"
+// hunt, Dec 2026). Keep the callback O(1) bookkeeping and measure in ONE
+// coalesced batch on the next frame, when style/layout has settled and the
+// reads that follow are cheap.
+let thumbnailInfoRefreshScheduled = false;
+function scheduleThumbnailInfoRefresh() {
+  if (thumbnailInfoRefreshScheduled) return;
+  thumbnailInfoRefreshScheduled = true;
+  const run = () => {
+    thumbnailInfoRefreshScheduled = false;
+    refreshAllThumbnailInfoDisplays();
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(run);
+  } else {
+    setTimeout(run, 16);
+  }
+}
+
 function setThumbnailInfoRef(imageId, infoKey, fullText, el) {
   const key = buildThumbnailInfoKey(imageId, infoKey);
   if (el) {
     thumbnailInfoRefs[key] = el;
     thumbnailInfoFullMap[key] = fullText || "";
-    updateThumbnailInfoDisplay(key, fullText || "", el);
+    scheduleThumbnailInfoRefresh();
   } else {
     delete thumbnailInfoRefs[key];
     delete thumbnailInfoFullMap[key];
@@ -4239,7 +4272,7 @@ function showLockedDeleteNotice(message) {
     // user retrying a locked selection gets one card with a count, not a stack.
     key: "delete-skipped-locked",
     // The ordinary `warning` window, restated explicitly for one reason: to opt
-    // out of the action⇒sticky default (§6 rule 1). This card reports what just
+    // out of the longer action window (§6 rule 1). This card reports what just
     // happened to the current selection; it is not a companion to the unlock,
     // which is several clicks deep in a sidebar context menu and will outlast
     // any sane notice. It should be long gone by then. The reading-time floor
@@ -4413,10 +4446,7 @@ async function deleteSelected(
   if (moveTo) {
     // Copying can take time, so say that it started.
     // Same key as the outcome, which replaces this card when it lands.
-    noticeStore.info(`Moving to ${moveTo.name}…`, {
-      key: "pictures-move",
-      timeout: 0,
-    });
+    noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
   // Retain confirmed successes if a later chunk fails or loses its response.
@@ -6347,8 +6377,8 @@ onUnmounted(() => {
 const newBatch = useNewBatchStore();
 
 // The locked-delete cards (`showLockedDeleteNotice`) are scoped to the context
-// they describe: the sentence is about THIS selection in THIS view, and it
-// carries an action, so it is sticky and nothing would otherwise take it down.
+// they describe: the sentence is about THIS selection in THIS view, and its
+// timeout alone does not know when that selection changes.
 // The signature is everything the message asserts - which pictures are selected,
 // where they are being viewed, and which sets are locked. Change any of them and
 // the card is describing the past, so it goes. Unlocking the set is the
@@ -7069,8 +7099,7 @@ const {
   selectedStackId,
   selectedMultipleStackIds,
   mapGridImages,
-  getStackCardStyle,
-  getStackBandStyle,
+  getStackRunMark,
   getStackBadgeTint,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
@@ -7111,6 +7140,7 @@ const {
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    imagesLoading,
   },
   props,
   emit,
@@ -7136,6 +7166,7 @@ const {
 // Set tabs on the cards, and dropping a set onto a card (#3320).
 const {
   cardSetTabs,
+  refreshSetIds,
   openSetFromTab,
   setDropFor,
   handleSetDragOver,
@@ -7144,6 +7175,7 @@ const {
 } = useGridSetTabs({
   allGridImages,
   lastFetchedGridImages,
+  pendingGridImages,
   selectedImageIds,
   viewedSetIds: normalizedSelectedSetIds,
   isReadOnly,
@@ -8461,16 +8493,25 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       return;
     }
     // id → current slot, for results whose slot moved while the batch was in
-    // flight. Built once per batch (not per image) so the write-back stays linear.
+    // flight. Built once per batch (not per image) so the write-back stays linear,
+    // and only when a picture is no longer in its slot: it walks the whole grid,
+    // and a large library asks for thumbnails often, one picture at a time on a
+    // retry (#3662).
     // First occurrence wins: an expanded stack can repeat a picture id, and the
     // leader row is the one a positional write would have targeted.
-    const movedIndexById = new Map();
-    for (let i = 0; i < allGridImages.value.length; i += 1) {
-      const existingId = allGridImages.value[i]?.id;
-      if (existingId == null) continue;
-      const key = String(existingId);
-      if (!movedIndexById.has(key)) movedIndexById.set(key, i);
-    }
+    let movedIndexById = null;
+    const movedIndexOf = (id) => {
+      if (!movedIndexById) {
+        movedIndexById = new Map();
+        for (let i = 0; i < allGridImages.value.length; i += 1) {
+          const existingId = allGridImages.value[i]?.id;
+          if (existingId == null) continue;
+          const key = String(existingId);
+          if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+        }
+      }
+      return movedIndexById.get(String(id));
+    };
     for (let i = 0; i < gridImages.length; i++) {
       const img = gridImages[i];
       // Skip null-id slots: the snapshot was taken before the grid was fully
@@ -8491,7 +8532,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // holds the right picture, so the common no-movement case is unchanged.
       let targetIndex = start + i;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
-        const moved = movedIndexById.get(String(img.id));
+        const moved = movedIndexOf(img.id);
         if (moved === undefined) {
           // Picture left the grid entirely (filtered out, or collapsed into a
           // stack) - nothing to update.
@@ -8849,11 +8890,12 @@ let lightboxDeleteBusy = false;
  * behind leaves the grid the same way a grid delete's does, and the lightbox's
  * receipt carries the Undo.
  * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean}} [options] - from a key held down.
+ * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
+ *   held down; `ids` in place of `img`, the filmstrip menu's picks.
  */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const id = img?.id;
-  if (id == null || lightboxDeleteBusy) return;
+  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!ids.length || lightboxDeleteBusy) return;
   // Delete forever asks first: a held key must not open its confirm again the
   // moment it is cancelled.
   if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
@@ -8865,7 +8907,7 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
     // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
     // once it is confirmed.
     const removed = await deleteSelected(
-      [id],
+      ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
     );
@@ -9089,6 +9131,8 @@ defineExpose({
   // `stack_count` is derived per stack and is absent from a card's /metadata
   // read, so the per-card refresh cannot repair it.
   refreshStackFacets,
+  // The set tabs' reconcile, for the same reason: `set_ids` is a listing value.
+  refreshSetIds,
   // Same shape, different value: a card's thumbnail URL comes from the batch
   // thumbnail endpoint and is absent from /metadata, so refreshGridImage alone
   // cannot repair a tile whose FILE changed (an in-place rotate, or an undo of

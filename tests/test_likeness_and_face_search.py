@@ -1149,6 +1149,65 @@ def test_likeness_search_by_set_still_scope_filters_results_for_a_share_token(
     assert ids["far"] not in returned, "out-of-scope picture leaked"
 
 
+def test_likeness_search_by_set_uses_only_the_members_a_project_token_sees(set_env):
+    """A picture taken out of a project stays in the project's sets. For a
+    project token, the centroid, cohesion and signature tags come from the
+    members in the project, so ``m3`` changes nothing the link is told."""
+    client, server, ids, _sets = set_env
+    resp = client.post(f"{API_PREFIX}/projects", json={"name": "Shoot"})
+    assert resp.status_code == 200, resp.text
+    project_id = resp.json()["id"]
+    set_id = _create_set(client, "Shoot picks", [ids[k] for k in ("m1", "m2", "m3")])
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_ids": [project_id]}
+    )
+    assert resp.status_code == 200, resp.text
+    for key, mode in (("near", "add"), ("m3", "remove")):
+        resp = client.patch(
+            f"{API_PREFIX}/pictures/project",
+            json={"picture_ids": [ids[key]], "project_id": project_id, "mode": mode},
+        )
+        assert resp.status_code == 200, resp.text
+    resp = client.post(
+        f"{API_PREFIX}/users/me/token",
+        json={
+            "description": "project share",
+            "scope": "READ",
+            "resource_type": "project",
+            "resource_id": project_id,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
+
+    def near(search_client, headers=None):
+        resp = _likeness_search(
+            search_client,
+            headers,
+            source_set_id=set_id,
+            exclude_set_id=set_id,
+            include_tag_counts=True,
+            top_n=500,
+        )
+        assert resp.status_code == 200, resp.text
+        row = next(r for r in resp.json() if r["picture_id"] == ids["near"])
+        return row["likeness"], row["cohesion"], row["tags_total"]
+
+    # m1 and m2: the centroid leans towards m2, the two agree at 0.9, and
+    # `dog` is on half of them.
+    assert near(TestClient(server.api), headers) == (
+        pytest.approx(0.955, abs=1e-3),
+        pytest.approx(0.9, abs=1e-3),
+        3,
+    )
+    # All three: the centroid is +x and `dog` is on one member of three.
+    assert near(client) == (
+        pytest.approx(0.98, abs=1e-3),
+        pytest.approx(0.78, abs=1e-2),
+        2,
+    )
+
+
 def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     """A set (and a library) spanning a CLIP model change still searches: the
     odd-width member is left out of the centroid and out of the candidates."""
@@ -1163,10 +1222,88 @@ def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     assert ids["odd"] not in returned
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, person):
+    """A person filter that names no one answers as an unknown id does. A
+    reference that names no one is refused, as "nobody" already was. The
+    filter, and a reference past 64 bits, were a 500."""
+    client, _server, ids, _sets = set_env
+    path = f"{API_PREFIX}/pictures/{ids['m1']}/character_likeness"
+    answers = []
+    for character_id in (person, "987654321"):
+        r = client.get(
+            path, params={"reference_character_id": 1, "character_id": character_id}
+        )
+        assert r.status_code == 200, r.text
+        answers.append(r.json())
+    assert answers[0] == answers[1]
+    batch = f"{API_PREFIX}/pictures/character_likeness/batch"
+    for r in (
+        client.get(path, params={"reference_character_id": person}),
+        client.post(
+            batch, json={"reference_character_id": person, "picture_ids": [ids["m1"]]}
+        ),
+        client.post(
+            batch,
+            json={
+                "reference_character_id": 1,
+                "picture_ids": [ids["m1"]],
+                "character_id": person,
+            },
+        ),
+        client.post(
+            f"{API_PREFIX}/pictures/score_character_likeness",
+            files=[("files", ("a.png", random_png(0), "image/png"))],
+            data={"reference_character_id": person},
+        ),
+    ):
+        assert r.status_code == 422, (r.request.url, r.text)
+
+
+def test_batch_character_likeness_reads_a_zero_padded_person_id(set_env):
+    """Leading zeros name the same person, however many, even past the 4,300
+    digits int() accepts."""
+    client, _server, ids, _sets = set_env
+    answers = []
+    for character_id in ("1", "0" * 5000 + "1"):
+        r = client.post(
+            f"{API_PREFIX}/pictures/character_likeness/batch",
+            json={
+                "reference_character_id": 1,
+                "picture_ids": [ids["m1"]],
+                "character_id": character_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        answers.append(r.json())
+    assert answers[0] == answers[1]
+
+
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, person):
+    """Each refuses "nobody" already. Past 64 bits each was a 500."""
+    client, _server, ids, _sets = set_env
+    face = f"{API_PREFIX}/pictures/face-search"
+    likeness = f"{API_PREFIX}/pictures/likeness-search"
+    source = {"source_picture_id": ids["m1"]}
+    for path, params, status in (
+        (face, {**source, "character_id": person}, 400),
+        (face, {**source, "exclude_character_id": person}, 422),
+        (face, {"source_character_id": person}, 422),
+        (likeness, {**source, "character_id": person}, 400),
+    ):
+        r = client.post(path, params=params)
+        assert r.status_code == status, (path, params, r.text)
+
+
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
     "Cluster N", in the view's order (reference first), on both the plain and
-    the likeness-sorted path, and the count agrees."""
+    the likeness-sorted path, and the count and the stats agree."""
     client, server, ids, sets = set_env
     resp = client.post(f"{API_PREFIX}/characters", json={"name": "Ida"})
     assert resp.status_code == 200, resp.text
@@ -1240,10 +1377,14 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert sorted(p["id"] for p in resp.json()["pictures"]) == sorted(
             ids[k] for k in small
         )
-        # Search and the likeness groups read it too: without a person they
-        # refuse it rather than ignore it. (The fixture's embeddings are not
-        # CLIP's, so a text search finds nothing to narrow.)
-        for path, extra in (("search", {"query": "picture"}), ("likeness-groups", {})):
+        # Search, the likeness groups and the stats read it too: without a
+        # person they refuse it rather than ignore it. (The fixture's
+        # embeddings are not CLIP's, so a text search finds nothing to narrow.)
+        for path, extra in (
+            ("search", {"query": "picture"}),
+            ("likeness-groups", {}),
+            ("stats", {}),
+        ):
             resp = client.get(
                 f"{API_PREFIX}/pictures/{path}", params={"face_cluster": 1, **extra}
             )
@@ -1272,6 +1413,25 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida},
+            headers=shared,
+        )
+        assert resp.status_code == 200, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 1},
+            headers=shared,
+        )
+        assert resp.status_code == 403, resp.text
+        # Cached before the swap below, after which Cluster 2 is other pictures.
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(small)
 
         # Picking the small cluster as the reference moves it to Cluster 1.
         resp = client.put(
@@ -1295,6 +1455,12 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(big)
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(big)
 
         # A cluster belongs to one person.
         resp = client.get(f"{API_PREFIX}/pictures", params={"face_cluster": 1})

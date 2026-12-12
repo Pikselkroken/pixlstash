@@ -12,10 +12,12 @@ the owner would be its own regression.
 """
 
 import asyncio
+import errno
 import functools
 import io
 import logging
 import os
+import queue
 import tempfile
 import threading
 import time
@@ -28,14 +30,18 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.db_models import Character, Picture, PictureSet, PictureSetMember, Tag
+from pixlstash.event_types import EventType
 from pixlstash.routes.pictures import _import as import_routes
 from pixlstash.routes.pictures._helpers import _create_picture_imports
 from pixlstash.server import Server
+from pixlstash.services import model_mover
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
+from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
+from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import wait_for_import_task
+from tests.utils import upload_pictures_and_wait, wait_for_import_task
 
 API = "/api/v1"
 
@@ -159,6 +165,136 @@ def test_staging_import_happy_path(owner_server):
     assert len(r.json()) == 1
     staging_dir = os.path.join(_srv.vault.image_root, ".staging", staging_id)
     assert not os.path.isdir(staging_dir), "Staging dir must be removed after import"
+
+
+def test_a_staged_file_is_moved_into_the_library_so_no_second_copy_needs_room(
+    owner_server, monkeypatch
+):
+    """A volume with room for the staged files once takes the commit, and the
+    library file is the staged file itself, moved rather than copied. It gets a
+    fresh modification time, so the library root scan leaves it to the import
+    however long ago it was staged."""
+    srv, client = owner_server
+    r = client.post(f"{API}/pictures/import/staging", json={"total_files": 1})
+    assert r.status_code == 200, r.text
+    staging_id = r.json()["staging_id"]
+    r = client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("moved-in.png", _png_bytes((223, 101, 17)), "image/png"))],
+    )
+    assert r.status_code == 200, r.text
+    (entry,) = srv.staging_sessions[staging_id]["staged_files"]
+    staged_long_ago = time.time() - 2 * _ROOT_SETTLE_S
+    os.utime(entry["file_path"], (staged_long_ago, staged_long_ago))
+    staged = os.stat(entry["file_path"])
+    real_disk_usage = import_routes.shutil.disk_usage
+
+    def room_for_one_copy(path):
+        usage = real_disk_usage(path)
+        if path != srv.vault.image_root:
+            return usage
+        return usage._replace(free=staged.st_size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_routes.shutil, "disk_usage", room_for_one_copy)
+        r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    _wait_for_stage(client, staging_id, target=("completed",))
+
+    (file_path,) = srv.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.file_path).where(
+                Picture.original_file_name == "moved-in.png"
+            )
+        ).all()
+    )
+    published = os.stat(os.path.join(srv.vault.image_root, *file_path.split("/")))
+    assert (published.st_dev, published.st_ino) == (staged.st_dev, staged.st_ino)
+    assert time.time() - published.st_mtime < _ROOT_SETTLE_S
+
+
+def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
+    tmp_path, monkeypatch
+):
+    """A layout folder can be a mount inside the library root, and a rename
+    cannot cross into it: the picture is written there from its bytes."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((40, 160, 90)))
+    library = tmp_path / "library"
+    library.mkdir()
+    real_replace = os.replace
+
+    def no_rename_across_the_mount(src, dst, *args, **kwargs):
+        if os.fspath(src) == str(staged):
+            raise OSError(errno.EXDEV, "Invalid cross-device link", os.fspath(src))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: False)
+    monkeypatch.setattr(os, "replace", no_rename_across_the_mount)
+    pic = ImageUtils.create_picture_from_file(
+        str(library), str(staged), move_source=True
+    )
+
+    assert (library / pic.file_path).read_bytes() == staged.read_bytes()
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
+    tmp_path, monkeypatch, move
+):
+    """A rename refused at the last step (a bind mount of the same drive, a
+    virus scan holding the file) or a failed write raises, and the name it
+    claimed is gone: no empty file stays in the library."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((90, 40, 160)))
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: move)
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "held by another program")
+
+    real_open = open
+
+    def claim_that_cannot_be_written(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if mode == "xb":
+            handle.write = refused
+        return handle
+
+    if move:
+        monkeypatch.setattr(os, "replace", refused)
+    else:
+        monkeypatch.setattr(
+            image_utils, "open", claim_that_cannot_be_written, raising=False
+        )
+    with pytest.raises(PermissionError):
+        ImageUtils.create_picture_from_file(str(library), str(staged), move_source=True)
+
+    assert os.listdir(library) == []
+    assert staged.exists()
+
+
+def test_a_staged_link_is_written_out_not_moved_in_as_a_link(tmp_path):
+    """A link in the staging folder is read through, as a copy did, so the
+    library gets the picture and not a link to it."""
+    target = tmp_path / "target.png"
+    target.write_bytes(_png_bytes((10, 200, 30)))
+    staged = tmp_path / "staged.png"
+    try:
+        staged.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    library = tmp_path / "library"
+    library.mkdir()
+
+    pic = ImageUtils.create_picture_from_file(
+        str(library), str(staged), move_source=True
+    )
+
+    published = library / pic.file_path
+    assert not published.is_symlink()
+    assert published.read_bytes() == target.read_bytes()
 
 
 def test_staging_import_dedupes_identical_files(owner_server):
@@ -343,6 +479,32 @@ def test_staging_cancel_after_the_import_ended_is_refused_unpolled(owner_server)
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.status_code == 409, r.text
     assert _wait_for_stage(client, staging_id)["imported_count"] == 1
+
+
+def test_an_upload_import_cancelled_while_queued_gives_the_library_back(
+    owner_server, monkeypatch
+):
+    """A queued import cancelled before it runs, as a full restore drains the
+    queue, still gives back the library lease its commit took."""
+    srv, client = owner_server
+    runner = srv.vault._task_runner
+    # A queue no worker reads, so the committed import stays queued.
+    monkeypatch.setattr(runner, "_queue", queue.PriorityQueue())
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    coordinator = srv.library_coordinator
+    assert coordinator._readers.get(coordinator.generation, 0) == 1
+
+    runner.cancel_pending_tasks()
+    assert srv.staging_sessions[staging_id]["task"].status.value == "cancelled"
+    assert coordinator._readers.get(coordinator.generation, 0) == 0
 
 
 def test_commit_that_fails_to_submit_leaves_the_session_staging(
@@ -1289,6 +1451,41 @@ def test_an_import_ending_after_a_long_stage_survives_the_next_import(
     assert response.status_code == 200, response.text
     next_task_id = response.json()["task_id"]
     assert wait_for_import_task(client, next_task_id)["status"] == "completed"
+
+
+def test_a_one_shot_import_announces_its_pictures_before_it_reports_completed(
+    owner_server, monkeypatch
+):
+    """A caller that polls until "completed" has already been sent the
+    import's announcements, so a watcher it installs next sees none of them."""
+    srv, client = owner_server
+    delivered = []
+    real_notify = srv.vault.notify
+
+    def slow_notify(kind, payload=None):
+        if kind in (EventType.CHANGED_PICTURES, EventType.PICTURE_IMPORTED):
+            time.sleep(0.5)  # a slow listener
+        delivered.append((kind, payload))
+        return real_notify(kind, payload)
+
+    monkeypatch.setattr(srv.vault, "notify", slow_notify)
+    files = [("file", ("a.png", _png_bytes(), "image/png"))]
+
+    status = upload_pictures_and_wait(client, files)
+    assert EventType.PICTURE_IMPORTED in [kind for kind, _ in delivered]
+
+    # Importing the file again after scrapheaping its picture restores it and
+    # imports nothing new.
+    picture_id = status["results"][0]["picture_id"]
+    assert client.delete(f"{API}/pictures/{picture_id}").status_code == 200
+    delivered.clear()
+    upload_pictures_and_wait(client, files)
+    restored = {
+        "source": "external",
+        "origin_client_id": None,
+        "change_kind": "updated",
+    }
+    assert (EventType.CHANGED_PICTURES, restored) in delivered
 
 
 def _record_planner_holds(srv, monkeypatch) -> tuple:

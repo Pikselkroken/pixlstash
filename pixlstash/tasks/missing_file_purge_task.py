@@ -123,9 +123,10 @@ class MissingFilePurgeTask(BaseTask):
                 logger.warning(
                     "MissingFilePurgeTask: SKIPPING picture %s - its "
                     "location is unreachable (the library folder holding %s, "
-                    "or a link target's folder, is missing or empty; unplugged "
-                    "drive or network share?). Not purging, because the file "
-                    "may still exist.",
+                    "or a link target's folder, is missing or empty, or a "
+                    "folder on its path cannot be read; unplugged drive, "
+                    "network share or permissions?). Not purging, because the "
+                    "file may still exist.",
                     pic.id,
                     resolved,
                 )
@@ -165,6 +166,11 @@ class MissingFilePurgeTask(BaseTask):
             self._revoke_removed("picture", purged_ids)
         for picture_id in purged_ids:
             self._db.unprocessable_images.discard(picture_id)
+        # Nothing else removes a thumbnail once no row names it.
+        deleted = set(purged_ids)
+        for pic in missing:
+            if pic.id in deleted:
+                ImageUtils.remove_thumbnail(image_root, pic.file_path)
         purged = len(purged_ids)
         logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
         return {"purged": purged, "repaired": repaired, "deferred": deferred}

@@ -1,5 +1,5 @@
-// The lightbox filmstrip's picks for Compare: Ctrl or Cmd picks a thumb, a
-// plain click still goes to it, and each pick says which side it lands on.
+// The lightbox filmstrip's picks: Ctrl or Cmd picks a thumb, a plain click
+// still goes to it, and each pick wears its place in the order picked.
 
 import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -42,17 +42,27 @@ describe("LightboxFilmstrip picks", () => {
     expect(strip.emitted("select")).toEqual([[0]]);
   });
 
+  it("asks for the run up to a thumb on a Shift-click", async () => {
+    const strip = mountStrip();
+    await strip.findAll(".filmstrip-thumb")[2].trigger("click", {
+      shiftKey: true,
+    });
+    expect(strip.emitted("pick-range")[0][0].id).toBe(3);
+    expect(strip.emitted("pick")).toBeUndefined();
+    expect(strip.emitted("select")).toBeUndefined();
+  });
+
   it("hands a right-click on a thumb to the lightbox's menu", async () => {
     const strip = mountStrip();
     await strip.findAll(".filmstrip-thumb")[1].trigger("contextmenu");
     expect(strip.emitted("context-menu")[0][0].id).toBe(5);
   });
 
-  it("marks each pick with the side it lands on, A then B", () => {
+  it("numbers each pick in the order picked", () => {
     const strip = mountStrip(["5", "7"]);
     const thumbs = strip.findAll(".filmstrip-thumb");
-    expect(thumbs[1].find(".filmstrip-badge--pick").text()).toBe("A");
-    expect(thumbs[0].find(".filmstrip-badge--pick").text()).toBe("B");
+    expect(thumbs[1].find(".filmstrip-badge--pick").text()).toBe("1");
+    expect(thumbs[0].find(".filmstrip-badge--pick").text()).toBe("2");
     expect(thumbs[2].find(".filmstrip-badge--pick").exists()).toBe(false);
     expect(thumbs[1].classes()).toContain("filmstrip-thumb--picked");
     expect(thumbs[2].attributes("aria-pressed")).toBe("false");

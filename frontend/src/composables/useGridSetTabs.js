@@ -5,7 +5,10 @@
 // the rules are utils/setDrag.js.
 
 import { computed, onUnmounted, ref, watch } from "vue";
-import { bulkAddPicturesToSet } from "../api/pictureSets.js";
+import {
+  bulkAddPicturesToSet,
+  getPictureSetMembership,
+} from "../api/pictureSets.js";
 import { useEntityListsStore } from "../stores/useEntityListsStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
@@ -22,6 +25,8 @@ import {
  * @param {Object} deps
  * @param {import("vue").Ref<Array<Object>>} deps.allGridImages
  * @param {import("vue").Ref<Array<Object>>} deps.lastFetchedGridImages
+ * @param {import("vue").Ref<Array<Object>|null>} deps.pendingGridImages - the
+ *   list a fetch parked while the lightbox was open; closing it installs that.
  * @param {import("vue").Ref<Array>} deps.selectedImageIds
  * @param {import("vue").Ref<Array<number>>} deps.viewedSetIds - the sets the
  *   grid is showing, whose tabs would say nothing.
@@ -31,6 +36,7 @@ import {
 export function useGridSetTabs({
   allGridImages,
   lastFetchedGridImages,
+  pendingGridImages,
   selectedImageIds,
   viewedSetIds,
   isReadOnly,
@@ -183,8 +189,65 @@ export function useGridSetTabs({
   });
   onUnmounted(stopListening);
 
+  // Picture id -> the newest refreshSetIds read naming it. An undo's read and
+  // its redo's can answer in either order; only the newer one may write.
+  const newestSetIdsRead = new Map();
+
+  /** Every row the grid shows or will show for the given picture ids. */
+  function rowsFor(ids) {
+    return [
+      ...new Set([
+        ...(allGridImages.value || []),
+        ...(lastFetchedGridImages?.value || []),
+        ...(pendingGridImages?.value || []),
+      ]),
+    ].filter((item) => item?.id != null && ids.has(String(item.id)));
+  }
+
+  /**
+   * Re-read the sets of the named cards, for a `set_ids` event: an undo, a
+   * redo or a change made in another window.
+   *
+   * @param {Array<number|string>} pictureIds
+   */
+  async function refreshSetIds(pictureIds) {
+    if (isReadOnly.value) return;
+    const rows = rowsFor(new Set((pictureIds || []).map(String)));
+    if (!rows.length) return;
+    const ids = [...new Set(rows.map((item) => Number(item.id)))];
+    const read = {};
+    for (const id of ids) newestSetIdsRead.set(String(id), read);
+    let membership = null;
+    try {
+      // Deleted too: the listing's `set_ids` counts a binned picture's sets.
+      membership = await getPictureSetMembership(ids, { includeDeleted: true });
+    } catch (err) {
+      console.error("Could not re-read set tabs", { pictureIds: ids, err });
+    }
+    const owned = new Set(
+      ids.map(String).filter((id) => newestSetIdsRead.get(id) === read),
+    );
+    for (const id of owned) newestSetIdsRead.delete(id);
+    if (membership === null) return;
+    const setsOf = new Map();
+    for (const [setId, memberIds] of Object.entries(membership || {})) {
+      for (const memberId of memberIds) {
+        const key = String(memberId);
+        if (!setsOf.has(key)) setsOf.set(key, []);
+        setsOf.get(key).push(Number(setId));
+      }
+    }
+    // Looked up again: a card refresh may have replaced a row meanwhile.
+    for (const item of rowsFor(owned)) {
+      item.set_ids = [...(setsOf.get(String(item.id)) || [])].sort(
+        (a, b) => a - b,
+      );
+    }
+  }
+
   return {
     cardSetTabs,
+    refreshSetIds,
     openSetFromTab,
     setDropFor,
     handleSetDragOver,

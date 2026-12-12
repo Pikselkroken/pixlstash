@@ -9,6 +9,7 @@ function makeHarness(overrides = {}) {
     insertGridImagesById: vi.fn(),
     refreshGridImage: vi.fn(),
     refreshStackFacets: vi.fn(),
+    refreshSetIds: vi.fn(),
     applyRotatedCards: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
@@ -603,6 +604,98 @@ describe("useGridRealtimeSync: stack-facet updates (stack_count)", () => {
     // vanish; only the covers are `updated`.
     expect(res.reason).toBe("foreign-ui-removed");
     expect(h.grid.refreshStackFacets).not.toHaveBeenCalled();
+  });
+});
+
+describe("useGridRealtimeSync: set-membership updates (set_ids)", () => {
+  // This window's own undo, and a change made in another window.
+  it.each([MY_ID, OTHER_ID])("re-reads the set tabs (origin %s)", (origin) => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: origin,
+      picture_ids: [3, 4],
+      change_kind: "updated",
+      fields: ["set_ids"],
+    });
+    expect(res).toEqual({ action: "targeted", reason: "set-facet-refresh" });
+    expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.refreshGridImage).not.toHaveBeenCalled();
+  });
+});
+
+// A stack made, merged or unstacked by the stacks routes. Cards have to fold
+// away or appear, which a badge patch cannot do, so another tab re-reads its
+// grid. The acting tab already refetches after its own write, so its echo
+// stays a badge patch: a second reload there is what used to blank the grid.
+describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
+  const membership = (extra) => ({
+    type: "pictures_changed",
+    picture_ids: [1, 2, 3],
+    change_kind: "updated",
+    fields: ["stack_count", "stack_id"],
+    ...extra,
+  });
+
+  it("another tab re-reads its grid", () => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: OTHER_ID }),
+    );
+    expect(res.action).toBe("reload");
+    expect(res.reason).toBe("foreign-ui-stack-membership");
+    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.grid.refreshStackFacets).not.toHaveBeenCalled();
+  });
+
+  it("the acting tab does not reload: it patches badges only", () => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: MY_ID }),
+    );
+    expect(res.reason).toBe("stack-facet-refresh");
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.grid.refreshStackFacets).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  it("the acting tab does not reload under the stack-time sort either", () => {
+    const h = makeHarness({ selectedSort: "STACK_UPDATED_AT" });
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: MY_ID }),
+    );
+    expect(res.reason).toBe("stack-facet-refresh");
+    expect(h.reload).not.toHaveBeenCalled();
+  });
+
+  it("another tab reloads under the stack-time sort", () => {
+    const h = makeHarness({ selectedSort: "STACK_UPDATED_AT" });
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: OTHER_ID }),
+    );
+    expect(res.action).toBe("reload");
+    expect(h.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a change from outside the UI raises the pill, never a reload", () => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage(
+      membership({ source: "external", origin_client_id: null }),
+    );
+    expect(res.action).toBe("pill");
+    expect(res.reason).toBe("external-stack-membership");
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.wsStore.addSortChangedExternalIds).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  it("another tab defers under an open lightbox", () => {
+    const h = makeHarness({ lightboxOpen: true });
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: OTHER_ID }),
+    );
+    expect(res.action).toBe("deferred");
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
   });
 });
 

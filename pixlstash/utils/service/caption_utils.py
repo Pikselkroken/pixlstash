@@ -406,7 +406,7 @@ def sync_picture_sidecar(
                 bool(current_tags),
             )
             new_mtime = (
-                write_sidecar(target, ", ".join(current_tags))
+                write_sidecar(target, ", ".join(current_tags), folder)
                 if target is not None
                 else None
             )
@@ -426,7 +426,9 @@ def sync_picture_sidecar(
                 bool(description),
             )
             new_mtime = (
-                write_sidecar(target, description) if target is not None else None
+                write_sidecar(target, description, folder)
+                if target is not None
+                else None
             )
             if new_mtime is not None:
                 pic_db.description_file = target

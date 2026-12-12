@@ -116,7 +116,10 @@ function makeHarness({
 describe("useGridFetch sort-progress lifecycle", () => {
   it("dismisses the sort progress bar when a sorted fetch is deferred for an open overlay", async () => {
     const { grid, refs, startSmartScoreProgress, completeSmartScoreProgress } =
-      makeHarness({ lightboxOpen: true });
+      makeHarness({
+        lightboxOpen: true,
+        extraRefs: { hasLoadedOnce: ref(true) },
+      });
 
     await grid.fetchAllGridImages({ force: true, showProgress: true });
 
@@ -126,6 +129,53 @@ describe("useGridFetch sort-progress lifecycle", () => {
     expect(refs.pendingLightboxGridRefresh.value).toBe(true);
     // …and crucially the bar was dismissed instead of being stranded forever.
     expect(completeSmartScoreProgress).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A lightbox opened from the URL (a reload with ?overlay=, and always the
+// detached Lightbox window) is up before the grid's first load. That load must
+// land: the filmstrip is built from it, and the detached window's lightbox
+// never closes to apply a deferred one (#3713). Reloads stay deferred.
+describe("useGridFetch: the first load lands under an open lightbox", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("streams the grid in, and defers nothing", async () => {
+    const pics = [{ id: 11 }, { id: 12 }, { id: 13 }];
+    getPictureCount.mockResolvedValue({ count: pics.length });
+    streamPictures.mockResolvedValue({ pictures: pics });
+    const { grid, refs } = makeHarness({ lightboxOpen: true });
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value.map((r) => r.id)).toEqual([11, 12, 13]);
+    expect(refs.pendingLightboxGridRefresh.value).toBe(false);
+  });
+
+  it("writes a search's rows to the grid, not to the parked list", async () => {
+    searchPictures.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    const { grid, refs } = makeHarness({ lightboxOpen: true });
+    useSearchStore().searchQuery = "coffee";
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value.map((r) => r.id)).toEqual([1, 2]);
+    expect(refs.pendingGridImages.value).toBe(null);
+  });
+
+  it("still parks a search's reload until the lightbox closes", async () => {
+    searchPictures.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    const { grid, refs } = makeHarness({
+      lightboxOpen: true,
+      extraRefs: { hasLoadedOnce: ref(true) },
+    });
+    useSearchStore().searchQuery = "coffee";
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value).toEqual([]);
+    expect(refs.pendingGridImages.value.map((r) => r.id)).toEqual([1, 2]);
   });
 });
 
@@ -259,6 +309,27 @@ describe("useGridFetch streaming path", () => {
     // trimmed length.
     expect(refs.visibleEnd.value).toBe(3);
     expect(refs.lastFetchedGridImages.value).toHaveLength(3);
+  });
+
+  it("fails the load when the early tail batch fails, rather than showing a shorter grid", async () => {
+    // 2,000 pictures: a 200-row first batch, a 200-row early tail from 1,800,
+    // and the background batch between them.
+    getPictureCount.mockResolvedValue({ count: 2000 });
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) =>
+      offset === 1800
+        ? Promise.reject(new Error("Network Error"))
+        : Promise.resolve({
+            pictures: Array.from({ length: batchLimit }, (_, i) => ({
+              id: offset + i + 1,
+            })),
+          }),
+    );
+    const { grid } = makeHarness();
+
+    const outcome = await grid.fetchAllGridImages({ force: true });
+
+    expect(grid.imagesError.value).toBe("Network Error");
+    expect(outcome.success).toBe(false);
   });
 
   // The Stacks segments moved the store and the grid refetched, but the default
@@ -410,6 +481,40 @@ describe("useGridFetch streaming path", () => {
 
     expect(streamPictures.mock.calls[0][0]).not.toContain("stack_state");
     expect(getPictureCount.mock.calls[0][0]).not.toContain("stack_state");
+  });
+});
+
+describe("useGridFetch: a load the next one overtook", () => {
+  beforeEach(() => {
+    getPictureCount.mockReset();
+    streamPictures.mockReset();
+    getPictureCount.mockResolvedValue({ count: 2 });
+  });
+
+  it("never writes its rows over the next view's, even when both start in one millisecond", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      let answerFirst;
+      streamPictures
+        .mockImplementationOnce(
+          () => new Promise((resolve) => (answerFirst = resolve)),
+        )
+        .mockResolvedValueOnce({ pictures: [{ id: 101 }, { id: 102 }] });
+      const { grid, refs } = makeHarness();
+
+      const first = grid.fetchAllGridImages({ force: true });
+      await vi.waitFor(() => expect(streamPictures).toHaveBeenCalledTimes(1));
+      useFilterStore().favouriteOnlyFilter = true;
+      await grid.fetchAllGridImages({ force: true });
+      answerFirst({ pictures: [{ id: 1 }, { id: 2 }] });
+      await first;
+
+      expect(refs.allGridImages.value.map((row) => row.id)).toEqual([
+        101, 102,
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
@@ -798,7 +903,10 @@ describe("useGridFetch debounced refetch (#3417)", () => {
 
   it("keeps a force when a later unforced call lands in the same window", async () => {
     vi.useFakeTimers();
-    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    const { grid, callbacks } = makeHarness({
+      lightboxOpen: true,
+      extraRefs: { hasLoadedOnce: ref(true) },
+    });
     grid.debouncedFetchAllGridImages({ force: true });
     grid.debouncedFetchAllGridImages();
     await vi.advanceTimersByTimeAsync(1000);
@@ -808,7 +916,10 @@ describe("useGridFetch debounced refetch (#3417)", () => {
 
   it("does not carry a force into the next window", async () => {
     vi.useFakeTimers();
-    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    const { grid, callbacks } = makeHarness({
+      lightboxOpen: true,
+      extraRefs: { hasLoadedOnce: ref(true) },
+    });
     grid.debouncedFetchAllGridImages({ force: true });
     await vi.advanceTimersByTimeAsync(1000);
     grid.debouncedFetchAllGridImages();
@@ -817,5 +928,111 @@ describe("useGridFetch debounced refetch (#3417)", () => {
     expect(forces[0]).toBe(true);
     // The second, unforced call may be deduped; it must never run forced.
     expect(forces.slice(1)).not.toContain(true);
+  });
+});
+
+describe("useGridFetch: a refetch that keeps the place on a large library (#3417)", () => {
+  // Above the old 20,000-card limit, where a stack's refetch blanked the grid.
+  const TOTAL = 30_000;
+
+  beforeEach(() => {
+    getPictureCount.mockReset();
+    streamPictures.mockReset();
+    getPictureCount.mockResolvedValue({ count: TOTAL });
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) =>
+      Promise.resolve({
+        pictures: streamedRows(offset, Math.min(batchLimit, TOTAL - offset)),
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function loadedHarness() {
+    const harness = makeHarness();
+    harness.refs.allGridImages.value = Array.from(
+      { length: TOTAL },
+      (_, i) => ({ id: i + 1, idx: i }),
+    );
+    return harness;
+  }
+
+  it("reads the whole list while the cards stay up, never a placeholder grid", async () => {
+    const { grid, refs, callbacks } = loadedHarness();
+    refs.preserveScrollOnNextFetch.value = true;
+    const grids = [];
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+      grids.push(refs.allGridImages.value);
+      return Promise.resolve({
+        pictures: streamedRows(offset, Math.min(batchLimit, TOTAL - offset)),
+      });
+    });
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(callbacks.onGridFetchDone.mock.calls[0][0].fetchMode).toBe(
+      "stream-in-place",
+    );
+    expect(getPictureCount).not.toHaveBeenCalled();
+    expect(grids.every((rows) => rows.every((row) => row.id != null))).toBe(
+      true,
+    );
+    expect(refs.allGridImages.value).toHaveLength(TOTAL);
+  });
+
+  it("keeps a place-keeping call's place when a live update clears the flag before the debounce fires", async () => {
+    vi.useFakeTimers();
+    const { grid, refs, callbacks } = loadedHarness();
+    refs.preserveScrollOnNextFetch.value = true;
+    grid.debouncedFetchAllGridImages({ force: true, preserveScroll: true });
+    // ImageGrid's wsUpdateKey watcher, with the person scrolled down.
+    refs.preserveScrollOnNextFetch.value = false;
+
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(callbacks.onGridFetchDone).toHaveBeenCalledTimes(1);
+    expect(callbacks.onGridFetchDone.mock.calls[0][0].fetchMode).toBe(
+      "stream-in-place",
+    );
+  });
+
+  it("keeps the place when a later call without it lands in the same window", async () => {
+    vi.useFakeTimers();
+    const { grid, callbacks } = loadedHarness();
+    grid.debouncedFetchAllGridImages({ force: true, preserveScroll: true });
+    grid.debouncedFetchAllGridImages({ force: true });
+
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(callbacks.onGridFetchDone).toHaveBeenCalledTimes(1);
+    expect(callbacks.onGridFetchDone.mock.calls[0][0].fetchMode).toBe(
+      "stream-in-place",
+    );
+  });
+
+  it("still reads the bare flag when the window closes, so a caller that clears it gets a fresh stream", async () => {
+    vi.useFakeTimers();
+    const { grid, refs, callbacks } = loadedHarness();
+    // ImageGrid's gridVersion watcher: call, then clear the flag.
+    refs.preserveScrollOnNextFetch.value = true;
+    grid.debouncedFetchAllGridImages({ force: true });
+    refs.preserveScrollOnNextFetch.value = false;
+
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(callbacks.onGridFetchDone.mock.calls[0][0].fetchMode).toBe("stream");
+  });
+
+  it("does not carry the place into the next window", async () => {
+    vi.useFakeTimers();
+    const { grid, callbacks } = loadedHarness();
+    grid.debouncedFetchAllGridImages({ force: true, preserveScroll: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    grid.debouncedFetchAllGridImages({ force: true });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    const modes = callbacks.onGridFetchDone.mock.calls.map((c) => c[0].fetchMode);
+    expect(modes).toEqual(["stream-in-place", "stream"]);
   });
 });
