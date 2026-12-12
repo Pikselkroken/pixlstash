@@ -666,8 +666,8 @@ function dropDraft(setId, layerId) {
   drafts.value = rest;
 }
 
-/** Saves one layer's strength in its set and offers Undo. `before` null is the Undo itself, which
- * also replaces a change to that layer still waiting to be saved. */
+/** Saves one layer's strength in its set and offers Undo; answers whether it was saved. `before` null
+ * is the Undo itself, which also replaces a change to that layer still waiting to be saved. */
 function saveStrength({ setId, layerId, name, value, before }) {
   clearTimeout(pendingStrengths.get(layerId)?.timer);
   pendingStrengths.delete(layerId);
@@ -678,7 +678,7 @@ function saveStrength({ setId, layerId, name, value, before }) {
         `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
       );
       dropDraft(setId, layerId);
-      return;
+      return false;
     }
     const ok = await attemptSave(() =>
       skin.saveSet(setId, {
@@ -690,21 +690,24 @@ function saveStrength({ setId, layerId, name, value, before }) {
     );
     // Saved, or not and the error says so: either way the slider shows what the set holds.
     dropDraft(setId, layerId);
-    if (!ok || before == null || before === value) return;
+    if (!ok || before == null || before === value) return ok;
     // The row's Undo is the only one: no notice for a save that worked.
     if (selectedSetId.value === setId) {
       undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
     }
+    return true;
   });
 }
 
 /** Puts a layer back to its strength before `saved`, from the Undo on its row. */
-function undoStrength(saved) {
+async function undoStrength(saved) {
+  const ok = await saveStrength({ ...saved, value: saved.before, before: null });
+  // A failed Undo keeps its button to try again (the error notice says why), and a newer save's Undo stays.
+  if (!ok || undoable.value[saved.layerId] !== saved) return;
   const { [saved.layerId]: _done, ...rest } = undoable.value;
   undoable.value = rest;
   // The row's Undo button goes with it: the layer's slider takes the focus.
   nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
-  return saveStrength({ ...saved, value: saved.before, before: null });
 }
 
 /** Saves a change after any save still out, keeping the user's message on failure. */

@@ -470,6 +470,7 @@ describe("SkinDetailSection", () => {
     await settle();
     const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
     input.element.value = "0.6";
+    await input.trigger("input");
     await input.trigger("change");
     await new Promise((r) => setTimeout(r, 600));
     await settle();
@@ -497,6 +498,7 @@ describe("SkinDetailSection", () => {
     expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
     const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
     input.element.value = "0.6";
+    await input.trigger("input");
     await input.trigger("change");
     await new Promise((r) => setTimeout(r, 600));
     await settle();
@@ -506,7 +508,13 @@ describe("SkinDetailSection", () => {
     expect(undo.attributes("aria-label")).toBe("Undo Blemishes · six visibility, back to 0.80");
     expect(wrapper.find('[data-testid="skin-detail-undo-7"]').exists()).toBe(false);
 
+    // An Undo that fails to save keeps its button, so it can be pressed again.
+    skinApi.patchSkinSet.mockRejectedValueOnce(new Error("offline"));
     await undo.trigger("click");
+    await settle();
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
     await settle();
     expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
       layers: [
