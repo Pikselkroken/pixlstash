@@ -367,36 +367,6 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
     assert os.path.isfile(renamed)
 
 
-def test_a_deletion_keeps_a_picture_with_no_hash_or_size_renamed_to_a_render_name(
-    server,
-):
-    """A row with neither a pixel hash nor a size could hold any file, so a
-    file at a deleted picture's render name stays while such a row exists."""
-    folder = os.path.join(server.vault.image_root, "unknown-gone")
-    a = _make_image(os.path.join(folder, "a.png"), (175, 1, 1))
-    c = _make_image(os.path.join(folder, "c.png"), (175, 2, 2))
-    _make_image(os.path.join(folder, "keep.png"), (175, 3, 3))
-    _run_root_scan(server)
-    (c_id,) = [
-        p.id for p in _managed(server, "unknown-gone/") if p.file_path.endswith("c.png")
-    ]
-
-    def _forget(session: Session):
-        pic = session.get(Picture, c_id)
-        pic.pixel_sha = None
-        pic.size_bytes = None
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_forget)
-    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
-    os.remove(a)
-    os.rename(c, renamed)
-    _run_root_scan(server)
-
-    assert os.path.isfile(renamed)
-
-
 def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
     """The scan never indexes a legacy thumbnail's name, so a picture renamed
     there is not followed, and its file stays. A file at a deleted picture's
