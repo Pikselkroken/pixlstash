@@ -1609,6 +1609,11 @@ def test_move_reference_picture_auto_renames_on_collision(server, tmp_path):
     assert os.path.isfile(pic.file_path)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows normalises cat\\.. away before it follows a link, and so does "
+    "ntpath.realpath: the sidecar stays in the destination",
+)
 def test_move_reference_picture_blocks_sidecar_escaping_destination(server, tmp_path):
     """A sidecar suffix must not relocate the sidecar out of the destination.
 
