@@ -8,8 +8,10 @@
   against a reference character without persisting anything.
 
 Object scope: the single-id GET is a per-object data endpoint declared
-``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally). The batch
-and upload endpoints filter inline via ``fetch_scope_allowed_picture_ids`` /
+``PICTURE_SCOPED`` in ``pixlstash/authz/registry.py`` (gated centrally), and the
+gate checks its ``reference_character_id`` and ``character_id`` against the
+token's characters (``character_query_params``). The batch and upload endpoints
+filter inline via ``fetch_scope_allowed_picture_ids`` /
 ``fetch_scope_allowed_character_ids``.
 """
 
@@ -38,6 +40,7 @@ from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
+    fetch_scope_allowed_set_ids,
 )
 
 from ._faces import _DetectedFace
@@ -259,39 +262,45 @@ def register_routes(router, server):
         if not context:
             raise HTTPException(status_code=404, detail="Picture not found")
 
-        def has_assigned_faces(session):
-            face = session.exec(
-                select(Face.id).where(
+        def fetch_assignments(session):
+            named = session.exec(
+                select(Face.character_id).where(
                     Face.picture_id == pic_id,
                     Face.character_id.is_not(None),
                 )
-            ).first()
-            return face is not None
-
-        def is_in_picture_set(session):
-            member = session.exec(
-                select(PictureSetMember.picture_id).where(
+            ).all()
+            filed = session.exec(
+                select(PictureSetMember.set_id).where(
                     PictureSetMember.picture_id == pic_id
                 )
-            ).first()
-            return member is not None
+            ).all()
+            return set(named), set(filed)
 
-        if character_id == "UNASSIGNED" and (
-            server.vault.db.run_task(has_assigned_faces)
-            or server.vault.db.run_task(is_in_picture_set)
-        ):
-            # Eligibility-ineligible: a final answer, nothing more to compute.
-            return {
-                "picture_id": pic_id,
-                "character_likeness": None,
-                "eligible": False,
-                "ready": True,
-            }
+        if character_id == "UNASSIGNED":
+            named, filed = server.vault.db.run_task(fetch_assignments)
+            # A scoped token counts only the people and sets it can see
+            # (``AssignmentScope``).
+            visible_characters = fetch_scope_allowed_character_ids(server, request)
+            visible_sets = fetch_scope_allowed_set_ids(server, request)
+            if visible_characters is not None:
+                named &= visible_characters
+            if visible_sets is not None:
+                filed &= visible_sets
+            if named or filed:
+                # Eligibility-ineligible: a final answer, nothing more to compute.
+                return {
+                    "picture_id": pic_id,
+                    "character_likeness": None,
+                    "eligible": False,
+                    "ready": True,
+                }
 
         def fetch_face_ids(session):
             query = select(Face.id).where(Face.picture_id == pic_id)
             if character_id == "UNASSIGNED":
-                query = query.where(Face.character_id.is_(None))
+                # A face named as a person the token can see has returned
+                # above, so every face left is unassigned in its view.
+                pass
             elif character_id and character_id != "ALL":
                 person_id = numeric_id(character_id)
                 if person_id is None:
