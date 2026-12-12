@@ -519,11 +519,13 @@ def create_router(server) -> APIRouter:
                         " keeps its bytes without them.",
                         source,
                     )
+            # Read before publishing: once published, another program can save
+            # over the copy, and the cleanup below must not take its file.
+            published = file_signature(staged)
             publish_no_clobber(staged, destination)
         except Exception:
             discard_partial(staged)
             raise
-        published = file_signature(destination)
         if unlink_source(source, copied):
             return
         if file_signature(source) != copied:
