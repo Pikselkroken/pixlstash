@@ -1,5 +1,6 @@
 """Reference folders CRUD API and server restart endpoint."""
 
+import errno
 import os
 import pathlib
 import shutil
@@ -21,7 +22,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.model_mover import discard_partial
+from pixlstash.services.model_mover import discard_partial, publish_no_clobber
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -460,89 +461,67 @@ def create_router(server) -> APIRouter:
                 detail="Sidecar path would escape the destination folder.",
             )
 
-    def _claim_name(path: str) -> None:
-        """Create an empty file at *path*, so no other writer can take the name.
+    def _move_file(source: str, destination: str) -> None:
+        """Move *source* to *destination* without replacing anything there.
+
+        Across devices the file is copied, or a symlink made again, at an
+        unused name beside *destination* and published from there. That name
+        leaves out the picture's, so a long one still fits. The source goes
+        last, once the copy holds the name, and a source that cannot be
+        removed takes its copy away again. A source removed once the copy has
+        opened it counts as moved: the copy has all its bytes.
 
         Raises:
-            FileExistsError: If anything is already at *path*.
-        """
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-
-    def _move_onto_claim(source: str, destination: str) -> None:
-        """Move *source* onto *destination*, which ``_claim_name`` created.
-
-        A move that fails removes the claim, so nothing is left at the name.
-        A copy that finds another file at the name when it ends, finished or
-        not, fails and leaves that file where it is. A source removed once
-        the copy has opened it counts as moved: the copy has all its bytes.
+            FileExistsError: If *destination* is taken; nothing was moved.
         """
         try:
-            try:
-                # Not shutil.move's own first step, os.rename: on Windows it
-                # refuses to replace the claim.
-                os.replace(source, destination)
-            except OSError as exc:
-                logger.debug(
-                    "Could not rename %s to %s (%s); copying it instead.",
-                    source,
-                    destination,
-                    exc,
-                )
-                # Where a rename cannot work, as across devices, the file is
-                # copied, or a symlink made again, at an unused name beside the
-                # claim and renamed onto it: os.symlink cannot replace the
-                # claim. That name leaves out the picture's, so a long one still
-                # fits. The source goes last, once the copy holds the name.
-                claim = os.lstat(destination)
-                staged = os.path.join(
-                    os.path.dirname(destination),
-                    f".pixlstash-{uuid.uuid4().hex}.part",
-                )
+            publish_no_clobber(source, destination)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            logger.debug(
+                "Could not move %s to %s (%s); copying it instead.",
+                source,
+                destination,
+                exc,
+            )
+        staged = os.path.join(
+            os.path.dirname(destination),
+            f".pixlstash-{uuid.uuid4().hex}.part",
+        )
+        try:
+            if os.name == "nt" and sys.version_info >= (3, 12):
+                # From Python 3.12, copy2 on Windows copies with CopyFile2,
+                # which keeps the file's other streams, such as
+                # Zone.Identifier; copyfile copies only the main one. Before
+                # 3.12, copy2 is the two steps below.
+                shutil.copy2(source, staged, follow_symlinks=False)
+            else:
+                # copy2's two steps apart: a source removed once the copy has
+                # opened it is found gone only by copystat, and its copied
+                # bytes are then the only ones left. The unlink below reports
+                # it.
+                shutil.copyfile(source, staged, follow_symlinks=False)
                 try:
-                    try:
-                        if os.name == "nt" and sys.version_info >= (3, 12):
-                            # From Python 3.12, copy2 on Windows copies with
-                            # CopyFile2, which keeps the file's other streams,
-                            # such as Zone.Identifier; copyfile copies only the
-                            # main one. Before 3.12, copy2 is the two steps below.
-                            shutil.copy2(source, staged, follow_symlinks=False)
-                        else:
-                            # copy2's two steps apart: a source removed once the
-                            # copy has opened it is found gone only by copystat,
-                            # and its copied bytes are then the only ones left.
-                            # The unlink below reports it.
-                            shutil.copyfile(source, staged, follow_symlinks=False)
-                            try:
-                                shutil.copystat(source, staged, follow_symlinks=False)
-                            except FileNotFoundError:
-                                pass
-                    finally:
-                        # Another program can save at the name during a long
-                        # copy, over the empty claim or into it. Its file stays
-                        # whether the copy finished or failed.
-                        current = os.lstat(destination)
-                        if not os.path.samestat(claim, current) or current.st_size:
-                            raise FileExistsError(
-                                f"Another file took {destination} during the copy"
-                            )
-                    os.replace(staged, destination)
-                except Exception:
-                    discard_partial(staged)
-                    raise
-                try:
-                    os.unlink(source)
+                    shutil.copystat(source, staged, follow_symlinks=False)
                 except FileNotFoundError:
-                    # Another program removed the source during the copy, so
-                    # the copy is the only one left.
-                    logger.warning(
-                        "%s was gone once it was copied to %s; the copy stays.",
-                        source,
-                        destination,
-                    )
-        except FileExistsError:
-            # The name holds another program's file now, so it stays.
-            raise
+                    pass
+            publish_no_clobber(staged, destination)
         except Exception:
+            discard_partial(staged)
+            raise
+        try:
+            os.unlink(source)
+        except FileNotFoundError:
+            # Another program removed the source during the copy, so the copy
+            # is the only one left.
+            logger.warning(
+                "%s was gone once it was copied to %s; the copy stays.",
+                source,
+                destination,
+            )
+        except OSError:
             try:
                 os.remove(destination)
             except OSError as exc:
@@ -554,17 +533,19 @@ def create_router(server) -> APIRouter:
                 )
             raise
 
-    def _unique_destination_file(
+    def _move_to_free_name(
         source_path: str,
         destination_dir: str,
         sidecar_suffixes: list[str],
     ) -> str:
-        """Claim the first free name for *source_path* in *destination_dir*.
+        """Move *source_path* to the first free name in *destination_dir*.
 
         A name counts as free only when no file named after it with one of
-        *sidecar_suffixes* is there either. The name is taken with
-        ``_claim_name``, and the next one is tried when another writer got
-        there between the check and the claim.
+        *sidecar_suffixes* is there either. The next name is tried when
+        another writer took one between the check and the move.
+
+        Returns:
+            The path the file now has.
         """
         base_name = os.path.basename(source_path)
         stem, ext = os.path.splitext(base_name)
@@ -585,7 +566,7 @@ def create_router(server) -> APIRouter:
             if not any(os.path.exists(path) for path in collisions):
                 os.makedirs(os.path.dirname(candidate), exist_ok=True)
                 try:
-                    _claim_name(candidate)
+                    _move_file(source_path, candidate)
                     return candidate
                 except FileExistsError:
                     logger.info(
@@ -1470,10 +1451,9 @@ def create_router(server) -> APIRouter:
                     source_sidecars.append((key, sidecar, suffix))
                     sidecar_suffixes.append(suffix)
 
-                destination_path = _unique_destination_file(
+                destination_path = _move_to_free_name(
                     source_path, destination_dir, sidecar_suffixes
                 )
-                _move_onto_claim(source_path, destination_path)
                 rollback_moves.append((destination_path, source_path))
 
                 moved_sidecars = {}
@@ -1482,18 +1462,17 @@ def create_router(server) -> APIRouter:
                         destination_path, suffix
                     )
                     try:
-                        _claim_name(destination_sidecar)
+                        _move_file(sidecar, destination_sidecar)
                     except FileExistsError:
                         logger.info(
                             "%s is taken; the sidecar takes the next free name.",
                             destination_sidecar,
                         )
-                        destination_sidecar = _unique_destination_file(
+                        destination_sidecar = _move_to_free_name(
                             sidecar,
                             os.path.dirname(destination_path),
                             [],
                         )
-                    _move_onto_claim(sidecar, destination_sidecar)
                     rollback_moves.append((destination_sidecar, sidecar))
                     moved_sidecars[key] = destination_sidecar
 
@@ -1574,8 +1553,7 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        _claim_name(source)
-                        _move_onto_claim(destination, source)
+                        _move_file(destination, source)
                     except Exception as exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",
@@ -1587,8 +1565,7 @@ def create_router(server) -> APIRouter:
             for destination, source in reversed(rollback_moves):
                 if os.path.exists(destination):
                     try:
-                        _claim_name(source)
-                        _move_onto_claim(destination, source)
+                        _move_file(destination, source)
                     except Exception as rollback_exc:
                         logger.warning(
                             "Failed to roll back move %s: %s",

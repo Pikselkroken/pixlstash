@@ -1687,6 +1687,24 @@ def _arrives_after_every_check(monkeypatch, path):
     )
 
 
+def _as_if_on_another_drive(monkeypatch, path):
+    """Refuse to rename or hard-link *path*, as when it is on another drive."""
+    real_replace, real_link = os.replace, os.link
+
+    def replace(src, dst, **kwargs):
+        if src == path:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+        return real_replace(src, dst, **kwargs)
+
+    def link(src, dst, **kwargs):
+        if src == path:
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+        return real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "link", link)
+
+
 def test_move_keeps_a_file_that_arrives_at_the_chosen_name(
     server, tmp_path, monkeypatch
 ):
@@ -1713,6 +1731,43 @@ def test_move_keeps_a_file_that_arrives_at_the_chosen_name(
         os.path.join(dest_dir, "cat_1.png"),
         os.path.join(dest_dir, "cat_1_tags.txt"),
     )
+
+
+def test_move_keeps_a_file_saved_at_the_name_as_the_picture_lands(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves at the chosen name in the instant before the
+    picture is put there. Its file stays and the picture takes the next name."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    chosen = os.path.join(dest_dir, "cat.png")
+    saved = []
+
+    def another_save_first(put):
+        def put_after_it(src, dst, **kwargs):
+            if src == img and dst == chosen and not saved:
+                saved.append(dst)
+                _save_by_rename(dst)
+            return put(src, dst, **kwargs)
+
+        return put_after_it
+
+    monkeypatch.setattr(os, "replace", another_save_first(os.replace))
+    monkeypatch.setattr(os, "link", another_save_first(os.link))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {},
+        {"cat.png": b"another file", "cat_1.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
 
 
 def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
@@ -1780,13 +1835,19 @@ def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
     os.name == "nt" or os.getuid() == 0,
     reason="Windows and root still delete files in a read-only folder",
 )
-def test_a_failed_move_leaves_nothing_at_the_destination(server, tmp_path):
+@pytest.mark.parametrize("another_drive", [False, True], ids=["same", "another"])
+def test_a_failed_move_leaves_nothing_at_the_destination(
+    server, tmp_path, monkeypatch, another_drive
+):
     """A picture in a folder the server cannot delete from cannot be moved, and
-    the move leaves no file at the name it chose."""
+    the move leaves no file at the name it chose, on the same drive or after a
+    copy to another one."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
+    if another_drive:
+        _as_if_on_another_drive(monkeypatch, img)
 
     os.chmod(source_dir, 0o555)
     try:
@@ -1843,10 +1904,6 @@ def _save_by_rename(path):
     os.replace(path + ".new", path)
 
 
-def _save_in_place(path):
-    _write(path, "another file")
-
-
 def _copy_onto_a_full_disk(src, dst, **kwargs):
     _write(dst, "part of the picture")
     raise OSError(errno.ENOSPC, "No space left on device", dst)
@@ -1856,37 +1913,54 @@ def _copy_onto_a_full_disk(src, dst, **kwargs):
 _COPY_BYTES = "copy2" if os.name == "nt" and sys.version_info >= (3, 12) else "copyfile"
 
 
-@pytest.mark.parametrize(
-    "save_over, copyfile",
-    [
-        (_save_by_rename, shutil.copyfile),
-        (_save_in_place, shutil.copyfile),
-        (_save_by_rename, _copy_onto_a_full_disk),
-    ],
-)
-def test_a_copy_to_another_drive_keeps_a_file_saved_over_the_claim(
-    server, tmp_path, monkeypatch, save_over, copyfile
+def test_a_copy_to_another_drive_takes_the_next_name_when_a_file_is_saved_at_it(
+    server, tmp_path, monkeypatch
 ):
     """Another program saves at the chosen name while the move copies the
-    picture to another drive. The move fails, whether the copy finishes or
-    not, and both files stay."""
+    picture to another drive. Its file stays and the picture takes the next
+    name."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
-    real_replace = os.replace
+    real_copy = getattr(shutil, _COPY_BYTES)
 
-    def refuse_cross_device(src, dst):
-        if src == img:
-            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
-        return real_replace(src, dst)
+    def save_at_the_name_during_the_copy(src, dst, **kwargs):
+        _save_by_rename(os.path.join(dest_dir, "cat.png"))
+        return real_copy(src, dst, **kwargs)
 
-    def save_over_the_claim_during_the_copy(src, dst, **kwargs):
-        save_over(os.path.join(dest_dir, "cat.png"))
-        return copyfile(src, dst, **kwargs)
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_at_the_name_during_the_copy)
 
-    monkeypatch.setattr(os, "replace", refuse_cross_device)
-    monkeypatch.setattr(shutil, _COPY_BYTES, save_over_the_claim_during_the_copy)
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {},
+        {"cat.png": b"another file", "cat_1.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
+
+
+def test_a_failed_copy_to_another_drive_keeps_a_file_saved_at_the_name(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves at the chosen name and the copy to another drive
+    then fails. The move fails and both files stay."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+
+    def save_at_the_name_then_fill_the_disk(src, dst, **kwargs):
+        _save_by_rename(os.path.join(dest_dir, "cat.png"))
+        return _copy_onto_a_full_disk(src, dst, **kwargs)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_at_the_name_then_fill_the_disk)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
@@ -1910,20 +1984,14 @@ def test_a_copy_to_another_drive_stays_when_the_source_goes(
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
-    real_replace = os.replace
     real_copy = getattr(shutil, _COPY_BYTES)
-
-    def refuse_cross_device(src, dst):
-        if src == img:
-            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
-        return real_replace(src, dst)
 
     def remove_the_source_after_its_bytes(src, dst, **kwargs):
         copied = real_copy(src, dst, **kwargs)
         os.remove(src)
         return copied
 
-    monkeypatch.setattr(os, "replace", refuse_cross_device)
+    _as_if_on_another_drive(monkeypatch, img)
     monkeypatch.setattr(shutil, _COPY_BYTES, remove_the_source_after_its_bytes)
 
     resp = client.post(
@@ -1948,14 +2016,7 @@ def test_a_copy_to_another_drive_keeps_the_pictures_named_streams(
     client = _login_client(server)
     _, dest_dir, dest_folder_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
     _write(img + ":pixlstash.test", "a named stream")
-    real_replace = os.replace
-
-    def refuse_cross_device(src, dst):
-        if src == img:
-            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
-        return real_replace(src, dst)
-
-    monkeypatch.setattr(os, "replace", refuse_cross_device)
+    _as_if_on_another_drive(monkeypatch, img)
 
     resp = client.post(
         f"/reference-folders/{dest_folder_id}/move-pictures",
