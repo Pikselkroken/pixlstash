@@ -2101,6 +2101,49 @@ def test_a_failed_copy_to_another_drive_keeps_a_file_saved_over_the_copy(
     )
 
 
+def test_a_copy_to_another_drive_takes_the_next_name_when_its_source_goes(
+    server, tmp_path, monkeypatch
+):
+    """Another program removes the picture once the move has copied its bytes
+    to another drive, then saves a file at the chosen name just before the copy
+    lands there. The copy is the one left of the picture, so it takes the next
+    name."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+
+    def remove_the_source_after_its_bytes(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        os.remove(src)
+        return copied
+
+    def save_at_the_name_as_the_copy_lands(src, dst):
+        if src != img and dst == os.path.join(dest_dir, "cat.png"):
+            _save_by_rename(dst)
+        publish_no_clobber(src, dst)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, remove_the_source_after_its_bytes)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber",
+        save_at_the_name_as_the_copy_lands,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {},
+        {"cat.png": b"another file", "cat_1.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
+
+
 @pytest.mark.skipif(
     os.name != "nt" or sys.version_info < (3, 12),
     reason="named streams are an NTFS feature that copy2 keeps from Python 3.12",

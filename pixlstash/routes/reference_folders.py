@@ -466,33 +466,15 @@ def create_router(server) -> APIRouter:
                 detail="Sidecar path would escape the destination folder.",
             )
 
-    def _move_file(source: str, destination: str) -> None:
-        """Move *source* to *destination* without replacing anything there.
+    def _copy_beside(source: str, destination: str) -> tuple[str, tuple | None]:
+        """Copy *source*, or make a symlink again, at an unused name beside
+        *destination*. That name leaves out the picture's, so a long one still
+        fits.
 
-        Across devices the file is copied, or a symlink made again, at an
-        unused name beside *destination* and published from there. That name
-        leaves out the picture's, so a long one still fits. The source goes
-        last, once the copy holds the name, and only while it is still the
-        file that was copied; one that cannot be removed takes its copy away
-        again, if the copy is still the file at that name. A source removed, or
-        replaced by another file, once the copy has opened it counts as moved:
-        the copy has all its bytes.
-
-        Raises:
-            FileExistsError: If *destination* is taken; nothing was moved.
+        Returns:
+            The copy's path, and the file signature *source* had before the
+            copy.
         """
-        try:
-            publish_no_clobber(source, destination)
-            return
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-            logger.debug(
-                "Could not move %s to %s (%s); copying it instead.",
-                source,
-                destination,
-                exc,
-            )
         copied = file_signature(source)
         staged = os.path.join(
             os.path.dirname(destination),
@@ -509,7 +491,7 @@ def create_router(server) -> APIRouter:
                 # copy2's two steps apart: a source removed once the copy has
                 # opened it is found gone only by copystat, and its copied
                 # bytes are then the only ones left. The source's removal
-                # below reports it.
+                # once the copy is published reports it.
                 shutil.copyfile(source, staged, follow_symlinks=False)
                 try:
                     shutil.copystat(source, staged, follow_symlinks=False)
@@ -519,10 +501,59 @@ def create_router(server) -> APIRouter:
                         " keeps its bytes without them.",
                         source,
                     )
-            # Read before publishing: once published, another program can save
-            # over the copy, and the cleanup below must not take its file.
-            published = file_signature(staged)
+        except Exception:
+            discard_partial(staged)
+            raise
+        return staged, copied
+
+    def _move_file(
+        source: str, destination: str, unpublished: list | None = None
+    ) -> None:
+        """Move *source* to *destination* without replacing anything there.
+
+        Across devices the file is copied beside *destination* and published
+        from there. The source goes last, once the copy holds the name, and
+        only while it is still the file that was copied; one that cannot be
+        removed takes its copy away again, if the copy is still the file at
+        that name. A source removed, or replaced by another file, once the copy
+        has opened it counts as moved: the copy has all its bytes.
+
+        A caller that tries another name when this one is taken passes
+        *unpublished*: a copy the taken name refused then waits there, and the
+        next call publishes that copy instead of copying *source* again, which
+        may be gone or replaced by then. The caller removes a copy still
+        waiting when it gives up.
+
+        Raises:
+            FileExistsError: If *destination* is taken; nothing was moved.
+        """
+        if unpublished:
+            staged, copied = unpublished.pop()
+        else:
+            try:
+                publish_no_clobber(source, destination)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                logger.debug(
+                    "Could not move %s to %s (%s); copying it instead.",
+                    source,
+                    destination,
+                    exc,
+                )
+            staged, copied = _copy_beside(source, destination)
+        # Read before publishing: once published, another program can save
+        # over the copy, and the cleanup below must not take its file.
+        published = file_signature(staged)
+        try:
             publish_no_clobber(staged, destination)
+        except FileExistsError:
+            if unpublished is None:
+                discard_partial(staged)
+            else:
+                unpublished.append((staged, copied))
+            raise
         except Exception:
             discard_partial(staged)
             raise
@@ -550,43 +581,53 @@ def create_router(server) -> APIRouter:
         source_path: str,
         destination_dir: str,
         sidecar_suffixes: list[str],
+        unpublished: list | None = None,
     ) -> str:
         """Move *source_path* to the first free name in *destination_dir*.
 
         A name counts as free only when no file named after it with one of
         *sidecar_suffixes* is there either. The next name is tried when
-        another writer took one between the check and the move.
+        another writer took one between the check and the move. A copy that
+        a taken name refused, here or in the caller's *unpublished*, goes to
+        the next name, and is removed if none takes it.
 
         Returns:
             The path the file now has.
         """
+        if unpublished is None:
+            unpublished = []
         base_name = os.path.basename(source_path)
         stem, ext = os.path.splitext(base_name)
         counter = 0
-        while True:
-            candidate_name = base_name if counter == 0 else f"{stem}_{counter}{ext}"
-            try:
-                candidate = resolve_path_within(destination_dir, candidate_name)
-            except ValueError:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Destination path would escape the reference folder.",
-                )
-            collisions = [candidate]
-            collisions.extend(
-                _sidecar_sibling_path(candidate, suffix) for suffix in sidecar_suffixes
-            )
-            if not any(os.path.exists(path) for path in collisions):
-                os.makedirs(os.path.dirname(candidate), exist_ok=True)
+        try:
+            while True:
+                candidate_name = base_name if counter == 0 else f"{stem}_{counter}{ext}"
                 try:
-                    _move_file(source_path, candidate)
-                    return candidate
-                except FileExistsError:
-                    logger.info(
-                        "%s was taken after it was checked; trying the next name.",
-                        candidate,
+                    candidate = resolve_path_within(destination_dir, candidate_name)
+                except ValueError:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Destination path would escape the reference folder.",
                     )
-            counter += 1
+                collisions = [candidate]
+                collisions.extend(
+                    _sidecar_sibling_path(candidate, suffix)
+                    for suffix in sidecar_suffixes
+                )
+                if not any(os.path.exists(path) for path in collisions):
+                    os.makedirs(os.path.dirname(candidate), exist_ok=True)
+                    try:
+                        _move_file(source_path, candidate, unpublished)
+                        return candidate
+                    except FileExistsError:
+                        logger.info(
+                            "%s was taken after it was checked; trying the next name.",
+                            candidate,
+                        )
+                counter += 1
+        finally:
+            for staged, _ in unpublished:
+                discard_partial(staged)
 
     def _carry_cached_files(pairs) -> None:
         """Carry each moved picture's thumbnail and derived files to its new
@@ -1474,8 +1515,9 @@ def create_router(server) -> APIRouter:
                     destination_sidecar = _sidecar_sibling_path(
                         destination_path, suffix
                     )
+                    unpublished = []
                     try:
-                        _move_file(sidecar, destination_sidecar)
+                        _move_file(sidecar, destination_sidecar, unpublished)
                     except FileExistsError:
                         logger.info(
                             "%s is taken; the sidecar takes the next free name.",
@@ -1485,6 +1527,7 @@ def create_router(server) -> APIRouter:
                             sidecar,
                             os.path.dirname(destination_path),
                             [],
+                            unpublished,
                         )
                     rollback_moves.append((destination_sidecar, sidecar))
                     moved_sidecars[key] = destination_sidecar
