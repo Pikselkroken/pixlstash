@@ -1398,7 +1398,14 @@ def apply_mapping(
         result = CommitResult(
             reference_folder_id=reference_folder_id, pictures_indexed=len(pictures)
         )
-        _link_pictures(session, pictures, assignments, root_path, image_root, result)
+        # The scorer can reach a picture during a long first scan, before this
+        # runs; a folder tag may be a flaw tag.
+        with invalidate_on_anomaly_change(
+            session, [pic.id for pic in pictures], context="folder mapping tags"
+        ):
+            _link_pictures(
+                session, pictures, assignments, root_path, image_root, result
+            )
         linked_ids.extend(int(pic.id) for pic in pictures)
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)

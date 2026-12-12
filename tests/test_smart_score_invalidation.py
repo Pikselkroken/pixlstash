@@ -40,6 +40,7 @@ from pixlstash.server import Server
 from pixlstash.services.folder_structure_commit_service import (
     Assignment,
     apply_local_mapping,
+    apply_mapping,
 )
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.base_task import TaskStatus
@@ -1980,32 +1981,47 @@ def test_reference_folder_caption_import_of_a_flaw_tag_invalidates():
 
 
 def test_folder_mapping_a_scored_picture_to_a_flaw_tag_invalidates():
-    """``apply_local_mapping`` reuses pictures indexed before the wizard ran.
+    """Both folder mappings can link a picture that already has a stored score.
 
-    Such a picture can already have a stored score, and a folder accepted as a flaw
-    tag records a human POS for it.
+    ``apply_local_mapping`` reuses pictures indexed before the wizard ran, and
+    ``apply_mapping`` links a reference folder's first scan, which the scorer can
+    reach first. A folder accepted as a flaw tag records a human POS for it.
     """
     temp_dir, client, server = _setup()
     try:
         image_root = server.vault.image_root
+        folder_dir = os.path.join(temp_dir.name, "refs")
+        os.makedirs(folder_dir)
+        tag = [Assignment(relative_path=PENALISED_TAG, kind="tag")]
 
         def seed(session):
             pic = Picture(file_path=f"mapping/{PENALISED_TAG}/x.png")
-            session.add(pic)
+            # Stamped as scanned so the planner leaves the folder alone.
+            folder = ReferenceFolder(
+                folder=folder_dir,
+                label="refs",
+                status="active",
+                last_scanned=time.time(),
+            )
+            session.add_all([pic, folder])
+            session.flush()
+            ref_pic = Picture(
+                file_path=os.path.join(folder_dir, PENALISED_TAG, "y.png"),
+                reference_folder_id=folder.id,
+            )
+            session.add(ref_pic)
             session.commit()
-            return pic.id
+            return pic.id, folder.id, ref_pic.id
 
-        pic_id = server.vault.db.run_task(seed)
+        pic_id, folder_id, ref_pic_id = server.vault.db.run_task(seed)
         _set_smart_score(server, pic_id, 0.5)
+        _set_smart_score(server, ref_pic_id, 0.5)
 
-        apply_local_mapping(
-            server,
-            [pic_id],
-            [Assignment(relative_path=PENALISED_TAG, kind="tag")],
-            os.path.join(image_root, "mapping"),
-        )
+        apply_local_mapping(server, [pic_id], tag, os.path.join(image_root, "mapping"))
+        apply_mapping(server, folder_id, tag, folder_dir)
 
         assert _get_smart_score(server, pic_id) is None
+        assert _get_smart_score(server, ref_pic_id) is None
     finally:
         server.close()
         temp_dir.cleanup()
