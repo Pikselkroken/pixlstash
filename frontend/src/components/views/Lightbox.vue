@@ -1454,6 +1454,7 @@ import {
   fetchWaveform,
   fetchVideoCopyStatus,
   requestVideoCopy,
+  getThumbnails,
 } from "../../api/pictures";
 import {
   listCharacters,
@@ -4556,6 +4557,12 @@ watch(open, (value) => {
   revealInFilmstrip();
 });
 
+// Picture id -> the batch read's thumbnail URL, for filmstrip items that came
+// without one (stack members read here, rows the grid has not drawn); null
+// while the read is out. The read's `?v=` moves when a thumbnail is rebuilt,
+// which a plain URL the browser keeps for an hour would not show.
+const filmstripThumbs = ref(new Map());
+
 const filmstripCanvasData = computed(() => {
   const images = filmstripImages.value;
   const safeCurrentIndex = filmstripCurrentIndex.value ?? -1;
@@ -4589,23 +4596,17 @@ const filmstripCanvasData = computed(() => {
 
     // Pre-compute all display fields for LightboxFilmstrip
     const thumbSrc = (() => {
-      if (item.thumbnail) {
-        const thumbnail = String(item.thumbnail);
-        if (!thumbnail) return "";
-        if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
-        if (thumbnail.startsWith("/")) {
-          return appendShareToken(
-            backendUrl.value ? `${backendUrl.value}${thumbnail}` : thumbnail,
-          );
-        }
-        return appendShareToken(thumbnail);
-      }
-      if (item.id != null && backendUrl.value) {
+      const thumbnail = String(
+        item.thumbnail || filmstripThumbs.value.get(String(item.id)) || "",
+      );
+      if (!thumbnail) return "";
+      if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
+      if (thumbnail.startsWith("/")) {
         return appendShareToken(
-          `${backendUrl.value}/pictures/thumbnails/${item.id}.webp`,
+          backendUrl.value ? `${backendUrl.value}${thumbnail}` : thumbnail,
         );
       }
-      return "";
+      return appendShareToken(thumbnail);
     })();
     const stackColor = getLightboxStackColor(item);
     const stackTileStyle = (() => {
@@ -4649,6 +4650,42 @@ const filmstripCanvasData = computed(() => {
 });
 
 const filmstripCanvasWindow = computed(() => filmstripCanvasData.value.items);
+
+watch(
+  () => (open.value ? filmstripCanvasWindow.value : null),
+  (items) => {
+    if (!items) {
+      // A fresh map per open: the next open reads current versions, and a read
+      // still out lands in a map nothing draws from.
+      filmstripThumbs.value = new Map();
+      return;
+    }
+    const thumbs = filmstripThumbs.value;
+    const ids = [
+      ...new Set(
+        items
+          .filter((item) => !item.thumbnail && item.id != null)
+          .map((item) => String(item.id)),
+      ),
+    ].filter((id) => !thumbs.has(id));
+    if (!ids.length) return;
+    for (const id of ids) thumbs.set(id, null);
+    getThumbnails(ids)
+      .catch((e) => {
+        console.warn("Couldn't read the filmstrip thumbnails", ids, e);
+        return {};
+      })
+      .then((answer) => {
+        // An id the read has no URL for keeps the plain one.
+        for (const id of ids) {
+          thumbs.set(
+            id,
+            answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
+          );
+        }
+      });
+  },
+);
 
 // ── Boxes on demand ────────────────────────────────────────────────────────
 //
