@@ -546,6 +546,29 @@ describe("Which GPU PixlStash uses", () => {
     expect(warn).toHaveBeenCalledWith("Could not save the VRAM limit.", expect.any(Error));
     warn.mockRestore();
   });
+
+  // While the pane is open its own error line says it; a notice would say it twice.
+  it("shows a failed VRAM limit save in the pane, not in a notice, while Settings is open", async () => {
+    setActivePinia(createPinia());
+    const notices = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    compute.patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await vi.advanceTimersByTimeAsync(500);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(wrapper.find(".vram-err").text()).toBe("Failed to update VRAM budget.");
+    expect(notices.notices).toEqual([]);
+    warn.mockRestore();
+    wrapper.unmount();
+  });
 });
 
 // The Server pane's API reference link: the one section a browser session
