@@ -452,22 +452,23 @@ def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str 
 def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:
     """The text of caption file *path* from its bytes *raw*.
 
-    UTF-8 when *raw* is valid UTF-8, a BOM dropped (it would otherwise
-    become part of the first tag); else Windows-1252; else Latin-1, which
-    decodes any byte. Never a replacement character: the text is written
-    back over the file, and one in place of a byte would lose that
-    character. Line endings read as ``\\n``, as a text-mode read gives
-    them. *final* ``False`` is for the head of a longer file: a character
-    the cut splits is left out instead of making the head read as
+    UTF-8 when *raw* is valid UTF-8; else Windows-1252; else Latin-1, which
+    decodes any byte. A UTF-8 BOM is dropped whichever is used (it would
+    otherwise become part of the first tag). Never a replacement character:
+    the text is written back over the file, and one in place of a byte
+    would lose that character. Line endings read as ``\\n``, as a text-mode
+    read gives them. *final* ``False`` is for the head of a longer file: a
+    character the cut splits is left out instead of making the head read as
     Windows-1252.
     """
     try:
         text = codecs.getincrementaldecoder("utf-8-sig")().decode(raw, final)
     except UnicodeDecodeError:
+        body = raw.removeprefix(codecs.BOM_UTF8)
         try:
-            text, encoding = raw.decode("cp1252"), "Windows-1252"
+            text, encoding = body.decode("cp1252"), "Windows-1252"
         except UnicodeDecodeError:
-            text, encoding = raw.decode("latin-1"), "Latin-1"
+            text, encoding = body.decode("latin-1"), "Latin-1"
         logger.debug("Caption file %s is not UTF-8; read it as %s", path, encoding)
     return text.replace("\r\n", "\n").replace("\r", "\n")
 

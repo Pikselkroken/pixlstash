@@ -195,6 +195,15 @@ def test_write_sidecar_leaves_a_cp1252_caption_that_holds_the_text(tmp_path):
     assert target.read_bytes() == "café, dog".encode("cp1252")
 
 
+def test_a_byte_order_mark_is_not_read_into_a_caption_that_is_not_utf8(tmp_path):
+    """A byte order mark is dropped on the Windows-1252 read too, so it does
+    not start the first tag."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes(b"\xef\xbb\xbf" + "café, dog".encode("cp1252"))
+
+    assert read_caption_text(str(target), str(tmp_path)) == "café, dog"
+
+
 def test_sniff_caption_reads_a_caption_that_is_not_utf8(tmp_path):
     """A Windows-1252 caption shows its accents, and a UTF-8 caption whose
     read limit cuts a character in two still reads as UTF-8."""
