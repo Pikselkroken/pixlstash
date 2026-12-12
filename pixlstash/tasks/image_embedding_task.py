@@ -160,16 +160,16 @@ class ImageEmbeddingTask(BaseTask):
                     require_regular_file(full_path)
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
-                # A file the machine cannot open just now is left out of the
-                # batch, so nothing is written or marked and it is read again
-                # later, a few times at most. Anything else is held as
-                # undecodable, MemoryError included: a picture too large to
-                # decode fails every time.
+                # A file the machine cannot read just now, MemoryError
+                # included, is left out of the batch, so nothing is written or
+                # marked and it is read again later, a few times at most.
+                # Anything else is held as undecodable.
                 registry = self._db.unprocessable_images
                 if registry.retry_after_read_error(pid, file_path, exc):
                     return []
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
                 return [(pid, file_path, None, None, None)]
+            self._db.unprocessable_images.read_succeeded(pid)
             # Hashed from the full frame, then dropped (#2748): the original
             # held to the end of the batch, beside its tensor, is what kept
             # 6.6 GB per batch of 64 24 MP photos.

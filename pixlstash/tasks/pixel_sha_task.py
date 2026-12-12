@@ -74,6 +74,7 @@ class PixelShaTask(BaseTask):
                         error=exc,
                     )
                 continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
             updates.append((int(pic.id), digest))
 
         if not updates:
