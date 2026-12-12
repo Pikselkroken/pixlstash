@@ -700,10 +700,6 @@ watch(
   background: rgb(var(--v-theme-success));
 }
 
-.mf-dl__dot--off {
-  background: rgb(var(--v-theme-error));
-}
-
 .mf-dl__state {
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
