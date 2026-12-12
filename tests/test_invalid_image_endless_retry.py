@@ -887,6 +887,16 @@ def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monke
         assert not vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
+def test_the_failed_read_counts_keep_to_the_registry_cap():
+    registry = UnprocessableImageRegistry(max_entries=2)
+    no_handles = OSError(errno.EMFILE, "Too many open files")
+
+    for pid in range(3):
+        registry.retry_after_read_error(pid, f"{pid}.png", no_handles)
+
+    assert len(registry._transient_misses) == 2
+
+
 @pytest.mark.parametrize(
     ("failure", "held"),
     [

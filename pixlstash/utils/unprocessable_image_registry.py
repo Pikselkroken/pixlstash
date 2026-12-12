@@ -195,7 +195,12 @@ class UnprocessableImageRegistry:
         pid = int(picture_id)
         with self._lock:
             misses = self._transient_misses.get(pid, 0) + 1
-            self._transient_misses[pid] = misses
+            # Capped like the marks: a picture left out is read again each time.
+            if (
+                pid in self._transient_misses
+                or len(self._transient_misses) < self._max_entries
+            ):
+                self._transient_misses[pid] = misses
         if misses >= self.TRANSIENT_MISS_LIMIT:
             return False
         logger.warning(
