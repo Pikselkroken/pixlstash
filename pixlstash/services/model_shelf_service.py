@@ -2183,6 +2183,36 @@ def _nobody_fits_note(family: Optional[str], base_model: Optional[str]) -> str:
     return "PixlStash has no LoRAs for this model."
 
 
+def replace_attachments_in_session(
+    session: Session, sha256: str, wanted: list[tuple[str, int]]
+) -> None:
+    """`replace_attachments`' write, inside the caller's transaction.
+
+    Nothing is committed, so a caller that writes several models in one session
+    commits all of them or, when one is refused, none.
+
+    Raises:
+        UnknownAttachmentEntityError: An entity id names no row in this library.
+    """
+    for entity_type, entity_id in wanted:
+        model = _ENTITY_MODELS[entity_type]
+        if session.get(model, entity_id) is None:
+            raise UnknownAttachmentEntityError(entity_type, entity_id)
+    session.exec(
+        delete(AdapterAttachment).where(AdapterAttachment.adapter_sha256 == sha256)
+    )
+    now = datetime.now(timezone.utc)
+    for entity_type, entity_id in dict.fromkeys(wanted):
+        session.add(
+            AdapterAttachment(
+                adapter_sha256=sha256,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                created_at=now,
+            )
+        )
+
+
 def replace_attachments(
     vault, sha256: str, wanted: list[tuple[str, int]]
 ) -> list[dict]:
@@ -2212,23 +2242,7 @@ def replace_attachments(
     """
 
     def write(session: Session):
-        for entity_type, entity_id in wanted:
-            model = _ENTITY_MODELS[entity_type]
-            if session.get(model, entity_id) is None:
-                raise UnknownAttachmentEntityError(entity_type, entity_id)
-        session.exec(
-            delete(AdapterAttachment).where(AdapterAttachment.adapter_sha256 == sha256)
-        )
-        now = datetime.now(timezone.utc)
-        for entity_type, entity_id in dict.fromkeys(wanted):
-            session.add(
-                AdapterAttachment(
-                    adapter_sha256=sha256,
-                    entity_type=entity_type,
-                    entity_id=entity_id,
-                    created_at=now,
-                )
-            )
+        replace_attachments_in_session(session, sha256, wanted)
         session.commit()
         return [
             {"entity_type": row.entity_type, "entity_id": row.entity_id}
