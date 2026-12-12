@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../../api/projects", () => api);
 
 import ProjectFiles from "./ProjectFiles.vue";
+import { activateShareToken } from "../../utils/apiClient";
 import { useWindowFileImport } from "../../composables/useWindowFileImport";
 
 enableAutoUnmount(afterEach);
@@ -451,5 +452,43 @@ describe("a Project Files failure the server gave no reason for", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("Upload failed. Please try again.");
+  });
+});
+
+describe("downloading a Project Files attachment", () => {
+  afterEach(() => activateShareToken(null));
+
+  async function downloadHref() {
+    api.listProjectAttachments
+      .mockReset()
+      .mockResolvedValue([{ id: 5, original_filename: "brief.pdf" }]);
+    const hrefs = [];
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function record() {
+        hrefs.push(this.href);
+      });
+    const wrapper = mount(ProjectFiles, {
+      props: { projectId: 3, backendUrl: "/api/v1" },
+      global: { stubs: { Tooltip: true, "v-icon": true, AppButton: true } },
+    });
+    await flushPromises();
+    await wrapper.find(".pf-header").trigger("click");
+    await wrapper.find(".pf-file-card").trigger("click");
+    click.mockRestore();
+    expect(hrefs).toHaveLength(1);
+    return new URL(hrefs[0]);
+  }
+
+  it("carries a share-link reader's token", async () => {
+    activateShareToken("share-secret");
+    const href = await downloadHref();
+    expect(href.pathname).toBe("/api/v1/projects/3/attachments/5");
+    expect(href.searchParams.get("token")).toBe("share-secret");
+  });
+
+  it("carries no token for a signed-in user", async () => {
+    const href = await downloadHref();
+    expect(href.searchParams.has("token")).toBe(false);
   });
 });
