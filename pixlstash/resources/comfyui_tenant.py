@@ -225,7 +225,7 @@ class ComfyUIProbe:
             # No NVML to compare with (Metal, ROCm). A ComfyUI on a loopback
             # address shares this machine's one unmeasurable device.
             return UNMEASURED_DEVICE if loopback else None
-        name, _ = _comfyui_device([first])
+        name, _ = comfyui_device([first])
         total = _mb(first.get("vram_total")) or 0
         # ComfyUI's name has its whitespace collapsed; NVML's, read from the
         # same driver, is collapsed the same way to compare.
@@ -533,7 +533,7 @@ _DEVICE_NAME_RE = re.compile(r"^(?:\w+:\d+\s+)?(.*?)(?:\s+:\s+\S+)?$")
 _DEVICE_NAME_MAX = 200
 
 
-def _comfyui_device(devices) -> tuple[str | None, int | None]:
+def comfyui_device(devices) -> tuple[str | None, int | None]:
     """The card ComfyUI runs on, from ``/system_stats`` ``devices``.
 
     ``(name, vram_mb)`` of the first device, the name without the torch device

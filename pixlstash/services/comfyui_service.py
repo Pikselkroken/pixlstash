@@ -48,7 +48,7 @@ from pixlstash.event_types import EventType
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
-from pixlstash.resources.comfyui_tenant import PeakSampler, _comfyui_device
+from pixlstash.resources.comfyui_tenant import PeakSampler, comfyui_device
 from pixlstash.resources.ledger import ledger
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -2806,7 +2806,7 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
         it reports one, ``detail`` the reason when not reachable, written for
         the person who typed the address, ``listens_on_network`` from
         :func:`comfyui_listens_on_network` (None when not known), ``gpu`` and
-        ``vram_mb`` from :func:`_comfyui_device` (None when not known).
+        ``vram_mb`` from :func:`comfyui_device` (None when not known).
 
     Raises:
         ValueError: *url* is not an http(s) URL with a host.
@@ -2864,7 +2864,7 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
     result["reachable"] = True
     result["version"] = str(version) if version else None
     result["listens_on_network"] = comfyui_listens_on_network(system.get("argv"))
-    result["gpu"], result["vram_mb"] = _comfyui_device(stats.get("devices"))
+    result["gpu"], result["vram_mb"] = comfyui_device(stats.get("devices"))
     return result
 
 
