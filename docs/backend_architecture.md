@@ -1993,6 +1993,16 @@ combined, 0 pixels different.
   set out of the drawing; the plugin's `people` takes it too, and a layer not in the set is a 422. It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
   the CORS middleware, `expose_headers`).
 - **Landmarks** are measured once per server by `landmark_app()` (CPU, reused), not per request.
+- **A layer is drawn on a picture once** (`skin_detail_applied`, migration 0166, PK `(picture_id, layer_id)`,
+  both keys cascade). `draw_people` returns the layer ids it drew on at least one face; the plugin puts them on
+  its picture context as `drawn_layer_ids`, and `apply_plugin_to_pictures` records them on the output picture.
+  `import_derived_outputs(keep_skin_detail=True)` copies the source's rows to each new output of any image plugin
+  and of an Open-with edit copy, since the marks are in its pixels too. Character sheets and location shots are
+  generated afresh and start with none, and a duplicate hit keeps its own rows. The record is per picture, not per
+  face: a layer drawn on one face of a person and skipped on another counts as on the picture. `picture_context` gives each person `applied`: their layers already on
+  the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
+  `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
+  The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
 
 ---
 
@@ -5610,7 +5620,13 @@ A switch is refused with 409 before admission closes when
 `LibrarySwitchService._what_is_holding_the_library` names a holder that keeps
 its lease for minutes: a folder-mapping commit, a one-shot import, or a
 committed upload import (its `PictureImportTask` holds a read lease from commit
-until it settles, so it holds the library while still queued). When the drain
+until it settles, so it holds the library while still queued). An upload whose
+files are staged but not committed holds no lease, yet it is named too, since
+the switch would delete its `.staging` folder, until it is committed, cancelled,
+or idle past the staging reaper's TTL. The question is asked again once the
+drain ends, because a request the drain waited for may have staged an upload's
+first files; a holder named then refuses the switch and admission reopens on
+the same library. When the drain
 times out (30 s), the switch is refused with 409, naming such a holder if one
 started meanwhile, otherwise with the coordinator's own message.
 

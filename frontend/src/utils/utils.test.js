@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   debounce,
   toggleScore,
+  formatUserClock,
   formatUserDate,
   formatUserDay,
   getStackThreshold,
@@ -117,6 +118,41 @@ describe('formatUserDay', () => {
     expect(formatUserDay('', 'iso')).toBe('')
     expect(formatUserDay(null, 'iso')).toBe('')
     expect(formatUserDay('not-a-date', 'iso')).toBe('not-a-date')
+  })
+})
+
+describe('formatUserClock', () => {
+  // Local wall-clock times, so the clock asserted is the same on every runner.
+  const AFTERNOON = new Date(2024, 0, 20, 14, 5)
+  const MIDNIGHT = new Date(2024, 0, 20, 0, 7)
+
+  it('uses a 24-hour clock for every format that is not US or British', () => {
+    for (const fmt of ['iso', 'eu', 'ymd-slash', 'ymd-dot', 'ymd-jp', undefined]) {
+      expect(formatUserClock(AFTERNOON, fmt)).toBe('14:05')
+      expect(formatUserClock(MIDNIGHT, fmt)).toBe('00:07')
+    }
+  })
+
+  it('uses AM/PM only for the formats that ask for it', () => {
+    expect(formatUserClock(AFTERNOON, 'us')).toBe('02:05 PM')
+    expect(formatUserClock(MIDNIGHT, 'british')).toBe('12:07 AM')
+  })
+
+  it('gives a clock and no date in the locale format', () => {
+    const clock = formatUserClock(AFTERNOON, 'locale')
+    expect(clock).toMatch(/\p{Nd}{1,2}\D\p{Nd}{2}/u)
+    expect(clock).not.toMatch(/2024/)
+  })
+
+  it('is the clock formatUserDate writes after the date', () => {
+    const stamp = AFTERNOON.toISOString()
+    expect(formatUserDate(stamp, 'iso')).toBe('2024-01-20 14:05')
+    expect(formatUserDate(stamp, 'us')).toBe('01/20/2024 02:05 PM')
+  })
+
+  it('returns an empty string for an invalid date', () => {
+    expect(formatUserClock(new Date('nope'), 'iso')).toBe('')
+    expect(formatUserClock(null, 'iso')).toBe('')
   })
 })
 

@@ -2390,6 +2390,11 @@ re-read the person's skin detail.
 
 **Errors** are `{detail: "a plain sentence"}`.
 
+**A layer already on the picture is not drawn again** unless that person's
+entry has `reapply: true`, in the preview and in the plugin's `people`. The
+preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
+already on the picture (comma-separated, empty for none).
+
 **The preview's people map** uses the same keys as the plugin's `people`
 parameter, so a preview and a saved "Apply" draw the same pixels. A person with
 no face on the picture is ignored.

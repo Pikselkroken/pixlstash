@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
@@ -53,6 +54,7 @@ from pixlstash.services.library_downgrade import (
 )
 from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
+from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
@@ -295,6 +297,11 @@ class LibrarySwitchService:
                     raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
             try:
+                # Asked again: an upload's first files may have been staged by
+                # a request the drain waited for, and the swap deletes them.
+                busy = self._what_is_holding_the_library()
+                if busy:
+                    raise _busy_error(busy)
                 return self._swap(target)
             except Exception:
                 if self._server.library_coordinator.state is SwitchState.SWITCHING:
@@ -361,8 +368,11 @@ class LibrarySwitchService:
         folder-mapping commit, a one-shot import and a committed upload import
         are the holders that keep a lease for minutes rather than milliseconds,
         so they are what an owner is actually waiting on when a switch refuses.
-        Returns ``None`` when nothing recognisable is running, and the caller
-        falls back to the coordinator's own words.
+        An upload with staged files holds no lease before its commit, but the
+        switch would delete those files with the old library's ``.staging``
+        folder, so it counts too until it is committed, cancelled or idle past
+        the reaper's limit. Returns ``None`` when nothing recognisable is
+        running, and the caller falls back to the coordinator's own words.
         """
         with self._server.folder_structure_commit_lock:
             commit = self._server.folder_structure_commit
@@ -371,6 +381,10 @@ class LibrarySwitchService:
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             if isinstance(task, dict) and task.get("status") == "in_progress":
                 return "an import is still running"
+        # An upload idle past the staging reaper's limit does not hold the
+        # library, and it is not evicted here: its next request may still be
+        # arriving, holding a lease, and the drain may refuse the switch.
+        now_ms = int(time.time() * 1000)
         for session in list(self._server.staging_sessions.values()):
             task = session.get("task")
             if task is not None and task.status in (
@@ -378,6 +392,13 @@ class LibrarySwitchService:
                 TaskStatus.RUNNING,
             ):
                 return "an import is still running"
+            if (
+                session.get("stage") == "staging"
+                and session.get("staged_files")
+                and now_ms - session["last_update_epoch_ms"]
+                <= _STAGING_SESSION_TTL_S * 1000
+            ):
+                return "pictures are still being uploaded"
         return None
 
     def _swap(self, target: Library) -> Library:
