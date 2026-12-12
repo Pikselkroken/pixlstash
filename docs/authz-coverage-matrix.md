@@ -233,7 +233,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | DELETE | `/api/v1/pictures/{id}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}.{ext}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/anomaly_region` | picture_scoped | id=id |  |
-| GET | `/api/v1/pictures/{id}/character_likeness` | picture_scoped | id=id | The gate also checks `reference_character_id` against `fetch_scope_allowed_character_ids` (`character_query_params`, §16.8) |
+| GET | `/api/v1/pictures/{id}/character_likeness` | picture_scoped | id=id | The gate also checks `reference_character_id` and `character_id` against `fetch_scope_allowed_character_ids` (`character_query_params`, §16.8) |
 | GET | `/api/v1/pictures/{id}/detections` | picture_scoped | id=id |  |
 | POST | `/api/v1/pictures/{id}/face` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |

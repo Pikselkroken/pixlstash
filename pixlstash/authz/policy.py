@@ -170,8 +170,9 @@ class RoutePolicy:
         character_query_params: Query parameters that name a character id. For a
             resource-scoped token the gate refuses (403) a value outside
             ``fetch_scope_allowed_character_ids``; a value that is not a number,
-            or names no character, is refused the same way. The owner and
-            unscoped tokens are not checked.
+            or names no character, is refused the same way. The filter keywords
+            ``ALL`` and ``UNASSIGNED``, and an empty value, pass: the route
+            reads them itself. The owner and unscoped tokens are not checked.
     """
 
     policy: AccessPolicy

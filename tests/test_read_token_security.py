@@ -3455,6 +3455,96 @@ class TestResourceScopedReadTokenIsolation:
         )
         assert r.json()["character_likeness"] == 0.75, r.json()
 
+    def test_character_likeness_filter_counts_only_a_tokens_people_and_sets(self, env):
+        """The ``character_id`` filter of GET /pictures/{id}/character_likeness
+        tells a project token nothing about people and sets outside its
+        project. ``pic_a`` is in the project, in set A and has a face named
+        Other; neither is in the project. Naming Other is refused (it would
+        say whether ``pic_a`` has a face named Other), and UNASSIGNED does not
+        count set A or Other, so Other's face is scored as unassigned. Once
+        both join the project the token may name Other and they count, as they
+        always do for the owner."""
+
+        def _seed(session: Session):
+            ref = Character(name="Ref")
+            other = Character(name="Other")
+            session.add_all([ref, other])
+            session.flush()
+            face = Face(picture_id=env.pic_a, character_id=other.id)
+            session.add(face)
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=ref.id, project_id=env.project)
+            )
+            session.commit()
+            return int(ref.id), int(other.id), int(face.id)
+
+        ref_id, other_id, face_id = env.server.vault.db.run_task(_seed)
+        project_token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        path = f"{API}/pictures/{env.pic_a}/character_likeness"
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {project_token}"}
+
+        def score(http, character_id, **kwargs):
+            params = {
+                "reference_character_id": str(ref_id),
+                "character_id": character_id,
+            }
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    lambda session, character_id, max_refs=10: [],
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    lambda reference_faces, candidate_faces: {face_id: 0.75},
+                ),
+            ):
+                r = http.get(path, params=params, **kwargs)
+            return r.status_code, r.json()
+
+        status, body = score(client, str(other_id), headers=hdr)
+        assert status == 403, f"project token named Other: {status} {body}"
+        status, body = score(client, "UNASSIGNED", headers=hdr)
+        unassigned = (status, body.get("eligible"), body.get("character_likeness"))
+        assert unassigned == (200, True, 0.75), (
+            "project token: set A or Other filed pic_a, or Other's face "
+            f"was left out: {status} {body}"
+        )
+        for keyword in ("ALL", ""):
+            status, body = score(client, keyword, headers=hdr)
+            assert status == 200, f"{keyword!r}: {status} {body}"
+        assert score(env.owner_client, str(other_id))[1]["eligible"] is True
+        assert score(env.owner_client, "UNASSIGNED")[1]["eligible"] is False
+
+        def _link_to_project(session):
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=other_id, project_id=env.project)
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_link_to_project)
+        status, body = score(client, str(other_id), headers=hdr)
+        assert (status, body.get("character_likeness")) == (200, 0.75), (
+            f"project token refused a person in its project: {status} {body}"
+        )
+        status, body = score(client, "UNASSIGNED", headers=hdr)
+        assert (status, body.get("eligible")) == (200, False), (
+            f"project token: its own set and person do not file pic_a: {body}"
+        )
+
     def test_scoped_token_cannot_read_stack_outside_scope(self, env):
         """Stack read endpoints must not leak out-of-scope pictures. Regression
         for unscoped /stacks/{id}/pictures and /pictures/{id}/stack.

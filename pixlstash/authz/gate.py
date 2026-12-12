@@ -556,13 +556,17 @@ class AuthzGate:
         the resource-scoped token cannot see.
 
         The token's characters are :func:`fetch_scope_allowed_character_ids`,
-        the visibility the character list routes use. A value that is not a
-        number, or names no character, gets the same 403 as one outside the
-        grant, so the refusal does not say whether an id exists.
+        the visibility the character list routes use. The filter keywords
+        ``ALL`` and ``UNASSIGNED``, and an empty value, name no character and
+        pass. Any other value that is not a number, or names no character,
+        gets the same 403 as one outside the grant, so the refusal does not
+        say whether an id exists.
         """
         visible = fetch_scope_allowed_character_ids(self._server, request)
         for param in route_policy.character_query_params:
             for raw in request.query_params.getlist(param):
+                if raw in ("", "ALL", "UNASSIGNED"):
+                    continue
                 try:
                     allowed = int(raw) in visible
                 except ValueError:
