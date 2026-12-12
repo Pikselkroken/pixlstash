@@ -117,9 +117,10 @@ describe("useStackOrdering: the mat round an open stack", () => {
     expect(ends(run[2], run[1], undefined)).toEqual([false, true]);
   });
 
-  it("shares a seam only with a picture in an open stack", () => {
-    // One owner per gap: beside a loose picture or a closed stack the member
-    // takes the whole seam; beside an open stack's member, half.
+  it("shares a seam only with a member of another open stack", () => {
+    // Beside a loose picture, a closed stack or its own stack the member takes
+    // the whole seam; beside another open stack, half, so neither covers the
+    // other.
     const stack = makeStack(run);
     const shares = (img, prev, next) => {
       const cls = stack.getStackRunMark(img, prev, next).class;
@@ -128,10 +129,12 @@ describe("useStackOrdering: the mat round an open stack", () => {
         cls["stack-run-mark--share-end"],
       ];
     };
-    expect(shares(run[0], loose, run[1])).toEqual([false, true]);
-    expect(shares(run[1], run[0], run[2])).toEqual([true, true]);
-    expect(shares(run[2], run[1], closed)).toEqual([true, false]);
-    expect(shares(run[1], null, null)).toEqual([false, false]);
+    expect(shares(run[0], loose, run[1])).toEqual([false, false]);
+    expect(shares(run[1], run[0], run[2])).toEqual([false, false]);
+    expect(shares(run[2], run[1], closed)).toEqual([false, false]);
+    stack.expandedStackIds.value = new Set(["7", "8"]);
+    expect(shares(run[2], run[1], closed)).toEqual([false, true]);
+    expect(shares(run[0], closed, run[1])).toEqual([true, false]);
   });
 
   it("passes the stack's hue only, so no row can change its lightness", () => {

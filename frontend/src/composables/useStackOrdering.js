@@ -889,11 +889,12 @@ export function useStackOrdering(
    * fills only the gap round the picture, never the picture itself. The theme
    * sets the lightness, so no row can turn it white.
    *
-   * Each gap has one owner. In the square grid every member takes half the
-   * gutter, which the CSS does alone. In the justified grid a member takes the
-   * whole 2px seam beside a picture outside any open stack and half of it beside
-   * one inside an open stack, its own or another, so two stacks that touch get
-   * 1px each and neither covers the other. The caller passes no neighbour across
+   * In the square grid every member takes half the gutter, which the CSS does
+   * alone. In the justified grid a member takes the whole 2px seam, except
+   * beside a member of another open stack, where each takes 1px and neither
+   * covers the other. Two members of one stack both take the whole seam: the
+   * overlap is one colour, and two halves that meet mid-pixel at a fractional
+   * display scale leave a dark anti-aliased line between them. The caller passes no neighbour across
    * a row break, so a row end counts as an end of the run.
    *
    * @param {Object} img
@@ -907,7 +908,10 @@ export function useStackOrdering(
     const hue = getStackMatHue(img);
     if (hue === null) return null;
     const stackId = getPictureStackId(img);
-    const sharesSeam = (other) => !!other && isStackExpandedForImage(other);
+    const sharesSeam = (other) =>
+      !!other &&
+      isStackExpandedForImage(other) &&
+      getPictureStackId(other) !== stackId;
     return {
       class: {
         "stack-run-mark--start": getPictureStackId(prev) !== stackId,

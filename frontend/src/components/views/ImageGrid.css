@@ -935,16 +935,18 @@
    one coloured surface. Only the hue comes from the stack; the theme sets the
    rest, so no row turns it white.
 
-   Every gap has one owner. In the square grid each member takes half the 12px
-   gutter (its 4px card padding plus half the 4px grid gap), so two members'
-   halves meet in the middle. The ends of the run, and a row's ends, are
-   rounded to the tile radius plus that half gutter.
+   In the square grid each member takes half the 12px gutter (its 4px card
+   padding plus half the 4px grid gap) and 1px more, so two members overlap by
+   2px in the middle. Halves that only meet there leave a dark anti-aliased
+   line wherever the middle falls mid-pixel, at any fractional display scale.
+   The ends of the run, and a row's ends, are rounded to the tile radius plus
+   that reach.
 
    It is the card's first child on `--z-base`, so the picture and the info row
    (positioned below, for this reason) paint over it. */
 .stack-run-mark {
   position: absolute;
-  inset: calc(-1 * var(--space-1));
+  inset: calc(var(--space-1) * -1.5);
   background: hsl(
     var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
   );
@@ -953,27 +955,29 @@
 }
 .stack-run-mark--start {
   border-top-left-radius: calc(
-    var(--radius-md) + var(--space-2) + var(--space-1)
+    var(--radius-md) + var(--space-2) + var(--space-1) * 1.5
   );
   border-bottom-left-radius: calc(
-    var(--radius-md) + var(--space-2) + var(--space-1)
+    var(--radius-md) + var(--space-2) + var(--space-1) * 1.5
   );
 }
 .stack-run-mark--end {
   border-top-right-radius: calc(
-    var(--radius-md) + var(--space-2) + var(--space-1)
+    var(--radius-md) + var(--space-2) + var(--space-1) * 1.5
   );
   border-bottom-right-radius: calc(
-    var(--radius-md) + var(--space-2) + var(--space-1)
+    var(--radius-md) + var(--space-2) + var(--space-1) * 1.5
   );
 }
 .image-card:has(> .stack-run-mark) .thumbnail-info-row {
   position: relative;
 }
 /* Justified tiles are square and sit behind a 2px seam. A member takes the
-   whole seam towards a picture outside any open stack, and half of it towards
-   one inside an open stack, so two stacks that touch get 1px each. */
+   whole seam, also towards its own stack's members (the overlap is one colour,
+   and two halves meeting mid-pixel leave a dark line), and half of it towards
+   another open stack, so two stacks that touch get 1px each. */
 .image-grid--justified .stack-run-mark {
+  inset: calc(-1 * var(--space-1));
   border-radius: 0;
 }
 .image-grid--justified .stack-run-mark--share-start {
@@ -993,15 +997,23 @@
    bottom with no member of the stack across the seam. Four background layers
    (top, bottom, left, right), set inline, so a top or bottom edge can skip the
    part that faces a wrapped row of its own stack. Over the picture, under the
-   badges. */
+   badges.
+
+   It starts 1px out, in the seam the stack always owns (at least half of
+   it), so each line is 2px: 1px of seam and 1px of thumbnail. A line drawn
+   only inside the photo leaves a sliver of photo between it and the seam
+   whenever the photo and the line snap to different device pixels, which a
+   fractional display scale does all the time. Overlapping the photo's edge
+   from the seam side joins the two whichever way the edge snaps.
+   `STACK_EDGE_OUTSET` in ImageGrid.vue is the same 1px. */
 .stack-run-edge {
   --stack-mat: hsl(
     var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
   );
-  --stack-edge: calc(var(--space-1) / 2);
+  --stack-edge: var(--space-1);
   position: absolute;
-  inset: 0;
-  border-radius: var(--radius-md);
+  inset: calc(var(--space-1) / -2);
+  border-radius: calc(var(--radius-md) + var(--space-1) / 2);
   background-repeat: no-repeat;
   background-position: top, bottom, left, right;
   background-size:
@@ -1023,7 +1035,7 @@
   display: none;
 }
 .compact-mode:not(.image-grid--justified) .stack-run-edge {
-  --stack-edge: var(--space-1);
+  inset: 0;
 }
 
 /* The members of an open stack sit on the mat, so they drop the resting drop

@@ -6461,6 +6461,10 @@ function gridRowOf(index) {
   return starts?.length ? rowOfIndex(starts, index) : null;
 }
 
+// How far an open stack's edge layer reaches out into the seam, in px: the
+// `inset` of `.stack-run-edge` in ImageGrid.css.
+const STACK_EDGE_OUTSET = 1;
+
 /** The first layout index of grid row `row`, and the one after its last. */
 function gridRowRange(row) {
   if (!isJustifiedMode.value) {
@@ -6511,7 +6515,14 @@ function stackEdgeAcross(index, ownRange, otherRow, stackId) {
       faced = faced ? [Math.min(faced[0], a), Math.max(faced[1], b)] : [a, b];
     }
   }
-  return stackEdgePaint(gridTileSpan(index, ownRange[0]), faced);
+  const [x0, x1] = gridTileSpan(index, ownRange[0]);
+  // The edge layer reaches STACK_EDGE_OUTSET into the seam on each side, so
+  // its own span is that much wider. Square-grid spans are columns, all or
+  // nothing, and need no widening.
+  const own = isJustifiedMode.value
+    ? [x0 - STACK_EDGE_OUTSET, x1 + STACK_EDGE_OUTSET]
+    : [x0, x1];
+  return stackEdgePaint(own, faced);
 }
 
 /**
