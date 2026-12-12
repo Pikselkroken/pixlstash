@@ -1104,12 +1104,6 @@
   }
 }
 
-@container (max-width: 140px) {
-  .stack-order-place {
-    display: none;
-  }
-}
-
 .stack-order-place {
   display: inline-flex;
   align-items: center;
@@ -1122,6 +1116,13 @@
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* After the base rule: a container query adds no specificity. */
+@container (max-width: 140px) {
+  .stack-order-place {
+    display: none;
+  }
 }
 
 .stack-order-btn {
