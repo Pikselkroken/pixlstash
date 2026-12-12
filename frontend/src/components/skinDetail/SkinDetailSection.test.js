@@ -526,6 +526,37 @@ describe("SkinDetailSection", () => {
     expect(document.activeElement).toBe(wrapper.get('[data-testid="skin-detail-strength-8"]').element);
   });
 
+  // A drag made while the save before it is still out starts from that save's value, so its Undo
+  // goes back one step and not past it.
+  it("Undo of a drag made during an earlier save goes back to that save's value", async () => {
+    let sets = SETS;
+    let land = null;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      if (!land) await new Promise((resolve) => (land = resolve));
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.6";
+    await input.trigger("input");
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    // The 0.6 save is out and has not landed when the slider is let go at 0.4.
+    input.element.value = "0.4";
+    await input.trigger("input");
+    await input.trigger("change");
+    land();
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-undo-8"]').trigger("click");
+    await settle();
+    expect(skinApi.patchSkinSet.mock.calls.map(([, , body]) => body.layers[1].strength)).toEqual([0.6, 0.4, 0.6]);
+  });
+
   // A save that fails says so and the slider goes back to what the set holds, not an unsaved value.
   it("a failed strength save puts the slider back to the saved strength", async () => {
     skinApi.patchSkinSet.mockRejectedValue(new Error("offline"));

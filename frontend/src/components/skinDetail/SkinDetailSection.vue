@@ -629,6 +629,8 @@ onUnmounted(() => {
 const STRENGTH_SAVE_MS = 500;
 /** Strengths let go of and not saved yet: layerId -> {setId, layerId, name, value, before, timer}. */
 const pendingStrengths = new Map();
+/** Saves queued or in flight and not landed yet: layerId -> the save. A drag made meanwhile starts from its value. */
+const queuedStrengths = new Map();
 // Every save runs after the one before it lands. A membership save sends the whole set, read when it
 // runs, so two saves in flight cannot each put back the strength the other changed.
 let saveChain = Promise.resolve();
@@ -642,11 +644,12 @@ function queueSave(job) {
 function commitStrength(layer, value) {
   const set = selectedSet.value;
   if (!set) return;
+  const queued = queuedStrengths.get(layer.id);
   const pending = pendingStrengths.get(layer.id) ?? {
     setId: set.id,
     layerId: layer.id,
     name: layer.name,
-    before: layer.strength,
+    before: queued?.setId === set.id ? queued.value : layer.strength,
   };
   clearTimeout(pending.timer);
   pending.value = value;
@@ -671,32 +674,43 @@ function dropDraft(setId, layerId) {
 function saveStrength({ setId, layerId, name, value, before }) {
   clearTimeout(pendingStrengths.get(layerId)?.timer);
   pendingStrengths.delete(layerId);
+  const queued = { setId, value };
+  queuedStrengths.set(layerId, queued);
   return queueSave(async () => {
-    const set = skin.sets.value.find((s) => s.id === setId);
-    if (!set?.layers.some((m) => m.layer_id === layerId)) {
-      console.warn(
-        `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
-      );
-      dropDraft(setId, layerId);
-      return false;
+    try {
+      return await writeStrength({ setId, layerId, name, value, before });
+    } finally {
+      if (queuedStrengths.get(layerId) === queued) queuedStrengths.delete(layerId);
     }
-    const ok = await attemptSave(() =>
-      skin.saveSet(setId, {
-        layers: set.layers.map((m) => ({
-          layer_id: m.layer_id,
-          strength: m.layer_id === layerId ? value : m.strength,
-        })),
-      }),
-    );
-    // Saved, or not and the error says so: either way the slider shows what the set holds.
-    dropDraft(setId, layerId);
-    if (!ok || before == null || before === value) return ok;
-    // The row's Undo is the only one: no notice for a save that worked.
-    if (selectedSetId.value === setId) {
-      undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
-    }
-    return true;
   });
+}
+
+/** The save itself, run in its turn on the queue. */
+async function writeStrength({ setId, layerId, name, value, before }) {
+  const set = skin.sets.value.find((s) => s.id === setId);
+  if (!set?.layers.some((m) => m.layer_id === layerId)) {
+    console.warn(
+      `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
+    );
+    dropDraft(setId, layerId);
+    return false;
+  }
+  const ok = await attemptSave(() =>
+    skin.saveSet(setId, {
+      layers: set.layers.map((m) => ({
+        layer_id: m.layer_id,
+        strength: m.layer_id === layerId ? value : m.strength,
+      })),
+    }),
+  );
+  // Saved, or not and the error says so: either way the slider shows what the set holds.
+  dropDraft(setId, layerId);
+  if (!ok || before == null || before === value) return ok;
+  // The row's Undo is the only one: no notice for a save that worked.
+  if (selectedSetId.value === setId) {
+    undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
+  }
+  return true;
 }
 
 /** Puts a layer back to its strength before `saved`, from the Undo on its row. */
