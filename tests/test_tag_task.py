@@ -1,3 +1,4 @@
+import errno
 import os
 import threading
 
@@ -272,10 +273,10 @@ def test_a_read_that_keeps_failing_for_now_is_held_at_the_registry_limit(
     good = tmp_path / "good.png"
     PILImage.new("RGB", (8, 8), "red").save(good)
 
-    def _emfile(*_args, **_kwargs):
-        raise OSError(errno.EMFILE, "Too many open files")
+    def _busy(*_args, **_kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy")
 
-    monkeypatch.setattr(PILImage, "open", _emfile)
+    monkeypatch.setattr(PILImage, "open", _busy)
     registry = UnprocessableImageRegistry()
     task = _task_for(_FakeDb(str(tmp_path), registry))
     pic = Picture(id=5, file_path=str(good))
@@ -285,6 +286,39 @@ def test_a_read_that_keeps_failing_for_now_is_held_at_the_registry_limit(
         assert task._build_quality_crop(pic, [], 64, {}) is None
 
     assert registry.is_suppressed(5)
+
+
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.ENFILE], ids=["EMFILE", "ENFILE"])
+def test_a_video_read_while_out_of_file_handles_is_never_held(
+    tmp_path, monkeypatch, code
+):
+    """OpenCV answers a video it cannot get a file handle for with no frames,
+    and the registry's own open then fails for the same reason."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"a good video")
+    monkeypatch.setattr(
+        "pixlstash.tasks.tag_task.VideoUtils.extract_representative_video_frames",
+        lambda *_a, **_k: [],
+    )
+    monkeypatch.setattr(
+        "pixlstash.tasks.tag_task.ImageUtils.load_image_or_video",
+        lambda *_a, **_k: None,
+    )
+
+    def _no_handles(*_args, **_kwargs):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(
+        "pixlstash.utils.unprocessable_image_registry.open", _no_handles, raising=False
+    )
+    registry = UnprocessableImageRegistry()
+    task = _task_for(_FakeDb(str(tmp_path), registry))
+    pic = Picture(id=6, file_path=str(clip))
+
+    for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+        assert task._build_quality_crop(pic, [], 64, {}) is None
+
+    assert not registry.is_suppressed(6)
 
 
 # --- The per-picture crop guard (PR #750 review blocker B2) ------------------

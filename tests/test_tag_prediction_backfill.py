@@ -550,10 +550,10 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
     held until its file changes."""
     Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
 
-    def open_out_of_handles(fp, *args, **kwargs):
-        raise OSError(errno.EMFILE, "Too many open files", str(fp))
+    def open_busy(fp, *args, **kwargs):
+        raise OSError(errno.EBUSY, "Device or resource busy", str(fp))
 
-    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    monkeypatch.setattr(Image, "open", open_busy)
     engine = _make_engine(tmp_path)
     with Session(engine) as session:
         busy = _add_picture(session, "busy.png", tags=["dog"])

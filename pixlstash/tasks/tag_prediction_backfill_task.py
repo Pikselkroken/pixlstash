@@ -147,10 +147,10 @@ class TagPredictionBackfillTask(BaseTask):
         # A picture the tagger decoded and did not answer was never scored
         # (inference failed partway), so it gets no rows and stays due, and the
         # task fails below, until the limit gives it zero rows. One that cannot
-        # be read for now (out of file handles, say) gets no rows either and is
-        # read again, a few times at most, then held until its file changes or
-        # the server restarts. Held pictures are left out: their files are not
-        # opened while the drive is away.
+        # be read for now (a network drive failing for a moment, say) gets no
+        # rows either and is read again, a few times at most, then held until
+        # its file changes or the server restarts. Held pictures are left out:
+        # their files are not opened while the drive is away.
         never_scored: set[int] = set()
         read_again: set[int] = set()
         for path, pic in pic_by_path.items():

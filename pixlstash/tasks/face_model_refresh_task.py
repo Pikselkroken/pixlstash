@@ -322,8 +322,8 @@ class FaceModelRefreshTask(BaseTask):
         stale for the finder to retry rather than wiping faces on a blip. A file
         that cannot be read is held out of the finders until its folder is back
         or the file changes, after a few tries when the read can succeed later
-        as it is (the machine out of file handles); one missing from a folder
-        that is there is left to the missing-file purge.
+        as it is (a network drive failing for a moment); one missing from a
+        folder that is there is left to the missing-file purge.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.

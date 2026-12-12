@@ -808,10 +808,10 @@ def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
     is read again a few times, then held, and the hash finder runs dry."""
     (tmp_path / "a.jpg").write_bytes(b"a")
 
-    def _no_handles(_path):
-        raise OSError(errno.EMFILE, "Too many open files")
+    def _busy(_path):
+        raise OSError(errno.EBUSY, "Device or resource busy")
 
-    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _no_handles)
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _busy)
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
         registry = vault.db.unprocessable_images
@@ -878,7 +878,7 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
     def _open(fp, *args, **kwargs):
         if str(fp) == str(path):
-            raise OSError(errno.EMFILE, "Too many open files")
+            raise OSError(errno.EBUSY, "Device or resource busy")
         return real_open(fp, *args, **kwargs)
 
     monkeypatch.setattr(Image, "open", _open)
@@ -902,9 +902,9 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
 
 def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monkeypatch):
-    """A machine that runs short of file handles now and then fails a few
-    reads of the same picture over a long session. Only failures with no good
-    read between them hold it."""
+    """A network mount that fails now and then fails a few reads of the same
+    picture over a long session. Only failures with no good read between them
+    hold it."""
     path = tmp_path / "a.png"
     Image.new("RGB", (4, 4)).save(path)
     real_open = Image.open
@@ -912,7 +912,7 @@ def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monke
 
     def _open(fp, *args, **kwargs):
         if reads_fail and str(fp) == str(path):
-            raise OSError(errno.EMFILE, "Too many open files")
+            raise OSError(errno.EIO, "Input/output error")
         return real_open(fp, *args, **kwargs)
 
     monkeypatch.setattr(Image, "open", _open)
@@ -992,12 +992,12 @@ def test_the_failed_read_counts_keep_to_the_registry_cap():
     """With the cap full, a further picture is not counted, so its read is
     retried every time rather than reaching the limit."""
     registry = UnprocessableImageRegistry(max_entries=2)
-    no_handles = OSError(errno.EMFILE, "Too many open files")
+    busy = OSError(errno.EBUSY, "Device or resource busy")
     for pid in range(2):
-        registry.retry_after_read_error(pid, f"{pid}.png", no_handles)
+        registry.retry_after_read_error(pid, f"{pid}.png", busy)
 
     retried = [
-        registry.retry_after_read_error(2, "2.png", no_handles)
+        registry.retry_after_read_error(2, "2.png", busy)
         for _ in range(registry.TRANSIENT_MISS_LIMIT)
     ]
 

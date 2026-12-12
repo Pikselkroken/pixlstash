@@ -7791,7 +7791,8 @@ for want of file handles or memory, is interrupted, meets a network mount or
 device that fails for a moment (an I/O error, a stale handle, a timeout, a busy
 file), or on Windows meets a file another program has open, is retried instead,
 since that can clear without the file changing. After three such failed reads of one picture in a row, with no
-good read between them, it is held like the rest.
+good read between them, it is held like the rest. A read that fails for want of
+file handles is not counted: that is the server's state, not the picture's.
 
 **A commit is not a scheduling boundary; a queued callback is.** The database has
 one writer thread (§13), so the original task's per-bucket commits still held that

@@ -50,6 +50,9 @@ _TRANSIENT_READ_ERRNOS = frozenset(
     }
 )
 _ERROR_SHARING_VIOLATION = 32
+# The server out of file handles: the process's state, not the picture's, so
+# a read that fails this way is retried without counting against the picture.
+_OUT_OF_FILE_HANDLES_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE})
 
 #: Stands in for the (mtime, size) of an entry that has no signature because
 #: its file could not be stat'd at all. Its own object, not ``None``: ``None``
@@ -127,6 +130,7 @@ class UnprocessableImageRegistry:
     # by itself (:func:`read_error_is_transient`) before it is held like any
     # unreadable file. A file another program keeps open fails that way on every
     # read; a good read in between (:meth:`read_succeeded`) starts the count again.
+    # Running out of file handles is not counted (`retry_after_read_error`).
     TRANSIENT_MISS_LIMIT = 3
 
     def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
@@ -202,11 +206,21 @@ class UnprocessableImageRegistry:
         Only an error that can clear by itself (:func:`read_error_is_transient`)
         is retried, and only until :attr:`TRANSIENT_MISS_LIMIT` reads of the
         picture have failed that way. After that the answer is ``False`` and the
-        caller holds the picture.
+        caller holds the picture. A read that failed because the server is out
+        of file handles is retried every time and not counted.
         """
         if not read_error_is_transient(error):
             return False
         pid = int(picture_id)
+        if getattr(error, "errno", None) in _OUT_OF_FILE_HANDLES_ERRNOS:
+            logger.warning(
+                "UnprocessableImageRegistry: %s cannot be read while the server "
+                "is out of file handles (%s); picture id=%s will be read again.",
+                file_path,
+                error,
+                pid,
+            )
+            return True
         with self._lock:
             misses = self._transient_misses.get(pid, 0) + 1
             # Capped like the marks: a picture left out is read again each time.
