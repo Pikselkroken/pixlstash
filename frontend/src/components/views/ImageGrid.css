@@ -978,6 +978,7 @@
    another open stack, so two stacks that touch get 1px each. */
 .image-grid--justified .stack-run-mark {
   inset: calc(-1 * var(--space-1));
+  top: calc(var(--space-1) / -2);
   border-radius: 0;
 }
 .image-grid--justified .stack-run-mark--share-start {
@@ -994,10 +995,10 @@
 /* The stack's outer edge, one more line in the mat's colour just inside the
    thumbnail, on each edge that faces no other member of the stack: the sides
    where the run or the row starts and ends, and the parts of the top and
-   bottom with no member of the stack across the seam. Four background layers
-   (top, bottom, left, right), set inline, so a top or bottom edge can skip the
-   part that faces a wrapped row of its own stack. Over the picture, under the
-   badges.
+   bottom with no member of the stack across the seam. Five background layers
+   (top, top beside another stack, bottom, left, right), set inline, so a top
+   or bottom edge can skip the part that faces a wrapped row of its own stack.
+   Over the picture, under the badges.
 
    It starts 1px out, in the seam the stack always owns (at least half of
    it), so each line is 2px: 1px of seam and 1px of thumbnail. A line drawn
@@ -1015,8 +1016,9 @@
   inset: calc(var(--space-1) / -2);
   border-radius: calc(var(--radius-md) + var(--space-1) / 2);
   background-repeat: no-repeat;
-  background-position: top, bottom, left, right;
+  background-position: top, top, bottom, left, right;
   background-size:
+    100% var(--stack-edge),
     100% var(--stack-edge),
     100% var(--stack-edge),
     var(--stack-edge) 100%,
@@ -1028,6 +1030,27 @@
 .compact-mode .stack-run-edge {
   border-radius: 0;
 }
+/* Justified: the mat takes only the lower half of the seam above a member
+   (`.stack-run-mark` below), so the edge layer reaches the whole seam up. Its
+   first top image fills the seam and 1px of thumbnail where the member faces
+   a picture outside any open stack; its second, 1px lower, fills half the seam
+   and 1px of thumbnail where it faces another open stack, whose own mat fills
+   the upper half. */
+.image-grid--justified .stack-run-edge {
+  top: calc(-1 * var(--space-1));
+  background-position:
+    top,
+    0 calc(var(--space-1) / 2),
+    bottom,
+    left,
+    right;
+  background-size:
+    100% calc(var(--space-1) * 1.5),
+    100% var(--stack-edge),
+    100% var(--stack-edge),
+    var(--stack-edge) 100%,
+    var(--stack-edge) 100%;
+}
 /* The compact square grid has no gap for the mat, so the edge alone marks the
    stack there, at 2px. The justified grid keeps its 2px seam in compact mode
    too, so there the mat fills the seam as above. */
@@ -1036,6 +1059,16 @@
 }
 .compact-mode:not(.image-grid--justified) .stack-run-edge {
   inset: 0;
+}
+/* The hover glow starts inside the edge's line, so a hovered stack's outer
+   edge stays one colour instead of a dark seam beside a washed line. */
+.image-card-stack-expanded .thumbnail-container::after {
+  inset: calc(var(--space-1) / 2);
+}
+.compact-mode:not(.image-grid--justified)
+  .image-card-stack-expanded
+  .thumbnail-container::after {
+  inset: var(--space-1);
 }
 
 /* The members of an open stack sit on the mat, so they drop the resting drop

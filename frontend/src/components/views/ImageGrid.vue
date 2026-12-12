@@ -1515,7 +1515,8 @@ import {
   everySlotHasPicture,
   rangeCovers,
   sleep,
-  stackEdgePaint,
+  spanGaps,
+  stackEdgeStripe,
 } from "../../utils/utils.js";
 import {
   isLockedRefusal,
@@ -6500,37 +6501,53 @@ const renderedTileByLayoutIndex = computed(() => {
 });
 
 /**
- * The paint for a member's top or bottom edge: the parts of it that face no
- * member of its own stack in row `otherRow`. A row that is not rendered counts
- * as facing none, which only ever draws an edge off screen.
+ * What a member's top or bottom edge faces across the seam, in row
+ * `otherRow`: the span of its own stack's members there, and one span per
+ * other open stack. A row that is not rendered faces nothing, which only ever
+ * draws an edge off screen.
+ *
+ * @returns {{own: [number, number], same: Array, others: Array}} spans along
+ *   the row; `own` is the member's edge layer, which reaches
+ *   STACK_EDGE_OUTSET into the seam on each side in the justified grid.
+ *   Square-grid spans are columns, all or nothing, and need no widening.
  */
-function stackEdgeAcross(index, ownRange, otherRow, stackId) {
+function stackEdgeFacing(index, ownRange, otherRow, stackId) {
+  const spansByStack = new Map();
   const range = gridRowRange(otherRow);
-  let faced = null;
   if (range) {
     for (let j = range[0]; j < range[1]; j += 1) {
       const other = renderedTileByLayoutIndex.value.get(j);
-      if (!other || getPictureStackId(other) !== stackId) continue;
+      if (!other || !isStackExpandedForImage(other)) continue;
+      const key = getPictureStackId(other);
       const [a, b] = gridTileSpan(j, range[0]);
-      faced = faced ? [Math.min(faced[0], a), Math.max(faced[1], b)] : [a, b];
+      const span = spansByStack.get(key);
+      spansByStack.set(
+        key,
+        span ? [Math.min(span[0], a), Math.max(span[1], b)] : [a, b],
+      );
     }
   }
   const [x0, x1] = gridTileSpan(index, ownRange[0]);
-  // The edge layer reaches STACK_EDGE_OUTSET into the seam on each side, so
-  // its own span is that much wider. Square-grid spans are columns, all or
-  // nothing, and need no widening.
   const own = isJustifiedMode.value
     ? [x0 - STACK_EDGE_OUTSET, x1 + STACK_EDGE_OUTSET]
     : [x0, x1];
-  return stackEdgePaint(own, faced);
+  const same = spansByStack.has(stackId) ? [spansByStack.get(stackId)] : [];
+  spansByStack.delete(stackId);
+  return { own, same, others: [...spansByStack.values()] };
 }
 
 /**
  * The open-stack decoration of every rendered tile, by local index: the mat's
- * attributes, and the style of the 1px line into the thumbnail on each edge
- * that faces no other member of the stack. The line is drawn as four
- * background layers (top, bottom, left, right), so a top or bottom edge that
- * half faces a wrapped run of its own stack can skip just that part.
+ * attributes, and the edge layer's five background images, in the order
+ * ImageGrid.css sizes them: top, top beside another stack, bottom, left,
+ * right. Each paints the stack's outer edge, 1px into the seam and 1px into
+ * the thumbnail, only where it faces no member of the stack.
+ *
+ * In the justified grid a member's mat takes only half the seam above it, and
+ * the edge layer reaches out for the rest: the whole seam where it faces a
+ * picture outside any open stack (the first top image), half of it where it
+ * faces another open stack (the second), whose own mat fills the other half.
+ * So two stacks across a row seam get 1px each, as they do side by side.
  */
 const stackDecorByLocalIdx = computed(() =>
   gridImagesToRender.value.map((img, localIdx) => {
@@ -6540,19 +6557,30 @@ const stackDecorByLocalIdx = computed(() =>
     const row = gridRowOf(index);
     const ownRange = row === null ? null : gridRowRange(row);
     const stackId = getPictureStackId(img);
-    const side = (outer) =>
-      outer ? stackEdgePaint([0, 1], null) : "none";
-    const across = (step) =>
-      ownRange
-        ? stackEdgeAcross(index, ownRange, row + step, stackId)
-        : stackEdgePaint([0, 1], null);
+    const solid = stackEdgeStripe([0, 1], [[0, 1]]);
+    const side = (outer) => (outer ? solid : "none");
+    let top = [solid, "none"];
+    let bottom = solid;
+    if (ownRange) {
+      const above = stackEdgeFacing(index, ownRange, row - 1, stackId);
+      const below = stackEdgeFacing(index, ownRange, row + 1, stackId);
+      const besideOthers = isJustifiedMode.value ? above.others : [];
+      top = [
+        stackEdgeStripe(
+          above.own,
+          spanGaps(above.own, [...above.same, ...besideOthers]),
+        ),
+        stackEdgeStripe(above.own, besideOthers),
+      ];
+      bottom = stackEdgeStripe(below.own, spanGaps(below.own, below.same));
+    }
     return {
       mat,
       edge: {
         ...mat.style,
         backgroundImage: [
-          across(-1),
-          across(1),
+          ...top,
+          bottom,
           side(mat.class["stack-run-mark--start"]),
           side(mat.class["stack-run-mark--end"]),
         ].join(", "),
