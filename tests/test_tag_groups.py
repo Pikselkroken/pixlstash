@@ -1376,7 +1376,8 @@ def test_a_share_links_tag_list_counts_only_its_own_pictures(client, server):
     for pic in (inside, inside_binned):
         r = client.post(f"{API}/picture_sets/{set_id}/members/{pic}")
         assert r.status_code in {200, 201, 204}, r.text
-    assert client.delete(f"{API}/pictures/{inside_binned}").status_code == 200
+    r = client.delete(f"{API}/pictures/{inside_binned}")
+    assert r.status_code == 200, r.text
     token = mint_read_token(
         client, "scope-count", resource_type="picture_set", resource_id=set_id
     )
