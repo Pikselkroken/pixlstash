@@ -48,6 +48,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 from pixlstash.hub.bootstrap import known_vault_revisions, newer_library_message
+from pixlstash.services.model_mover import publish_no_clobber
 from pixlstash.services.portable_identity import (
     PortableIdentityScrubError,
     sanitize_historical_snapshots,
@@ -709,16 +710,19 @@ def _publish_private_temp(
     destination: str,
     expected: os.stat_result,
 ) -> None:
-    """Atomically publish a completed adjacent temp without overwriting."""
-    linked = False
+    """Atomically publish a completed adjacent temp without overwriting.
+
+    The temp's name is gone afterwards, whichever way the name was claimed.
+    """
+    claimed = False
     try:
         current = os.lstat(temp_path)
         if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
             raise BackupError(
                 "The private backup temporary file changed before publication."
             )
-        os.link(temp_path, destination, follow_symlinks=False)
-        linked = True
+        publish_no_clobber(temp_path, destination)
+        claimed = True
         published = os.lstat(destination)
         if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
             try:
@@ -734,17 +738,17 @@ def _publish_private_temp(
     except FileExistsError as exc:
         raise _destination_exists_error(destination) from exc
     except BackupError:
-        if linked:
+        if claimed:
             _remove_uncommitted_publication(destination, expected)
         raise
     except OSError as exc:
-        if linked:
+        if claimed:
             _remove_uncommitted_publication(destination, expected)
         raise BackupError(f"Could not publish {destination}: {exc}") from exc
 
 
 def _remove_uncommitted_publication(destination: str, expected: os.stat_result) -> None:
-    """Remove only the final hardlink this writer created before commit."""
+    """Remove only the final name this writer created before commit."""
     try:
         observed = os.lstat(destination)
         if (observed.st_dev, observed.st_ino) == (expected.st_dev, expected.st_ino):
@@ -758,7 +762,7 @@ def _remove_uncommitted_publication(destination: str, expected: os.stat_result) 
                     exc,
                 )
     except FileNotFoundError:
-        # Benign: the final hardlink is already gone, so there is nothing left
+        # Benign: the final name is already gone, so there is nothing left
         # to clean up.
         logger.debug(
             "Failed backup publication %s was already absent; nothing to remove",
@@ -925,15 +929,7 @@ def _write_archive(
         if (completed.st_dev, completed.st_ino) != (expected.st_dev, expected.st_ino):
             raise BackupError("The private backup temp changed while it was written.")
         _publish_private_temp(temp_path, destination, completed)
-        os.unlink(temp_path)
         temp_path = None
-        try:
-            _fsync_directory(destination_dir)
-        except BackupError as exc:
-            # The final hardlink was already fsynced and is committed. Failure
-            # to durably record removal of its private sibling must not turn a
-            # valid backup into a reported failure that cannot be retried.
-            logger.warning("Could not fsync private backup temp cleanup: %s", exc)
         return completed.st_size
     except BackupError:
         raise

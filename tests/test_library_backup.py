@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import tarfile
 
 import pytest
@@ -347,29 +348,6 @@ class TestConsistencyAndSafety:
             destination
         )
 
-    def test_temp_unlink_fsync_failure_does_not_misreport_committed_backup(
-        self, registry, library, tmp_path, monkeypatch
-    ):
-        import pixlstash.services.library_backup_service as backup_module
-
-        destination = tmp_path / "cleanup-fsync.tar.zst"
-        real_fsync_directory = backup_module._fsync_directory
-        calls = 0
-
-        def fail_second(directory):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                raise BackupError("injected cleanup fsync failure")
-            return real_fsync_directory(directory)
-
-        monkeypatch.setattr(backup_module, "_fsync_directory", fail_second)
-        result = create_backup(library, str(destination), registry.hub_path)
-
-        assert result.path == str(destination)
-        assert destination.exists()
-        assert read_archive(result.path)["vault.db"]
-
     def test_symlinked_payload_is_refused(self, registry, library, tmp_path):
         target = tmp_path / "outside.png"
         target.write_bytes(b"outside")
@@ -697,6 +675,24 @@ class TestDestinationHandling:
             create_backup(library, str(destination), registry.hub_path)
 
         assert target.read_bytes() == b"do not overwrite"
+
+    def test_a_destination_without_hard_links_still_gets_the_archive(
+        self, registry, library, tmp_path, monkeypatch
+    ):
+        """exFAT and FAT, the usual formats of a USB drive, have no hard links."""
+
+        def no_hard_links(*args, **kwargs):
+            raise PermissionError("the destination filesystem has no hard links")
+
+        monkeypatch.setattr(os, "link", no_hard_links)
+        destination = tmp_path / "usb-drive.tar.zst"
+
+        result = create_backup(library, str(destination), registry.hub_path)
+
+        assert result.path == str(destination)
+        assert read_archive(result.path)["vault.db"]
+        assert stat.S_IMODE(os.stat(destination).st_mode) == 0o600
+        assert not list(tmp_path.glob(".pixlstash-backup-*.tmp"))
 
 
 class TestTheCli:
