@@ -1428,9 +1428,6 @@ def test_a_comfyui_on_a_card_a_gb_off_in_size_is_not_on_this_card(monkeypatch):
 def test_a_comfyui_on_a_card_whose_name_only_starts_alike_is_not_on_this_card(
     monkeypatch,
 ):
-    from pixlstash.resources import comfyui_tenant
-    from pixlstash.resources.comfyui_tenant import ComfyUIProbe
-
     stats = _comfy_stats(TOTAL, TOTAL)
     stats["devices"][0]["name"] = "cuda:0 Test GPU Ti : cudaMallocAsync"
     monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
