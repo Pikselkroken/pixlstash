@@ -338,6 +338,56 @@ def test_restore_rejects_a_non_integer_picture_id(server):
     assert resp.status_code == 400, resp.text
 
 
+def _seed_picture_one(server, *, deleted):
+    """Seed picture 1, the row that ``int(1.5)`` and ``int(True)`` both name."""
+
+    def _insert(session: Session):
+        session.add(
+            Picture(
+                id=1,
+                file_path="one.png",
+                pixel_sha="one",
+                format="PNG",
+                deleted=deleted,
+                deleted_at=datetime.now(timezone.utc) if deleted else None,
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+
+
+@pytest.mark.parametrize("bad_id", [1.5, True], ids=["float", "bool"])
+def test_restore_rejects_a_float_or_bool_picture_id(server, bad_id):
+    _seed_picture_one(server, deleted=True)
+    client = _client(server)
+    resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": [bad_id]})
+    assert resp.status_code == 400, resp.text
+    assert _get_picture(server, 1).deleted is True
+
+
+@pytest.mark.parametrize("bad_id", [1.5, True], ids=["float", "bool"])
+def test_bulk_delete_rejects_a_float_or_bool_picture_id(server, bad_id):
+    _seed_picture_one(server, deleted=False)
+    client = _client(server)
+    resp = client.request("DELETE", "/api/v1/pictures", json={"picture_ids": [bad_id]})
+    assert resp.status_code == 400, resp.text
+    assert _get_picture(server, 1).deleted is False
+
+
+@pytest.mark.parametrize("bad_ids", [[True], [True, 1.5]], ids=["bool", "bool+float"])
+def test_thumbnails_skip_a_float_or_bool_picture_id(server, bad_ids):
+    """``true`` and ``1.5`` name no picture, not picture 1."""
+    _seed_picture_one(server, deleted=False)
+    client = _client(server)
+    resp = client.post("/pictures/thumbnails", json={"ids": bad_ids})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {}
+    resp = client.post("/pictures/thumbnails", json={"ids": [1]})
+    assert resp.status_code == 200, resp.text
+    assert list(resp.json()) == ["1"]
+
+
 # ── Migration backfill ────────────────────────────────────────────────────────
 
 

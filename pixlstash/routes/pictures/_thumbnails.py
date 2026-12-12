@@ -48,6 +48,7 @@ from pixlstash.utils.image_processing.image_utils import (
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     narrow_cross_object_ids,
@@ -880,7 +881,7 @@ def register_routes(router, server):
             filtered_ids = []
             for raw_id in ids:
                 try:
-                    if int(raw_id) in scope_allowed:
+                    if json_id(raw_id) in scope_allowed:
                         filtered_ids.append(raw_id)
                 except (TypeError, ValueError):
                     continue
@@ -900,7 +901,7 @@ def register_routes(router, server):
         ids_int = []
         for raw_id in ids:
             try:
-                ids_int.append(int(raw_id))
+                ids_int.append(json_id(raw_id))
             except (TypeError, ValueError):
                 continue
 
@@ -976,7 +977,7 @@ def register_routes(router, server):
             # picture's geometry, so they must come from the same snapshot.
             found = Picture.find(
                 session,
-                id=ids,
+                id=ids_int,
                 select_fields=[
                     "id",
                     "file_path",
