@@ -36,6 +36,7 @@ from pixlstash.services import model_mover
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
+from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import wait_for_import_task
@@ -233,6 +234,65 @@ def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
     )
 
     assert (library / pic.file_path).read_bytes() == staged.read_bytes()
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
+    tmp_path, monkeypatch, move
+):
+    """A rename refused at the last step (a bind mount of the same drive, a
+    virus scan holding the file) or a failed write raises, and the name it
+    claimed is gone: no empty file stays in the library."""
+    staged = tmp_path / "staged.png"
+    staged.write_bytes(_png_bytes((90, 40, 160)))
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: move)
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "held by another program")
+
+    real_open = open
+
+    def claim_that_cannot_be_written(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if mode == "xb":
+            handle.write = refused
+        return handle
+
+    if move:
+        monkeypatch.setattr(os, "replace", refused)
+    else:
+        monkeypatch.setattr(
+            image_utils, "open", claim_that_cannot_be_written, raising=False
+        )
+    with pytest.raises(PermissionError):
+        ImageUtils.create_picture_from_file(str(library), str(staged), move_source=True)
+
+    assert os.listdir(library) == []
+    assert staged.exists()
+
+
+def test_a_staged_link_is_written_out_not_moved_in_as_a_link(tmp_path):
+    """A link in the staging folder is read through, as a copy did, so the
+    library gets the picture and not a link to it."""
+    target = tmp_path / "target.png"
+    target.write_bytes(_png_bytes((10, 200, 30)))
+    staged = tmp_path / "staged.png"
+    try:
+        staged.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    library = tmp_path / "library"
+    library.mkdir()
+
+    pic = ImageUtils.create_picture_from_file(
+        str(library), str(staged), move_source=True
+    )
+
+    published = library / pic.file_path
+    assert not published.is_symlink()
+    assert published.read_bytes() == target.read_bytes()
 
 
 def test_staging_import_dedupes_identical_files(owner_server):
