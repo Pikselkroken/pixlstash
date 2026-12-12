@@ -2597,11 +2597,16 @@ function buildThumbnailInfoKey(imageId, infoKey) {
   return `${imageId}-${infoKey}`;
 }
 
-function measureTextWidth(text, el) {
+// `font` is the element's resolved CSS font shorthand; pass `undefined` to
+// resolve it here. Resolving per CALL means one getComputedStyle per call —
+// callers in a loop must hoist it and pass it in, or every measurement forces
+// a synchronous style recalculation (see setThumbnailInfoRef's scheduling
+// note: these reads must never interleave with Vue's patch mutations).
+function measureTextWidth(text, el, font) {
   if (!textMeasureContext || !el) return 0;
-  const font = getInfoFont(el);
-  if (font) {
-    textMeasureContext.font = font;
+  const resolved = font !== undefined ? font : getInfoFont(el);
+  if (resolved) {
+    textMeasureContext.font = resolved;
   }
   return textMeasureContext.measureText(text).width;
 }
@@ -2610,13 +2615,15 @@ function truncateTextToFit(fullText, el) {
   if (!fullText || !el) return "";
   const maxWidth = el.clientWidth || 0;
   if (!maxWidth) return fullText;
-  if (measureTextWidth(fullText, el) <= maxWidth) return fullText;
+  // One getComputedStyle for the whole word loop, not one per word.
+  const font = getInfoFont(el);
+  if (measureTextWidth(fullText, el, font) <= maxWidth) return fullText;
   const words = fullText.split(/\s+/).filter(Boolean);
   if (!words.length) return "";
   let current = "";
   for (const word of words) {
     const next = current ? `${current} ${word}` : word;
-    if (measureTextWidth(next, el) <= maxWidth) {
+    if (measureTextWidth(next, el, font) <= maxWidth) {
       current = next;
     } else {
       break;
@@ -2639,12 +2646,37 @@ function updateThumbnailInfoDisplay(key, fullText, el) {
   }
 }
 
+// Template ref callback: Vue calls function refs unconditionally on EVERY
+// patch of every card (an inline arrow is a new identity each render), so a
+// single selection change — which re-renders the grid several times over —
+// runs this ~300× per render. Measuring the text inside it (getComputedStyle
+// + clientWidth per word, interleaved with Vue's DOM mutations) forced a
+// synchronous style recalculation per read against an ever-growing dirty set:
+// quadratic in selection size, seconds per click (the "deselection is slow"
+// hunt, Dec 2026). Keep the callback O(1) bookkeeping and measure in ONE
+// coalesced batch on the next frame, when style/layout has settled and the
+// reads that follow are cheap.
+let thumbnailInfoRefreshScheduled = false;
+function scheduleThumbnailInfoRefresh() {
+  if (thumbnailInfoRefreshScheduled) return;
+  thumbnailInfoRefreshScheduled = true;
+  const run = () => {
+    thumbnailInfoRefreshScheduled = false;
+    refreshAllThumbnailInfoDisplays();
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(run);
+  } else {
+    setTimeout(run, 16);
+  }
+}
+
 function setThumbnailInfoRef(imageId, infoKey, fullText, el) {
   const key = buildThumbnailInfoKey(imageId, infoKey);
   if (el) {
     thumbnailInfoRefs[key] = el;
     thumbnailInfoFullMap[key] = fullText || "";
-    updateThumbnailInfoDisplay(key, fullText || "", el);
+    scheduleThumbnailInfoRefresh();
   } else {
     delete thumbnailInfoRefs[key];
     delete thumbnailInfoFullMap[key];
