@@ -607,11 +607,10 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
 
     **A failure never replaces anything, and tries to leave the name free.** A
     claim that fails has written nothing at all. A claim that succeeded and could
-    not then drop the temporary name - Windows refuses to unlink a file another
-    process holds open, which is exactly what ComfyUI does with a loaded model -
-    gives the claim back before re-raising, because leaving it would be an
-    unregistered copy at the destination *and* a name that refuses every later
-    move of that model. That rollback is what ``os.rename`` got for free by being
+    not then drop the temporary name - its folder refuses the deletion, as a
+    read-only folder does - gives the claim back before re-raising, because
+    leaving it would be an unregistered copy at the destination *and* a name
+    that refuses every later move of that model. That rollback is what ``os.rename`` got for free by being
     a single syscall, and the reason the backup writer has one too.
 
     **The rollback itself is best effort**, because it runs through
@@ -683,12 +682,24 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
     between, which leaves an empty file at the final name - narrow enough to
     trade for the alternative, which is refusing to move at all.
 
+    Windows claims with ``os.rename`` instead, which there refuses a taken name
+    and moves a symlink as the link. Windows will not unlink a read-only file,
+    so the link branch could not drop the temporary name of one; a rename
+    moves it.
+
     Returns:
         True when *temporary_path* is still a second name for the content and
         the caller has to drop it - the hard-link branch. False when the claim
-        consumed it, which the reservation branch does by replacing itself with
-        it, so there is nothing left for the caller to unlink.
+        consumed it, which the Windows rename does, and the reservation branch
+        does by replacing itself with it, so there is nothing left for the
+        caller to unlink.
     """
+    if os.name == "nt":
+        try:
+            os.rename(temporary_path, destination_path)
+        except FileExistsError as exc:
+            raise _destination_taken(destination_path) from exc
+        return False
     try:
         os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
         return True

@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -1688,21 +1689,21 @@ def _arrives_after_every_check(monkeypatch, path):
 
 
 def _as_if_on_another_drive(monkeypatch, path):
-    """Refuse to rename or hard-link *path*, as when it is on another drive."""
-    real_replace, real_link = os.replace, os.link
+    """Refuse to rename or hard-link *path* out of its folder, as when it is on
+    another drive."""
+    real_replace, real_rename, real_link = os.replace, os.rename, os.link
 
-    def replace(src, dst, **kwargs):
-        if src == path:
-            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
-        return real_replace(src, dst, **kwargs)
+    def across(real):
+        def put(src, dst, **kwargs):
+            if src == path and os.path.dirname(dst) != os.path.dirname(path):
+                raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+            return real(src, dst, **kwargs)
 
-    def link(src, dst, **kwargs):
-        if src == path:
-            raise OSError(errno.EXDEV, "Invalid cross-device link", src)
-        return real_link(src, dst, **kwargs)
+        return put
 
-    monkeypatch.setattr(os, "replace", replace)
-    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "replace", across(real_replace))
+    monkeypatch.setattr(os, "rename", across(real_rename))
+    monkeypatch.setattr(os, "link", across(real_link))
 
 
 def test_move_keeps_a_file_that_arrives_at_the_chosen_name(
@@ -1755,6 +1756,7 @@ def test_move_keeps_a_file_saved_at_the_name_as_the_picture_lands(
         return put_after_it
 
     monkeypatch.setattr(os, "replace", another_save_first(os.replace))
+    monkeypatch.setattr(os, "rename", another_save_first(os.rename))
     monkeypatch.setattr(os, "link", another_save_first(os.link))
 
     resp = client.post(
@@ -1860,6 +1862,28 @@ def test_a_failed_move_leaves_nothing_at_the_destination(
     assert resp.status_code == 500, resp.text
 
     assert (_contents(source_dir), _contents(dest_dir)) == ({"cat.png": picture}, {})
+
+
+@pytest.mark.skipif(
+    os.name != "nt", reason="Windows refuses to delete a read-only file"
+)
+def test_move_carries_a_read_only_picture_on_one_drive(server, tmp_path):
+    """A read-only picture moves to another folder on its drive. Windows
+    renames a read-only file but will not delete one."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    os.chmod(img, stat.S_IREAD)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
 
 
 def test_move_carries_a_symlinked_picture_to_another_filesystem(server, tmp_path):

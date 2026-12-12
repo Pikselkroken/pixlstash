@@ -13,7 +13,8 @@ says "take models out of here". The order is still the one that cannot lose a
 file - **the destination exists and is registered before the source goes**:
 
 * same drive: :func:`publish_no_clobber` puts the file at the destination name
-  (a hard link, or an exclusive reservation, then the old name is dropped), the
+  (a hard link, or an exclusive reservation, then the old name is dropped; on
+  Windows a rename that refuses a taken name), the
   row is written, and a file the scanner cannot read is put back;
 * another drive: copy and digest, verify, publish, register, and only then
   unlink the original. A copy that does not verify or register is discarded and

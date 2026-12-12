@@ -244,8 +244,8 @@ class MigrationPreviewResponse(BaseModel):
             "How many sit on a different filesystem from where the layout "
             "would put them - a mount point or a bind mount inside the "
             "library. Those **cannot be moved**: the destination is claimed "
-            "with `os.link` and then `os.replace`, and both refuse to cross a "
-            "device. They are refused in the plan rather than attempted, so "
+            "with `os.link` and then `os.replace` (on Windows, `os.rename`), "
+            "and each refuses to cross a device. They are refused in the plan rather than attempted, so "
             "they also appear in `skipped_counts` as "
             "`destination_other_volume`, and they stay exactly where they are."
         )

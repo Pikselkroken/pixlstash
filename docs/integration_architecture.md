@@ -4204,8 +4204,8 @@ carry the whole consent and the client must show all three:
   present it as a failure.
 - `cross_volume_count` — pictures sitting across a mount point from where the
   layout would put them. **Those cannot be moved at all**: the destination is
-  claimed with `os.link` and then `os.replace`, and both refuse to cross a
-  device, so they are refused in the plan rather than attempted. They are also
+  claimed with `os.link` and then `os.replace` (on Windows, `os.rename`), and
+  each refuses to cross a device, so they are refused in the plan rather than attempted. They are also
   in `skipped_counts` as `destination_other_volume`, they are not in
   `picture_count`, and they stay exactly where they are. Non-zero is worth
   saying out loud before the run — it is the one case where "make it all match"

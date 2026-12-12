@@ -2702,15 +2702,15 @@ the sentence above as covering them.
   ComfyUI writing that name inside it had its file replaced while the move
   reported `moved` and removed the source. **The claim is one syscall** — a hard
   link, or an `O_CREAT|O_EXCL` reservation where the filesystem or
-  `fs.protected_hardlinks` will not give one — so there is no instant in which
+  `fs.protected_hardlinks` will not give one, and on Windows a rename, which
+  there refuses a taken name — so there is no instant in which
   an existing file is gone and ours is not yet there, and a conflict leaves the
   destination, the source and the hub row exactly as they were. It is the
   publication the backup writer already used
   (`library_backup_service._publish_private_temp`).
 - **Publication gives back what it claimed** if it then cannot drop the
-  temporary name. That failure is ordinary on Windows, where a file another
-  process holds open cannot be unlinked and ComfyUI holds loaded models open;
-  without the rollback it would leave an unregistered copy at the destination
+  temporary name, as when its folder refuses the deletion; without the
+  rollback it would leave an unregistered copy at the destination
   *and* a name that refuses every later move of that model, which `os.rename`
   could never produce because it was one syscall. The rollback is **best
   effort**: it runs through `discard_partial` with an error already on its way
@@ -9648,7 +9648,8 @@ at all, which is why `_sidecar_plan` had to learn about it.
 assumed a mount point inside the library turns a rename into a *copy* — minutes
 instead of the 0.19 s it measured for 28,412 same-volume renames. It does not:
 `publish_no_clobber` claims the destination with `os.link` and falls back to
-`os.replace`, and **both raise `EXDEV` across a device**, so such a move cannot
+`os.replace` (on Windows, `os.rename`), and **each raises `EXDEV` across a
+device**, so such a move cannot
 happen at all. Copying across the boundary would be a new capability with its
 own verification and is deliberately not in this phase.
 
