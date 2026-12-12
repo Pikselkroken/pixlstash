@@ -422,6 +422,34 @@ def test_restore_survives_scratch_and_config_on_different_filesystems(
     assert active.path == os.path.realpath(destination)
 
 
+def test_a_config_write_cut_short_leaves_no_half_written_config(
+    temp_root, capsys, monkeypatch
+):
+    """The next start cannot parse a half-written server-config.json and stops.
+
+    The disk filling up part-way through the write stands in for a kill or a
+    power cut, which a test cannot stage.
+    """
+    source = _install(temp_root, "config-cut-short")
+    archive = os.path.join(temp_root, "config-cut-short.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    def fill_the_disk_half_way(obj, handle, *args, **kwargs):
+        text = json.dumps(obj, *args, **kwargs)
+        handle.write(text[: len(text) // 2])
+        handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(json, "dump", fill_the_disk_half_way)
+    destination = os.path.join(temp_root, "config-cut-short-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not write" in capsys.readouterr().err
+
+    restored_config = os.path.join(source["config_dir"], SERVER_CONFIG_FILENAME)
+    assert not os.path.exists(restored_config)
+
+
 def test_backup_announces_itself_before_the_bar(temp_root, capsys):
     """The bar appears with no context otherwise: say what and where first."""
     source = _install(temp_root, "announce", pictures=4)

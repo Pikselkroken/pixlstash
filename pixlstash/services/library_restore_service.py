@@ -55,6 +55,7 @@ from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
     human_bytes,
 )
+from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
@@ -860,8 +861,7 @@ def _write_server_config(plan: RestorePlan, preserved: bool) -> None:
     config.pop(RETIRED_RENDER_SWEEP_KEY, None)
     destination = os.path.join(plan.config_dir, SERVER_CONFIG_FILENAME)
     try:
-        with open(destination, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, indent=2)
+        write_json_atomic(destination, config)
     except OSError as exc:
         raise RestoreError(
             f"Could not write {destination}: {exc}. The previous configuration "
