@@ -21,6 +21,7 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.service.scope_table import without_ids
@@ -156,6 +157,7 @@ class ImageEmbeddingTask(BaseTask):
                         ImageUtils.require_readable(full_path)
                         raise ValueError("no frames could be read")
                 else:
+                    require_regular_file(full_path)
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
                 # A file the machine cannot open just now is left out of the
