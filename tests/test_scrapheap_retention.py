@@ -375,6 +375,19 @@ def test_bulk_delete_rejects_a_float_or_bool_picture_id(server, bad_id):
     assert _get_picture(server, 1).deleted is False
 
 
+@pytest.mark.parametrize("bad_ids", [[True], [True, 1.5]], ids=["bool", "bool+float"])
+def test_thumbnails_skip_a_float_or_bool_picture_id(server, bad_ids):
+    """``true`` and ``1.5`` name no picture, not picture 1."""
+    _seed_picture_one(server, deleted=False)
+    client = _client(server)
+    resp = client.post("/pictures/thumbnails", json={"ids": bad_ids})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {}
+    resp = client.post("/pictures/thumbnails", json={"ids": [1]})
+    assert resp.status_code == 200, resp.text
+    assert list(resp.json()) == ["1"]
+
+
 # ── Migration backfill ────────────────────────────────────────────────────────
 
 
