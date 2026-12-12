@@ -40,7 +40,9 @@ still naming the source. That is a ``missing`` row and an unregistered file, or
 a plain duplicate, and the next scan of either folder repairs both by content,
 because ``model`` is keyed by sha256 and the row keeps its curation. An *error*
 in that gap is not a residue at all: the publication removes the name it claimed
-and the move fails with both files where they were. The window is the
+and the move fails with both files where they were. A source name that another
+program removed in that gap counts as dropped, and the file stays at the
+destination. The window is the
 microseconds between a few syscalls rather than the minutes a 24 GB copy takes,
 which is the trade the ruling makes.
 
@@ -614,7 +616,10 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
     read-only folder does - gives the claim back before re-raising, because
     leaving it would be an unregistered copy at the destination *and* a name
     that refuses every later move of that model. That rollback is what ``os.rename`` got for free by being
-    a single syscall, and the reason the backup writer has one too.
+    a single syscall, and the reason the backup writer has one too. A temporary
+    name that another program has already removed is not such a failure: the
+    destination is then the file's only name, so it stays and the call returns
+    as a publish.
 
     **The rollback itself is best effort**, because it runs through
     :func:`discard_partial` while an error is already on its way to the caller
@@ -633,6 +638,12 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
         return
     try:
         os.unlink(temporary_path)
+    except FileNotFoundError:
+        logger.warning(
+            "Published %s, but %s was already gone; the file stays at its new name.",
+            destination_path,
+            temporary_path,
+        )
     except OSError:
         # The claim is not ours to keep if the move it belongs to cannot finish.
         logger.error(

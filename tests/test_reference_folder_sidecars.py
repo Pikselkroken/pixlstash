@@ -1793,6 +1793,38 @@ def test_move_keeps_a_file_saved_at_the_name_as_the_picture_lands(
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows moves the picture with one rename, not a link"
+)
+def test_move_keeps_the_picture_when_its_old_name_goes_as_it_lands(
+    server, tmp_path, monkeypatch
+):
+    """Another program removes the picture's old name right after the picture
+    is linked at its new one. The new name is then its only name, and it stays."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    chosen = os.path.join(dest_dir, "cat.png")
+    real_link = os.link
+
+    def link_then_another_removes_the_old_name(src, dst, **kwargs):
+        real_link(src, dst, **kwargs)
+        if src == img and dst == chosen:
+            os.remove(img)
+
+    monkeypatch.setattr(os, "link", link_then_another_removes_the_old_name)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
+    assert _picture(server, pic_id).file_path == chosen
+
+
 def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
     server, tmp_path, monkeypatch
 ):
