@@ -376,3 +376,42 @@ describe("the re-read after missed updates", () => {
     wrapper.unmount();
   });
 });
+
+describe("a closed stack's deck edges", () => {
+  it("sit beside the picture's box and before it, never inside it", async () => {
+    // Inside the picture's box the edges are clipped by a cropped cover, so
+    // they can only paint over the cover (the reported bug) or vanish behind
+    // it. Before it, in the card's padding, DOM order puts them behind the
+    // cover and the padding gives them room to peek out.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith("/pictures/search")
+          ? {
+              data: [
+                { id: 1, stack_id: 7, stack_position: 0, stack_count: 5 },
+                { id: 2 },
+              ],
+            }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid();
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+
+    expect(wrapper.findAll(".thumbnail-card")).toHaveLength(2);
+    const edges = wrapper.findAll(".thumbnail-stack-edges");
+    expect(edges, "only the stack's cover draws deck edges").toHaveLength(1);
+    const holder = edges[0].element;
+    expect(holder.parentElement.classList.contains("thumbnail-card")).toBe(
+      true,
+    );
+    expect(
+      holder.nextElementSibling?.classList.contains("thumbnail-container"),
+    ).toBe(true);
+    expect(
+      wrapper.find(".thumbnail-container .thumbnail-stack-edges").exists(),
+    ).toBe(false);
+    wrapper.unmount();
+  });
+});
