@@ -312,6 +312,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
 
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, corrupt_path)
+        held = vault.db.unprocessable_images.active_suppressed_ids
 
         # The finder selects it (thumbnail_width is NULL) and builds a task,
         # and the "Upgrading thumbnails" progress count sees it as remaining.
@@ -319,7 +320,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         task = finder.find_task()
         assert task is not None
         assert task.params["picture_ids"] == [pic_id]
-        assert vault.db.run_task(vault._count_missing_thumbnails) == 1
+        assert vault.db.run_task(vault._count_missing_thumbnails, held()) == 1
 
         # The task fails to decode the source: no columns are written...
         result = task._run_task()
@@ -331,7 +332,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
         finder.on_task_complete(task, None)
         assert finder.find_task() is None
-        assert vault.db.run_task(vault._count_missing_thumbnails) == 0
+        assert vault.db.run_task(vault._count_missing_thumbnails, held()) == 0
 
 
 def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):
@@ -987,6 +988,38 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
         assert built_while_reading == [False]
 
 
+def test_the_progress_counts_build_the_suppressed_set_outside_the_read(
+    tmp_path, monkeypatch
+):
+    """The Tasks rows leave out the same held set, read on every progress poll."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        db = vault.db
+        registry = db.unprocessable_images
+        reading = []
+        built_while_reading = []
+        real_read = db.run_immediate_read_task
+        real_build = registry.active_suppressed_ids
+
+        def _read(*args, **kwargs):
+            reading.append(True)
+            try:
+                return real_read(*args, **kwargs)
+            finally:
+                reading.pop()
+
+        def _build():
+            built_while_reading.append(bool(reading))
+            return real_build()
+
+        monkeypatch.setattr(db, "run_immediate_read_task", _read)
+        monkeypatch.setattr(registry, "active_suppressed_ids", _build)
+
+        vault._build_worker_progress_snapshot()
+
+        assert built_while_reading
+        assert True not in built_while_reading
+
+
 def _give_a_thumbnail(session, picture_id):
     session.get(Picture, picture_id).thumbnail_width = 64
 
@@ -1031,7 +1064,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_thumbnail,
-        lambda vault, session, _: vault._count_missing_colour_shares(session),
+        lambda vault, session, held: vault._count_missing_colour_shares(session, held),
         id="colour-shares-count",
     ),
     pytest.param(
@@ -1043,12 +1076,14 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_face,
-        lambda vault, session, _: vault._count_missing_drawn_faces(session),
+        lambda vault, session, held: vault._count_missing_drawn_faces(session, held),
         id="drawn-faces-count",
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_feature_extractions(session),
+        lambda vault, session, held: vault._count_missing_feature_extractions(
+            session, held
+        ),
         id="face-extraction-count",
     ),
     pytest.param(
@@ -1067,7 +1102,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_orientations(session),
+        lambda vault, session, held: vault._count_missing_orientations(session, held),
         id="orientation-count",
     ),
     pytest.param(
@@ -1086,7 +1121,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_thumbnails(session),
+        lambda vault, session, held: vault._count_missing_thumbnails(session, held),
         id="thumbnails-count",
     ),
     pytest.param(
@@ -1105,7 +1140,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_quality(session),
+        lambda vault, session, held: vault._count_missing_quality(session, held),
         id="quality-count",
     ),
     pytest.param(
@@ -1117,7 +1152,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_text_score(session),
+        lambda vault, session, held: vault._count_missing_text_score(session, held),
         id="text-score-count",
     ),
     pytest.param(
@@ -1129,7 +1164,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_descriptions(session),
+        lambda vault, session, held: vault._count_missing_descriptions(session, held),
         id="description-count",
     ),
     pytest.param(
@@ -1141,7 +1176,9 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_comfyui_extraction(session),
+        lambda vault, session, held: vault._count_missing_comfyui_extraction(
+            session, held
+        ),
         id="comfyui-count",
     ),
     pytest.param(
@@ -1153,7 +1190,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_text_score,
-        lambda vault, session, _: vault._count_ocr_progress(session)[1],
+        lambda vault, session, held: vault._count_ocr_progress(session, held)[1],
         id="ocr-count",
     ),
 ]
