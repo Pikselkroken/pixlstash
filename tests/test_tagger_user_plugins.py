@@ -221,8 +221,17 @@ def test_plugin_raising_in_parameter_schema_is_rejected_not_registered(tmp_path)
 
 
 def test_plugin_calling_sys_exit_does_not_end_the_process(tmp_path):
-    """``SystemExit`` is not an ``Exception``, so it needs naming explicitly."""
+    """``SystemExit`` is not an ``Exception``, so it needs naming explicitly.
+
+    Its text is only the exit code, so each message names the type as well.
+    """
     _write(str(tmp_path / "quitter.py"), "import sys\n\nsys.exit('bye')\n")
+    body = _PLUGIN_BODY.format(cls="Halter", name="halter_captioner").replace(
+        "    def parameter_schema(self):\n        return []",
+        "    def parameter_schema(self):\n        raise SystemExit(3)",
+    )
+    assert "SystemExit(3)" in body, "the schema override did not take"
+    _write(str(tmp_path / "halter.py"), body)
     _write(
         str(tmp_path / "survivor.py"),
         _PLUGIN_BODY.format(cls="Survivor", name="survivor_captioner"),
@@ -231,7 +240,10 @@ def test_plugin_calling_sys_exit_does_not_end_the_process(tmp_path):
     mgr = _manager(tmp_path)
 
     assert mgr.plugin_names() == ["survivor_captioner"]
-    assert [e["name"] for e in mgr.list_errors()] == ["quitter"]
+    assert {e["name"]: e["message"] for e in mgr.list_errors()} == {
+        "quitter": "Failed to load plugin: SystemExit: bye",
+        "halter": "Failed to initialise Halter: SystemExit: 3",
+    }
 
 
 def test_plugin_querying_the_manager_at_import_does_not_deadlock(tmp_path):
