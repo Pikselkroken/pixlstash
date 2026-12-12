@@ -450,7 +450,9 @@ class _DescribingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self.asked_to_stop = self._cancel_event.wait(5)
+        # The restore writes its safety snapshot before it asks, which takes
+        # more than 5 s on a slow Windows runner.
+        self.asked_to_stop = self._cancel_event.wait(60)
 
         def describe(session):
             pic = session.get(Picture, self._picture_id)
