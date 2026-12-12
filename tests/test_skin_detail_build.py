@@ -109,9 +109,14 @@ def test_place_blemishes_stays_on_skin_off_the_features():
     mm = _map_mm_per_px()
     uv = G.UV_PX
     mole_skin = SM.mole_skin()
+    # 8 mm clear of the face outline too: the average face fits a real one worst there, so a blemish placed in it
+    # lands on the hair, past the jaw or by the ear on another face.
+    outline = cv2.convexHull(uv.astype(np.float32))
     for seed in range(4):
         for r in B.place_blemishes(seed, 8, []):
             assert mole_skin[int(r["v"]), int(r["u"])] > 0.5, r
+            inside = cv2.pointPolygonTest(outline, (r["u"], r["v"]), True)
+            assert inside * mm >= 8.0, r
             for i in FEATURE_VERTICES:
                 assert np.hypot(*(uv[i] - [r["u"], r["v"]])) * mm >= 8.0 - 1e-6, (r, i)
 
