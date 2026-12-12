@@ -223,9 +223,19 @@ def test_a_token_in_an_app_log_line_is_redacted(tmp_path, root_logging, capsys):
 def test_a_log_call_whose_arguments_do_not_fit_is_reported_not_raised(
     tmp_path, root_logging, capsys
 ):
+    """The report on stderr quotes the record's message and arguments, so a
+    token in either is blanked there too."""
     app._configure_logging(
         {"log_level": "info", "log_file": str(tmp_path / "server.log")}
     )
-    logging.getLogger("pixlstash.example").info("%s and %s", "one")
+    log = logging.getLogger("pixlstash.example")
+    # Not written into the logging calls: the report's call stack prints their
+    # source lines.
+    url = "/api/v1/pictures?token=test-secret-token"
+    log.info("%s and %s", url)
+    log.info("%(url)s and %(other)s", {"url": url})
+    log.info(url + " %s and %s", "one")
 
-    assert "--- Logging error ---" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--- Logging error ---" in err
+    assert "test-secret-token" not in err

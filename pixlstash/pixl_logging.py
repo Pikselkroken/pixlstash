@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import threading
+from collections.abc import Mapping
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from urllib.parse import unquote_plus
@@ -51,6 +52,18 @@ def _redact(text: str) -> str:
     return _QUERY_PAIR.sub(_redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", text))
 
 
+def _redact_value(value):
+    """*value*, or its text with tokens blanked if that text carries one."""
+    try:
+        text = str(value)
+    except Exception:
+        # A value that cannot be printed may be why its record did not
+        # format; the handler meets that error again and reports it.
+        text = ""
+    redacted = _redact(text)
+    return value if redacted == text else redacted
+
+
 class RedactTokenFilter(logging_.Filter):
     """Blank share tokens in log lines and tracebacks.
 
@@ -68,9 +81,17 @@ class RedactTokenFilter(logging_.Filter):
         except Exception:
             # Arguments that do not fit the format: the handler's emit meets
             # the same error and reports it, as it does without this filter.
-            # Raising here would hand it to the code that logged instead.
-            msg = None
-        if msg is not None:
+            # Raising here would hand it to the code that logged instead. The
+            # report quotes record.msg and record.args, so their tokens are
+            # blanked; values without one are kept, so the error stays the same.
+            record.msg = _redact_value(record.msg)
+            if isinstance(record.args, Mapping):
+                record.args = {
+                    key: _redact_value(value) for key, value in record.args.items()
+                }
+            else:
+                record.args = tuple(_redact_value(arg) for arg in record.args)
+        else:
             redacted = _redact(msg)
             if redacted != msg:
                 record.msg = redacted
