@@ -276,11 +276,17 @@ def _without_extended_prefix(path: str) -> str:
     """*path* without a ``\\\\?\\`` or ``\\\\?\\UNC\\`` prefix.
 
     ``GetFinalPathNameByHandleW`` always adds the prefix and ``realpath`` keeps
-    one the caller wrote, so two paths are compared in this spelling.
+    one the caller wrote, so two paths are compared in this spelling. A drive
+    path loses it, a bare drive (``\\\\?\\E:``) too; a volume GUID path has no
+    plain spelling and keeps its prefix.
     """
     if path.startswith(_EXTENDED_UNC_PREFIX):
         return "\\\\" + path[len(_EXTENDED_UNC_PREFIX) :]
-    if path.startswith(_EXTENDED_PREFIX):
+    # Also a bare drive, which _DRIVE_PATH leaves out: realpath reads a plain
+    # ``E:`` as the current folder on E:, but no caller resolves this result.
+    if path.startswith(_EXTENDED_PREFIX) and re.match(
+        r"[A-Za-z]:(\\|$)", path[len(_EXTENDED_PREFIX) :]
+    ):
         return path[len(_EXTENDED_PREFIX) :]
     return path
 

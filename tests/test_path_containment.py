@@ -364,6 +364,7 @@ class _WindowsOs:
     """``os`` with Windows path rules, swapped in as ``_CaseFoldingOs`` is."""
 
     path = ntpath
+    sep = ntpath.sep
 
     def __getattr__(self, name):
         return getattr(os, name)
@@ -440,6 +441,40 @@ def test_canonical_path_drops_an_extended_prefix_the_caller_wrote(monkeypatch):
     # normcase lowercases the UNC marker, so the prefix comes off first.
     assert canonical_path("\\\\?\\UNC\\host\\share\\lib") == canonical_path(
         "\\\\host\\share\\lib"
+    )
+
+
+def test_a_picture_on_a_volume_guid_path_is_not_refused(monkeypatch):
+    """Wrong if `canonical_path` drops the prefix of a volume GUID path (a
+    volume mounted without a drive letter): ``Volume{...}\\Photos\\a.jpg`` is
+    relative, and every picture in such a reference folder is refused as
+    "Path must be absolute."
+    """
+    from pixlstash.utils import reference_folder_validator
+
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+
+    path = "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Photos\\a.jpg"
+    assert reference_folder_validator.reference_link_refusal(path, []) is None
+
+
+def test_a_bare_drive_contains_a_reference_folder_on_it(server, monkeypatch):
+    """``\\\\?\\E:`` and ``\\\\?\\E:\\Photos`` are compared in one spelling, so
+    the registered folder is found inside the drive. Wrong if `canonical_path`
+    drops the prefix of one and keeps it on the other.
+    """
+    from pixlstash.utils import reference_folder_validator
+
+    monkeypatch.setattr(reference_folder_validator, "os", _WindowsOs())
+    _add_reference_folder(server, "\\\\?\\E:\\Photos")
+
+    def _conflict(session):
+        return reference_folder_validator.validate_reference_folder_conflicts(
+            session, "\\\\?\\E:", ""
+        )
+
+    assert server.vault.db.run_task(_conflict) == (
+        "An existing reference folder is inside this path: \\\\?\\E:\\Photos"
     )
 
 
