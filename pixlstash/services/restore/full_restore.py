@@ -554,9 +554,28 @@ class FullRestoreMixin:
                 self._swap_database(live_db_path, upgraded_snapshot)
                 # Holds are keyed by picture id, and in the restored library an id
                 # names another picture, or none until an import takes it back.
+                # In-memory only, so first: nothing here can raise before it.
                 holds = self._vault.db.unprocessable_images
                 for picture_id in holds.snapshot():
                     holds.discard(picture_id)
+                # Clear the tokens in this same job. As separate writer jobs, an
+                # orderly stop could fall between them, since closing the vault
+                # lets the running job finish but drops the queued ones. That
+                # left every pre-restore token live, and nothing clears them at
+                # the next boot. A kill inside this job still can.
+                # The hub's tokens first: they are the live ones, since
+                # ``sanitize_vault_file`` already scrubbed the snapshot's own
+                # token and guest rows, so a failed guest clear cannot leave
+                # them working. In the single-database arrangement the guest
+                # clear below empties the token table instead, and a task on
+                # ``db`` from inside its own writer job would wait for itself.
+                auth_service = getattr(self._vault, "auth_service", None)
+                if auth_service is not None and auth_service._db is not db:
+                    self._clear_hub_api_tokens()
+                # The swap has released the engine lock, so a session on the
+                # re-created engine is safe here.
+                with Session(db._engine) as session:
+                    self._clear_guest_state(session)
 
             def _post_restore_cleanup(session):
                 # Identify resurrected scrapheap ghosts: snapshot ``deleted=True``
@@ -809,9 +828,9 @@ class FullRestoreMixin:
                         reinserted_deleted,
                     )
 
-            # Close authentication before the database cutover.  The swap and
-            # token deletion are separate writer-queue jobs; without this gate, an
-            # old cookie or cached token can authenticate in the gap between them.
+            # Close authentication before the database cutover.  Without this
+            # gate, an old cookie or cached token can authenticate while the
+            # swap job runs, before its token clear.
             # The gate deliberately stays closed after any swap/finalisation
             # failure.  At that point the process cannot prove its in-memory auth
             # state matches the live database, so only a successful recovery/reset
@@ -827,13 +846,8 @@ class FullRestoreMixin:
             # The skin-detail freckle maps are files beside the database; bring
             # back the ones the restored rows may name again.
             restore_skin_detail_maps(vault_root, snapshot_manifest)
-            # Clear API tokens before anything else touches the swapped-in DB,
-            # so no later failure in the cleanup below can leave a restored
-            # token row in place.  ``run_control_task`` has returned, so the
-            # swap has finished and released ``exclusive_engine_access``; this
-            # writer task opens its session on the re-created engine.
-            db.run_task(self._clear_guest_state, priority=0)
-            self._clear_hub_api_tokens()
+            # ``_do_swap`` has already cleared the API tokens, so no later
+            # failure in the cleanup below can leave a restored token row.
             db.run_task(_post_restore_cleanup, priority=0)
             # Rebuild process-local auth state only after the restored database
             # is in its final form. A reset failure is fatal and intentionally
@@ -942,11 +956,12 @@ class FullRestoreMixin:
         free integer primary key, so a row left behind would come to describe
         whichever token is created next.
 
-        Runs as an ordinary writer task, submitted only after
-        ``run_control_task(_do_swap)`` has returned - the swap has therefore
-        completed and released ``exclusive_engine_access``, and this session is
-        opened on the re-created engine.  Nothing here runs while the engine
-        lock is held.
+        Runs inside the swap's own writer job, after ``_swap_database`` has
+        returned and the hub's tokens are revoked - the swap has therefore completed and
+        released ``exclusive_engine_access``, and this session is opened on the
+        re-created engine.  Nothing here runs while the engine lock is held.
+        One job, so an orderly server stop, which lets the running writer job
+        finish, cannot fall between the swap and the clear. A kill can.
 
         Args:
             session: Live writer session on the swapped-in database.

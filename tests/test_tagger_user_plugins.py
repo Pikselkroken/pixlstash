@@ -232,6 +232,8 @@ def test_plugin_calling_sys_exit_does_not_end_the_process(tmp_path):
 
     assert mgr.plugin_names() == ["survivor_captioner"]
     assert [e["name"] for e in mgr.list_errors()] == ["quitter"]
+    # The bare exit code says nothing on its own; the type leads it.
+    assert mgr.list_errors()[0]["message"] == "Failed to load plugin: SystemExit: bye"
 
 
 def test_plugin_querying_the_manager_at_import_does_not_deadlock(tmp_path):

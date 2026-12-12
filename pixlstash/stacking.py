@@ -97,11 +97,11 @@ def parse_stack_tags_from_filename(
     for part in stem.split(STACK_TAG_SEPARATOR):
         if part.startswith(STACK_TAG_PREFIX):
             value = part[len(STACK_TAG_PREFIX) :]
-            if value.isdigit():
+            if value.isascii() and value.isdigit():
                 stack_id = int(value)
         elif part.startswith(SOURCE_TAG_PREFIX):
             value = part[len(SOURCE_TAG_PREFIX) :]
-            if value.isdigit():
+            if value.isascii() and value.isdigit():
                 source_id = int(value)
 
     return stack_id, source_id

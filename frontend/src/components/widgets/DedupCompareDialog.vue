@@ -791,6 +791,19 @@ function matchText(unit) {
 }
 
 /**
+ * The accessible name for a Match value with no measurement, or `undefined`.
+ *
+ * The dash is only text; a screen reader reads it as a symbol or not at all.
+ * Named here, it reads as what it stands for.
+ *
+ * @param {Object} unit
+ * @returns {string | undefined}
+ */
+function matchLabel(unit) {
+  return matchText(unit) === EMPTY ? "Match count unknown" : undefined;
+}
+
+/**
  * The Match cell's tooltip: what the number is, then what a dash stands for.
  *
  * The absences are NOT one fact reported several ways. A picture nothing has
@@ -1849,6 +1862,8 @@ function onZoomContextMenu() {
                 <span
                   class="dc-val"
                   :class="{ 'dc-val--gap': isMarkedUnit(unit) }"
+                  :role="matchLabel(unit) ? 'img' : undefined"
+                  :aria-label="matchLabel(unit)"
                   v-bind="tipProps"
                   >{{ matchText(unit) }}</span
                 >

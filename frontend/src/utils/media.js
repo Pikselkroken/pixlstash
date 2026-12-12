@@ -394,7 +394,10 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      // A null here means the browser gave no file for this item. Pushing it
+      // would make the fallback below look non-empty and skip dataTransfer.files.
+      if (file) fallbackFiles.push(file);
     }
   }
 

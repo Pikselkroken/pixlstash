@@ -367,8 +367,9 @@ class WorkPlanner:
         so the dependent finder blocked for ever anyway.
 
         Raises:
-            RuntimeError: A `find_task()` of theirs is still running
-                `STOP_JOIN_TIMEOUT_S` later. The finders stay detached.
+            RuntimeError: A `find_task()` of theirs, or the `submit()` of a
+                task one of them found, is still running `STOP_JOIN_TIMEOUT_S`
+                later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -392,9 +393,10 @@ class WorkPlanner:
             ):
                 searching = ", ".join(sorted(removed.intersection(self._finding)))
                 raise RuntimeError(
-                    f"WorkPlanner detached {searching}, but its find_task() is "
-                    f"still running {self.STOP_JOIN_TIMEOUT_S}s later. A finder "
-                    "is blocked."
+                    f"WorkPlanner detached {searching}, but its find_task(), "
+                    "or the submit() of a task it found, is still running "
+                    f"{self.STOP_JOIN_TIMEOUT_S}s later. A finder or the task "
+                    "runner is blocked."
                 )
         return removed
 
@@ -673,17 +675,18 @@ class WorkPlanner:
             if detached:
                 self._release_unsubmitted(finder, task, "its finder was detached")
                 break
-            if stalled_since is not None:
-                logger.warning(
-                    "[PIPELINE_STALL] %s refilled after %.2fs",
-                    finder_name,
-                    time.perf_counter() - stalled_since,
-                )
-            with self._lock:
-                if task_id:
-                    self._finder_by_task_id[task_id] = finder_name
-
+            # Everything from here runs inside the ``try``, so the ``finally``
+            # takes the name back out of ``_finding`` whatever raises.
             try:
+                if stalled_since is not None:
+                    logger.warning(
+                        "[PIPELINE_STALL] %s refilled after %.2fs",
+                        finder_name,
+                        time.perf_counter() - stalled_since,
+                    )
+                with self._lock:
+                    if task_id:
+                        self._finder_by_task_id[task_id] = finder_name
                 submitted_task_id = self._task_runner.submit(task)
             except Exception as submit_exc:
                 with self._lock:

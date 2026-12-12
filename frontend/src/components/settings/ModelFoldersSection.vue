@@ -38,7 +38,7 @@
                 type="button"
                 class="mf-dl"
                 aria-haspopup="menu"
-                :aria-label="`Downloads folder, watching ${store.downloadsFolder.path}`"
+                :aria-label="`Downloads folder, ${downloadsState} ${store.downloadsFolder.path}`"
               >
                 <Tooltip
                   :text="store.downloadsFolder.path"
@@ -48,8 +48,12 @@
                 <span class="mf-dl__name">{{
                   basename(store.downloadsFolder.path)
                 }}</span>
-                <span class="mf-dl__dot" aria-hidden="true" />
-                <span class="mf-dl__state">watching</span>
+                <span
+                  v-if="!store.downloadsFolder.refused"
+                  class="mf-dl__dot"
+                  aria-hidden="true"
+                />
+                <span class="mf-dl__state">{{ downloadsState }}</span>
                 <v-icon size="12">mdi-chevron-down</v-icon>
               </button>
             </template>
@@ -202,7 +206,6 @@
           <span
             v-if="store.defaultFolder?.refused"
             class="mf-refused"
-            role="status"
             >Not scanned. {{ store.defaultFolder.refused }}</span
           >
         </div>
@@ -286,7 +289,6 @@
               store.downloadFolder?.refused && !store.downloadFolder.is_default
             "
             class="mf-refused"
-            role="status"
             >Not scanned. {{ store.downloadFolder.refused }}</span
           >
         </div>
@@ -343,7 +345,7 @@
               v-bind="blockedAttrs(forgetReason(folder))"
               @click="onForget(folder)"
             />
-            <span v-if="folder.refused" class="mf-refused" role="status"
+            <span v-if="folder.refused" class="mf-refused"
               >Not scanned. {{ folder.refused }}</span
             >
           </li>
@@ -482,6 +484,11 @@ const footSummary = computed(() => {
   const count = `${shown.length} ${shown.length === 1 ? "folder" : "folders"}`;
   return bytes > 0 ? `${count} · ${formatModelSize(bytes)}` : count;
 });
+
+/** The Downloads pill's state word: a refused folder is never scanned. */
+const downloadsState = computed(() =>
+  store.downloadsFolder?.refused ? "not scanned" : "watching",
+);
 
 const scanSummary = computed(() => {
   const n = store.scanningIds.size;

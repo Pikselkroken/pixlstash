@@ -471,9 +471,22 @@ class ImageEmbeddingTask(BaseTask):
                 # Renamed into place, so a cut-off write never leaves a short
                 # file under the scorer's name.
                 partial = f"{model_path}.partial"
-                with open(partial, "wb") as file_handle:
-                    file_handle.write(body)
-                os.replace(partial, model_path)
+                try:
+                    with open(partial, "wb") as file_handle:
+                        file_handle.write(body)
+                    os.replace(partial, model_path)
+                except OSError:
+                    # A full disk would otherwise keep the cut-off file.
+                    try:
+                        os.remove(partial)
+                    except OSError as rm_exc:
+                        logger.warning(
+                            "ImageEmbeddingTask: could not remove %s after a "
+                            "failed write: %s",
+                            partial,
+                            rm_exc,
+                        )
+                    raise
 
             with open(model_path, "rb") as file_handle:
                 weights = file_handle.read()

@@ -28,6 +28,17 @@ _FIRST_PARTY_PLUGINS = [
 ]
 
 
+def _describe_failure(exc: BaseException) -> str:
+    """The text of a load error, led by its type when that alone says nothing.
+
+    A ``SystemExit``'s text is only its exit code, or empty for a bare
+    ``sys.exit()``; any other empty error shows its type name.
+    """
+    if isinstance(exc, SystemExit) and str(exc):
+        return f"{type(exc).__name__}: {exc}"
+    return str(exc) or type(exc).__name__
+
+
 @dataclass
 class PluginLoadError:
     """Records a plugin that failed to import or initialise."""
@@ -112,7 +123,7 @@ class TaggerPluginManager:
             # exactly the failure this containment exists to prevent.
             # KeyboardInterrupt is deliberately still allowed through.
             except (Exception, SystemExit) as exc:
-                message = f"Failed to load plugin: {exc}"
+                message = f"Failed to load plugin: {_describe_failure(exc)}"
                 logger.warning("%s (%s)", message, path, exc_info=True)
                 self._errors.append(PluginLoadError(name=stem, message=message))
 
@@ -456,7 +467,7 @@ class TaggerPluginManager:
             # down with it.
             instance.plugin_schema()
         except (Exception, SystemExit) as exc:
-            message = f"Failed to initialise {cls.__name__}: {exc}"
+            message = f"Failed to initialise {cls.__name__}: {_describe_failure(exc)}"
             logger.warning("%s (user tagger plugin '%s')", message, stem, exc_info=True)
             self._errors.append(PluginLoadError(name=stem, message=message))
             return
