@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
@@ -2133,6 +2134,59 @@ def test_bulk_and_twin_reviews_of_a_flaw_tag_suggestion_invalidate():
             "fix-twin": (None, "tab-fix-twin"),
             "swap": (None, "tab-swap"),
         }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_bulk_reopen_invalidates_the_whole_batch_in_one_statement():
+    """A batch undo clears every changed picture's score in one UPDATE, not one per row."""
+    temp_dir, client, server = _setup()
+    try:
+        server.vault._work_planner.stop()
+
+        def seed(session):
+            pictures = [Picture(file_path=f"suspect-{i}.png") for i in range(2)]
+            session.add_all(pictures)
+            session.flush()
+            suggestions = [
+                TagSuggestion(
+                    picture_id=picture.id,
+                    tag=PENALISED_TAG,
+                    direction="remove",
+                    source="near_neighbor",
+                    score=1.0,
+                    status="ACCEPTED",
+                )
+                for picture in pictures
+            ]
+            session.add_all(suggestions)
+            session.commit()
+            return [p.id for p in pictures], [s.id for s in suggestions]
+
+        pic_ids, sids = server.vault.db.run_task(seed)
+        # The accepted removals left a human NEG; the undo restores the tag.
+        for pid in pic_ids:
+            _seed_human_prediction(server, pid, PENALISED_TAG, NEG)
+            _set_smart_score(server, pid, 0.5)
+
+        engine = server.vault.db._engine
+        score_updates: list[str] = []
+
+        def watch(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("UPDATE picture SET smart_score"):
+                score_updates.append(statement)
+
+        event.listen(engine, "before_cursor_execute", watch)
+        try:
+            resp = client.post("/tag_suggestions/bulk-reopen", json={"ids": sids})
+        finally:
+            event.remove(engine, "before_cursor_execute", watch)
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == 2
+        assert [_get_smart_score(server, pid) for pid in pic_ids] == [None, None]
+        assert len(score_updates) == 1, score_updates
     finally:
         server.close()
         temp_dir.cleanup()

@@ -854,40 +854,45 @@ def bulk_reopen(
                     )
                 ).all()
             )
+        suggestions = [session.get(TagSuggestion, sid) for sid in target_ids]
         pic_ids: set[int] = set()
         tags: set[str] = set()
         skipped_locked: set[int] = set()
         count = 0
-        for sid in target_ids:
-            suggestion = session.get(TagSuggestion, sid)
-            if suggestion is None:
-                continue
-            if review_id is not None and suggestion.review_id != review_id:
-                continue
-            if review_id is not None and suggestion.status == "SKIPPED":
-                continue
-            # A batch undo skips rows whose suspect or twin is frozen by a locked
-            # set (reversing would re-add/delete Tag rows on frozen data), rather
-            # than failing the whole batch.
-            locked = locked_picture_ids(
-                session, [suggestion.picture_id, suggestion.twin_picture_id]
-            )
-            if locked:
-                skipped_locked.update(locked)
-                continue
-            with invalidate_on_anomaly_change(
-                session,
-                [suggestion.picture_id, suggestion.twin_picture_id],
-                context="reopen tag suggestion",
-                registry=vault.interactive_rescore_registry,
-                origin_client_id=origin_client_id,
-            ):
+        with invalidate_on_anomaly_change(
+            session,
+            [
+                pid
+                for s in suggestions
+                if s is not None
+                for pid in (s.picture_id, s.twin_picture_id)
+            ],
+            context="bulk reopen tag suggestions",
+            registry=vault.interactive_rescore_registry,
+            origin_client_id=origin_client_id,
+        ):
+            for suggestion in suggestions:
+                if suggestion is None:
+                    continue
+                if review_id is not None and suggestion.review_id != review_id:
+                    continue
+                if review_id is not None and suggestion.status == "SKIPPED":
+                    continue
+                # A batch undo skips rows whose suspect or twin is frozen by a locked
+                # set (reversing would re-add/delete Tag rows on frozen data), rather
+                # than failing the whole batch.
+                locked = locked_picture_ids(
+                    session, [suggestion.picture_id, suggestion.twin_picture_id]
+                )
+                if locked:
+                    skipped_locked.update(locked)
+                    continue
                 _reverse_review(session, suggestion)
-            tags.add(suggestion.tag)
-            pic_ids.add(suggestion.picture_id)
-            if suggestion.twin_picture_id:
-                pic_ids.add(suggestion.twin_picture_id)
-            count += 1
+                tags.add(suggestion.tag)
+                pic_ids.add(suggestion.picture_id)
+                if suggestion.twin_picture_id:
+                    pic_ids.add(suggestion.twin_picture_id)
+                count += 1
         session.commit()
         return {
             "count": count,
