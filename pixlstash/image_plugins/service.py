@@ -718,6 +718,7 @@ def import_derived_outputs(
     output_entries: list[tuple[bytes, str]],
     *,
     stack: bool = True,
+    keep_skin_detail: bool = False,
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs as new pictures derived from ``sources``.
 
@@ -726,6 +727,9 @@ def import_derived_outputs(
     memberships are copied from the source, ``source_picture_id`` is set on new
     outputs, and with ``stack`` each output goes to the top of its source's
     stack. Shared by the image plugins and the Open-with edit copies.
+    With ``keep_skin_detail`` (a filter or an edit of the same pixels, not a
+    newly generated picture) each new output also gets its source's record of
+    skin-detail layers already drawn.
 
     Returns:
         ``(new_ids, duplicate_ids, ordered_output_ids)``.
@@ -780,10 +784,19 @@ def import_derived_outputs(
     _set_source_picture_ids_on_new_outputs(
         server, source_picture_ids, ordered_output_ids, new_ids
     )
-    # Skin detail drawn on the source is in the output's pixels too, so a later run leaves it out.
-    _mark_skin_detail_applied(
-        server, {}, dict(zip(ordered_output_ids, source_picture_ids))
-    )
+    if keep_skin_detail:
+        # The source's skin detail is in a filtered or edited copy's pixels too. Only new pictures:
+        # a duplicate hit is a picture that already has its own record.
+        new_id_set = set(new_ids)
+        _mark_skin_detail_applied(
+            server,
+            {},
+            {
+                out_id: src_id
+                for out_id, src_id in zip(ordered_output_ids, source_picture_ids)
+                if out_id in new_id_set
+            },
+        )
 
     # Physical stacking is optional. Associations above (set/project/source/face)
     # always run; only the stack placement below is gated. When stack is False,
@@ -977,7 +990,11 @@ def apply_plugin_to_pictures(
 
     new_ids, duplicate_ids, imported_ids = (
         import_derived_outputs(
-            server, [loaded[i][0] for i in changed], output_entries, stack=stack
+            server,
+            [loaded[i][0] for i in changed],
+            output_entries,
+            stack=stack,
+            keep_skin_detail=True,
         )
         if changed
         else ([], [], [])

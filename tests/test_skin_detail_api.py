@@ -931,9 +931,21 @@ def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
     edited[:8, :8] = 255 - edited[:8, :8]
     ok, png = cv2.imencode(".png", edited)
     assert ok
+    generated = edited.copy()
+    generated[-8:, -8:] = 255 - generated[-8:, -8:]
+    ok, generated_png = cv2.imencode(".png", generated)
+    assert ok
     try:
         _new, _dup, [out] = import_derived_outputs(
-            env.server, [source], [(png.tobytes(), ".png")], stack=False
+            env.server,
+            [source],
+            [(png.tobytes(), ".png")],
+            stack=False,
+            keep_skin_detail=True,
+        )
+        # A generated picture (a character sheet, a location shot) does not carry the marks.
+        _new, _dup, [fresh] = import_derived_outputs(
+            env.server, [source], [(generated_png.tobytes(), ".png")], stack=False
         )
     finally:
         # The shared picture goes back to having no skin detail on it.
@@ -947,3 +959,5 @@ def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
         )
     assert out != env.picture
     assert layer["id"] in _applied(env, out)
+    assert fresh not in (out, env.picture)
+    assert _applied(env, fresh) == []

@@ -97,8 +97,9 @@ class SkinDetailSetLayer(LibraryScoped, table=True):
 class SkinDetailApplied(LibraryScoped, table=True):
     """A layer that is already drawn on a picture.
 
-    Written when a skin-detail run makes the picture, and copied to every picture derived from it
-    (``image_plugins/service.import_derived_outputs``), since the marks are in its pixels too.
+    Written when a skin-detail run makes the picture, and copied to a new picture filtered or edited from it
+    (``import_derived_outputs(keep_skin_detail=True)``: any image plugin, an Open-with edit copy), since the
+    marks are in its pixels too. A generated picture (a character sheet, a location shot) starts with none.
     """
 
     __tablename__ = "skin_detail_applied"

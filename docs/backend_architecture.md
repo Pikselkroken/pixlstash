@@ -1993,8 +1993,10 @@ combined, 0 pixels different.
 - **A layer is drawn on a picture once** (`skin_detail_applied`, migration 0166, PK `(picture_id, layer_id)`,
   both keys cascade). `draw_people` returns the layer ids it drew on at least one face; the plugin puts them on
   its picture context as `drawn_layer_ids`, and `apply_plugin_to_pictures` records them on the output picture.
-  `import_derived_outputs` copies the source's rows to every derived picture (any plugin, Open-with edit copies),
-  since the marks are in its pixels too. `picture_context` gives each person `applied`: their layers already on
+  `import_derived_outputs(keep_skin_detail=True)` copies the source's rows to each new output of any image plugin
+  and of an Open-with edit copy, since the marks are in its pixels too. Character sheets and location shots are
+  generated afresh and start with none, and a duplicate hit keeps its own rows. The record is per picture, not per
+  face: a layer drawn on one face of a person and skipped on another counts as on the picture. `picture_context` gives each person `applied`: their layers already on
   the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
   `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
   The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
