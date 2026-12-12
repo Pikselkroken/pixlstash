@@ -659,8 +659,9 @@ class Vault:
     def ensure_ready(self):
         """Initialise the picture tagger so the planner can process work immediately.
 
-        Call this at server startup. Tests that do not need the tagger can skip it;
-        tagger init is also triggered lazily by get_worker_future().
+        Call this at server startup, and before work that needs the engine
+        without waiting on a worker, as a one-shot import does. Tests that do
+        not need the tagger can skip it.
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
