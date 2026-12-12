@@ -1745,6 +1745,72 @@ def test_the_scan_asks_about_each_folder_once_before_its_write(
     assert len(asked) == 1, asked
 
 
+def test_the_scan_asks_about_a_folder_after_its_last_look_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A folder's location check comes after the last look at a file in it.
+
+    A share lists a folder short, so two files on it are missing from the
+    walk: one was deleted meanwhile, the other is still there. A share that
+    drops after answering for the deleted file makes a later look at the
+    other find nothing, and the earlier answer says nothing about that look.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = [
+        _make_image(os.path.join(folder_dir, f"mira_{n}.png"), (10 * n, 20, 30))
+        for n in (1, 2)
+    ]
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+
+    # Out of the folder for the walk: the listing that came back short.
+    os.makedirs(tmp_path / "parked")
+    parked = {
+        path: str(tmp_path / "parked" / os.path.basename(path)) for path in on_share
+    }
+    for path, aside in parked.items():
+        os.rename(path, aside)
+    deleted = []
+    real_lexists = os.path.lexists
+
+    def first_look_finds_it_deleted(path):
+        # The scan looks at the files in a set's order, so whichever it looks
+        # at first is the deleted one; the other is back on the share by then.
+        if path in parked and not deleted:
+            deleted.append(path)
+            [other] = set(parked) - {path}
+            os.rename(parked[other], other)
+        return real_lexists(path)
+
+    away = str(tmp_path / "away")
+    answers = []
+
+    def share_drops_after_answering(file_path, roots, mount_points=()):
+        answers.append(file_location_is_unreachable(file_path, roots, mount_points))
+        if len(answers) == 1:
+            os.rename(folder_dir, away)
+        return answers[-1]
+
+    monkeypatch.setattr(os.path, "lexists", first_look_finds_it_deleted)
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.file_location_is_unreachable",
+        share_drops_after_answering,
+    )
+    try:
+        _run_scan(server, folder_id, folder_dir)
+    finally:
+        os.rename(away, folder_dir)
+
+    assert answers == [False], "the share must answer the location check"
+    [back] = set(parked) - set(deleted)
+    assert sorted(
+        os.path.basename(p.file_path) for p in _pictures(server, folder_dir)
+    ) == sorted(["kept.png", os.path.basename(back)]), (
+        "a file still on the share must keep its row"
+    )
+
+
 def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
     server, tmp_path, monkeypatch
 ):

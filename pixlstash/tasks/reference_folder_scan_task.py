@@ -860,8 +860,10 @@ class ReferenceFolderScanTask(BaseTask):
             unplugged = 0
             # A path that is gone, link included, is judged by its folder
             # alone, so each folder is asked about once: on a share every ask
-            # lists the folder over the network.
-            unreachable_by_folder: dict[str, bool] = {}
+            # lists the folder over the network. The ask comes after the last
+            # look in its folder, since a share that drops after the answer
+            # makes every later look in it find nothing.
+            vanished_by_folder: dict[str, list[tuple[Picture, str]]] = {}
             for pic in still_missing:
                 on_disk = self._on_disk(pic.file_path)
                 # lexists, because the walk lists symlinked files, dangling
@@ -875,15 +877,15 @@ class ReferenceFolderScanTask(BaseTask):
                         pic.file_path,
                     )
                     continue
-                folder = os.path.dirname(on_disk)
-                if folder not in unreachable_by_folder:
-                    unreachable_by_folder[folder] = file_location_is_unreachable(
-                        on_disk, (resolved,), mounts
-                    )
-                if unreachable_by_folder[folder]:
-                    unplugged += 1
+                vanished_by_folder.setdefault(os.path.dirname(on_disk), []).append(
+                    (pic, on_disk)
+                )
+            for vanished in vanished_by_folder.values():
+                _, on_disk = vanished[-1]
+                if file_location_is_unreachable(on_disk, (resolved,), mounts):
+                    unplugged += len(vanished)
                     continue
-                removals.append((pic.id, pic.file_path))
+                removals.extend((pic.id, pic.file_path) for pic, _ in vanished)
             if unplugged:
                 logger.warning(
                     "Reference folder %s: %d vanished picture(s) became "
