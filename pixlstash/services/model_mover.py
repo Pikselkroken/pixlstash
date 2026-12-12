@@ -114,6 +114,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.path_utils import real_path, resolve_path_within
 
 logger = get_logger(__name__)
@@ -385,6 +386,10 @@ def copy_and_digest(
     the opened handle is the file ``os.lstat`` found at that name: a link put
     there after the caller's check would otherwise be read through, bringing a
     file from anywhere onto the shelf.
+
+    The bytes are on disk before this returns. A caller that then removes a
+    source on another drive also fsyncs the destination folder once the copy
+    has its final name: no journal orders writes across two drives.
     """
     checked = os.lstat(source_path)
     digest = hashlib.sha256()
@@ -400,6 +405,8 @@ def copy_and_digest(
                 destination.write(chunk)
                 if on_bytes is not None:
                     on_bytes(len(chunk))
+            destination.flush()
+            os.fsync(destination.fileno())
     # From the handle that was read: by now the name may hold another file.
     os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
     os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
@@ -1549,6 +1556,7 @@ class ModelMover:
                     "next scan has re-read it."
                 )
             publish_no_clobber(partial, move.destination_path)
+            _fsync_directory(os.path.dirname(move.destination_path))
         except OSError:
             discard_partial(partial)
             raise

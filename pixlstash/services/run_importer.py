@@ -66,6 +66,7 @@ from pixlstash.services.model_mover import (
     require_space,
     unlink_source,
 )
+from pixlstash.services.portable_identity import _fsync_directory
 from pixlstash.utils.adapter_header import FILE_ADAPTER, describe_adapter
 from pixlstash.utils.path_utils import real_path, resolve_path_within
 from pixlstash.utils.training_run_folder import Checkpoint, read_run
@@ -382,6 +383,7 @@ class RunImporter:
             # appeared at the name is refused too: publication never replaces an
             # existing name, whatever kind of thing is standing at it.
             publish_no_clobber(partial, target)
+            _fsync_directory(os.path.dirname(target))
         except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(

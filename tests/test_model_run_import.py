@@ -25,6 +25,7 @@ the warm ``tests/test_model_shelf_api.py``.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -211,6 +212,21 @@ def test_a_copy_that_does_not_verify_registers_nothing(shelf, monkeypatch):
     assert models(shelf["hub"]) == {}
     assert os.path.exists(shelf["run_dir"] / "Clementine.safetensors")
     assert sorted(os.listdir(shelf["destination_dir"])) == []
+
+
+def test_a_copy_whose_folder_cannot_be_flushed_keeps_the_runs_file(shelf, monkeypatch):
+    """The run's file goes only once the copy's name is on disk."""
+
+    def refused(path):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+
+    monkeypatch.setattr(importer_module, "_fsync_directory", refused)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert os.path.exists(shelf["run_dir"] / "Clementine.safetensors")
 
 
 # ===========================================================================
