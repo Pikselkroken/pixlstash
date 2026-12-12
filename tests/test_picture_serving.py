@@ -163,6 +163,7 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     assert served_unknown.status_code == 200
     assert served_unknown.headers["content-type"] == "application/octet-stream"
     assert shared_unknown.status_code == 200
+    assert shared_unknown.headers["content-type"] == "application/octet-stream"
     for served in (served_tif, served_unknown, shared_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
 
