@@ -99,6 +99,7 @@ Retention policy (settled with the maintainer, do not redesign):
   ``auto_purge_exempt_reason`` names which exemption applies.
 """
 
+import errno
 import math
 import os
 import secrets
@@ -1497,7 +1498,9 @@ def file_location_is_unreachable(
     location is unreachable and we must not claim anything about the file.
     Below a library folder that is there, a missing file or folder was deleted.
     A file whose own path cannot be read, in a folder it cannot enter or after
-    an I/O error, is unreachable too.
+    an I/O error, is unreachable too. A path through a link loop, or with a
+    name too long for the file system, names no file and is judged as a
+    missing one.
     A path outside every library folder is judged by its own folder. A link is
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
@@ -1536,7 +1539,12 @@ def file_location_is_unreachable(
     try:
         os.stat(target)
     except OSError as exc:
-        if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        if exc.errno not in (
+            errno.ENOENT,
+            errno.ENOTDIR,
+            errno.ELOOP,
+            errno.ENAMETOOLONG,
+        ):
             logger.warning("%s; the file counts as unreachable, not deleted", exc)
             return True
     location = next(

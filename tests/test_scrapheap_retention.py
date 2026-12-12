@@ -2505,6 +2505,34 @@ def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
     assert _ledger_flags_for(server, gone) == [True]
 
 
+@pytest.mark.parametrize("broken", ["link-loop", "name-too-long"])
+def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, broken):
+    """A subfolder that became a link to itself, or a stored name too long for
+    the file system, cannot hold the file, so the picture is purged as a
+    deleted one, not kept as one in a folder that cannot be read."""
+    refs = tmp_path / "refs"
+    (refs / "sub").mkdir(parents=True)
+    picture_id, path = _make_reference_picture(
+        server, str(refs), os.path.join("sub", "a.png"), allow_delete=True
+    )
+    if broken == "link-loop":
+        shutil.rmtree(refs / "sub")
+        os.symlink("sub", refs / "sub")
+    else:
+        path = os.path.join(str(refs), "x" * 300, "a.png")
+
+        def _repoint(session: Session):
+            pic = session.get(Picture, picture_id)
+            pic.file_path = path
+            session.add(pic)
+            session.commit()
+
+        server.vault.db.run_task(_repoint)
+
+    assert _purge(server, picture_id)["purged"] == 1
+    assert _ledger_flags_for(server, path) == [True]
+
+
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     server, tmp_path, monkeypatch
 ):
