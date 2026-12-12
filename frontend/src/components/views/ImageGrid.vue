@@ -2081,7 +2081,17 @@ function handlePluginRunRequest(payload) {
   const stack = payload?.stack !== false;
   // The lightbox's filter menu: its result opens as a before / after.
   const compare = payload?.compare === true && pictureIds.length === 1;
-  runPluginWithParameters(pluginName, pictureIds, parameters, stack, compare);
+  // The picture on screen when it is not the one drawn on (Skin detail draws on
+  // the original of a result): the before / after opens from it.
+  const shownId = payload?.shownId ?? null;
+  runPluginWithParameters(
+    pluginName,
+    pictureIds,
+    parameters,
+    stack,
+    compare,
+    shownId,
+  );
 }
 
 async function runPluginWithParameters(
@@ -2090,6 +2100,7 @@ async function runPluginWithParameters(
   parameters,
   stack = true,
   compare = false,
+  shownId = null,
 ) {
   if (!pluginName || !Array.isArray(pictureIds) || !pictureIds.length) return;
   try {
@@ -2142,7 +2153,11 @@ async function runPluginWithParameters(
         const newest = newIds[newIds.length - 1];
         if (lightboxOpen.value && compare) {
           // Taken only while the reader is still on the source picture.
-          lightboxRef.value?.showRunResult?.(newest, pictureIds[0], null);
+          lightboxRef.value?.showRunResult?.(
+            newest,
+            shownId ?? pictureIds[0],
+            null,
+          );
         } else if (lightboxOpen.value) {
           // Through the lightbox, not the URL alone: the new picture is in
           // neither of its lists yet, and a bare move would find nothing.
