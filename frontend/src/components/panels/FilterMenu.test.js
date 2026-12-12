@@ -11,6 +11,7 @@ import { setActivePinia, createPinia } from "pinia";
 
 import FilterMenu from "./FilterMenu.vue";
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { getFaceClusters } from "../../api/characters";
 import { filterChips } from "../../utils/filterChips";
@@ -162,6 +163,15 @@ describe("FilterMenu", () => {
     await openKind(wrapper, "Faces");
     expect(getPictureCount).not.toHaveBeenCalled();
     expect(wrapper.find(".fm-sub .fm-n").text()).toBe("");
+  });
+
+  it("says the header's match count is unknown until the grid has counted", async () => {
+    useGridStore().matchCount = null;
+    const wrapper = await mountMenu();
+    const of = wrapper.find(".fm-of");
+    expect(of.find(".visually-hidden").text()).toBe("unknown");
+    expect(of.find("[aria-hidden='true']").text()).toBe("–");
+    wrapper.unmount();
   });
 
   it("adds a typed tag as has on Enter, lacks on Shift+Enter, and flips on click", async () => {
