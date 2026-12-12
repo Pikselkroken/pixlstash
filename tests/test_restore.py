@@ -14,7 +14,7 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
@@ -42,6 +42,7 @@ from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
@@ -1856,6 +1857,40 @@ def test_compare_hashes_detects_mutation(server):
     assert result["identical_ids"] == []
 
 
+def test_a_likeness_recalculation_leaves_the_picture_identical_to_its_snapshot(
+    server,
+):
+    """The likeness pass writes its derived data with a bulk UPDATE that leaves
+    the stored hash alone; the next ORM write of the picture rehashes the row."""
+    _create_file(server, "cmp_likeness.jpg")
+    pic = _add_picture(server, filename="cmp_likeness.jpg", description="same")
+
+    def _write_aesthetic_score(score):
+        def _write(session):
+            session.get(Picture, pic.id).aesthetic_score = score
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    def _recalculate_likeness(session):
+        LikenessParameterUtils.write_blob_updates(
+            session,
+            [{"id": pic.id, "likeness_parameters": b"recalc", "size_bin_index": 7}],
+        )
+        session.commit()
+
+    # Hash the stored row before the snapshot, as any earlier write would.
+    _write_aesthetic_score(5.0)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_recalculate_likeness)
+    _write_aesthetic_score(7.5)
+
+    result = server.vault.restore_service.compare_hashes(cp.id, [pic.id])
+    assert result["identical_ids"] == [pic.id]
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    assert preview.resources[0].changed_fields == []
+
+
 # ---------------------------------------------------------------------------
 # Restore preview: ``is_compatible`` flag reflects schema_version comparison
 # ---------------------------------------------------------------------------
@@ -2946,6 +2981,25 @@ def test_preview_full_detects_set_membership_change(server):
     assert preview.summary["pictures_to_revert"] == 1, preview.summary
     assert preview.summary["pictures_unchanged"] == 0, preview.summary
     assert pic.id in {r.id for r in preview.resources}
+
+
+def test_preview_full_hashes_a_picture_with_no_stored_hash(server):
+    """A migration that changes the hash resets every stored hash to NULL, and
+    a live row stays NULL until the next snapshot or write. The preview must
+    hash such a row, so an unchanged picture shows as unchanged."""
+    _create_file(server, "nohash.jpg")
+    _add_picture(server, filename="nohash.jpg", description="same")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _null_live(session):
+        session.execute(sa_update(Picture).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_live)
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    assert preview.summary["pictures_to_revert"] == 0, preview.summary
+    assert preview.summary["pictures_unchanged"] == 1, preview.summary
 
 
 # ---------------------------------------------------------------------------
