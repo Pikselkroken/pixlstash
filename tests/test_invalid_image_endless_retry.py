@@ -989,13 +989,19 @@ def test_a_read_error_is_transient_only_when_the_machine_or_mount_failed(
 
 
 def test_the_failed_read_counts_keep_to_the_registry_cap():
+    """With the cap full, a further picture is not counted, so its read is
+    retried every time rather than reaching the limit."""
     registry = UnprocessableImageRegistry(max_entries=2)
     no_handles = OSError(errno.EMFILE, "Too many open files")
-
-    for pid in range(3):
+    for pid in range(2):
         registry.retry_after_read_error(pid, f"{pid}.png", no_handles)
 
-    assert len(registry._transient_misses) == 2
+    retried = [
+        registry.retry_after_read_error(2, "2.png", no_handles)
+        for _ in range(registry.TRANSIENT_MISS_LIMIT)
+    ]
+
+    assert retried == [True] * registry.TRANSIENT_MISS_LIMIT
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
