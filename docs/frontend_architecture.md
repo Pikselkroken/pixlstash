@@ -7626,8 +7626,8 @@ it. Top to bottom:
   under its path in the error colour: `Not scanned.` and the server's
   `refused` reason (backend §25.13). The download card leaves it to the default
   card while the two are one folder.
-  The Downloads pill has no such line: it says `not watched` by an
-  error-coloured dot, and its tooltip adds the reason under the path.
+  The Downloads pill has no such line: it says `not scanned`, and its
+  tooltip adds the reason under the path.
 - **The foot**: `N folders · size`, and a status line where Rescan all used to
   be: `Kept up to date as models are added or removed`, or `Scanning N folders…`
   while the server is scanning. There is nothing to press.
