@@ -39,14 +39,25 @@
           :viewBox="`0 0 ${natural.w} ${natural.h}`"
           aria-hidden="true"
         >
-          <circle
-            v-for="(ring, index) in rings"
-            :key="index"
-            :cx="ring.x"
-            :cy="ring.y"
-            :r="Math.max(ring.d / 2, 2)"
-            :class="{ 'skin-layer__ring--selected': index === selected }"
-          />
+          <g
+            v-for="mark in marks"
+            :key="mark.index"
+            class="skin-layer__mark"
+            :class="{ 'skin-layer__mark--selected': mark.selected }"
+            :data-testid="mark.selected ? 'skin-layer-mark-selected' : 'skin-layer-mark'"
+          >
+            <circle class="skin-layer__halo" :cx="mark.x" :cy="mark.y" :r="mark.r" />
+            <circle class="skin-layer__ring" :cx="mark.x" :cy="mark.y" :r="mark.r" />
+            <text
+              class="skin-layer__label"
+              :x="mark.labelX"
+              :y="mark.labelY"
+              :text-anchor="mark.labelAnchor"
+              :font-size="markUnit * 3.5"
+            >
+              {{ mark.index + 1 }}
+            </text>
+          </g>
         </svg>
       </div>
       <p class="skin-layer__hint">Click the face to add a mole. Up to {{ maxMoles }}.</p>
@@ -60,11 +71,14 @@
         Add a mole at the face centre
       </button>
       <ol class="skin-layer__moles" aria-label="Moles">
-        <li v-for="(mole, index) in moles" :key="index">
+        <li
+          v-for="(mole, index) in moles"
+          :key="index"
+          :class="{ 'skin-layer__row--selected': index === selected }"
+        >
           <button
             type="button"
             class="skin-layer__mole"
-            :class="{ 'skin-layer__mole--selected': index === selected }"
             :aria-pressed="index === selected ? 'true' : 'false'"
             @click="selected = index"
           >
@@ -224,6 +238,33 @@ const sizeRange = computed(() => {
   return Array.isArray(r) && r.length >= 2 ? { min: r[0], max: r[1] } : null;
 });
 const selectedMole = computed(() => moles.value[selected.value] ?? null);
+// One percent of the picture's width, in picture pixels: the marks are sized in
+// it so a 2 mm mole still gets a mark you can see at any picture size.
+const markUnit = computed(() => natural.value.w / 100);
+// A mark per mole, the selected one last so it draws on top. A mole's own ring
+// is often a few pixels, so every mark has a floor and the selected one a
+// bigger one: the selection is the mark's size, colour and weight, not its hue alone.
+const marks = computed(() => {
+  const u = markUnit.value;
+  const all = rings.value.map((ring, index) => {
+    const isSelected = index === selected.value;
+    const r = isSelected ? Math.max(ring.d / 2 + u, 3 * u) : Math.max(ring.d / 2, 1.5 * u);
+    // The number goes up and to the right, or to the left near the right edge,
+    // and never above the picture's top.
+    const right = ring.x + r + 5 * u <= natural.value.w;
+    return {
+      index,
+      x: ring.x,
+      y: ring.y,
+      r,
+      selected: isSelected,
+      labelX: right ? ring.x + r + u : ring.x - r - u,
+      labelAnchor: right ? "start" : "end",
+      labelY: Math.max(ring.y - r, 2 * u),
+    };
+  });
+  return [...all.filter((m) => !m.selected), ...all.filter((m) => m.selected)];
+});
 const otherNames = computed(() => props.otherSets.map((s) => s.name).join(" and "));
 
 function fmt(v) {
@@ -410,21 +451,54 @@ function save() {
   inset: 0;
   width: 100%;
   height: 100%;
+  overflow: visible;
   pointer-events: none;
 }
 
-/* Rings: hue-free and dashed, so they read as marks, not as a colour. The
-   selected mole is outlined in the olive selection ink. */
-.skin-layer__rings circle {
+/* Marks sit on an arbitrary photo, so they use the colours made for a dark
+   chip (identical in both themes) over a dark halo, never the theme's own ink.
+   A mole is a light dashed ring with its number; the selected one is a larger,
+   thicker, solid olive ring with a bold number, drawn on top. */
+.skin-layer__halo,
+.skin-layer__ring {
   fill: none;
-  stroke: rgb(var(--v-theme-on-surface));
-  stroke-width: 2;
-  stroke-dasharray: 6 4;
   vector-effect: non-scaling-stroke;
 }
 
-.skin-layer__ring--selected {
-  stroke: rgb(var(--v-theme-selected-ink)) !important;
+.skin-layer__halo {
+  stroke: var(--scrim-photo);
+  stroke-width: 4;
+}
+
+.skin-layer__ring {
+  stroke: rgb(var(--v-theme-on-dark-surface));
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+.skin-layer__label {
+  fill: rgb(var(--v-theme-on-dark-surface));
+  stroke: var(--scrim-photo-strong);
+  stroke-width: 3;
+  paint-order: stroke;
+  dominant-baseline: middle;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.skin-layer__mark--selected .skin-layer__halo {
+  stroke: var(--scrim-photo-strong);
+  stroke-width: 7;
+}
+
+.skin-layer__mark--selected .skin-layer__ring {
+  stroke: rgb(var(--v-theme-dark-surface-primary));
+  stroke-width: 3;
+  stroke-dasharray: none;
+}
+
+.skin-layer__mark--selected .skin-layer__label {
+  font-weight: var(--weight-semibold);
 }
 
 .skin-layer__moles {
@@ -442,6 +516,24 @@ function save() {
   gap: var(--space-2);
 }
 
+/* The selected row is the selection mark (style.css): the olive wash under the
+   whole row, the remove button included, and the olive left edge. Words stay ink. */
+/* Hover is a layer over the row, so on the selected row it adds to the wash
+   rather than patching it. */
+.skin-layer__moles li:hover {
+  background-image: var(--hover-neutral);
+}
+
+.skin-layer__moles li.skin-layer__row--selected {
+  background-color: var(--active-wash);
+  box-shadow: var(--selection-edge);
+  color: var(--active-text);
+}
+
+.skin-layer__row--selected .skin-layer__part {
+  font-weight: var(--weight-medium);
+}
+
 .skin-layer__mole {
   display: flex;
   flex: 1;
@@ -456,10 +548,6 @@ function save() {
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
-}
-
-.skin-layer__mole--selected {
-  box-shadow: inset 3px 0 0 rgb(var(--v-theme-selected-ink));
 }
 
 .skin-layer__num {
