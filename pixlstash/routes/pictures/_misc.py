@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from collections import defaultdict, deque
@@ -1323,8 +1324,10 @@ def register_routes(router, server):
         )
         if face_cluster_ids is not None:
             # A reference change renumbers the clusters and clears no stats
-            # cache, so the key names the cluster's pictures, not its number.
-            cache_key += f"|face_cluster:{sorted(face_cluster_ids)}"
+            # cache, so the key names the cluster's pictures, not its number:
+            # a digest of their ids, since a cluster can hold thousands.
+            ids_digest = hashlib.sha256(str(sorted(face_cluster_ids)).encode())
+            cache_key += f"|face_cluster:{ids_digest.hexdigest()}"
         assignment_scope = (
             fetch_assignment_scope(server, request, scope_allowed)
             if character_id_raw == "UNASSIGNED"
