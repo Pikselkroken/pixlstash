@@ -898,6 +898,9 @@ def perform_restore(plan: RestorePlan, scratch: str) -> RestoreResult:
         os.path.join(staged_library, VAULT_FILENAME),
     )
 
+    # Checked again: PixlStash may have started while the prompt waited or the
+    # archive unpacked.
+    _assert_server_not_running(os.path.join(plan.config_dir, _HUB_NAME))
     _require_empty_destination(plan.library_folder)
     created_folder = not os.path.isdir(plan.library_folder)
     parent = os.path.dirname(plan.library_folder) or "."

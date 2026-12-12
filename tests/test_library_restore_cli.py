@@ -918,3 +918,34 @@ def test_restore_refuses_while_an_idle_server_has_the_hub_open(temp_root, capsys
     # Once the server has stopped, the same restore goes ahead.
     assert _restore(source, archive, destination) == 0
     assert _active_library(source["hub_path"]).path == os.path.realpath(destination)
+
+
+def test_restore_refuses_a_server_started_while_the_prompt_waited(
+    temp_root, capsys, monkeypatch
+):
+    """The check before the prompt says nothing about the minutes after it."""
+    source = _install(temp_root, "late-server")
+    archive = os.path.join(temp_root, "late-server.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    holders = []
+
+    def start_the_server_then_answer(_question):
+        holders.append(HubDatabase(source["hub_path"]))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", start_the_server_then_answer)
+    destination = os.path.join(temp_root, "late-server-restored")
+    try:
+        assert _restore(source, archive, destination, yes=False) == 1
+        assert "PixlStash is running" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+        assert not [
+            entry
+            for entry in os.listdir(source["config_dir"])
+            if entry.startswith("pre-restore-")
+        ]
+    finally:
+        for holder in holders:
+            holder.close()
