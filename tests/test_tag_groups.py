@@ -37,7 +37,7 @@ from xml.sax.saxutils import escape
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlmodel import delete, select
+from sqlmodel import delete, func, select, text
 
 from pixlstash.db_models import (
     LibrarySettings,
@@ -1346,6 +1346,27 @@ def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server)
         {"tag": "bin-filed", "count": 0, "group_id": meta},
     ]
     assert _listing(client, group="none", q="bin-only").json()["total"] == 0
+
+
+def test_the_unfiled_count_checks_the_filings_once_per_tag(server):
+    """The map's Unfiled count and the Unfiled listing check each counted tag
+    against the filings, not each tag row of every picture."""
+
+    def plan(session):
+        statement = select(func.count()).select_from(
+            tag_group_service.tag_picture_counts(unfiled_only=True)
+        )
+        compiled = statement.compile(
+            session.get_bind(), compile_kwargs={"literal_binds": True}
+        )
+        return session.exec(text(f"EXPLAIN QUERY PLAN {compiled}")).all()
+
+    details = " | ".join(
+        str(row[-1]) for row in server.vault.db.run_immediate_read_task(plan)
+    )
+    assert details.index("tag_group_member_1 FOR IN-OPERATOR") > details.rindex(
+        "FOR GROUP BY"
+    ), details
 
 
 def test_the_tag_list_and_the_board_count_a_tag_alike(client, server):
