@@ -539,6 +539,44 @@ def test_a_tagger_that_answers_none_of_several_pictures_gives_none_of_them_zero_
         assert (rows, [p.id for p in due]) == ([], ids)
 
 
+def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
+    tmp_path, monkeypatch
+):
+    """A file another program keeps open fails every read. Zero rows would
+    keep it out of the finder for good, so after the last read again it is
+    held until its file changes."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
+
+    def open_out_of_handles(fp, *args, **kwargs):
+        raise OSError(errno.EMFILE, "Too many open files", str(fp))
+
+    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        busy = _add_picture(session, "busy.png", tags=["dog"])
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True,
+            _image_size_full=8,
+            tag_and_score_items=lambda items, **kwargs: ({}, {}),
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db = _Db()
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+            pictures = [session.get(Picture, busy)]
+            TagPredictionBackfillTask(db, workflow, pictures).run()
+
+        rows = session.exec(select(TagPrediction)).all()
+        held = db.unprocessable_images.active_suppressed_ids()
+        assert (rows, held) == ([], {busy})
+
+
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     """Retrying a tagger that cannot load on every planner sweep would load it
     over and over; a stop to make room on the GPU says nothing about it."""

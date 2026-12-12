@@ -15,6 +15,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 
 logger = get_logger(__name__)
@@ -147,8 +148,9 @@ class TagPredictionBackfillTask(BaseTask):
         # (inference failed partway), so it gets no rows and stays due, and the
         # task fails below, until the limit gives it zero rows. One that cannot
         # be read for now (out of file handles, say) gets no rows either and is
-        # read again, a few times at most. Held pictures are left out: their
-        # files are not opened while the drive is away.
+        # read again, a few times at most, then held until its file changes or
+        # the server restarts. Held pictures are left out: their files are not
+        # opened while the drive is away.
         never_scored: set[int] = set()
         read_again: set[int] = set()
         for path, pic in pic_by_path.items():
@@ -161,6 +163,11 @@ class TagPredictionBackfillTask(BaseTask):
                 registry = self._db.unprocessable_images
                 if registry.retry_after_read_error(pic.id, path, exc):
                     read_again.add(pic.id)
+                elif read_error_is_transient(exc):
+                    registry.mark_unprocessable(
+                        pic.id, path, reason="the file cannot be read", error=exc
+                    )
+                    held.add(pic.id)
                 else:
                     logger.debug("%s does not decode for the tagger: %s", path, exc)
         given_up = self._count_tagger_failures(never_scored, label_scores_by_pic_id)
