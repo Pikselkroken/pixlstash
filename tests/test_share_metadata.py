@@ -220,6 +220,50 @@ def test_a_share_link_sends_a_turned_png_upright_with_its_metadata(env):
     }
 
 
+def test_a_share_link_to_a_row_with_no_file_answers_404(env):
+    """A row stored with no path and no format has nothing to serve."""
+
+    def _add(session):
+        pic = Picture()
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    pid = env.server.vault.db.run_task(_add)
+    tok = mint_read_token(
+        env.client, "no file", resource_type="picture", resource_id=pid
+    )
+    r = TestClient(env.server.api).get(f"http://testserver/share/{tok}.png")
+    assert r.status_code == 404
+
+
+def test_a_re_encoded_picture_is_sent_with_nosniff(env):
+    """A turned PNG is re-encoded on both routes, rendered or from the cache."""
+    pid = env.ids["turned_png"]
+
+    def _token(**fields):
+        return mint_read_token(
+            env.client, "nosniff", resource_type="picture", resource_id=pid, **fields
+        )
+
+    keeping = _token(strip_metadata=False, watermark=False)
+    stripping = bearer_client(env.server, _token(watermark=False))
+    picture = bearer_client(env.server, keeping)
+    url = f"{API_PREFIX}/pictures/{pid}.png"
+    answers = {
+        "share link": TestClient(env.server.api).get(
+            f"http://testserver/share/{keeping}.png"
+        ),
+        "rendered": picture.get(url),
+        "cached": picture.get(url),
+        "cached, stripped": stripping.get(url),
+    }
+    assert {
+        name: (r.status_code, r.headers.get("x-content-type-options"))
+        for name, r in answers.items()
+    } == dict.fromkeys(answers, (200, "nosniff"))
+
+
 def test_new_share_links_strip_and_the_owner_can_change_one(env):
     r = env.client.post(
         f"{API_PREFIX}/users/me/token",
