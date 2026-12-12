@@ -6193,3 +6193,15 @@ class TestRequestBodyLimit(_SharedPictureLibrary):
             path, json={"project_id": "x" * (_TEST_BODY_LIMIT + 1)}
         )
         assert r.status_code == 413, r.text
+
+    def test_a_declared_body_over_the_limit_stops_before_the_route(self, library_env):
+        """The picture PATCH applies its query string whatever its body holds."""
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": library_env.scores[str(pid)] % 5 + 1},
+            json={"padding": "x" * _TEST_BODY_LIMIT},
+        )
+        assert r.status_code == 413, r.text
+        _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)

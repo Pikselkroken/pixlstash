@@ -5,9 +5,10 @@ from typing import Sequence
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from PIL import Image
 from sqlmodel import Session, select
+from starlette.datastructures import Headers
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.routing import compile_path
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -275,8 +276,10 @@ _BODY_LIMIT_EXEMPT_PATHS = tuple(
 class RequestBodyLimit:
     """Refuse a request body over ``REQUEST_BODY_MAX_BYTES`` with 413.
 
-    Starlette's ``RequestBodyLimitMiddleware`` counts the bytes as the route
-    reads them, so a body with no ``Content-Length`` is stopped too. It holds
+    A request that declares a longer ``Content-Length`` is answered here and
+    never reaches its route. Otherwise Starlette's
+    ``RequestBodyLimitMiddleware`` counts the bytes as the route reads them, so
+    a body with no ``Content-Length`` is stopped too. It holds
     ``/login`` and the read-safe POSTs a share link may make. The import routes
     and the three search uploads are left out (``_body_limit_exempt``).
     """
@@ -287,6 +290,17 @@ class RequestBodyLimit:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or _body_limit_exempt(scope):
             await self.app(scope, receive, send)
+            return
+        try:
+            declared = int(Headers(scope=scope).get("content-length", ""))
+        except ValueError:
+            declared = None
+        if declared is not None and declared > REQUEST_BODY_MAX_BYTES:
+            # Starlette's middleware would still run the route and only replace
+            # its answer, so a route that goes on past a failed read could
+            # write first.
+            response = PlainTextResponse("Content Too Large", status_code=413)
+            await response(scope, receive, send)
             return
         limited = RequestBodyLimitMiddleware(self.app, REQUEST_BODY_MAX_BYTES)
         await limited(scope, receive, send)
