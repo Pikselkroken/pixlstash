@@ -956,10 +956,12 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
         _teardown(temp_dir, server)
 
 
-def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora():
-    """The step picked still carries a set deleted since, so it cannot take
-    the run's set (409), and nothing moves: the set keeps the run's LoRA it
-    had and the stack its cover."""
+@pytest.mark.parametrize("stale", ["picked", "cover"])
+def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(stale):
+    """A step of the run still carries a set deleted since, so the move is
+    refused (409), and nothing moves: every step keeps what it carried and the
+    stack its cover. The step picked cannot take the run's set beside the
+    deleted one, and the old cover cannot give it up and keep the other."""
     temp_dir, owner, server, read_token = _setup()
     try:
         set_id = _make_picture_set(owner, name="Trained for")
@@ -979,19 +981,19 @@ def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora():
                     "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
                     (sha, job_id, step, stack_id, position),
                 )
-        for sha, entity_id in ((cover, set_id), (picked, deleted)):
-            r = owner.put(
-                f"/adapters/{sha}/attachments",
-                json=[{"entity_type": "set", "entity_id": entity_id}],
-            )
+        ours, gone = ({"entity_type": "set", "entity_id": i} for i in (set_id, deleted))
+        held = {cover: [ours], picked: []}
+        held[picked if stale == "picked" else cover].append(gone)
+        for sha, attachments in held.items():
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
             assert r.status_code == 200, r.text
         assert owner.delete(f"/picture_sets/{deleted}").status_code == 200
 
         r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
 
         assert r.status_code == 409, r.text
-        assert fetch_attachments(server.vault, sha256=cover) == {
-            cover: [{"entity_type": "set", "entity_id": set_id}]
+        assert fetch_attachments(server.vault) == {
+            sha: attachments for sha, attachments in held.items() if attachments
         }
         assert (
             server.vault.hub.fetchone(

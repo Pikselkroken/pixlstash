@@ -90,7 +90,7 @@ from pixlstash.services.managed_model_store import (
 )
 from pixlstash.services.model_shelf_service import (
     fetch_attachments,
-    replace_attachments,
+    replace_attachments_in_session,
 )
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
@@ -133,18 +133,25 @@ def _move_trained_attachment(
         entity = (ENTITY_SET, run["set_id"])
     else:
         return
-    # The target first: `replace_attachments` refuses a whole write that names
-    # a set or character gone from the vault, and a refused move must leave
-    # the entity on the model that had it.
+    writes = []
     held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
     kept = [(a["entity_type"], a["entity_id"]) for a in held]
     if entity not in kept:
-        replace_attachments(vault, new_sha, kept + [entity])
+        writes.append((new_sha, kept + [entity]))
     for old_sha in old_shas:
         held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
         kept = [(a["entity_type"], a["entity_id"]) for a in held]
         if entity in kept:
-            replace_attachments(vault, old_sha, [e for e in kept if e != entity])
+            writes.append((old_sha, [e for e in kept if e != entity]))
+
+    # One transaction for every model: a write that names a set or character
+    # gone from the vault is refused, and the refusal must undo the others.
+    def write(session: Session) -> None:
+        for sha256, wanted in writes:
+            replace_attachments_in_session(session, sha256, wanted)
+        session.commit()
+
+    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
 
 
 def _uncovered_run_lora(hub, run_id: int):

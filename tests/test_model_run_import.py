@@ -1115,6 +1115,13 @@ def test_a_chosen_step_the_trainer_pruned_leaves_the_final_the_cover(shelf):
     assert _cover_of(shelf["hub"], run_id) is None
 
 
+#: A stand-in vault's database: it runs a write at once, in a session with
+#: nothing to commit.
+_WRITES_AT_ONCE = SimpleNamespace(
+    run_task=lambda write, priority: write(SimpleNamespace(commit=lambda: None))
+)
+
+
 def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     shelf, monkeypatch
 ):
@@ -1131,13 +1138,12 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
             ]
         }
 
-    def replace(vault, sha256, wanted):
+    def replace(session, sha256, wanted):
         held[sha256] = list(wanted)
-        return []
 
     monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
-    stand_in = SimpleNamespace(_hub=shelf["hub"])
+    monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
+    stand_in = SimpleNamespace(_hub=shelf["hub"], db=_WRITES_AT_ONCE)
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
     Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
     shas = {
@@ -1202,13 +1208,12 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
             ]
         }
 
-    def replace(vault, sha256, wanted):
+    def replace(session, sha256, wanted):
         held[sha256] = list(wanted)
-        return []
 
     monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
-    stand_in = SimpleNamespace(_hub=shelf["hub"])
+    monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
+    stand_in = SimpleNamespace(_hub=shelf["hub"], db=_WRITES_AT_ONCE)
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
 
     result = Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)

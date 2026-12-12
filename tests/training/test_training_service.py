@@ -3376,18 +3376,20 @@ def test_a_run_completed_from_the_shelf_gets_its_chosen_cover_and_attachment(
             ]
         }
 
-    def replace(vault, sha256, wanted):
+    def replace(session, sha256, wanted):
         held[sha256] = list(wanted)
-        return []
 
     monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
-    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
+    vault_db = SimpleNamespace(
+        run_task=lambda write, priority: write(SimpleNamespace(commit=lambda: None))
+    )
     service, job, checkpoints, importer = _a_finished_run_left_running(
         hub,
         repo_dir,
         tmp_path,
         settle_cover=lambda info, stack_id: vault_module._settle_trained_cover(
-            SimpleNamespace(_hub=hub), info, stack_id
+            SimpleNamespace(_hub=hub, db=vault_db), info, stack_id
         ),
     )
     final, stepped = checkpoints
