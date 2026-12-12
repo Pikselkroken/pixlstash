@@ -225,30 +225,42 @@ def test_a_move_keeps_a_picture_renamed_to_its_render_name_unfollowed(server):
         assert fh.read() == owners_bytes
 
 
-def test_a_moved_pictures_renders_are_not_served_for_the_next_file_there(server):
+@pytest.mark.parametrize("vanish, red", [("moved", 160), ("deleted", 165)])
+def test_a_vanished_pictures_renders_are_not_served_for_the_next_file_there(
+    server, vanish, red
+):
     """A cached render is used while it is not older than the picture, so one
-    left at a moved picture's old name is served for an older file put there."""
+    left at a moved or deleted picture's old name is served for an older file
+    put there."""
     root = server.vault.image_root
-    old = _make_image(os.path.join(root, "rehome", "a.png"), (160, 1, 1))
+    folder = os.path.join(root, f"rehome-{vanish}")
+    old = _make_image(os.path.join(folder, "a.png"), (red, 1, 1))
+    # A file that stays, as in test_a_file_deleted_from_the_root_drops_its_row.
+    _make_image(os.path.join(folder, "keep.png"), (red, 2, 2))
     _run_root_scan(server)
-    (moved,) = _managed(server, "rehome/")
+    known = {p.id for p in _managed(server, f"rehome-{vanish}/")}
     renders = []
     for shade, suffix in enumerate((ORIENTED_CACHE_SUFFIX, WATERMARK_CACHE_SUFFIX)):
-        render = ImageUtils.render_cache_path(root, moved.file_path, suffix)
-        _make_image(render, (160, 9, shade))
+        render = ImageUtils.render_cache_path(root, f"rehome-{vanish}/a.png", suffix)
+        _make_image(render, (red, 9, shade))
         recent = time.time() - 120  # settled, and newer than the file below
         os.utime(render, (recent, recent))
         renders.append(render)
     with open(renders[0], "rb") as fh:
         stale = fh.read()
 
-    os.rename(old, os.path.join(root, "rehome", "b.png"))
+    if vanish == "moved":
+        os.rename(old, os.path.join(folder, "b.png"))
+    else:
+        os.remove(old)
     _run_root_scan(server)
     left_behind = [r for r in renders if os.path.exists(r)]
-    _make_image(old, (160, 5, 5))
+    _make_image(old, (red, 5, 5))
     _run_root_scan(server)
-    (newcomer,) = [p for p in _managed(server, "rehome/") if p.id != moved.id]
-    assert newcomer.file_path == "rehome/a.png"
+    (newcomer,) = [
+        p for p in _managed(server, f"rehome-{vanish}/") if p.id not in known
+    ]
+    assert newcomer.file_path == f"rehome-{vanish}/a.png"
 
     def _turn(session: Session):
         pic = session.get(Picture, newcomer.id)
@@ -311,6 +323,76 @@ def test_a_file_deleted_from_the_root_drops_its_row(server):
 
     assert [p.file_path for p in _managed(server, "gone/")] == ["gone/keep.png"]
     assert os.path.isfile(keeper)
+
+
+def test_a_deletion_keeps_a_picture_renamed_to_its_render_name(server):
+    """A file at a deleted picture's render name may be another picture,
+    renamed there in the same pass."""
+    folder = os.path.join(server.vault.image_root, "rnd-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (155, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (155, 2, 2))
+    _run_root_scan(server)
+    (c_id,) = [
+        p.id for p in _managed(server, "rnd-gone/") if p.file_path.endswith("c.png")
+    ]
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.remove(a)
+    os.rename(c, renamed)
+    _run_root_scan(server)
+
+    after = {p.id: p.file_path for p in _managed(server, "rnd-gone/")}
+    assert after == {c_id: f"rnd-gone/a{ORIENTED_CACHE_SUFFIX}.png"}
+    assert os.path.isfile(renamed)
+
+
+def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server):
+    """A rename the scan cannot follow, because an identical copy vanished in
+    the same pass, still leaves the owner's file at the render name."""
+    folder = os.path.join(server.vault.image_root, "unfollowed-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (185, 1, 1))
+    copy = _make_image(os.path.join(folder, "b.png"), (185, 1, 1))
+    _make_image(os.path.join(folder, "keep.png"), (185, 2, 2))
+    _run_root_scan(server)
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.rename(a, renamed)
+    os.remove(copy)
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "unfollowed-gone/")] == [
+        "unfollowed-gone/keep.png"
+    ]
+    assert os.path.isfile(renamed)
+
+
+def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
+    """A deleted picture's thumbnail from before #1164 sat beside it and goes
+    with it. The scan never indexes that name, so a picture renamed there is
+    not followed, and its file stays."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "legacy-thumb-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
+    b = _make_image(os.path.join(folder, "b.png"), (195, 2, 2))
+    c = os.path.join(folder, "c.webp")
+    Image.new("RGB", (8, 8), color=(195, 3, 3)).save(c, format="WEBP")
+    os.utime(c, (time.time() - 600, time.time() - 600))
+    _make_image(os.path.join(folder, "keep.png"), (195, 4, 4))
+    _run_root_scan(server)
+    (renamed,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/a.png")
+    (thumbnail,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/b.png")
+    _make_image(thumbnail, (195, 5, 5))
+
+    os.remove(a)
+    os.remove(b)
+    os.rename(c, renamed)
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "legacy-thumb-gone/")] == [
+        "legacy-thumb-gone/keep.png"
+    ]
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(thumbnail)
 
 
 def test_a_freshly_written_file_is_left_to_its_writer(server):

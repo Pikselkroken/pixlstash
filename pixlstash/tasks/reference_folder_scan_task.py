@@ -901,9 +901,27 @@ class ReferenceFolderScanTask(BaseTask):
                 return deleted
 
             if removals:
+                # A file at a render's name may be a picture, as on a move above,
+                # and stays. Read before the rows go: one holding a removed
+                # picture's bytes is an owner's rename this pass could not follow.
+                pictures = self._db.run_immediate_read_task(
+                    pictures_at_renders,
+                    self._db.image_root,
+                    [stored for _, stored in removals],
+                )
                 removed_ids = self._db.run_task(
                     delete_removed, removals, priority=DBPriority.LOW
                 )
+                # What was cached for them goes too: a render left at the path is
+                # served for an older file put there later.
+                deleted = set(removed_ids)
+                for pic_id, old_path in removals:
+                    if pic_id in deleted:
+                        ImageUtils.remove_thumbnail(
+                            self._db.image_root,
+                            old_path,
+                            lambda stored: stored.casefold() in pictures,
+                        )
                 if self._revoke_removed is not None:
                     self._revoke_removed("picture", removed_ids)
                 for picture_id in removed_ids:
