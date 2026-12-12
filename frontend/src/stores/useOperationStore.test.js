@@ -212,10 +212,18 @@ describe("formatOperationTime", () => {
 
   it("parses the API's naive UTC timestamp as UTC, not as local time", () => {
     // Without the Z the browser would read this as local and shift the row.
-    const withMarker = formatOperationTime("2026-07-29T12:00:00Z");
-    const naive = formatOperationTime("2026-07-29T12:00:00");
+    const withMarker = formatOperationTime("2026-07-29T12:00:00Z", "iso");
+    const naive = formatOperationTime("2026-07-29T12:00:00", "iso");
     expect(naive).toBe(withMarker);
-    expect(naive).toMatch(/\d{2}[:.]\d{2}/);
+    expect(naive).toMatch(/^\d{2}:\d{2}$/);
+  });
+
+  it("follows the date format setting, not the browser's 12-hour clock", () => {
+    // Local 14:05, so the clock is the same on every runner.
+    const at = new Date(2026, 6, 29, 14, 5).toISOString();
+    expect(formatOperationTime(at, "iso")).toBe("14:05");
+    expect(formatOperationTime(at, "ymd-jp")).toBe("14:05");
+    expect(formatOperationTime(at, "us")).toBe("02:05 PM");
   });
 });
 

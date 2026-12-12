@@ -689,7 +689,9 @@ import { runSampleUrl } from "../../api/modelImports";
 import SampleMedia from "../widgets/SampleMedia.vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { errorDetail } from "../../utils/apiError";
+import { formatUserClock } from "../../utils/utils";
 import { copyText } from "../../utils/clipboard";
 import { isTypingTarget } from "../../utils/dom.js";
 import { gbTenths, pronounOf, roleText } from "../../utils/trainingPlan.js";
@@ -713,6 +715,7 @@ const props = defineProps({
   folderId: { type: Number, default: null },
 });
 const emit = defineEmits(["close"]);
+const userPrefs = useUserPrefsStore();
 
 const POLL_MS = 2000;
 
@@ -1146,11 +1149,8 @@ const subline = computed(() => {
   const on = run.continued;
   if (on && LIVE_STATUSES.includes(run.status)) {
     if (on.take) return `from step ${on.from_step.toLocaleString()} · first take kept`;
-    const at = new Date(on.at);
-    if (!Number.isNaN(at.getTime())) {
-      const clockTime = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      return `trained longer at ${clockTime}`;
-    }
+    const clockTime = formatUserClock(new Date(on.at), userPrefs.dateFormat);
+    if (clockTime) return `trained longer at ${clockTime}`;
   }
   return "";
 });
@@ -1382,7 +1382,7 @@ function span(low, high) {
 
 function timeOfDay(iso) {
   if (!iso) return "";
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatUserClock(new Date(iso), userPrefs.dateFormat);
 }
 
 /** The prompt split around its trigger word, which is drawn as a token. */
