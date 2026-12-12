@@ -413,6 +413,24 @@ describe("the Downloads folder", () => {
     );
   });
 
+  it("says it is not scanned, not watching, when the path rules refuse it", async () => {
+    const wrapper = await open([
+      folder(),
+      { ...WATCHED, refused: REFUSAL },
+    ]);
+    expect(wrapper.find(".mf-dl__state").text()).toBe("not scanned");
+    expect(wrapper.find(".mf-dl").attributes("aria-label")).toContain(
+      "not scanned",
+    );
+    expect(wrapper.find(".mf-dl__dot").exists()).toBe(false);
+  });
+
+  it("still says watching for a Downloads folder the scan takes", async () => {
+    const wrapper = await open([folder(), WATCHED]);
+    expect(wrapper.find(".mf-dl__state").text()).toBe("watching");
+    expect(wrapper.find(".mf-dl__dot").exists()).toBe(true);
+  });
+
   it("stops watching through the pill's menu", async () => {
     const wrapper = await open([folder(), WATCHED]);
     await byText(wrapper, "Stop watching").trigger("click");
@@ -526,6 +544,19 @@ describe("the default folder", () => {
       `Not scanned. ${REFUSAL}`,
     );
     expect(wrapper.find(`${DOWNLOAD_CARD} .mf-refused`).exists()).toBe(false);
+  });
+
+  it("reads a refusal once, as static text, not as a live region", async () => {
+    // Present from the first render and never rewritten, so a live region
+    // would only make a screen reader repeat it. The scan summary does change.
+    const wrapper = await open([
+      { ...CHOSEN, is_download_target: true, refused: REFUSAL },
+      folder({ id: 3, path: "/home/me/checkpoints", refused: REFUSAL }),
+      STORE,
+    ]);
+    expect(wrapper.find(`${DEFAULT_CARD} .mf-refused`).attributes("role")).toBeUndefined();
+    expect(wrapper.find(".mf-list .mf-refused").attributes("role")).toBeUndefined();
+    expect(wrapper.find(".mf-foot [role='status']").exists()).toBe(true);
   });
 
   it("says why it cannot change while no other folder could be the default", async () => {

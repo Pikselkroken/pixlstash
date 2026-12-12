@@ -99,7 +99,7 @@ def _thumbnail_size(value):
     if isinstance(value, str):
         if value.lower() == "default":
             return None
-        if value.isdigit():
+        if value.isascii() and value.isdigit():
             return int(value)
         return None
     if isinstance(value, (int, float)):

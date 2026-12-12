@@ -463,6 +463,13 @@ class TestActiveLibrary:
         with pytest.raises(LibraryNotFoundError):
             registry.set_active("does-not-exist")
 
+    def test_a_library_named_with_an_odd_digit_is_found_by_name(
+        self, registry, tmp_path
+    ):
+        """ "²" passes ``isdigit()`` but ``int()`` refuses it: it is a name."""
+        library = registry.attach(make_vault_folder(tmp_path), "²")
+        assert registry.get("²").id == library.id
+
 
 class TestDetach:
     def test_detach_refuses_the_active_library(self, registry, tmp_path):

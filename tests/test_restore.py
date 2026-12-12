@@ -5100,6 +5100,60 @@ def test_restoring_a_snapshot_clears_guest_sessions_and_scores(server):
     assert restored.description == "keep"
 
 
+def test_a_stop_right_after_the_swap_leaves_no_tokens(server, monkeypatch):
+    """The swap job itself revokes the hub's tokens.
+
+    A server stop between two writer jobs used to leave the restored library
+    with every token that was live before it, and nothing revoked them at the
+    next boot. The restore is cut short here at the first step after the swap
+    job, as a stop would cut it. Only the hub count fails without the fix:
+    ``sanitize_vault_file`` already scrubs the snapshot's own token and guest
+    rows before the swap, so the vault counts guard that scrub.
+    """
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    minted = owner.post(
+        "/api/v1/users/me/token",
+        json={"description": "pre-restore", "scope": "READ"},
+    )
+    assert minted.status_code == 200, minted.text
+
+    def _hub_token_count():
+        return server.auth._db.run_immediate_read_task(
+            lambda s: len(s.exec(select(UserToken)).all())
+        )
+
+    assert _hub_token_count() >= 1
+
+    _create_file(server, "token_snapshot_stop.jpg")
+    _add_picture(server, filename="token_snapshot_stop.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _add_tokens_and_guests(conn):
+        _add_tokens_stamped_before_the_reset(conn)
+        _add_guest_rows(conn)
+        _stamp_snapshot_at_head(conn)
+
+    _rewrite_snapshot(server, cp, _add_tokens_and_guests)
+
+    def _stopped(*_args, **_kwargs):
+        raise RuntimeError("server stopped after the swap job")
+
+    monkeypatch.setattr(full_restore_module, "restore_skin_detail_maps", _stopped)
+    with pytest.raises(RuntimeError, match="server stopped"):
+        server.vault.restore_service.restore_full(cp.id)
+
+    assert _live_token_count(server) == 0
+    assert _live_guest_row_counts(server) == (0, 0)
+    assert _hub_token_count() == 0
+
+
 def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monkeypatch):
     """Old cookies/tokens receive 503 between the DB swap and token deletion."""
     from fastapi.testclient import TestClient
@@ -5123,9 +5177,9 @@ def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monke
 
     service = server.vault.restore_service
     original_swap = service._swap_database
-    # The hub owns the token rows now, so the vault-side task that runs in the
-    # queue gap is the guest-state clear. It is the same position in the restore
-    # sequence the token clear used to occupy.
+    # The guest-state clear runs inside the swap job, after the swap and before
+    # the hub revoke; blocking it holds the restore with the new library in
+    # place and the old credentials not yet revoked.
     original_clear = service._clear_guest_state
     entered_queue_gap = threading.Event()
     release_token_clear = threading.Event()

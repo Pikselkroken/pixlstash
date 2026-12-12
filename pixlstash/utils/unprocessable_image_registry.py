@@ -194,6 +194,13 @@ class UnprocessableImageRegistry:
         pid = int(picture_id)
         with self._lock:
             misses = self._transient_misses.get(pid, 0) + 1
+            if (
+                pid not in self._transient_misses
+                and len(self._transient_misses) >= self._max_entries
+            ):
+                # Bounded like ``_entries``: the oldest count goes, which
+                # costs that picture at most a few more reads.
+                del self._transient_misses[next(iter(self._transient_misses))]
             self._transient_misses[pid] = misses
         if misses >= self.TRANSIENT_MISS_LIMIT:
             return False

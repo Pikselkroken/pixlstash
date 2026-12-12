@@ -730,7 +730,14 @@ def select_pictures_for_listing(
             query_params.pop("format", None)
             picture_ids = request.query_params.getlist("id")
             if picture_ids:
-                query_params["id"] = picture_ids
+                # Read once, here: every scope below compares and converts
+                # these as ASCII digit strings. An id such as "³" passes
+                # ``isdigit()`` but not ``int()``, and names no picture.
+                query_params["id"] = [
+                    str(n)
+                    for n in (numeric_id(i) for i in picture_ids)
+                    if n is not None
+                ]
             workflows = request.query_params.getlist("workflow")
             if workflows:
                 query_params["workflow"] = workflows
