@@ -2205,6 +2205,34 @@ class TestResourceScopedReadTokenIsolation:
             f"a grant that carries include_attachments must still open: {r.text}"
         )
 
+    def test_an_attachment_downloads_by_url_token_only_with_the_grant(self, env):
+        """Project Files downloads through a plain link, so a share link's token
+        rides in ``?token=``; the grant decides it there as in a header."""
+        r = env.owner_client.post(
+            f"{API}/projects/{env.project}/attachments",
+            files={"file": ("brief.txt", b"brief", "text/plain")},
+        )
+        assert r.status_code == 200, r.text
+        path = f"{API}/projects/{env.project}/attachments/{r.json()['id']}"
+
+        def download(include_attachments):
+            token = mint_read_token(
+                env.owner_client,
+                f"project token, include_attachments={include_attachments}",
+                resource_type="project",
+                resource_id=env.project,
+                include_attachments=include_attachments,
+            )
+            return TestClient(env.server.api).get(path, params={"token": token})
+
+        try:
+            r = download(include_attachments=True)
+            assert r.status_code == 200 and r.content == b"brief", r.text
+            r = download(include_attachments=False)
+            assert r.status_code == 403, r.text
+        finally:
+            assert env.owner_client.delete(path).status_code == 200
+
     def test_export_cannot_include_out_of_scope_pictures(self, env):
         """GET /pictures/export must not package pictures outside the token's set."""
         scoped = TestClient(env.server.api)
