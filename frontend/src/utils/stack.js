@@ -80,15 +80,22 @@ export function selectNewestStackMember(members) {
   }, null);
 }
 
+/**
+ * The card each stack folds to: the member with the lowest stack_position,
+ * which is the server's cover. The list is in grid-sort order, so the first
+ * member met is the cover only by chance (#3709). Members without a position
+ * rank after those with one; ties keep the first met.
+ */
 export function buildStackLeaderMap(images) {
   const leaders = new Map();
+  const bestPosition = new Map();
   for (const img of images) {
     const stackId = getPictureStackId(img);
     if (!stackId || img?.id == null) continue;
-    // Preserve backend ordering by taking the first stack member encountered
-    // in the incoming list as the collapsed leader.
-    if (!leaders.has(stackId)) {
+    const position = getStackPositionValue(img) ?? Infinity;
+    if (!leaders.has(stackId) || position < bestPosition.get(stackId)) {
       leaders.set(stackId, String(img.id));
+      bestPosition.set(stackId, position);
     }
   }
   return leaders;

@@ -7140,6 +7140,7 @@ const {
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    imagesLoading,
   },
   props,
   emit,
