@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   debounce,
   toggleScore,
+  formatUserClock,
   formatUserDate,
   formatUserDay,
   getStackThreshold,
@@ -17,6 +18,8 @@ import {
   applyStackBackgroundAlpha,
   applyStackBadgeTint,
   getStackColor,
+  spanGaps,
+  stackEdgeStripe,
 } from './utils.js'
 import { composite, contrastRatio } from './contrastAudit.js'
 
@@ -115,6 +118,41 @@ describe('formatUserDay', () => {
     expect(formatUserDay('', 'iso')).toBe('')
     expect(formatUserDay(null, 'iso')).toBe('')
     expect(formatUserDay('not-a-date', 'iso')).toBe('not-a-date')
+  })
+})
+
+describe('formatUserClock', () => {
+  // Local wall-clock times, so the clock asserted is the same on every runner.
+  const AFTERNOON = new Date(2024, 0, 20, 14, 5)
+  const MIDNIGHT = new Date(2024, 0, 20, 0, 7)
+
+  it('uses a 24-hour clock for every format that is not US or British', () => {
+    for (const fmt of ['iso', 'eu', 'ymd-slash', 'ymd-dot', 'ymd-jp', undefined]) {
+      expect(formatUserClock(AFTERNOON, fmt)).toBe('14:05')
+      expect(formatUserClock(MIDNIGHT, fmt)).toBe('00:07')
+    }
+  })
+
+  it('uses AM/PM only for the formats that ask for it', () => {
+    expect(formatUserClock(AFTERNOON, 'us')).toBe('02:05 PM')
+    expect(formatUserClock(MIDNIGHT, 'british')).toBe('12:07 AM')
+  })
+
+  it('gives a clock and no date in the locale format', () => {
+    const clock = formatUserClock(AFTERNOON, 'locale')
+    expect(clock).toMatch(/\p{Nd}{1,2}\D\p{Nd}{2}/u)
+    expect(clock).not.toMatch(/2024/)
+  })
+
+  it('is the clock formatUserDate writes after the date', () => {
+    const stamp = AFTERNOON.toISOString()
+    expect(formatUserDate(stamp, 'iso')).toBe('2024-01-20 14:05')
+    expect(formatUserDate(stamp, 'us')).toBe('01/20/2024 02:05 PM')
+  })
+
+  it('returns an empty string for an invalid date', () => {
+    expect(formatUserClock(new Date('nope'), 'iso')).toBe('')
+    expect(formatUserClock(null, 'iso')).toBe('')
   })
 })
 
@@ -345,17 +383,11 @@ describe('applyStackBadgeTint', () => {
     expect(applyStackBadgeTint('hsl(220 60% 48%)')).toBe('hsl(220 70% 72%)')
   })
 
-  it('gives one stack one tint regardless of where its cover lands', () => {
-    // getStackColor swings lightness and saturation on grid parity. As a field
-    // that is invisible; as a glyph it would be the identity channel changing
-    // for a reason the user cannot act on.
-    const tints = [
-      getStackColor(0, 0, 0),
-      getStackColor(0, 1, 0),
-      getStackColor(0, 0, 1),
-      getStackColor(0, 1, 1),
-    ].map(applyStackBadgeTint)
-    expect(new Set(tints).size).toBe(1)
+  it('gives one stack one colour wherever it lands in the grid (#3670)', () => {
+    // The old row/column swing lifted lightness to 70% on every other row,
+    // which turned the teal stack near-white.
+    expect(getStackColor(4)).toBe('hsl(183 60% 48%)')
+    expect(getStackColor(4, 1, 1)).toBe(getStackColor(4))
   })
 
   it('accepts the comma and deg spellings a server colour may arrive in', () => {
@@ -435,5 +467,44 @@ describe('debounce', () => {
     vi.advanceTimersByTime(100)
     expect(spy).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+})
+
+describe('spanGaps', () => {
+  it('returns the parts of a span that nothing covers', () => {
+    expect(spanGaps([100, 300], [])).toEqual([[100, 300]])
+    expect(spanGaps([100, 300], [[250, 900]])).toEqual([[100, 250]])
+    expect(spanGaps([100, 300], [[0, 180]])).toEqual([[180, 300]])
+    expect(spanGaps([100, 300], [[0, 900]])).toEqual([])
+  })
+
+  it('keeps the gap between two covered parts, in order', () => {
+    expect(spanGaps([0, 100], [[60, 70], [10, 20]])).toEqual([
+      [0, 10],
+      [20, 60],
+      [70, 100],
+    ])
+  })
+})
+
+describe('stackEdgeStripe', () => {
+  const solid = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+  it('paints the whole edge, or none of it', () => {
+    expect(stackEdgeStripe([100, 300], [[100, 300]])).toBe(solid)
+    expect(stackEdgeStripe([100, 300], [[0, 900]])).toBe(solid)
+    expect(stackEdgeStripe([100, 300], [])).toBe('none')
+    expect(stackEdgeStripe([100, 300], [[400, 700]])).toBe('none')
+    // Square grid: one column under another.
+    expect(stackEdgeStripe([2, 3], [[2, 3]])).toBe(solid)
+  })
+
+  it('paints only the parts the spans cover, in px from its left', () => {
+    expect(stackEdgeStripe([100, 300], [[100, 250]])).toBe(
+      'linear-gradient(to right, transparent 0px, var(--stack-mat) 0px 150px, transparent 150px)',
+    )
+    expect(stackEdgeStripe([100, 300], [[250, 280], [120, 140]])).toBe(
+      'linear-gradient(to right, transparent 20px, var(--stack-mat) 20px 40px, transparent 40px, transparent 150px, var(--stack-mat) 150px 180px, transparent 180px)',
+    )
   })
 })

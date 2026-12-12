@@ -169,7 +169,13 @@ def register_routes(router, server):
                 status_code=404, detail=f"File not found for picture id={pic_id}"
             )
 
-        file_mtime_ns = os.stat(file_path).st_mtime_ns
+        # The file can go between the check above and either read below.
+        try:
+            file_mtime_ns = os.stat(file_path).st_mtime_ns
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic_id}"
+            ) from exc
         cached = _cache_get((pic_id, tag_key, int(service.version()), file_mtime_ns))
         if cached is not None:
             return {"picture_id": pic_id, "tag": tag_clean, **cached}
@@ -178,6 +184,10 @@ def register_routes(router, server):
             with Image.open(file_path) as pil_img:
                 # The review card lays the region over the picture as shown.
                 rgb_image = exif_transposed(pil_img).convert("RGB")
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"File not found for picture id={pic_id}"
+            ) from exc
         except UnidentifiedImageError as exc:
             # The picture is not a still image PIL can decode (e.g. a video that
             # still carries anomaly tags). There is nothing to localise, so the

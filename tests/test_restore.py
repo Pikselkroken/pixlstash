@@ -14,7 +14,7 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
@@ -42,6 +42,7 @@ from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
@@ -450,7 +451,9 @@ class _DescribingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self.asked_to_stop = self._cancel_event.wait(5)
+        # The restore writes its safety snapshot before it asks, which takes
+        # more than 5 s on a slow Windows runner.
+        self.asked_to_stop = self._cancel_event.wait(60)
 
         def describe(session):
             pic = session.get(Picture, self._picture_id)
@@ -1856,6 +1859,40 @@ def test_compare_hashes_detects_mutation(server):
     assert result["identical_ids"] == []
 
 
+def test_a_likeness_recalculation_leaves_the_picture_identical_to_its_snapshot(
+    server,
+):
+    """The likeness pass writes its derived data with a bulk UPDATE that leaves
+    the stored hash alone; the next ORM write of the picture rehashes the row."""
+    _create_file(server, "cmp_likeness.jpg")
+    pic = _add_picture(server, filename="cmp_likeness.jpg", description="same")
+
+    def _write_aesthetic_score(score):
+        def _write(session):
+            session.get(Picture, pic.id).aesthetic_score = score
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    def _recalculate_likeness(session):
+        LikenessParameterUtils.write_blob_updates(
+            session,
+            [{"id": pic.id, "likeness_parameters": b"recalc", "size_bin_index": 7}],
+        )
+        session.commit()
+
+    # Hash the stored row before the snapshot, as any earlier write would.
+    _write_aesthetic_score(5.0)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_recalculate_likeness)
+    _write_aesthetic_score(7.5)
+
+    result = server.vault.restore_service.compare_hashes(cp.id, [pic.id])
+    assert result["identical_ids"] == [pic.id]
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    assert preview.resources[0].changed_fields == []
+
+
 # ---------------------------------------------------------------------------
 # Restore preview: ``is_compatible`` flag reflects schema_version comparison
 # ---------------------------------------------------------------------------
@@ -2946,6 +2983,25 @@ def test_preview_full_detects_set_membership_change(server):
     assert preview.summary["pictures_to_revert"] == 1, preview.summary
     assert preview.summary["pictures_unchanged"] == 0, preview.summary
     assert pic.id in {r.id for r in preview.resources}
+
+
+def test_preview_full_hashes_a_picture_with_no_stored_hash(server):
+    """A migration that changes the hash resets every stored hash to NULL, and
+    a live row stays NULL until the next snapshot or write. The preview must
+    hash such a row, so an unchanged picture shows as unchanged."""
+    _create_file(server, "nohash.jpg")
+    _add_picture(server, filename="nohash.jpg", description="same")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _null_live(session):
+        session.execute(sa_update(Picture).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_live)
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    assert preview.summary["pictures_to_revert"] == 0, preview.summary
+    assert preview.summary["pictures_unchanged"] == 1, preview.summary
 
 
 # ---------------------------------------------------------------------------
@@ -5044,6 +5100,60 @@ def test_restoring_a_snapshot_clears_guest_sessions_and_scores(server):
     assert restored.description == "keep"
 
 
+def test_a_stop_right_after_the_swap_leaves_no_tokens(server, monkeypatch):
+    """The swap job itself revokes the hub's tokens.
+
+    A server stop between two writer jobs used to leave the restored library
+    with every token that was live before it, and nothing revoked them at the
+    next boot. The restore is cut short here at the first step after the swap
+    job, as a stop would cut it. Only the hub count fails without the fix:
+    ``sanitize_vault_file`` already scrubs the snapshot's own token and guest
+    rows before the swap, so the vault counts guard that scrub.
+    """
+    from fastapi.testclient import TestClient
+
+    owner = TestClient(server.api, raise_server_exceptions=True)
+    login = owner.post(
+        "/api/v1/login",
+        json={"username": "owner", "password": "example-owner-password"},
+    )
+    assert login.status_code == 200, login.text
+    minted = owner.post(
+        "/api/v1/users/me/token",
+        json={"description": "pre-restore", "scope": "READ"},
+    )
+    assert minted.status_code == 200, minted.text
+
+    def _hub_token_count():
+        return server.auth._db.run_immediate_read_task(
+            lambda s: len(s.exec(select(UserToken)).all())
+        )
+
+    assert _hub_token_count() >= 1
+
+    _create_file(server, "token_snapshot_stop.jpg")
+    _add_picture(server, filename="token_snapshot_stop.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _add_tokens_and_guests(conn):
+        _add_tokens_stamped_before_the_reset(conn)
+        _add_guest_rows(conn)
+        _stamp_snapshot_at_head(conn)
+
+    _rewrite_snapshot(server, cp, _add_tokens_and_guests)
+
+    def _stopped(*_args, **_kwargs):
+        raise RuntimeError("server stopped after the swap job")
+
+    monkeypatch.setattr(full_restore_module, "restore_skin_detail_maps", _stopped)
+    with pytest.raises(RuntimeError, match="server stopped"):
+        server.vault.restore_service.restore_full(cp.id)
+
+    assert _live_token_count(server) == 0
+    assert _live_guest_row_counts(server) == (0, 0)
+    assert _hub_token_count() == 0
+
+
 def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monkeypatch):
     """Old cookies/tokens receive 503 between the DB swap and token deletion."""
     from fastapi.testclient import TestClient
@@ -5067,9 +5177,9 @@ def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monke
 
     service = server.vault.restore_service
     original_swap = service._swap_database
-    # The hub owns the token rows now, so the vault-side task that runs in the
-    # queue gap is the guest-state clear. It is the same position in the restore
-    # sequence the token clear used to occupy.
+    # The guest-state clear runs inside the swap job, after the swap and the
+    # hub revoke; blocking it holds the restore with the new library in place
+    # and the old session not yet reset.
     original_clear = service._clear_guest_state
     entered_queue_gap = threading.Event()
     release_token_clear = threading.Event()

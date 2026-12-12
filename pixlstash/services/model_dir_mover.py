@@ -606,7 +606,9 @@ def _copy(
                 plan.destination_path,
                 exc,
             )
-            return f"Moved, but the original could not be removed: {exc}"
+            return (
+                f"Moved, but the original's emptied folders were left in place: {exc}"
+            )
         try:
             os.rmdir(root)
         except OSError as exc:

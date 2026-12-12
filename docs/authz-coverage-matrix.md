@@ -137,6 +137,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
 | GET | `/api/v1/filesystem/browse` | local_owner_only |  | §16.3 host FS browse; owner + loopback/LAN/Tailscale, or remote owner iff `allow_remote_host_ops=true` (§16.3.1) |
+| GET | `/api/v1/filesystem/places` | local_owner_only |  | §16.3 host FS read: the host's drives, mounted disks and Home/Pictures/Downloads for the folder picker, each filtered through `validate_reference_folder_path` and `filesystem_roots`; takes no path; owner + loopback/LAN/Tailscale, or remote owner iff `allow_remote_host_ops=true` (§16.3.1) |
 | POST | `/api/v1/filesystem/folders` | local_owner_only |  | §16.3 host FS mkdir; owner + loopback/LAN/Tailscale, or remote owner iff `allow_remote_host_ops=true` (§16.3.1) |
 
 ### folder_structure.py (§16.3, v1.11 Phase 2)
@@ -233,7 +234,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | DELETE | `/api/v1/pictures/{id}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}.{ext}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/anomaly_region` | picture_scoped | id=id |  |
-| GET | `/api/v1/pictures/{id}/character_likeness` | picture_scoped | id=id |  |
+| GET | `/api/v1/pictures/{id}/character_likeness` | picture_scoped | id=id | The gate also checks `reference_character_id` and `character_id` against `fetch_scope_allowed_character_ids` (`character_query_params`, §16.8) |
 | GET | `/api/v1/pictures/{id}/detections` | picture_scoped | id=id |  |
 | POST | `/api/v1/pictures/{id}/face` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |
@@ -250,6 +251,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
+| POST | `/api/v1/pictures/tags/bulk_add` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/tags/bulk_fetch` | scoped_list |  |  |
 | POST | `/api/v1/pictures/tags/bulk_remove` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/tags/summary` | scoped_list |  |  |
@@ -783,6 +785,7 @@ The reads of a person's skin detail are character-scoped, so a share token for t
 | DELETE | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Deletes a layer, its set memberships and its map file; DELETE blocked for READ tokens |
 | POST | `/api/v1/pictures/{picture_id}/skin-detail/preview` | picture_scoped | id=picture_id | Draws the picture with the chosen sets, saves nothing. Reads the picture and the person's maps. POST is refused to READ tokens by method |
 | POST | `/api/v1/pictures/{picture_id}/skin-detail/face-map` | picture_scoped | id=picture_id | Maps points between the picture and the person's face map, saves nothing. POST is refused to READ tokens by method |
+| GET | `/api/v1/pictures/{picture_id}/skin-detail/original` | picture_scoped | id=picture_id | The picture a skin-detail result was drawn on, as `{original_id, format}`; both null for any other picture. The original's id is withheld (null) from a token whose scope does not hold that picture |
 
 ### other
 
