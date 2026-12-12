@@ -10,6 +10,9 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
+import { resetFilterCounts } from "../../composables/useFilterCounts";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -73,7 +76,7 @@ vi.mock("vue-router", () => ({
 import ImageGrid from "./ImageGrid.vue";
 import LibraryEmptyState from "./LibraryEmptyState.vue";
 
-function mountGrid() {
+function mountGrid({ stubs = {}, props = {} } = {}) {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const sortStore = useSortStore();
@@ -87,11 +90,12 @@ function mountGrid() {
   return mount(ImageGrid, {
     shallow: true,
     global: {
+      stubs,
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
     },
-    props: { backendUrl: "/api/v1" },
+    props: { backendUrl: "/api/v1", ...props },
   });
 }
 
@@ -213,6 +217,41 @@ describe("once the fetch has answered with nothing", () => {
     expect(cardText(wrapper)).not.toContain("Loading");
     expect(showAll(wrapper).exists()).toBe(true);
     expect(retry(wrapper).exists()).toBe(false);
+  });
+});
+
+describe("the match count beside the filters", () => {
+  // The filter strip's tail reads "N of M": N is the grid's count of the
+  // filtered view, which App.vue copies from update:match-count into the grid
+  // store, and M the view without filters. Until the view's read answers the
+  // grid holds no pictures, which is not a count of 0.
+  async function settleWithStrip() {
+    resetFilterCounts();
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = mountGrid({
+      stubs: { FilterStrip: false },
+      props: {
+        "onUpdate:matchCount": (n) => (useGridStore().matchCount = n),
+      },
+    });
+    await wait(800);
+    await nextTick();
+    return wrapper;
+  }
+  const tail = (wrapper) => wrapper.find(".filter-strip-count").text();
+
+  it("shows no figure while the view's read is out", async () => {
+    answer({ count: never, stream: never });
+    const wrapper = await settleWithStrip();
+
+    expect(tail(wrapper)).toBe("–");
+  });
+
+  it("says 0 once the view has answered with nothing", async () => {
+    answer({ count: COUNT_ZERO, stream: never });
+    const wrapper = await settleWithStrip();
+
+    expect(tail(wrapper)).toBe("0 of 0");
   });
 });
 

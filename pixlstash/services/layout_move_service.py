@@ -58,7 +58,7 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
@@ -843,13 +843,15 @@ def pictures_at_renders(
 ) -> set[str]:
     """Which renders cached beside *old_paths* are pictures; casefolded stored names.
 
-    A file at a render's name is a picture when one of this pass lands there
-    (*landing*, stored paths), when a row names it (ASCII letters compared
-    caselessly, as SQLite's ``lower`` does), or when it holds an indexed
-    picture's bytes: the owner renamed a picture there and no scan has followed
-    it, or the scan could not because the picture has a copy. The route
-    re-encodes what it caches, so a render never holds a picture's bytes. A
-    file that cannot be read is kept.
+    The legacy thumbnail beside a library picture (``<stem>_thumb.webp``) is
+    asked about too, since ``ImageUtils.remove_thumbnail`` removes it with the
+    renders. A file at one of these names is a picture when one of this pass
+    lands there (*landing*, stored paths), when a row names it (ASCII letters
+    compared caselessly, as SQLite's ``lower`` does), or when it holds an
+    indexed picture's bytes: the owner renamed a picture there and no scan has
+    followed it, or the scan could not because the picture has a copy or the
+    scan never indexes the name. A render or a thumbnail is re-encoded, so it
+    never holds a picture's bytes. A file that cannot be read is kept.
 
     A caller passes a whole batch of old paths: ``lower(file_path)`` has no
     index, so each query reads the whole table, and there is one query per
@@ -859,7 +861,15 @@ def pictures_at_renders(
     pictures: set[str] = set()
     candidates: list[tuple[str, str, int]] = []
     for old_path in old_paths:
-        for stored, path in ImageUtils.cached_renders(image_root, old_path):
+        cached = ImageUtils.cached_renders(image_root, old_path)
+        if old_path and not os.path.isabs(old_path):
+            stem, _ = os.path.splitext(old_path)
+            cached += [
+                (f"{stem}_thumb{THUMBNAIL_EXTENSION}", path)
+                for path in ImageUtils.legacy_thumbnail_paths(image_root, old_path)
+                if os.path.isfile(path)
+            ]
+        for stored, path in cached:
             if stored.casefold() in landing_names:
                 pictures.add(stored.casefold())
                 continue
@@ -1305,6 +1315,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
     # module load. Nothing else in here needs the log.
     from pixlstash.services.operation_log_service import (
         capture_state_in_session,
+        enforce_batch_is_latest,
         record_operation_in_session,
     )
 
@@ -1315,6 +1326,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
         plan, skipped = plan_match_moves(session, ids, image_root)
         if not plan:
             return [], skipped, None
+        enforce_batch_is_latest(session, operation_context.get("batch_id"))
         # Counted before it happens, in the log as well as in the response.
         logger.info(
             "Move to match: moving %d file(s) at the owner's request.", len(plan)

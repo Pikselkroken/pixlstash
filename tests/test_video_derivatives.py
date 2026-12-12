@@ -31,10 +31,13 @@ from PIL import Image
 from sqlmodel import Session
 
 from pixlstash.db_models import Picture, ReferenceFolder, VideoCopy
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.routes.pictures import _thumbnails
 from pixlstash import auth, maintenance
 from pixlstash.server import Server
 from pixlstash.services import layout_move_service, library_backup_service
+from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.image_processing import ffmpeg_utils, video_utils
 from pixlstash.utils.image_processing.image_utils import (
@@ -45,6 +48,7 @@ from pixlstash.utils.image_processing.image_utils import (
     ImageUtils,
 )
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS, VideoUtils
+from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.utils import closure_vars, reset_owner_auth
 
@@ -267,6 +271,58 @@ def test_an_unreadable_video_leaves_nothing_in_the_library(tmp_path):
             str(root), b"neither an image nor a video", picture_uuid="bad.mp4"
         )
     assert not (root / "bad.mp4").exists()
+
+
+def _write_mkv_without_duration(path) -> str:
+    """A Matroska clip with no Duration element, as a browser's recorder
+    writes one. The Duration (element 0x4489, an 8-byte float) is overwritten
+    with a Void element of the same length, so no other offset moves."""
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    for i in range(20):
+        writer.write(np.full((48, 64, 3), i * 10, dtype=np.uint8))
+    writer.release()
+    data = bytearray(path.read_bytes())
+    at = data.index(b"\x44\x89\x88")
+    data[at : at + 11] = b"\xec\x89" + bytes(9)
+    path.write_bytes(bytes(data))
+    return str(path)
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_samples_its_first_frame(tmp_path):
+    """OpenCV gives a clip with no duration no frame count, so there is
+    nothing to space the samples over; the first frame stands for the clip."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    frames = VideoUtils.extract_representative_video_frames(path, count=3)
+    assert [frame.size for frame in frames] == [(64, 48)]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path):
+    """Face extraction and the face model refresh read its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+
+    frames, _ = FaceExtractionTask._read_video_frames(path)
+    assert [index for index, _ in frames] == [0]
+    refresh = FaceModelRefreshTask(
+        database=SimpleNamespace(image_root=str(tmp_path)), engine=None, pictures=[]
+    )
+    picture = SimpleNamespace(id=1, file_path="recorded.mkv")
+    units = refresh._load_detection_units(picture)
+    assert [index for index, _, _ in units] == [0]
+
+
+def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):
+    """The taggers' dataset prepper reads its first frame."""
+    path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
+
+    prepared = ImageLoadingDatasetPrepper([path])[0]
+    assert prepared is not None and [name for _, name in prepared] == [f"{path}#frame0"]
 
 
 def test_render_storyboard_lays_equal_tiles_left_to_right(tmp_path):
@@ -1089,6 +1145,37 @@ def test_a_watermark_token_gets_no_unmarked_video(copier, server, tmp_path):
         r = client_get(original)
         assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
         assert client_get(COPY_STATUS.format(id=pic)).json()["state"] == "ready"
+
+
+def test_a_watermarked_share_link_refuses_a_video_as_the_picture_route_does(
+    owner, server, tmp_path
+):
+    """A share link that must show the watermark answers a video with the
+    picture route's 403 and reason. An unmarked link to the same video and a
+    marked link to a still are the positive controls on the same route.
+    """
+    clip = _library_clip(server, tmp_path)
+    still = _still(server)
+    assert_real_route(server.api, "GET", "/share/x.mp4", template="/share/{token_slug}")
+    anon = TestClient(server.api)
+
+    def share(pic, ext, watermark):
+        token = _mint(
+            owner,
+            scope="READ",
+            resource_type="picture",
+            resource_id=pic,
+            watermark=watermark,
+        )
+        # Absolute, so the conftest leaves the path without the API prefix.
+        return anon.get(f"http://testserver/share/{token}.{ext}")
+
+    r = share(clip, "mp4", watermark=True)
+    assert (r.status_code, r.text) == (403, VIDEO_WATERMARK_REFUSAL)
+    r = share(clip, "mp4", watermark=False)
+    assert (r.status_code, r.headers["content-type"]) == (200, "video/mp4")
+    r = share(still, "png", watermark=True)
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/png")
 
 
 def test_the_copies_settings_are_owner_only(copier, server, tmp_path):

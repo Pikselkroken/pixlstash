@@ -65,6 +65,18 @@ export async function setActiveLibrary(uuid) {
 }
 
 /**
+ * Take the open library down to the last release (dev and rc builds only).
+ *
+ * The server closes the library and keeps it closed until it stops: opening it
+ * again here would upgrade it again. A 409 means nothing changed.
+ *
+ * @returns {Promise<Object>} `{ version, library, backup }`.
+ */
+export async function downgradeActiveLibrary() {
+  return unwrap(apiClient.post(`${ACTIVE_LIBRARY_URL}/downgrade`));
+}
+
+/**
  * Ask what a folder is before offering to add it.
  *
  * Answers one of five verdicts - `attached`, `overlaps`, `vault`, `pictures`,

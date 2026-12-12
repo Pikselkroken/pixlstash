@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
@@ -48,10 +49,16 @@ from pixlstash.hub.bootstrap import (
     newer_library_message,
     registered_vault_path,
 )
+from pixlstash.services.library_downgrade import (
+    LAST_RELEASE,
+    downgrade_vault_file,
+)
 from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
+from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
 if TYPE_CHECKING:
@@ -292,8 +299,9 @@ class LibrarySwitchService:
                 raise LibrarySwitchError(str(exc)) from exc
             try:
                 # Asked again now that admission is closed: a request the drain
-                # waited for may have queued a LoRA run, and none can be queued
-                # from here on.
+                # waited for may have queued a LoRA run or staged an upload's
+                # first files, and the swap would close the library under the
+                # run or delete those files.
                 busy = self._what_is_holding_the_library()
                 if busy:
                     raise _busy_error(busy)
@@ -363,8 +371,11 @@ class LibrarySwitchService:
         folder-mapping commit, a one-shot import and a committed upload import
         are the holders that keep a lease for minutes rather than milliseconds,
         so they are what an owner is actually waiting on when a switch refuses.
-        Returns ``None`` when nothing recognisable is running, and the caller
-        falls back to the coordinator's own words.
+        An upload with staged files holds no lease before its commit, but the
+        switch would delete those files with the old library's ``.staging``
+        folder, so it counts too until it is committed, cancelled or idle past
+        the reaper's limit. Returns ``None`` when nothing recognisable is
+        running, and the caller falls back to the coordinator's own words.
         """
         with self._server.folder_structure_commit_lock:
             commit = self._server.folder_structure_commit
@@ -387,8 +398,19 @@ class LibrarySwitchService:
             if runs:
                 return f'LoRA training "{runs[0]["name"]}" has not finished'
         for task in list(getattr(self._server, "import_tasks", {}).values()):
-            if isinstance(task, dict) and task.get("status") == "in_progress":
+            # `library_uuid` is set once the import holds its read lease. A
+            # task marked in progress before that holds nothing yet, and the
+            # coordinator turns it away once the switch has begun.
+            if (
+                isinstance(task, dict)
+                and task.get("status") == "in_progress"
+                and task.get("library_uuid")
+            ):
                 return "an import is still running"
+        # An upload idle past the staging reaper's limit does not hold the
+        # library, and it is not evicted here: its next request may still be
+        # arriving, holding a lease, and the drain may refuse the switch.
+        now_ms = int(time.time() * 1000)
         for session in list(self._server.staging_sessions.values()):
             task = session.get("task")
             if task is not None and task.status in (
@@ -396,6 +418,13 @@ class LibrarySwitchService:
                 TaskStatus.RUNNING,
             ):
                 return "an import is still running"
+            if (
+                session.get("stage") == "staging"
+                and session.get("staged_files")
+                and now_ms - session["last_update_epoch_ms"]
+                <= _STAGING_SESSION_TTL_S * 1000
+            ):
+                return "pictures are still being uploaded"
         return None
 
     def _swap(self, target: Library) -> Library:
@@ -412,6 +441,8 @@ class LibrarySwitchService:
             target.name,
             resolved,
         )
+        # Before it opens, so no capture or restore here can be using its scratch.
+        sweep_snapshot_scratch(resolved)
 
         try:
             incoming = self._server.build_vault(resolved)
@@ -762,6 +793,79 @@ class LibrarySwitchService:
             return existing
         return self.switch_to(existing.uuid)
 
+    def downgrade_active_library(self) -> tuple[Library, str]:
+        """Take the open library down to the last release, and keep it closed.
+
+        Drains and closes the vault as a switch does, backs it up and runs the
+        newer migrations' downgrades. Then the server stays in ``UNAVAILABLE``:
+        reopening would run this build's migrations and undo the downgrade, so
+        the next thing to open the library must be the release.
+
+        Returns:
+            The library, and the path of the backup taken before the downgrade.
+
+        Raises:
+            LibrarySwitchError: No library is open, the library is busy, or
+                the downgrade failed. The library is reopened when it can be,
+                as it was before.
+        """
+        if not self._lock.acquire(blocking=False):
+            raise LibrarySwitchError(_BUSY_MESSAGE)
+        try:
+            library = self._server.library_registry.active_library()
+            if library is None or self._server.vault is None:
+                raise LibrarySwitchError("No library is open.")
+            vault_path = library.vault_path
+            try:
+                self._server.library_coordinator.begin_switch()
+            except RuntimeError as exc:
+                busy = self._what_is_holding_the_library()
+                if busy:
+                    raise LibrarySwitchError(
+                        f"This library is busy: {busy}. Let it finish, or stop "
+                        "it, then downgrade."
+                    ) from exc
+                raise LibrarySwitchError(str(exc)) from exc
+            # No cache is cleared: nothing is served again on success, and a
+            # failure reopens this same library, whose ids the caches hold.
+            try:
+                self._server.vault.close()
+                backup = downgrade_vault_file(vault_path)
+            except Exception as exc:
+                logger.exception("Could not downgrade %s", vault_path)
+                # Reopening upgrades whatever the downgrade left back to head.
+                self._reopen(
+                    library,
+                    "not downgraded",
+                    f'Downgrading "{library.name}" failed, and PixlStash could '
+                    "not reopen it afterwards. Restart PixlStash.",
+                )
+                raise LibrarySwitchError(
+                    f'Could not downgrade "{library.name}": {exc}. It is open '
+                    "again, as it was."
+                ) from exc
+            self._server.vault = None
+            self._server.auth.vault_db = None
+            self._server.library_coordinator.mark_unavailable()
+            # They read server.vault on their own timers; with none left they
+            # would fail on every pass until the process exits.
+            watcher = getattr(self._server, "_edit_copy_watcher", None)
+            if watcher is not None:
+                self._server._edit_copy_watcher = None
+                watcher.stop()
+            refresher = getattr(self._server, "smart_set_refresher", None)
+            if refresher is not None:
+                refresher.close()
+            logger.info(
+                "Library %s is downgraded for PixlStash %s and stays closed "
+                "until this server stops",
+                library.name,
+                LAST_RELEASE,
+            )
+            return library, backup
+        finally:
+            self._lock.release()
+
     def _reopen_after_promotion(self, library: Library, *, renamed: bool) -> None:
         """Open *library* again and publish it, or take the server down trying.
 
@@ -770,6 +874,16 @@ class LibrarySwitchService:
         same way the switch's own unrecoverable branch is: the alternative is
         serving requests against a closed handle.
         """
+        self._reopen(
+            library,
+            "promoted" if renamed else "unpromoted",
+            f'The import into "{library.name}" finished, but PixlStash '
+            "could not reopen the library afterwards. Restart the server; "
+            "nothing was lost.",
+        )
+
+    def _reopen(self, library: Library, label: str, fatal_message: str) -> None:
+        """Open *library* again and publish it, or take the server down trying."""
         try:
             incoming = self._server.build_vault(
                 registered_vault_path(self._server.hub, library)
@@ -778,7 +892,7 @@ class LibrarySwitchService:
             incoming.auth_service = self._server.auth
             self._server.apply_user_settings_to_vault(incoming)
             self._server.reconcile_library_settings(incoming, library)
-            _bring_up(incoming, "promoted" if renamed else "unpromoted")
+            _bring_up(incoming, label)
             self._server.vault = incoming
             self._server.auth.vault_db = incoming.db
             pre_switch_clients = self._server.claim_websockets_for_switch()
@@ -789,9 +903,7 @@ class LibrarySwitchService:
                 logger.exception("Could not close every pre-promotion WebSocket")
         except Exception as exc:
             logger.critical(
-                "Could not reopen %s after its import finished",
-                library.name,
-                exc_info=True,
+                "Could not reopen %s (%s)", library.name, label, exc_info=True
             )
             self._server.vault = None
             self._server.auth.vault_db = None
@@ -801,11 +913,7 @@ class LibrarySwitchService:
             except Exception:
                 logger.exception("Could not close sockets in fatal state")
             self._server.request_fatal_shutdown()
-            raise LibrarySwitchError(
-                f'The import into "{library.name}" finished, but PixlStash '
-                "could not reopen the library afterwards. Restart the server; "
-                "nothing was lost."
-            ) from exc
+            raise LibrarySwitchError(fatal_message) from exc
 
     def _revalidate(self, target: Library) -> str:
         """Re-check the registered path immediately before opening it.

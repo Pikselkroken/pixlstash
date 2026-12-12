@@ -171,6 +171,19 @@ def test_score_range(session):
     _assert_matches_agrees(session, flt, {mid.id})
 
 
+def test_a_score_bound_past_64_bits_filters_without_overflowing(session):
+    """The routes take any integer, but SQLite's INTEGER is 64-bit."""
+    low = _add_picture(session, file_path="a.jpg", score=1)
+    high = _add_picture(session, file_path="b.jpg", score=9)
+
+    _assert_matches_agrees(session, PredicateFilter(min_score=2**63), set())
+    _assert_matches_agrees(
+        session,
+        PredicateFilter(min_score=-(2**63) - 1, max_score=2**63),
+        {low.id, high.id},
+    )
+
+
 def test_unscored_covers_null_and_zero(session):
     """Never-rated is both states, because both are reachable in production.
 

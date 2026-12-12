@@ -12,7 +12,11 @@ import {
   openStagingSession,
   stageFiles,
 } from "../../api/pictureImport";
-import { errorDetail, errorMessage } from "../../utils/apiError";
+import {
+  errorDetail,
+  errorMessage,
+  noServerAnswer,
+} from "../../utils/apiError";
 import { importRelativePath, isSupportedCaptionFile } from "../../utils/media";
 
 // ── Async streaming-staging import (#459) ────────────────────────────────────
@@ -101,6 +105,9 @@ let currentStagingId = null;
 let committing = false;
 // The committed session (Phase B), which a cancel stops server-side.
 let importingStagingId = null;
+// A stop the server never got (no connection): the poll sends it again once
+// the server answers.
+let stopPending = false;
 let hideTimerId = null;
 
 // ── beforeunload guard (the hard backstop for the unsafe upload window) ───────
@@ -226,10 +233,18 @@ function stopCommittedImport(stagingId) {
     message: "Stopping - keeping what has arrived…",
     label: "Importing pictures",
   });
-  // A refusal (409: it had already finished) changes nothing: the poll still
-  // lands the run with whatever the server reports.
+  // A refusal (409) means the commit is still being checked ("committing") or
+  // the import had already finished. The stop is sent again once a poll reads
+  // "importing", which a finished import never does, so the poll still lands
+  // the run with whatever the server reports.
   cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((err) => {
     console.warn("Failed to stop the committed import", stagingId, err);
+    // Only for the import still running: a stop for an earlier one that fails
+    // late must not stop the next.
+    const refused = err?.response?.status === 409;
+    if ((noServerAnswer(err) || refused) && stagingId === importingStagingId) {
+      stopPending = true;
+    }
   });
 }
 
@@ -267,6 +282,7 @@ async function startImport(files, options = {}) {
   currentStagingId = null;
   committing = false;
   importingStagingId = null;
+  stopPending = false;
   // Drop any lingering handler from a previous run before minting a new id.
   if (importRunId) tasksStore.unregisterImportAbort(importRunId);
   importRunId = `import-${crypto?.randomUUID?.() ?? Date.now().toString(36)}`;
@@ -516,7 +532,12 @@ async function startImport(files, options = {}) {
               err,
             );
           }
-          if (bodySent) break;
+          // A refusal is the server's answer, and sending the batch again
+          // gets the same one. 408 and 429 ask for a later try instead.
+          const status = err?.response?.status;
+          const refused =
+            status >= 400 && status < 500 && status !== 408 && status !== 429;
+          if (bodySent || refused) break;
           if (attempt < MAX_RETRIES) {
             await sleep(1000);
           }
@@ -531,7 +552,9 @@ async function startImport(files, options = {}) {
         cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
           console.warn("Failed to cancel staging after upload error", e),
         );
-        finalizeError(lastError ? lastError.message : "The files could not be copied in.");
+        finalizeError(
+          errorMessage(lastError, "The files could not be copied in."),
+        );
         return;
       }
 
@@ -564,28 +587,40 @@ async function startImport(files, options = {}) {
       abortable: true,
     });
 
-    let commit;
+    let commit = null;
+    // Set when the commit got no answer. The server may have started the
+    // import, and cancelling the session would stop it, so the first poll
+    // past "committing" says which it was.
+    let commitError = null;
     try {
       commit = await commitStaging({
         backendUrl: props.backendUrl,
         stagingId: currentStagingId,
       });
     } catch (err) {
-      // Commit is still inside the unsafe window. Surface the
-      // reason (400 empty / face-worker-down, 409 committed, 507 disk) and
-      // discard the session. A 409 means it is already handed off, so leave it.
-      const detail =
-        errorDetail(err) || err?.message || "Import commit failed.";
-      const status = err?.response?.status;
-      if (status !== 409 && currentStagingId) {
-        const stagingId = currentStagingId;
-        cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
-          console.warn("Failed to cancel staging after commit error", e),
-        );
+      if (!noServerAnswer(err)) {
+        // Commit is still inside the unsafe window. Surface the
+        // reason (400 empty / face-worker-down, 409 committed, 507 disk) and
+        // discard the session. A 409 means it is already handed off, so leave it.
+        const detail =
+          errorDetail(err) || err?.message || "Import commit failed.";
+        const status = err?.response?.status;
+        if (status !== 409 && currentStagingId) {
+          const stagingId = currentStagingId;
+          cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch(
+            (e) =>
+              console.warn("Failed to cancel staging after commit error", e),
+          );
+        }
+        currentStagingId = null;
+        finalizeError(detail);
+        return;
       }
-      currentStagingId = null;
-      finalizeError(detail);
-      return;
+      commitError = err;
+      console.warn(
+        "[IMPORT] No answer to the commit; asking the server whether the import started.",
+        err,
+      );
     }
 
     // The session is committed: a cancel now stops the server's import.
@@ -593,8 +628,11 @@ async function startImport(files, options = {}) {
     const stagingId = currentStagingId;
     currentStagingId = null;
     importingStagingId = stagingId;
-    if (cancelImport.value) stopCommittedImport(stagingId);
-    importTotal.value = commit.stagedCount || files.length;
+    if (cancelImport.value) {
+      if (commitError) stopPending = true;
+      else stopCommittedImport(stagingId);
+    }
+    importTotal.value = commit?.stagedCount || files.length;
     importProgress.value = 0;
 
     // The safe transition: the bytes are on the server and leaving is harmless.
@@ -612,18 +650,66 @@ async function startImport(files, options = {}) {
     // ── Phase B: poll the staging session by id until the import is done. ──
     // No attempt cap: the server never reaps a session whose import is still
     // running, so "importing" is the truth however long it takes (a 3,000-file
-    // zip runs well past ten minutes). A server that went away answers 404 or
-    // not at all, and the poll throws.
+    // zip runs well past ten minutes). A server that restarted has forgotten
+    // the session and answers 404, and the poll throws. A poll that gets no
+    // answer is sent again: the import goes on without the connection.
     const intervalMs = 1000;
     let finalStatus = null;
     let outcomesSeen = 0;
+    // After a Cancel, nothing else can end the run while the server stays out
+    // of reach, so MAX_RETRIES polls in a row with no answer end it here.
+    let unansweredAfterCancel = 0;
 
     for (;;) {
-      const st = await fetchStagingStatus({
-        backendUrl: props.backendUrl,
-        stagingId,
-        outcomesFrom: outcomesSeen,
-      });
+      let st;
+      try {
+        st = await fetchStagingStatus({
+          backendUrl: props.backendUrl,
+          stagingId,
+          outcomesFrom: outcomesSeen,
+        });
+      } catch (err) {
+        // Cancel's stop discards the session of a lost commit that never
+        // started, and the server then no longer knows it.
+        if (cancelImport.value && commitError && err.response?.status === 404) {
+          finalizeCancelled();
+          return;
+        }
+        if (!noServerAnswer(err)) throw err;
+        if (cancelImport.value) {
+          unansweredAfterCancel += 1;
+          if (unansweredAfterCancel >= MAX_RETRIES) throw err;
+        }
+        console.warn("[IMPORT] No answer to the status poll; retrying.", err);
+        tasksStore.setImportRun(importRunId, {
+          ...tasksStore.importRuns[importRunId],
+          message: "Reconnecting to the server…",
+        });
+        await sleep(intervalMs);
+        continue;
+      }
+      unansweredAfterCancel = 0;
+      // The server's own stage: `st.stage` reads a reply with none, such as a
+      // proxy's page, as "staging".
+      if (commitError && st.raw.stage === "staging") {
+        // The commit that got no answer never started: discard the session,
+        // as a refused commit does.
+        cancelStaging({ backendUrl: props.backendUrl, stagingId }).catch((e) =>
+          console.warn("Failed to cancel staging after commit error", e),
+        );
+        if (cancelImport.value) finalizeCancelled();
+        else finalizeError(errorMessage(commitError, "Import commit failed."));
+        return;
+      }
+      // Past "committing" the commit has started. A refused commit goes back
+      // from "committing" to "staging", so that stage settles nothing.
+      if (commitError && st.raw.stage && st.raw.stage !== "committing") {
+        commitError = null;
+      }
+      if (stopPending && st.stage === "importing") {
+        stopPending = false;
+        stopCommittedImport(stagingId);
+      }
       outcomesSeen += st.outcomes.length;
       arrivals.applyOutcomes(importRunId, st.outcomes);
 
@@ -734,10 +820,11 @@ async function startImport(files, options = {}) {
   }
 }
 
+// A run outlives the grid (leaving for another view unmounts it), so its Tasks
+// row keeps Cancel: every way a run ends unregisters it.
 onBeforeUnmount(() => {
   disarmGuard();
   clearHideTimer();
-  if (importRunId) tasksStore.unregisterImportAbort(importRunId);
 });
 
 defineExpose({ startImport });

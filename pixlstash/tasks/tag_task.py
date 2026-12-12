@@ -110,8 +110,7 @@ def _file_is_readable(file_path: str) -> bool:
     descriptor exhaustion. Without this, that path marks a good video.
     """
     try:
-        with open(file_path, "rb") as handle:
-            handle.read(1)
+        ImageUtils.require_readable(file_path)
         return True
     except OSError as exc:
         logger.warning(

@@ -38,9 +38,10 @@ from pixlstash.stacking import (
     parse_stack_tags_from_filename,
     parse_workflow_tag_from_filename,
 )
+from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.tasks.base_task import BaseTask
-from pixlstash.trusted_sqlite import _win32
+from pixlstash.utils.win32_api import win32
 
 
 logger = get_logger(__name__)
@@ -99,7 +100,7 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
     where a link there leads, and the path it resolves to and the file it is
     are checked before the delete goes through that same handle.
     """
-    api = _win32()
+    api = win32()
     handle = api.CreateFileW(
         file_path,
         _DELETE | _FILE_READ_ATTRIBUTES,
@@ -202,19 +203,19 @@ class WatchFolderImportTask(BaseTask):
         except BaseException:
             # The finder offers the batch again, and each retry would write
             # another copy, which the library scan then indexes as a picture.
-            self._remove_unsaved_copies()
+            unsaved, self._unsaved = self._unsaved, []
+            self._remove_unsaved_copies(unsaved)
             raise
 
-    def _remove_unsaved_copies(self) -> None:
-        """Remove the library files and thumbnails of the pictures not saved.
+    def _remove_unsaved_copies(self, unsaved: list[Picture]) -> None:
+        """Remove the library files and thumbnails of *unsaved*, pictures not saved.
 
-        A batch slower than the library scan's settle window can have a copy
-        indexed by that scan before the save fails. That copy is the scan's
+        An import slower than the library scan's settle window can have a copy
+        indexed by that scan before the import fails. That copy is the scan's
         picture now, and the retry finds it by its hash, so it stays. A file
         that will not go is logged, so the error that stopped the import is
         the one raised.
         """
-        unsaved, self._unsaved = self._unsaved, []
         if not unsaved:
             return
 
@@ -246,7 +247,7 @@ class WatchFolderImportTask(BaseTask):
             if pic.file_path in indexed:
                 logger.warning(
                     "Keeping %s, written for watched file %s: the library scan "
-                    "indexed it before the save failed",
+                    "indexed it before its import failed",
                     copy,
                     pic.original_file_name,
                 )
@@ -280,6 +281,9 @@ class WatchFolderImportTask(BaseTask):
         # They are saved after the loop, so the library lookup below cannot
         # see them.
         pass_full_shas: dict[str, str] = {}
+        # Library-file full hashes the lookup below had to read, stored after
+        # the loop so the next scan of a kept file need not read them again.
+        learned: import_dedup_service.LearnedShas = {}
 
         for index, candidate in enumerate(self._candidate_files):
             if self._stop_event.is_set():
@@ -348,7 +352,14 @@ class WatchFolderImportTask(BaseTask):
                 continue
             with source:
                 try:
-                    pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    image_bytes = source.read()
+                    pixel_sha = ImageUtils.calculate_hash_from_bytes(
+                        image_bytes, file_path
+                    )
+                    # The sampled hash leaves most of a large file unread, so a
+                    # file is a copy of another only when their full hashes agree.
+                    size_bytes = len(image_bytes)
+                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                 except Exception as exc:
                     logger.warning(
                         "Failed to hash watched file %s: %s (will retry on next scan)",
@@ -359,13 +370,17 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
-                def find_existing(session: Session, hash_value: str):
-                    return session.exec(
-                        select(Picture).where(Picture.pixel_sha == hash_value)
-                    ).first()
-
-                existing = self._db.run_task(find_existing, pixel_sha)
-                if existing:
+                candidates = self._db.run_task(
+                    import_dedup_service.load_match_candidates_in_session,
+                    [(pixel_sha, size_bytes)],
+                )
+                existing = import_dedup_service.confirmed_match(
+                    candidates,
+                    (pixel_sha, size_bytes, full_sha),
+                    self._db.image_root,
+                    learned,
+                )
+                if existing is not None:
                     logger.info(
                         "Not importing watched file %s: the library already has it "
                         "as picture %s",
@@ -375,13 +390,10 @@ class WatchFolderImportTask(BaseTask):
                     self._processed_count += 1
                     continue
 
+                # A copy written but not yet in self._unsaved, which nothing else
+                # removes if this file's import fails.
+                unlisted = None
                 try:
-                    # The sampled hash leaves most of a large file unread, so two
-                    # new files are the same picture only when their full hashes
-                    # agree.
-                    source.seek(0)
-                    image_bytes = source.read()
-                    full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                     if full_sha in pass_full_shas:
                         logger.info(
                             "Not importing watched file %s: it is a copy of %s, "
@@ -395,7 +407,7 @@ class WatchFolderImportTask(BaseTask):
                     ) or datetime.fromtimestamp(
                         os.fstat(source.fileno()).st_mtime, tz=timezone.utc
                     )
-                    pic = ImageUtils.create_picture_from_bytes(
+                    pic = unlisted = ImageUtils.create_picture_from_bytes(
                         image_root_path=self._db.image_root,
                         image_bytes=image_bytes,
                         pixel_sha=pixel_sha,
@@ -420,6 +432,7 @@ class WatchFolderImportTask(BaseTask):
                     attach_sidecars(pic, file_path, folder, resolved=True)
 
                     self._unsaved.append(pic)
+                    unlisted = None
                     pass_full_shas[full_sha] = file_path
 
                     # A manual workflow's run tags its output's name (#1688).
@@ -440,8 +453,12 @@ class WatchFolderImportTask(BaseTask):
                         exc,
                     )
                     failed_paths.append(file_path)
+                    if unlisted is not None:
+                        self._remove_unsaved_copies([unlisted])
                 finally:
                     self._processed_count += 1
+
+        import_dedup_service.save_full_shas(self._db, learned)
 
         changed = []
         imported_ids = []
