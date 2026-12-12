@@ -5498,21 +5498,41 @@ const selectionLockReason = computed(() => {
 // Both computations are pure and live in `utils/keepCoverOnly.js`, where they
 // are unit-tested without a mounted grid; the whole-stack locked refusal in
 // particular is a rule that has to hold, not a rule that has to render.
+// One pass over the grid builds every id-keyed index the grid keeps: the card
+// map, the stack grouping and the aspect ratios. They used to be three
+// computeds, each walking all rows on its own, and all three dirty together on
+// the same grid change — scroll-loading splices in batch after batch, and every
+// batch used to pay for three full scans; one shared pass does the same work
+// in a single walk. (stackVisualOrderMap stays a separate computed in
+// useStackOrdering: it also tracks the column count, and folding that in would
+// re-pack the justified layout on every resize step.)
+const gridIndex = computed(() => {
+  const images = allGridImages.value || [];
+  const n = images.length;
+  const byId = new Map();
+  const byStack = new Map();
+  const ratios = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const img = images[i];
+    if (img?.id != null) {
+      byId.set(String(img.id), img);
+      const stackId = getPictureStackId(img);
+      if (stackId) {
+        const held = byStack.get(stackId);
+        if (held) held.push(img);
+        else byStack.set(stackId, [img]);
+      }
+    }
+    ratios[i] = displayedAspectRatio(img);
+  }
+  return { byId, byStack, ratios };
+});
+
 // The grid's cards grouped by stack id, in grid order. Like gridCardById it
 // rebuilds only when the grid does, so the selection computeds below can find a
-// stack's members without walking every card on each click (#3336).
-const gridCardsByStackId = computed(() => {
-  const byStack = new Map();
-  for (const img of allGridImages.value || []) {
-    if (img?.id == null) continue;
-    const stackId = getPictureStackId(img);
-    if (!stackId) continue;
-    const held = byStack.get(stackId);
-    if (held) held.push(img);
-    else byStack.set(stackId, [img]);
-  }
-  return byStack;
-});
+// stack's members without walking every card on each click (#3336). One field
+// of the shared gridIndex pass; see its comment above.
+const gridCardsByStackId = computed(() => gridIndex.value.byStack);
 
 // The helper only reads the selected cards and their stacks' members, so it is
 // handed just those rather than the whole grid. Each stack's members go in
@@ -6390,9 +6410,8 @@ const allGridImagesLength = computed(() => allGridImages.value?.length ?? 0);
 // listing, not just fetched thumbnails). Missing/zero dimensions (unimported
 // pictures, unprobed videos) fall back to square so justified packing never
 // divides by zero.
-const gridAspectRatios = computed(() =>
-  (allGridImages.value || []).map(displayedAspectRatio),
-);
+// One field of the shared gridIndex pass; see its comment above.
+const gridAspectRatios = computed(() => gridIndex.value.ratios);
 
 const {
   initialRender,
@@ -9138,13 +9157,8 @@ defineExpose({
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card
 // object rather than mutate it, so the rail looks its pictures up afresh.
-const gridCardById = computed(() => {
-  const byId = new Map();
-  for (const img of allGridImages.value) {
-    if (img?.id != null) byId.set(String(img.id), img);
-  }
-  return byId;
-});
+// One field of the shared gridIndex pass; see its comment above.
+const gridCardById = computed(() => gridIndex.value.byId);
 
 /** The loaded cards for these ids, in the order given; unloaded ones skipped. */
 function cardsByIds(ids) {
