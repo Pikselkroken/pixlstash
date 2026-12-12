@@ -1883,6 +1883,20 @@ describe("useDedupStore - counts", () => {
     expect(await store.fetchScopeCount("set", 12)).toBe(5);
   });
 
+  // Before the policy is read no threshold is sent and the server counts at
+  // its default, so the policy load filling in that default moves no count.
+  it("keeps the cached scope counts when the policy fills in its default threshold", async () => {
+    getCounts.mockResolvedValue({
+      unresolved_groups: 0,
+      scopes: [{ key: "set:12", unresolved_groups: 4 }],
+    });
+    const store = useDedupStore();
+    await store.fetchScopeCount("set", 12);
+    await store.loadPolicy();
+    expect(store.threshold).toBe(0.9);
+    expect(store.scopeCounts[scopeKey("set", 12)]).toBe(4);
+  });
+
   // A read already on the wire when the cache is dropped counted the old
   // state. It must not refill the cache, and a caller after the drop gets a
   // read of its own rather than joining the old one.

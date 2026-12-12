@@ -1162,8 +1162,20 @@ export const useDedupStore = defineStore("dedup", () => {
     scopeByTier.value = {};
   }
 
-  // The server counts every scope under the queue's tier gate and threshold.
-  watch(policyArgs, invalidateScopeCounts, { flush: "sync" });
+  // The server counts every scope under the queue's tier gate and threshold,
+  // and at its served default while no threshold is sent.
+  watch(
+    policyArgs,
+    (args, before) => {
+      const served = Number(policyDefaults.value?.threshold);
+      const moved =
+        args.nearEnabled !== before.nearEnabled ||
+        args.embeddingEnabled !== before.embeddingEnabled ||
+        (args.threshold ?? served) !== (before.threshold ?? served);
+      if (moved) invalidateScopeCounts();
+    },
+    { flush: "sync" },
+  );
 
   /**
    * Tick the badge down ahead of the server (a verdict, a removed picture).
