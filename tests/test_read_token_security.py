@@ -6205,3 +6205,36 @@ class TestRequestBodyLimit(_SharedPictureLibrary):
         )
         assert r.status_code == 413, r.text
         _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)
+
+    def test_a_chunked_body_over_the_limit_leaves_the_picture_unchanged(
+        self, library_env
+    ):
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        body = json.dumps({"padding": "x" * _TEST_BODY_LIMIT}).encode()
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": library_env.scores[str(pid)] % 5 + 1},
+            content=_chunks(body),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+        _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)
+
+    def test_a_picture_patch_whose_body_is_not_json_applies_its_query(
+        self, library_env
+    ):
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        original = library_env.scores[str(pid)]
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": original % 5 + 1},
+            content=b"{not json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 200, r.text
+        patched = {**library_env.scores, str(pid): original % 5 + 1}
+        _assert_pictures_intact(owner, library_env.picture_ids, patched)
+        r = owner.patch(f"{API}/pictures/{pid}", params={"score": original})
+        assert r.status_code == 200, r.text
