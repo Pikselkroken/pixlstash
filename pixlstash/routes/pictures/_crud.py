@@ -1321,9 +1321,11 @@ def register_routes(router, server):
 
         json_body = None
         if "application/json" in content_type:
+            # Only a malformed body reads as none: the size limit's 413 must
+            # end the request before the query string is applied.
             try:
                 json_body = await request.json()
-            except Exception:
+            except (ValueError, RecursionError):
                 json_body = None
 
         try:
