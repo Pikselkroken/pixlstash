@@ -570,8 +570,10 @@ def create_router(server) -> APIRouter:
             return
         if not unlink_source(destination, published):
             logger.warning(
-                "Kept %s after a failed move of %s onto it: another file took its"
-                " name, or it could not be removed.",
+                "Kept %s after a failed move of %s onto it: it no longer read as"
+                " the copy (another file took its name, or on FAT or exFAT the"
+                " rename that published it gave it a new file id), or it could"
+                " not be removed.",
                 destination,
                 source,
             )

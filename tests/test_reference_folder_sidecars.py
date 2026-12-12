@@ -2106,6 +2106,49 @@ def test_a_failed_copy_to_another_drive_keeps_a_file_saved_over_the_copy(
     )
 
 
+def test_a_failed_copy_to_another_drive_says_a_new_file_id_keeps_the_copy(
+    server, tmp_path, monkeypatch, caplog
+):
+    """On FAT or exFAT the rename that publishes the copy gives it a new file
+    id, so the copy no longer reads as the one made and a move whose picture
+    cannot be removed keeps it. The warning gives that reason."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+
+    def publish_with_a_new_file_id(src, dst):
+        publish_no_clobber(src, dst)
+        if src != img:
+            shutil.copy2(dst, dst + ".new")
+            os.replace(dst + ".new", dst)
+
+    def keep_the_source(path, copied):
+        return False if path == img else unlink_source(path, copied)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber",
+        publish_with_a_new_file_id,
+    )
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.unlink_source", keep_the_source
+    )
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.routes.reference_folders"):
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": picture},
+        {"cat.png": picture},
+    )
+    assert "FAT or exFAT" in caplog.text
+
+
 def test_a_copy_to_another_drive_takes_the_next_name_when_its_source_goes(
     server, tmp_path, monkeypatch
 ):
