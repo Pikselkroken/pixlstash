@@ -62,6 +62,7 @@ from pixlstash.services.model_mover import (
     file_digest,
     file_signature,
     publish_no_clobber,
+    require_as_planned,
     require_space,
     unlink_source,
 )
@@ -428,13 +429,27 @@ class RunImporter:
             return ImportOutcome(
                 checkpoint.filename, checkpoint.step, STATUS_FAILED, detail=str(exc)
             )
-        if delete_source and not unlink_source(checkpoint.path, copied):
-            logger.warning(
-                "%s changed while it was being imported to %s; the run keeps it, "
-                "and the copy is on the shelf.",
-                checkpoint.path,
-                target,
-            )
+        if delete_source:
+            try:
+                # The row names the copy by path: a folder on the way to it
+                # swapped for a link to the run folder since the publication has
+                # the row naming the run's file.
+                require_as_planned(os.path.dirname(target))
+            except OSError as exc:
+                logger.error(
+                    "Imported %s to %s, but the run keeps it: %s",
+                    checkpoint.path,
+                    target,
+                    exc,
+                )
+            else:
+                if not unlink_source(checkpoint.path, copied):
+                    logger.warning(
+                        "%s changed while it was being imported to %s; the run "
+                        "keeps it, and the copy is on the shelf.",
+                        checkpoint.path,
+                        target,
+                    )
         return ImportOutcome(
             checkpoint.filename, checkpoint.step, STATUS_IMPORTED, model_id=model_id
         )

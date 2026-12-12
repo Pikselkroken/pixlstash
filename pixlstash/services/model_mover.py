@@ -1601,6 +1601,21 @@ class ModelMover:
             return MoveOutcome(
                 move.source_folder_id, move.source_relpath, STATUS_COPIED, detail
             )
+        try:
+            # The row names the copy by path: a folder on the way to it swapped
+            # for a link to the source's folder since the publication has the
+            # row naming the source itself.
+            require_as_planned(os.path.dirname(move.destination_path))
+        except OSError as exc:
+            logger.error(
+                "Moved %s to %s, but kept the original: %s",
+                move.source_path,
+                move.destination_path,
+                exc,
+            )
+            return MoveOutcome(
+                move.source_folder_id, move.source_relpath, STATUS_SOURCE_KEPT, detail
+            )
         if not unlink_source(move.source_path, copied):
             logger.warning(
                 "%s changed while it was being moved to %s, or could not be "
