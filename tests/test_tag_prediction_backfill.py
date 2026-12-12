@@ -577,6 +577,45 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
         assert (rows, held) == ([], {busy})
 
 
+def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_path):
+    """A picture deleted, held or retagged after a failure is not handed out
+    again, so its count would stay until a restart. A counting pass keeps
+    only the pictures it failed on."""
+    names = ("a.png", "bad.png", "c.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def fail_on_bad(items, **kwargs):
+            keys = [key for key, _ in items if not key.endswith("bad.png")]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=fail_on_bad
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db, failures = _Db(), {}
+        first = [session.get(Picture, ids[name]) for name in ("a.png", "bad.png")]
+        with contextlib.suppress(RuntimeError):
+            TagPredictionBackfillTask(
+                db, workflow, first, tagger_failures=failures
+            ).run()
+        counted = dict(failures)
+        # bad.png is deleted before the next pass, so only c.png is handed out.
+        then = [session.get(Picture, ids["c.png"])]
+        TagPredictionBackfillTask(db, workflow, then, tagger_failures=failures).run()
+
+        assert (counted, failures) == ({ids["bad.png"]: 1}, {})
+
+
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     """Retrying a tagger that cannot load on every planner sweep would load it
     over and over; a stop to make room on the GPU says nothing about it."""

@@ -20,9 +20,9 @@ from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 logger = get_logger(__name__)
 
-# How many backfills may leave one decodable picture unscored before it gets
-# zero-confidence rows, as a file that does not decode does. Until then each
-# such backfill fails, and the finder hands the picture out again first.
+# How many backfills in a row may leave one decodable picture unscored before
+# it gets zero-confidence rows, as a file that does not decode does. Until then
+# each such backfill fails, and the finder hands the picture out again first.
 TAGGER_FAILURE_LIMIT = 3
 
 
@@ -75,8 +75,8 @@ class TagPredictionBackfillTask(BaseTask):
         if reset_generation is None and self._tag_resets is not None:
             reset_generation = self._tag_resets.current()
         self._reset_generation = reset_generation
-        # Picture id -> backfills that left it unscored although it decodes.
-        # The finder passes the same dict to each of its tasks.
+        # Picture id -> backfills in a row that left it unscored although it
+        # decodes. The finder passes the same dict to each of its tasks.
         self._tagger_failures = {} if tagger_failures is None else tagger_failures
 
     @property
@@ -241,21 +241,18 @@ class TagPredictionBackfillTask(BaseTask):
 
         A failed inference stops the tagger for the rest of the batch, so a
         pass that scored nothing and left several pictures unanswered tells
-        nothing about any one of them, and counts nothing. A picture returned
-        here, or *scored* now, leaves the count.
+        nothing about any one of them, and counts nothing. Any other pass
+        keeps a count only for *never_scored*, so a picture scored now, returned
+        here, or not handed out this time (deleted, held or retagged) leaves it.
         """
         if not scored and len(never_scored) > 1:
             return set()
-        for pid in scored:
-            self._tagger_failures.pop(pid, None)
-        given_up = set()
-        for pid in never_scored:
-            failures = self._tagger_failures.pop(pid, 0) + 1
-            if failures >= TAGGER_FAILURE_LIMIT:
-                given_up.add(pid)
-            else:
-                self._tagger_failures[pid] = failures
-        return given_up
+        failures = {pid: self._tagger_failures.get(pid, 0) + 1 for pid in never_scored}
+        self._tagger_failures.clear()
+        self._tagger_failures.update(
+            {pid: n for pid, n in failures.items() if n < TAGGER_FAILURE_LIMIT}
+        )
+        return {pid for pid, n in failures.items() if n >= TAGGER_FAILURE_LIMIT}
 
     def _backfill_predictions_unless_reset(
         self,
