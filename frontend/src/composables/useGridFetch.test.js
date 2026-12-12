@@ -116,7 +116,10 @@ function makeHarness({
 describe("useGridFetch sort-progress lifecycle", () => {
   it("dismisses the sort progress bar when a sorted fetch is deferred for an open overlay", async () => {
     const { grid, refs, startSmartScoreProgress, completeSmartScoreProgress } =
-      makeHarness({ lightboxOpen: true });
+      makeHarness({
+        lightboxOpen: true,
+        extraRefs: { hasLoadedOnce: ref(true) },
+      });
 
     await grid.fetchAllGridImages({ force: true, showProgress: true });
 
@@ -126,6 +129,53 @@ describe("useGridFetch sort-progress lifecycle", () => {
     expect(refs.pendingLightboxGridRefresh.value).toBe(true);
     // …and crucially the bar was dismissed instead of being stranded forever.
     expect(completeSmartScoreProgress).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A lightbox opened from the URL (a reload with ?overlay=, and always the
+// detached Lightbox window) is up before the grid's first load. That load must
+// land: the filmstrip is built from it, and the detached window's lightbox
+// never closes to apply a deferred one (#3713). Reloads stay deferred.
+describe("useGridFetch: the first load lands under an open lightbox", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("streams the grid in, and defers nothing", async () => {
+    const pics = [{ id: 11 }, { id: 12 }, { id: 13 }];
+    getPictureCount.mockResolvedValue({ count: pics.length });
+    streamPictures.mockResolvedValue({ pictures: pics });
+    const { grid, refs } = makeHarness({ lightboxOpen: true });
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value.map((r) => r.id)).toEqual([11, 12, 13]);
+    expect(refs.pendingLightboxGridRefresh.value).toBe(false);
+  });
+
+  it("writes a search's rows to the grid, not to the parked list", async () => {
+    searchPictures.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    const { grid, refs } = makeHarness({ lightboxOpen: true });
+    useSearchStore().searchQuery = "coffee";
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value.map((r) => r.id)).toEqual([1, 2]);
+    expect(refs.pendingGridImages.value).toBe(null);
+  });
+
+  it("still parks a search's reload until the lightbox closes", async () => {
+    searchPictures.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    const { grid, refs } = makeHarness({
+      lightboxOpen: true,
+      extraRefs: { hasLoadedOnce: ref(true) },
+    });
+    useSearchStore().searchQuery = "coffee";
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value).toEqual([]);
+    expect(refs.pendingGridImages.value.map((r) => r.id)).toEqual([1, 2]);
   });
 });
 
@@ -853,7 +903,10 @@ describe("useGridFetch debounced refetch (#3417)", () => {
 
   it("keeps a force when a later unforced call lands in the same window", async () => {
     vi.useFakeTimers();
-    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    const { grid, callbacks } = makeHarness({
+      lightboxOpen: true,
+      extraRefs: { hasLoadedOnce: ref(true) },
+    });
     grid.debouncedFetchAllGridImages({ force: true });
     grid.debouncedFetchAllGridImages();
     await vi.advanceTimersByTimeAsync(1000);
@@ -863,7 +916,10 @@ describe("useGridFetch debounced refetch (#3417)", () => {
 
   it("does not carry a force into the next window", async () => {
     vi.useFakeTimers();
-    const { grid, callbacks } = makeHarness({ lightboxOpen: true });
+    const { grid, callbacks } = makeHarness({
+      lightboxOpen: true,
+      extraRefs: { hasLoadedOnce: ref(true) },
+    });
     grid.debouncedFetchAllGridImages({ force: true });
     await vi.advanceTimersByTimeAsync(1000);
     grid.debouncedFetchAllGridImages();
