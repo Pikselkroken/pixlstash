@@ -161,22 +161,23 @@ defineExpose({
 </template>
 
 <style scoped>
-/* The lightbox's transient-status lane, centred on the stage: the toolbar,
-   filmstrip and rail are outside the box it is placed against (#2163).
+/* The lightbox's transient-status lane: the --space-6 gutter between the
+   fitted picture and the filmstrip (`.lightbox-canvas`'s padding), centred on
+   the stage. The toolbar, filmstrip and rail are outside the box it is placed
+   against (#2163).
 
-   64px: the line `.lightbox-progress--comfyui` already establishes, and one
-   --space-8 of clearance above the 16px hint lane whose tallest occupant is
-   ~30px. The 16px lane was originally rejected because the old `.zoom-hud`
-   lived there persistently; the hud has since retired into the toolbar
-   button's readout, but the lane still hosts the swipe/chrome hints, so the
-   placement stands.
+   It used to float 64px up, over the bottom of the picture, and so covered
+   the NEXT picture for the whole dwell window after a delete or a move
+   (#3767). The pill is one slim line (~20px) so it fits inside the 24px
+   gutter: --space-1 above the filmstrip and about as much below the picture.
+   The swipe/chrome hints share this lane but stand down while a receipt is up.
 
    `--z-floating`, the floating-status-pill rung, and the same one as
    `.lightbox-progress`, which is the same class of object. Inside the lightbox's
    own stacking context, so it orders the lightbox's chrome and nothing else. */
 .lightbox-receipt-slot {
   position: absolute;
-  bottom: calc(var(--space-5) + var(--space-8));
+  bottom: var(--space-1);
   left: 0;
   right: 0;
   z-index: var(--z-floating);
@@ -185,20 +186,22 @@ defineExpose({
   pointer-events: none;
 }
 
-/* The grid pill's recipe in this surface's material. Capped, unlike the grid
-   pill: the cap is what keeps it clear of the progress cards on a narrow
-   window. Deliberately NO overflow: hidden - it would clip both the drain's
-   tail inside the cap radius and the focus ring on the Undo button. */
+/* The grid pill's recipe in this surface's material, flattened to one line.
+   Wide rather than tall: the scope clause rides on the same line as the
+   sentence, and nothing caps the width below the stage's own - the progress
+   cards sit 64px and more up, clear of this lane. Deliberately NO overflow:
+   hidden - it would clip both the drain's tail inside the cap radius and the
+   focus ring on the Undo button. */
 .lightbox-receipt {
   position: relative;
   width: max-content;
-  max-width: min(var(--notice-max-w), calc(100% - var(--space-6)));
+  max-width: calc(100% - 2 * var(--space-6));
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  /* 6px block padding: the carried off-grid value the grid pill documents, and
-     independently `.lightbox-swipe-hint`'s own padding on this surface. */
-  padding: 6px var(--space-4);
+  /* No block padding: the tallest child (the 18px glyph) sets the height,
+     so the pill stays inside the 24px gutter. */
+  padding: 0 var(--space-4);
   border-radius: var(--radius-pill);
   background: rgba(var(--v-theme-dark-surface), 0.9);
   /* 0.2, not the grid pill's 0.14: `.lightbox-nav` already solves this exact
@@ -219,12 +222,13 @@ defineExpose({
 
 .r-body {
   display: flex;
-  flex-direction: column;
+  align-items: baseline;
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .r-text {
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   line-height: var(--leading-snug);
   color: rgb(var(--v-theme-on-dark-surface));
   min-width: 0;
@@ -234,14 +238,23 @@ defineExpose({
 }
 
 /* How wide the step was. Secondary weight, at the same treatment as the limit
-   note, because it qualifies the sentence above rather than competing with it. */
+   note, because it qualifies the sentence before it rather than competing with
+   it. On the same line: the sentence keeps its room and this one gives way. */
 .r-scope {
+  flex-shrink: 1000;
+  min-width: 0;
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
   color: rgba(var(--v-theme-on-dark-surface), 0.6);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* The separator is drawn, not spoken: the empty alt text keeps it out of the
+   accessible name. */
+.r-scope::before {
+  content: "·" / "";
+  margin-inline-end: var(--space-2);
 }
 
 .r-more {
@@ -265,12 +278,13 @@ defineExpose({
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
   color: rgb(var(--v-theme-on-dark-surface));
   font-family: inherit;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -296,10 +310,12 @@ defineExpose({
 /* The global App.css `kbd` rule with `on-background` swapped for
    `on-dark-surface`. The global rule is right in geometry and wrong in colour
    here: light-theme `on-background` is near-black, i.e. a dark fill and a dark
-   border on a dark pill. */
+   border on a dark pill. The search field's flat inset, not the default one:
+   the default's 2px above and below would make the keycap the one thing too
+   tall for the gutter. */
 .lightbox-receipt kbd {
   display: inline-block;
-  padding: var(--kbd-pad);
+  padding: var(--kbd-pad-field);
   font-size: var(--text-2xs);
   font-family: var(--font-mono);
   background: rgba(var(--v-theme-on-dark-surface), 0.08);
@@ -312,7 +328,8 @@ defineExpose({
 .r-progress {
   position: absolute;
   inset-inline: var(--space-7);
-  bottom: var(--space-1);
+  /* On the bottom edge: a pill this slim has no room under the text. */
+  bottom: 0;
   height: var(--countdown-h);
   border-radius: var(--radius-pill);
   background: rgba(var(--v-theme-on-dark-surface), 0.12);
