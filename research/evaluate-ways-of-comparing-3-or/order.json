@@ -1,0 +1,88 @@
+{
+  "at": "2026-12-12T12:04:40.321Z",
+  "cause": "after the question was approved",
+  "order": [
+    "4-split-the-slider-into-pie-slices-that-tu",
+    "6-blink-through-all-the-picked-pictures-in",
+    "7-lay-the-pictures-out-in-a-grid-that-zoom",
+    "5-show-whichever-picture-the-pointer-is-cl",
+    "8-compare-many-pictures-two-at-a-time-with",
+    "9-mark-where-each-picture-differs-from-a-c"
+  ],
+  "notes": {
+    "4-split-the-slider-into-pie-slices-that-tu": {
+      "impact": 3,
+      "odds": 2,
+      "time": 2,
+      "line": "The most direct answer to the question: a slider that puts every picture's version of one spot side by side.",
+      "why": {
+        "impact": "If it works it is the natural three-plus version of the slider people already use.",
+        "odds": "Wedges should be fine at three or four pictures but may get too thin at six.",
+        "time": "Needs a small prototype page plus a script for the geometric counts.",
+        "path": "Idea 5 only matters if the wedges turn out too thin, so it waits for this."
+      }
+    },
+    "6-blink-through-all-the-picked-pictures-in": {
+      "impact": 2,
+      "odds": 3,
+      "time": 1,
+      "line": "Cheap and likely to hold, since the blink zoom is already built and used in the duplicates dialog.",
+      "why": {
+        "impact": "It reuses an existing mode, but shows one picture at a time, so it is a fallback more than a breakthrough.",
+        "odds": "The code exists and the counts it needs are simple.",
+        "time": "Mostly reading existing code and counting key presses.",
+        "path": "Nothing waits for it, but it is the baseline the overlay ideas should beat."
+      }
+    },
+    "7-lay-the-pictures-out-in-a-grid-that-zoom": {
+      "impact": 2,
+      "odds": 3,
+      "time": 1,
+      "line": "The standard culling layout, worth measuring as the other baseline beside blinking.",
+      "why": {
+        "impact": "Well known, so a positive result confirms more than it discovers.",
+        "odds": "Synced grids are common and simple to build.",
+        "time": "A short layout script gives eye-travel and picture-size numbers.",
+        "path": "Gives the picture-size numbers the overlay ideas are compared with."
+      }
+    },
+    "5-show-whichever-picture-the-pointer-is-cl": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "A smoother cousin of the pie slices, worth testing only if the wedges get too thin.",
+      "why": {
+        "impact": "Matters mainly for five or six pictures.",
+        "odds": "Region sizes can still shrink badly with many pictures.",
+        "time": "Builds on the pie-slice prototype.",
+        "path": "Waits for idea 4."
+      }
+    },
+    "8-compare-many-pictures-two-at-a-time-with": {
+      "impact": 2,
+      "odds": 3,
+      "time": 1,
+      "line": "Uses the existing slider, so it is safe, but it sidesteps seeing all pictures at once.",
+      "why": {
+        "impact": "Gives a ranking, but it does not show three or more at once, which is what the question asks.",
+        "odds": "Step counts are fixed; the only risk is order dependence.",
+        "time": "A scripted chooser is a short script.",
+        "path": "Nothing waits for it."
+      }
+    },
+    "9-mark-where-each-picture-differs-from-a-c": {
+      "impact": 2,
+      "odds": 2,
+      "time": 2,
+      "line": "An aid on top of any layout, best judged once a layout is chosen.",
+      "why": {
+        "impact": "Helps find where near-identical takes differ, but is not itself a way of comparing.",
+        "odds": "Small framing shifts can flood the marks with noise.",
+        "time": "Needs alignment and planted-difference tests.",
+        "path": "Most useful after a layout idea comes out positive."
+      }
+    }
+  },
+  "pinned": {},
+  "moved": {}
+}
