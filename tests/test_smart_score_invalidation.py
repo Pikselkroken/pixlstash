@@ -2074,3 +2074,65 @@ def test_reviewing_a_flaw_tag_suggestion_invalidates():
     finally:
         server.close()
         temp_dir.cleanup()
+
+
+def test_bulk_and_twin_reviews_of_a_flaw_tag_suggestion_invalidate():
+    """Bulk accept and bulk reopen move the suspect's label, fix-twin the twin's, swap both.
+
+    Each review is a tab's edit, so the rescore is registered to that tab.
+    """
+    temp_dir, client, server = _setup()
+    try:
+        server.vault._work_planner.stop()
+
+        def seed(session):
+            suspect = Picture(file_path="suspect.png")
+            twin = Picture(file_path="twin.png")
+            session.add_all([suspect, twin])
+            session.flush()
+            session.add(Tag(picture_id=suspect.id, tag=PENALISED_TAG))
+            suggestion = TagSuggestion(
+                picture_id=suspect.id,
+                twin_picture_id=twin.id,
+                tag=PENALISED_TAG,
+                direction="remove",
+                source="near_neighbor",
+                score=1.0,
+            )
+            session.add(suggestion)
+            session.commit()
+            return suspect.id, twin.id, suggestion.id
+
+        suspect_id, twin_id, sid = server.vault.db.run_task(seed)
+        # The tagger reads both pictures as clean, so bulk accept agrees with the
+        # scan and removes the tag from the suspect.
+        for pid in (suspect_id, twin_id):
+            _seed_prediction(server, pid, PENALISED_TAG, confidence=0.05)
+
+        registry = server.vault.interactive_rescore_registry
+        reviews = [
+            ("bulk-accept", "/tag_suggestions/bulk-accept", {"tag": PENALISED_TAG}),
+            ("bulk-reopen", "/tag_suggestions/bulk-reopen", {"ids": [sid]}),
+            ("fix-twin", f"/tag_suggestions/{sid}/fix-twin", None),
+            ("swap", f"/tag_suggestions/{sid}/swap", None),
+        ]
+        results = {}
+        for action, url, body in reviews:
+            pid = twin_id if action == "fix-twin" else suspect_id
+            _set_smart_score(server, pid, 0.5)
+            resp = client.post(url, json=body, headers={"X-Client-Id": f"tab-{action}"})
+            assert resp.status_code == 200, resp.text
+            results[action] = (
+                _get_smart_score(server, pid),
+                registry.snapshot().get(pid),
+            )
+
+        assert results == {
+            "bulk-accept": (None, "tab-bulk-accept"),
+            "bulk-reopen": (None, "tab-bulk-reopen"),
+            "fix-twin": (None, "tab-fix-twin"),
+            "swap": (None, "tab-swap"),
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
