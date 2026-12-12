@@ -912,6 +912,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _LOCAL,
         justification="§16.3 host FS browse; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true; discharges CSO §16.3 accepted-risk",
     ),
+    ("GET", "/api/v1/filesystem/places"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 host FS read: names the host's drives, mounted disks and home folders for the folder picker - a fixed, smaller answer than GET /filesystem/browse of the same places, filtered through the same validate_reference_folder_path chokepoint and filesystem_roots; takes no path; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
+    ),
     ("POST", "/api/v1/filesystem/folders"): RoutePolicy(
         _LOCAL,
         justification="§16.3 host FS mkdir; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3)",

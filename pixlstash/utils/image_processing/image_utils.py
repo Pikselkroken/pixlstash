@@ -1454,18 +1454,36 @@ class ImageUtils:
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
         # A rename cannot cross filesystems, and a layout folder can be a mount
         # inside the library root.
-        move = bool(move_from) and model_mover.same_device(
-            move_from, os.path.dirname(full_path)
+        # A link would be moved in as a link: its bytes are written instead.
+        move = (
+            bool(move_from)
+            and not os.path.islink(move_from)
+            and model_mover.same_device(move_from, os.path.dirname(full_path))
         )
         # "x" claims the name: a file already there, even one written a moment
         # ago by an import given the same name, is neither overwritten nor
         # taken as this picture's. A moved file then replaces only the claim,
         # with os.replace: shutil.move copies over an existing file on Windows.
-        with open(full_path, "xb") as f:
-            if not move:
-                f.write(image_bytes)
+        claim = open(full_path, "xb")
+        try:
+            with claim as f:
+                if not move:
+                    f.write(image_bytes)
+            if move:
+                os.replace(move_from, full_path)
+        except BaseException:
+            # An empty or half-written claim would stay in the library as a
+            # picture with no row.
+            try:
+                os.remove(full_path)
+            except OSError as rm_err:
+                logger.warning(
+                    "Could not remove the claimed name %s after a failed import: %s",
+                    full_path,
+                    rm_err,
+                )
+            raise
         if move:
-            os.replace(move_from, full_path)
             # Fresh, like a written file: the library root scan leaves a
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.

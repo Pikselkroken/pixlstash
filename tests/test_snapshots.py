@@ -187,7 +187,7 @@ def test_snapshot_picture_count_matches(server):
 
 def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
     """A library upgraded across the hash resets keeps NULL ``metadata_hash``
-    on untouched pictures, and every snapshot hashes them on the writer
+    on untouched pictures until a snapshot hashes them on the writer
     thread. 1,080 NULL rows (three batches of 500), interleaved with stored
     ones, must cost a handful of statements, not five per picture, and the
     sidecar must still hold the per-picture helper's digest for each one."""
@@ -222,6 +222,27 @@ def test_null_hashes_cost_a_few_statements_per_batch_not_per_picture(server):
 
     assert len(statements) <= 40, f"{len(statements)} statements for 1,080 NULLs"
     assert server.vault.snapshot_service.load_picture_hashes(snapshot.id) == expected
+
+
+def test_a_snapshot_stores_the_hashes_it_computes(server):
+    """The hashes a snapshot computes for NULL rows are stored on the live
+    rows, so the next snapshot and the restore preview read them instead of
+    hashing the whole library again."""
+    _add_pictures(server, count=3)
+
+    def _null_all_hashes(session):
+        session.execute(sa_update(Picture.__table__).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_all_hashes)
+    snapshot = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    stored = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(select(Picture.id, Picture.metadata_hash)).all()
+    )
+    assert {str(pid): h for pid, h in stored} == (
+        server.vault.snapshot_service.load_picture_hashes(snapshot.id)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -336,8 +357,9 @@ def test_a_snapshot_that_fails_leaves_no_files(server, monkeypatch, failing_step
             server.vault.snapshot_service.create_snapshot("MANUAL")
         assert _snapshot_files(server) == set()
         assert _count_db_snapshots(server) == 0
+        assert layer.exists(), "the clean-up removed the live skin-detail map"
     finally:
-        layer.unlink()
+        layer.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------

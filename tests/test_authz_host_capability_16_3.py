@@ -587,6 +587,10 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     94 = 75 + 19 with ``POST /libraries/active/downgrade`` (dev and rc builds):
     it runs DDL on the active library and leaves the server with no library
     until it stops, ``server/restart``'s reach over every client, so loopback.
+    95 = 76 + 19 with ``GET /filesystem/places`` (#3665): it names the host's
+    drives, mounted disks and home folders for the folder picker's rail, a
+    smaller answer than ``GET /filesystem/browse`` gives about the same places.
+    It takes no path and spawns nothing.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -601,7 +605,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
     assert len(loopback) == 19, sorted(loopback)
-    assert len(local) == 75, sorted(local)
+    assert len(local) == 76, sorted(local)
 
 
 # ===========================================================================

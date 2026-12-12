@@ -787,11 +787,10 @@
 }
 /* No z-index on either hover rule. The glow is a box-shadow on the image
    itself, so it paints without any change to the stacking order, and raising
-   the image above its own overlays is what hid the stack ribbon: the ribbon
-   sits over the picture, so an image that outranks it on hover erases it.
-   `.stack-hover-active` made that worse than a normal hover, because it fires
-   for every member of the hovered stack at once, so the ribbon vanished across
-   the whole group the moment the cursor entered any of it.
+   the image above its own overlays hides whatever sits over the picture (the
+   badges, and in compact mode the open-stack outline). `.stack-hover-active`
+   makes that worse than a normal hover, because it fires for every member of
+   the hovered stack at once.
 
    Lifting a hovered tile over its NEIGHBOURS is a separate job and is already
    done one level up by `.image-card:hover`, so nothing is lost here. */
@@ -933,33 +932,61 @@
 
 /* `.stack-cover-flag` itself now lives unscoped in App.css, `z-index` and all:
    the Workflows stack panel (v1.12 F1a) flags its cover member with the same
-   chip, and a scoped copy of it in two stylesheets is how the two drift. The
-   diagram below still names it because it is still a neighbour in this tile's
-   stacking order — but the declaration it refers to is in App.css now, so a
-   change to that order has to be made there. */
+   chip, and a scoped copy of it in two stylesheets is how the two drift. It
+   still sits in this tile's stacking order (`--z-raised`, over the picture),
+   so a change to that order has to be made there. */
 
-/* The ribbon that groups an expanded stack. It has one required position in the
-   tile's local stacking order and both neighbours matter:
+/* An open stack's mark (#3670). One 2px outline in the stack's hue runs round
+   the whole run of members: top and bottom on every member, the sides only on
+   the tiles that start and end the run. It lies in the gutter between tiles, so
+   it touches no photo and no label. Behind the members, the same box carries a
+   faint fill of that hue, so the stack reads as one tinted area. Only the hue
+   comes from the stack; the theme sets the lightness, so no row turns it white.
 
-     .thumbnail-img           --z-base     the picture, which the ribbon must cover
-     .stack-band-overlay      --z-base     here, AFTER the picture in the DOM
-     .stack-cover-flag        --z-raised
-     .thumbnail-badge         --z-sticky   resolution, format
-
-   Above the picture, because a ribbon the picture paints over is not a grouping
-   mark. Below the labels, because they name individual pictures and the ribbon
-   is about the group; a colour band across a "Cover" chip would obscure the one
-   answer an expanded stack exists to give. The ribbon shares the picture's rung
-   and wins on DOM order (visual-language.md §14: no "just above my own
-   layer"), so it must stay after the <img> in the template. The tile is its own
-   stacking context (`.image-card`), so these rungs order the tile's own parts
-   and nothing outside it. */
-.stack-band-overlay {
+   It is the card's first child on `--z-base`, so the picture and the info row
+   (positioned below, for this reason) paint over the fill. A selected member's
+   olive ring in justified mode takes the same gutter and wins on DOM order:
+   where the two meet, selection shows. */
+.stack-run-mark {
   position: absolute;
-  inset: 0;
+  inset: calc(-1 * var(--space-1));
+  border-block: var(--space-1) solid
+    hsl(var(--stack-hue) 60% var(--stack-mark-line-lightness));
+  background: hsl(
+    var(--stack-hue) var(--stack-mark-fill-saturation) 45% /
+      var(--stack-mark-fill-alpha)
+  );
   pointer-events: none;
   z-index: var(--z-base);
-  border-radius: inherit;
+}
+/* The corner radius is the tile's, grown by the outline's offset from it. */
+.stack-run-mark--start {
+  border-left: var(--space-1) solid
+    hsl(var(--stack-hue) 60% var(--stack-mark-line-lightness));
+  border-top-left-radius: calc(var(--radius-md) + var(--space-1));
+  border-bottom-left-radius: calc(var(--radius-md) + var(--space-1));
+}
+.stack-run-mark--end {
+  border-right: var(--space-1) solid
+    hsl(var(--stack-hue) 60% var(--stack-mark-line-lightness));
+  border-top-right-radius: calc(var(--radius-md) + var(--space-1));
+  border-bottom-right-radius: calc(var(--radius-md) + var(--space-1));
+}
+.image-card:has(> .stack-run-mark) .thumbnail-info-row {
+  position: relative;
+}
+/* Justified tiles have square corners, so the outline does too. */
+.image-grid--justified .stack-run-mark {
+  border-radius: 0;
+}
+/* Compact mode has no gutter and no room behind the photos: no fill, and the
+   same outline drawn just inside the photos' outer edge, over the picture but
+   under the badges. */
+.compact-mode .stack-run-mark {
+  inset: 0;
+  border-radius: 0;
+  background: none;
+  z-index: var(--z-raised);
 }
 
 /* An open stack's order: a permanent place number on every member (the cover
