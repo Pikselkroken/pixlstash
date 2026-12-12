@@ -60,8 +60,12 @@ export function workflowCoverUrl(cover) {
  * flags say, so the Filters panel can label a ticked checkbox with the number
  * it is letting in (F7).
  *
+ * `successors` maps each retired workflow id to the workflow that took its
+ * place, so a selection held across a regroup the socket missed can follow it.
+ *
  * @param {{includeHidden?: boolean, includeOneOffs?: boolean}} [options]
- * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number}>}
+ * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number,
+ *   successors: Object<string, string>}>}
  */
 export async function listWorkflowCards({
   includeHidden = false,
@@ -76,6 +80,7 @@ export async function listWorkflowCards({
     cards: Array.isArray(body?.cards) ? body.cards : [],
     one_offs: body?.one_offs ?? 0,
     hidden: body?.hidden ?? 0,
+    successors: body?.successors ?? {},
   };
 }
 
