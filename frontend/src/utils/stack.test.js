@@ -173,6 +173,24 @@ describe('buildStackLeaderMap', () => {
     const leaders = buildStackLeaderMap(images)
     expect(leaders.size).toBe(1)
   })
+
+  it('picks the cover, not the first member in grid order (#3709)', () => {
+    const images = [
+      { id: 11, stack_id: 1, stack_position: 2 },
+      { id: 12, stack_id: 1 },
+      { id: 10, stack_id: 1, stack_position: 0 },
+      { id: 13, stack_id: 1, stack_position: 1 },
+    ]
+    expect(buildStackLeaderMap(images).get('1')).toBe('10')
+  })
+
+  it('keeps the first member met when none has a position', () => {
+    const images = [
+      { id: 11, stack_id: 1 },
+      { id: 10, stack_id: 1 },
+    ]
+    expect(buildStackLeaderMap(images).get('1')).toBe('11')
+  })
 })
 
 describe('getStackBadgeCount', () => {

@@ -962,6 +962,49 @@ def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeyp
     assert [pic.file_path for pic in pictures] == indexed
 
 
+def test_a_file_whose_import_fails_after_its_copy_is_written_leaves_no_copy(
+    tmp_path, monkeypatch
+):
+    """The import writes a file's library copy, then reads its sidecars before
+    it lists the copy for saving. Wrong if a failure in between leaves the copy
+    or its thumbnail behind, where each retry would add another."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        written = []
+        real_create = ImageUtils.create_picture_from_bytes
+
+        def create_and_note(*args, **kwargs):
+            picture = real_create(*args, **kwargs)
+            written.append(picture.file_path)
+            return picture
+
+        def the_sidecar_read_fails(*args, **kwargs):
+            raise OSError("test-induced sidecar read error")
+
+        monkeypatch.setattr(
+            ImageUtils, "create_picture_from_bytes", staticmethod(create_and_note)
+        )
+        monkeypatch.setattr(
+            watch_folder_import_task, "attach_sidecars", the_sidecar_read_fails
+        )
+        task.run()
+
+        assert written, "the import never wrote a library copy"
+        copy = ImageUtils.resolve_picture_path(db.image_root, written[0])
+        assert not os.path.exists(copy), "a copy with no row was left"
+        thumbnail = ImageUtils.get_thumbnail_path(db.image_root, written[0])
+        assert not os.path.exists(thumbnail), "its thumbnail was left"
+
+
 def test_a_link_in_a_watch_folder_to_a_file_inside_it_is_imported(
     tmp_path, monkeypatch
 ):

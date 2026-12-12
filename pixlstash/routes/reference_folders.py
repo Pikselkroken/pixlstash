@@ -58,6 +58,9 @@ from pixlstash.utils.reference_folder_validator import (
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from sqlmodel import Session, delete, select
 
 logger = get_logger(__name__)
@@ -1551,7 +1554,7 @@ def create_router(server) -> APIRouter:
                             pic.tags_file,
                         )
                         mtime = (
-                            write_sidecar(target, ", ".join(tags))
+                            write_sidecar(target, ", ".join(tags), root)
                             if target is not None
                             else None
                         )
@@ -1570,7 +1573,7 @@ def create_router(server) -> APIRouter:
                             pic.description_file,
                         )
                         mtime = (
-                            write_sidecar(target, description)
+                            write_sidecar(target, description, root)
                             if target is not None
                             else None
                         )
@@ -1636,57 +1639,66 @@ def create_router(server) -> APIRouter:
                     len(locked),
                     sorted(locked),
                 )
-            for pic in pictures:
-                if pic.id in locked:
-                    skipped_count += 1
-                    continue
-                if not pic.file_path or not os.path.isfile(pic.file_path):
-                    skipped_count += 1
-                    continue
-                dirty = False
-                if SIDECAR_TYPE_TAGS in requested_types:
-                    tags_path = resolve_typed_sidecar(
-                        pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
-                    )
-                    raw_tags = read_caption_text(tags_path, root) if tags_path else None
-                    # Only after a successful read: the `[]` an unreadable file
-                    # would parse to deletes the picture's tags.
-                    if raw_tags is not None:
-                        tags = parse_caption_tags(raw_tags)
-                        session.exec(delete(Tag).where(Tag.picture_id == pic.id))
-                        if tags:
-                            session.add_all(
-                                [Tag(picture_id=pic.id, tag=tag) for tag in tags]
+            with invalidate_on_anomaly_change(
+                session,
+                [pic.id for pic in pictures if pic.id is not None],
+                context="reference folder metadata import",
+            ):
+                for pic in pictures:
+                    if pic.id in locked:
+                        skipped_count += 1
+                        continue
+                    if not pic.file_path or not os.path.isfile(pic.file_path):
+                        skipped_count += 1
+                        continue
+                    dirty = False
+                    if SIDECAR_TYPE_TAGS in requested_types:
+                        tags_path = resolve_typed_sidecar(
+                            pic.file_path, SIDECAR_TYPE_TAGS, rf.tags_suffix, root
+                        )
+                        raw_tags = (
+                            read_caption_text(tags_path, root) if tags_path else None
+                        )
+                        # Only after a successful read: the `[]` an unreadable file
+                        # would parse to deletes the picture's tags.
+                        if raw_tags is not None:
+                            tags = parse_caption_tags(raw_tags)
+                            session.exec(delete(Tag).where(Tag.picture_id == pic.id))
+                            if tags:
+                                session.add_all(
+                                    [Tag(picture_id=pic.id, tag=tag) for tag in tags]
+                                )
+                            else:
+                                session.add(
+                                    Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
+                                )
+                            pic.tags_file = tags_path
+                            pic.tags_file_mtime = get_sidecar_mtime(tags_path)
+                            tags_count += 1
+                            retagged.append(pic.id)
+                            dirty = True
+                    if SIDECAR_TYPE_DESCRIPTION in requested_types:
+                        description_path = resolve_typed_sidecar(
+                            pic.file_path,
+                            SIDECAR_TYPE_DESCRIPTION,
+                            rf.description_suffix,
+                            root,
+                        )
+                        raw_description = (
+                            read_caption_text(description_path, root)
+                            if description_path
+                            else None
+                        )
+                        if raw_description is not None:
+                            pic.description = raw_description.strip() or None
+                            pic.description_file = description_path
+                            pic.description_file_mtime = get_sidecar_mtime(
+                                description_path
                             )
-                        else:
-                            session.add(
-                                Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL)
-                            )
-                        pic.tags_file = tags_path
-                        pic.tags_file_mtime = get_sidecar_mtime(tags_path)
-                        tags_count += 1
-                        retagged.append(pic.id)
-                        dirty = True
-                if SIDECAR_TYPE_DESCRIPTION in requested_types:
-                    description_path = resolve_typed_sidecar(
-                        pic.file_path,
-                        SIDECAR_TYPE_DESCRIPTION,
-                        rf.description_suffix,
-                        root,
-                    )
-                    raw_description = (
-                        read_caption_text(description_path, root)
-                        if description_path
-                        else None
-                    )
-                    if raw_description is not None:
-                        pic.description = raw_description.strip() or None
-                        pic.description_file = description_path
-                        pic.description_file_mtime = get_sidecar_mtime(description_path)
-                        descriptions_count += 1
-                        dirty = True
-                if dirty:
-                    session.add(pic)
+                            descriptions_count += 1
+                            dirty = True
+                    if dirty:
+                        session.add(pic)
             try:
                 session.commit()
             except IntegrityError as exc:

@@ -11,6 +11,7 @@ directions: a penalised-tag edit invalidates, a content-tag edit does not.
 
 import json
 import os
+import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -19,10 +20,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, Tag
+from pixlstash.db_models import Picture, ReferenceFolder, Tag, TagSuggestion
 from pixlstash.db_models.tag import DEFAULT_SMART_SCORE_PENALIZED_TAGS
 from pixlstash.db_models.tag_prediction import (
     feeds_anomaly_score,
@@ -36,6 +38,11 @@ from pixlstash.scoring import (
     resolve_penalised_tag_weights,
 )
 from pixlstash.server import Server
+from pixlstash.services.folder_structure_commit_service import (
+    Assignment,
+    apply_local_mapping,
+    apply_mapping,
+)
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.smart_score_task import SmartScoreTask
@@ -1906,3 +1913,305 @@ def test_model_version_helpers_split_built_in_from_plugin_rows():
     assert feeds_anomaly_score("manual")
     assert not feeds_anomaly_score("joycaption@2026-01")
     assert not feeds_anomaly_score("joycaption@unknown")
+
+
+def test_patch_replacing_tags_with_a_flaw_tag_invalidates():
+    """``PATCH /pictures/{id}`` with ``tags`` applies the flaw the model predicted."""
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.9)
+        _set_smart_score(server, pic_id, 0.5)
+
+        resp = client.patch(f"/pictures/{pic_id}", json={"tags": [PENALISED_TAG]})
+        assert resp.status_code == 200, resp.text
+
+        assert _get_smart_score(server, pic_id) is None
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_duplicate_upload_with_a_flaw_caption_invalidates():
+    """A caption uploaded beside a duplicate replaces the existing picture's tags."""
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.9)
+        # The import needs the planner that _set_smart_score stops. Without the
+        # scorer's finder, nothing scores the picture again before the read below.
+        server.vault._work_planner.detach_finders([TaskType.SMART_SCORE])
+        _set_smart_score(server, pic_id, 0.5)
+        server.vault._work_planner.start()
+
+        # A caption file counts as tags only with two or more of them.
+        caption = f"{PENALISED_TAG}, {CONTENT_TAG}"
+        with open(os.path.join(PICTURES_DIR, "Bad1.png"), "rb") as f:
+            result = upload_pictures_and_wait(
+                client,
+                [
+                    ("file", ("Bad1.png", f, "image/png")),
+                    ("file", ("Bad1.txt", caption.encode(), "text/plain")),
+                ],
+            )
+        assert result["results"][0]["status"] == "duplicate"
+        assert result["results"][0]["picture_id"] == pic_id
+        assert _tag_id_for(server, pic_id, PENALISED_TAG) is not None
+
+        assert _get_smart_score(server, pic_id) is None
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_reference_folder_caption_import_of_a_flaw_tag_invalidates():
+    """``POST /reference-folders/{id}/metadata/import`` rewrites an indexed picture's tags."""
+    temp_dir, client, server = _setup()
+    try:
+        folder_dir = os.path.join(temp_dir.name, "refs")
+        os.makedirs(folder_dir)
+        file_path = os.path.join(folder_dir, "Bad1.png")
+        shutil.copy(os.path.join(PICTURES_DIR, "Bad1.png"), file_path)
+
+        def seed(session):
+            # Stamped as scanned so the planner leaves the folder alone.
+            folder = ReferenceFolder(
+                folder=folder_dir,
+                label="refs",
+                status="active",
+                last_scanned=time.time(),
+            )
+            session.add(folder)
+            session.flush()
+            pic = Picture(file_path=file_path, reference_folder_id=folder.id)
+            session.add(pic)
+            session.commit()
+            return folder.id, pic.id
+
+        folder_id, pic_id = server.vault.db.run_task(seed)
+        _set_smart_score(server, pic_id, 0.5)
+        _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.9)
+        with open(os.path.join(folder_dir, "Bad1_tags.txt"), "w") as f:
+            f.write(PENALISED_TAG)
+
+        resp = client.post(
+            f"/reference-folders/{folder_id}/metadata/import", json={"types": ["tags"]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tags_count"] == 1
+
+        assert _get_smart_score(server, pic_id) is None
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_folder_mapping_a_scored_picture_to_a_flaw_tag_invalidates():
+    """Both folder mappings can link a picture that already has a stored score.
+
+    ``apply_local_mapping`` reuses pictures indexed before the wizard ran, and
+    ``apply_mapping`` links a reference folder's first scan, which the scorer can
+    reach first. A folder accepted as a flaw tag records a human POS for it.
+    """
+    temp_dir, client, server = _setup()
+    try:
+        image_root = server.vault.image_root
+        folder_dir = os.path.join(temp_dir.name, "refs")
+        os.makedirs(folder_dir)
+        tag = [Assignment(relative_path=PENALISED_TAG, kind="tag")]
+
+        def seed(session):
+            pic = Picture(file_path=f"mapping/{PENALISED_TAG}/x.png")
+            # Stamped as scanned so the planner leaves the folder alone.
+            folder = ReferenceFolder(
+                folder=folder_dir,
+                label="refs",
+                status="active",
+                last_scanned=time.time(),
+            )
+            session.add_all([pic, folder])
+            session.flush()
+            ref_pic = Picture(
+                file_path=os.path.join(folder_dir, PENALISED_TAG, "y.png"),
+                reference_folder_id=folder.id,
+            )
+            session.add(ref_pic)
+            session.commit()
+            return pic.id, folder.id, ref_pic.id
+
+        pic_id, folder_id, ref_pic_id = server.vault.db.run_task(seed)
+        _set_smart_score(server, pic_id, 0.5)
+        _set_smart_score(server, ref_pic_id, 0.5)
+
+        apply_local_mapping(server, [pic_id], tag, os.path.join(image_root, "mapping"))
+        apply_mapping(server, folder_id, tag, folder_dir)
+
+        assert _get_smart_score(server, pic_id) is None
+        assert _get_smart_score(server, ref_pic_id) is None
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_reviewing_a_flaw_tag_suggestion_invalidates():
+    """Accepting a removal deletes the tag, reopening restores it, dismissing confirms it.
+
+    Each review is a tab's edit, so the rescore is registered to that tab.
+    """
+    temp_dir, client, server = _setup()
+    try:
+        pic_id = _upload_picture(client)
+        _seed_tag(server, pic_id, PENALISED_TAG)
+        _seed_prediction(server, pic_id, PENALISED_TAG, confidence=0.9)
+
+        def seed(session):
+            suggestion = TagSuggestion(
+                picture_id=pic_id,
+                tag=PENALISED_TAG,
+                direction="remove",
+                source="near_neighbor",
+                score=1.0,
+            )
+            session.add(suggestion)
+            session.commit()
+            return suggestion.id
+
+        sid = server.vault.db.run_task(seed)
+
+        registry = server.vault.interactive_rescore_registry
+        results = {}
+        for action in ("accept", "reopen", "dismiss"):
+            _set_smart_score(server, pic_id, 0.5)
+            resp = client.post(
+                f"/tag_suggestions/{sid}/{action}",
+                headers={"X-Client-Id": f"tab-{action}"},
+            )
+            assert resp.status_code == 200, resp.text
+            results[action] = (
+                _get_smart_score(server, pic_id),
+                registry.snapshot().get(pic_id),
+            )
+
+        assert results == {
+            "accept": (None, "tab-accept"),
+            "reopen": (None, "tab-reopen"),
+            "dismiss": (None, "tab-dismiss"),
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_bulk_and_twin_reviews_of_a_flaw_tag_suggestion_invalidate():
+    """Bulk accept and bulk reopen move the suspect's label, fix-twin the twin's, swap both.
+
+    Each review is a tab's edit, so the rescore is registered to that tab.
+    """
+    temp_dir, client, server = _setup()
+    try:
+        server.vault._work_planner.stop()
+
+        def seed(session):
+            suspect = Picture(file_path="suspect.png")
+            twin = Picture(file_path="twin.png")
+            session.add_all([suspect, twin])
+            session.flush()
+            session.add(Tag(picture_id=suspect.id, tag=PENALISED_TAG))
+            suggestion = TagSuggestion(
+                picture_id=suspect.id,
+                twin_picture_id=twin.id,
+                tag=PENALISED_TAG,
+                direction="remove",
+                source="near_neighbor",
+                score=1.0,
+            )
+            session.add(suggestion)
+            session.commit()
+            return suspect.id, twin.id, suggestion.id
+
+        suspect_id, twin_id, sid = server.vault.db.run_task(seed)
+        # The tagger reads both pictures as clean, so bulk accept agrees with the
+        # scan and removes the tag from the suspect.
+        for pid in (suspect_id, twin_id):
+            _seed_prediction(server, pid, PENALISED_TAG, confidence=0.05)
+
+        registry = server.vault.interactive_rescore_registry
+        reviews = [
+            ("bulk-accept", "/tag_suggestions/bulk-accept", {"tag": PENALISED_TAG}),
+            ("bulk-reopen", "/tag_suggestions/bulk-reopen", {"ids": [sid]}),
+            ("fix-twin", f"/tag_suggestions/{sid}/fix-twin", None),
+            ("swap", f"/tag_suggestions/{sid}/swap", None),
+        ]
+        results = {}
+        for action, url, body in reviews:
+            pid = twin_id if action == "fix-twin" else suspect_id
+            _set_smart_score(server, pid, 0.5)
+            resp = client.post(url, json=body, headers={"X-Client-Id": f"tab-{action}"})
+            assert resp.status_code == 200, resp.text
+            results[action] = (
+                _get_smart_score(server, pid),
+                registry.snapshot().get(pid),
+            )
+
+        assert results == {
+            "bulk-accept": (None, "tab-bulk-accept"),
+            "bulk-reopen": (None, "tab-bulk-reopen"),
+            "fix-twin": (None, "tab-fix-twin"),
+            "swap": (None, "tab-swap"),
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+
+
+def test_bulk_reopen_invalidates_the_whole_batch_in_one_statement():
+    """A batch undo clears every changed picture's score in one UPDATE, not one per row."""
+    temp_dir, client, server = _setup()
+    try:
+        server.vault._work_planner.stop()
+
+        def seed(session):
+            pictures = [Picture(file_path=f"suspect-{i}.png") for i in range(2)]
+            session.add_all(pictures)
+            session.flush()
+            suggestions = [
+                TagSuggestion(
+                    picture_id=picture.id,
+                    tag=PENALISED_TAG,
+                    direction="remove",
+                    source="near_neighbor",
+                    score=1.0,
+                    status="ACCEPTED",
+                )
+                for picture in pictures
+            ]
+            session.add_all(suggestions)
+            session.commit()
+            return [p.id for p in pictures], [s.id for s in suggestions]
+
+        pic_ids, sids = server.vault.db.run_task(seed)
+        # The accepted removals left a human NEG; the undo restores the tag.
+        for pid in pic_ids:
+            _seed_human_prediction(server, pid, PENALISED_TAG, NEG)
+            _set_smart_score(server, pid, 0.5)
+
+        engine = server.vault.db._engine
+        score_updates: list[str] = []
+
+        def watch(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("UPDATE picture SET smart_score"):
+                score_updates.append(statement)
+
+        event.listen(engine, "before_cursor_execute", watch)
+        try:
+            resp = client.post("/tag_suggestions/bulk-reopen", json={"ids": sids})
+        finally:
+            event.remove(engine, "before_cursor_execute", watch)
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["count"] == 2
+        assert [_get_smart_score(server, pid) for pid in pic_ids] == [None, None]
+        assert len(score_updates) == 1, score_updates
+    finally:
+        server.close()
+        temp_dir.cleanup()

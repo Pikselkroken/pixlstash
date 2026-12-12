@@ -1274,6 +1274,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     ("DELETE", "/api/v1/pictures/{id}/tags/{tag_id}"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/tags/remove_all"): RoutePolicy(_PIC, id_param="id"),
+    ("POST", "/api/v1/pictures/tags/bulk_add"): RoutePolicy(
+        _PIC, body_ids="picture_ids"
+    ),
     ("POST", "/api/v1/pictures/tags/bulk_remove"): RoutePolicy(
         _PIC, body_ids="picture_ids"
     ),

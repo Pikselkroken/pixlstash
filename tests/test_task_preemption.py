@@ -835,3 +835,77 @@ def test_a_refused_task_ends_cancelled_when_its_lease_will_not_release():
     finally:
         arbiter.let_through.set()
         runner.stop()
+
+
+class _QuickCpuTaskOnTheCard(_QuickGpuTask):
+    """A CPU-queue task that asks for GPU memory, so it runs on the card."""
+
+    @property
+    def queue_type(self):
+        return QueueType.CPU
+
+    def estimated_vram_mb(self):
+        return 512
+
+
+def test_a_cpu_task_leased_before_a_preempt_is_refused_naming_that_preempt():
+    """Granted GPU memory, a CPU-queue task is on the card as soon as it starts:
+    a preempt it missed while it was being admitted refuses it, and the refusal
+    names that preempt rather than a later one. A task admitted after the
+    preempt still runs."""
+    arbiter = _HeldAdmission(_OneCard(), usage=lambda: None)
+    runner = TaskRunner(name="leased-before-preempt", resource_arbiter=arbiter)
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    try:
+        task = _QuickCpuTaskOnTheCard()
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        runner.preempt_gpu("preempted by ComfyUI 'First'")
+        runner.preempt_gpu("preempted by ComfyUI 'Second'")
+        arbiter.let_through.set()
+        assert _until(lambda: endings)
+        assert task.started_at is None, "the task started on the card"
+        assert type(endings[0]) is TaskCancelledError
+        assert "'First'" in str(endings[0]), endings[0]
+
+        later = _QuickCpuTaskOnTheCard()
+        runner.submit(later)
+        assert _until(lambda: len(endings) == 2)
+        assert later.status.value == "completed", "a task after the preempt was refused"
+    finally:
+        arbiter.let_through.set()
+        runner.stop()
+
+
+def test_a_task_preempted_while_refused_is_cancelled_without_its_backoff():
+    """A task whose preempt lands while the arbiter refuses it is cancelled at
+    once, not after waiting out a backoff it can never run after."""
+
+    class _HeldThenRefused(_HeldAdmission):
+        def try_light(self, *args, **kwargs):
+            self.admitting.set()
+            assert self.let_through.wait(10)
+            return None
+
+    arbiter = _HeldThenRefused(_NoCard(), usage=lambda: None)
+    runner = TaskRunner(name="refused-then-preempted", resource_arbiter=arbiter)
+    runner.VRAM_REQUEUE_BASE_S = 60.0
+    endings = []
+    runner.add_task_complete_callback(lambda task, error: endings.append(error))
+    runner.start()
+    try:
+        task = _QuickGpuTask()
+        runner.submit(task)
+        assert arbiter.admitting.wait(5)
+        runner.preempt_gpu("preempted by ComfyUI 'Portrait'")
+        arbiter.let_through.set()
+        assert _until(lambda: endings, 5), "the task waited out its backoff"
+        assert type(endings[0]) is TaskCancelledError
+        assert task.status.value == "cancelled"
+        assert not runner._requeued
+        assert task.id not in runner._requeue_counts
+    finally:
+        arbiter.let_through.set()
+        runner.stop()

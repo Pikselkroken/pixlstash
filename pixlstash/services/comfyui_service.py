@@ -14,7 +14,6 @@ function itself and in ``docs/backend_architecture.md`` §15. Preserve it exactl
 import functools
 import ipaddress
 import json
-import math
 import mimetypes
 import ntpath
 import os
@@ -49,7 +48,7 @@ from pixlstash.event_types import EventType
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
-from pixlstash.resources.comfyui_tenant import PeakSampler
+from pixlstash.resources.comfyui_tenant import PeakSampler, comfyui_device
 from pixlstash.resources.ledger import ledger
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -2807,7 +2806,7 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
         it reports one, ``detail`` the reason when not reachable, written for
         the person who typed the address, ``listens_on_network`` from
         :func:`comfyui_listens_on_network` (None when not known), ``gpu`` and
-        ``vram_mb`` from :func:`_comfyui_device` (None when not known).
+        ``vram_mb`` from :func:`comfyui_device` (None when not known).
 
     Raises:
         ValueError: *url* is not an http(s) URL with a host.
@@ -2865,41 +2864,8 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
     result["reachable"] = True
     result["version"] = str(version) if version else None
     result["listens_on_network"] = comfyui_listens_on_network(system.get("argv"))
-    result["gpu"], result["vram_mb"] = _comfyui_device(stats.get("devices"))
+    result["gpu"], result["vram_mb"] = comfyui_device(stats.get("devices"))
     return result
-
-
-# ComfyUI names a device "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync":
-# the torch device first, the allocator last.
-_SHARED_MEMORY_DEVICES = {"cpu": "CPU", "mps": "Apple silicon"}
-_DEVICE_NAME_RE = re.compile(r"^(?:\w+:\d+\s+)?(.*?)(?:\s+:\s+\S+)?$")
-_DEVICE_NAME_MAX = 200
-
-
-def _comfyui_device(devices) -> tuple[str | None, int | None]:
-    """The card ComfyUI runs on, from ``/system_stats`` ``devices``.
-
-    ``(name, vram_mb)`` of the first device, the name without the torch device
-    and the allocator; no size for a ComfyUI on the CPU or Apple silicon, whose
-    ``vram_total`` is the machine's RAM; ``(None, None)`` when not listed.
-    """
-    first = devices[0] if isinstance(devices, list) and devices else None
-    if not isinstance(first, dict):
-        return None, None
-    # Both report the machine's RAM as vram_total.
-    if first.get("type") in _SHARED_MEMORY_DEVICES:
-        return _SHARED_MEMORY_DEVICES[first["type"]], None
-    # Capped first: the regex is quadratic on a long run of spaces (CodeQL #137).
-    # Whitespace is then collapsed, because the regex's ``.`` stops at a line
-    # break and a name with one inside it would not match at all.
-    raw_name = " ".join(str(first.get("name") or "")[:_DEVICE_NAME_MAX].split())
-    name = _DEVICE_NAME_RE.match(raw_name).group(1)
-    total = first.get("vram_total")
-    # JSON allows NaN and Infinity, which int() refuses; a size at or below
-    # zero is an error state, not a card.
-    known = isinstance(total, (int, float)) and math.isfinite(total) and total > 0
-    vram_mb = int(total) // (1024 * 1024) if known else None
-    return name or None, vram_mb or None
 
 
 def comfyui_folder_paths(base_url: str):

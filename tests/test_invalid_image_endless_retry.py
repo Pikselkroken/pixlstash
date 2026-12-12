@@ -64,8 +64,10 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -180,6 +182,51 @@ def test_585_corrupt_image_is_suppressed_after_failed_decode(tmp_path):
         # ...and both the candidate query and progress count drop it to zero.
         assert _fetch_work_ids(vault, suppressed_ids=suppressed) == set()
         assert _count_remaining(vault, suppressed_ids=suppressed) == 0
+
+
+def test_a_video_opencv_cannot_open_is_suppressed_after_one_pass(tmp_path):
+    """OpenCV answers a video it cannot open with no frames rather than an
+    error, and that is a failed decode too."""
+    path = tmp_path / "broken.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        assert VideoUtils.extract_representative_video_frames(path) == []
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_video_the_machine_cannot_read_just_now_is_not_marked(tmp_path, monkeypatch):
+    """OpenCV opens no frames out of file handles either, so a video with no
+    frames whose bytes cannot be read is left for the next pass."""
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    def _emfile(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _emfile, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 def test_585_suppression_lifts_when_file_is_modified(tmp_path):
@@ -895,6 +942,26 @@ def test_the_failed_read_counts_keep_to_the_registry_cap():
         registry.retry_after_read_error(pid, f"{pid}.png", no_handles)
 
     assert len(registry._transient_misses) == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("name", ["a.png", "a.gif"])
+def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, name):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the embedding preload. A .gif is first opened to check for
+    animation."""
+    path = str(tmp_path / name)
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        assert freed == [], "the embedding stage opened the named pipe"
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 @pytest.mark.parametrize(

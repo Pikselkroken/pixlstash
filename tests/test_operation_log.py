@@ -2666,6 +2666,49 @@ def test_bulk_tag_remove_is_one_undo_step_over_the_whole_selection(client, serve
     assert refused.status_code == 400, refused.text
 
 
+def test_bulk_tag_add_is_one_undo_step_over_the_whole_selection(client, server):
+    """Adding a tag to a selection is one request and one Ctrl+Z.
+
+    Only pictures lacking the tag change; a locked one is skipped and listed;
+    one undo takes the tag off every picture that gained it.
+    """
+    lacking = [_upload(client), _upload(client)]
+    carrier = _upload(client)
+    frozen = _upload(client)
+    client.post(f"{API}/pictures/{carrier}/tags", json={"tag": "output"})
+    _lock_picture(server, frozen, name="frozen-bulk-add")
+
+    resp = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": [*lacking, carrier, frozen], "tag": "output"},
+        headers={"X-Operation-Batch-Id": "cli-bulk-add-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["count"] == 2
+    assert body["picture_ids"] == sorted(lacking)
+    assert body["skipped_locked"] == [frozen]
+    for pid in [*lacking, carrier]:
+        assert _tags(server, pid) == ["output"]
+    assert _tags(server, frozen) == []
+
+    recorded = _operations(server, op_type="pictures.tags.bulk_add")
+    assert len(recorded) == 1
+    assert recorded[0]["batch_id"] == "cli-bulk-add-1"
+    assert recorded[0]["summary"] == "Added tag 'output' to 2 pictures"
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    for pid in lacking:
+        assert _tags(server, pid) == []
+    assert _tags(server, carrier) == ["output"]
+
+    refused = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": lacking, "tag": "__tag"},
+    )
+    assert refused.status_code == 400, refused.text
+
+
 def test_tag_summary_counts_past_the_bulk_fetch_cap(client, server):
     """The rail's coverage over a large selection: no 200-id cap, no sentinels."""
     a, b = _upload(client), _upload(client)
