@@ -422,8 +422,10 @@ def _assert_server_not_running(hub_path: str) -> None:
 
     The restore moves ``hub.db`` and its WAL sidecar. Doing that under a live
     server hands it a database that is no longer there, and loses whatever the
-    WAL had not yet checkpointed. ``BEGIN IMMEDIATE`` is the cheap, definite
-    test: it takes the write lock the server holds.
+    WAL had not yet checkpointed. An exclusive lock is the test: every open
+    connection to a WAL database keeps a shared lock on the file, so the lock
+    is refused while the server has the hub open, even when it is idle and
+    holds no write lock.
     """
     if not os.path.isfile(hub_path):
         return
@@ -434,7 +436,8 @@ def _assert_server_not_running(hub_path: str) -> None:
             f"Could not check whether {hub_path} is in use: {exc}"
         ) from exc
     try:
-        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+        conn.execute("BEGIN EXCLUSIVE")
         conn.rollback()
     except sqlite3.OperationalError as exc:
         raise RestoreError(

@@ -895,3 +895,26 @@ def test_restore_refuses_while_the_hub_is_locked(temp_root, capsys):
     finally:
         holder.rollback()
         holder.close()
+
+
+def test_restore_refuses_while_an_idle_server_has_the_hub_open(temp_root, capsys):
+    """A running server keeps the hub open between writes, without a write lock."""
+    source = _install(temp_root, "idle-server")
+    archive = os.path.join(temp_root, "idle-server.tar.zst")
+    assert _backup(source, archive) == 0
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "idle-server-restored")
+    # Opened as the server opens it at start-up, then left idle.
+    holder = HubDatabase(source["hub_path"])
+    try:
+        assert not holder.connection.in_transaction
+        assert _restore(source, archive, destination) == 1
+        assert "PixlStash is running" in capsys.readouterr().err
+        assert not os.path.exists(destination)
+    finally:
+        holder.close()
+
+    # Once the server has stopped, the same restore goes ahead.
+    assert _restore(source, archive, destination) == 0
+    assert _active_library(source["hub_path"]).path == os.path.realpath(destination)

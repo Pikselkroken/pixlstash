@@ -5462,7 +5462,7 @@ go through it.
   the switch's schema-revision check (`library_switch_service.assert_vault_not_newer`,
   followed by a guarded open), backup's snapshot-scrub count and the snapshot
   `VACUUM INTO` (both on a vault this process already opened through the
-  guard), and restore's `BEGIN IMMEDIATE` lock probe on the hub (reads no rows).
+  guard), and restore's exclusive-lock probe on the hub (reads no rows).
 - **Over-reporting.** The conservative readings above can name an account
   that cannot in fact write; a logon-session SID (`S-1-5-5-x-y`) is reported as
   another account.
