@@ -1409,7 +1409,7 @@ def select_pictures_for_listing(
             # two directly with mismatched types silently yields an empty
             # set every time, which is why a scoped token's ?split= query
             # came back empty instead of narrowed. Normalize to int first.
-            existing_id_set = {numeric_id(str(i)) for i in existing_ids}
+            existing_id_set = {numeric_id(str(i)) for i in existing_ids} - {None}
             query_params["id"] = list(existing_id_set & set_candidate_ids)
         else:
             query_params["id"] = list(set_candidate_ids)
@@ -1648,7 +1648,7 @@ def select_pictures_for_listing(
             # intersection as unset and hand back every picture for this
             # character, discarding the scope narrowing.
             if existing_ids is not None:
-                existing_id_set = {numeric_id(str(i)) for i in existing_ids}
+                existing_id_set = {numeric_id(str(i)) for i in existing_ids} - {None}
                 picture_ids = [i for i in picture_ids if int(i) in existing_id_set]
                 if not picture_ids:
                     return _empty_result()
@@ -1741,7 +1741,7 @@ def select_pictures_for_listing(
             # "nothing matches this token's scope" result), which is falsy
             # but distinct from "no id filter was ever set" (None).
             if existing_ids is not None:
-                existing_id_set = {numeric_id(str(i)) for i in existing_ids}
+                existing_id_set = {numeric_id(str(i)) for i in existing_ids} - {None}
                 picture_ids = [i for i in picture_ids if int(i) in existing_id_set]
                 if not picture_ids:
                     return _empty_result()
@@ -1783,7 +1783,9 @@ def select_pictures_for_listing(
                     # set every time, so `?id=5&project_id=UNASSIGNED` returned
                     # nothing instead of the matching picture. Normalize to int
                     # first, mirroring the set_filter_ids / character branches.
-                    existing_id_set = {numeric_id(str(i)) for i in existing_ids}
+                    existing_id_set = {numeric_id(str(i)) for i in existing_ids} - {
+                        None
+                    }
                     query_params["id"] = list(existing_id_set & set(project_pic_ids))
                 else:
                     query_params["id"] = project_pic_ids
