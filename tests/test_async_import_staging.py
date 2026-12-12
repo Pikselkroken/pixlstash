@@ -17,6 +17,7 @@ import functools
 import io
 import logging
 import os
+import queue
 import tempfile
 import threading
 import time
@@ -417,6 +418,32 @@ def test_staging_cancel_after_the_import_ended_is_refused_unpolled(owner_server)
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.status_code == 409, r.text
     assert _wait_for_stage(client, staging_id)["imported_count"] == 1
+
+
+def test_an_upload_import_cancelled_while_queued_gives_the_library_back(
+    owner_server, monkeypatch
+):
+    """A queued import cancelled before it runs, as a full restore drains the
+    queue, still gives back the library lease its commit took."""
+    srv, client = owner_server
+    runner = srv.vault._task_runner
+    # A queue no worker reads, so the committed import stays queued.
+    monkeypatch.setattr(runner, "_queue", queue.PriorityQueue())
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    coordinator = srv.library_coordinator
+    assert coordinator._readers.get(coordinator.generation, 0) == 1
+
+    runner.cancel_pending_tasks()
+    assert srv.staging_sessions[staging_id]["task"].status.value == "cancelled"
+    assert coordinator._readers.get(coordinator.generation, 0) == 0
 
 
 def test_commit_that_fails_to_submit_leaves_the_session_staging(
