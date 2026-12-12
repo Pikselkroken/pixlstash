@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 
 vi.mock("vuetify/components", () => ({
   VIcon: { name: "v-icon", template: "<i><slot /></i>" },
@@ -7,6 +7,7 @@ vi.mock("vuetify/components", () => ({
 vi.mock("../../api/skinDetail.js", () => ({ faceMapForPicture: vi.fn() }));
 
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import { faceMapForPicture } from "../../api/skinDetail.js";
 
 const LIMITS = {
   strength: { freckles: [0, 1, 1], moles: [0.4, 0.65, 0.5], blemishes: [0, 1, 1] },
@@ -87,5 +88,57 @@ describe("SkinDetailLayerEditor", () => {
     expect(mark()).toContain("--swatch: #000064");
     await wrapper.get('[data-testid="skin-layer-colour"]').setValue(0);
     expect(mark()).toContain("--swatch: #000000");
+  });
+
+  // The selected mole is obvious in both places: its list row carries the
+  // selection mark, and on the picture its mark is the one drawn selected,
+  // larger than its tiny ring and larger than the others. Both follow a click.
+  it("marks the selected mole in the list and on the picture, and follows a click", async () => {
+    faceMapForPicture.mockResolvedValue({
+      to_picture: [
+        { x: 100, y: 200, d_px: 4 },
+        { x: 300, y: 400, d_px: 4 },
+      ],
+    });
+    const layer = {
+      id: 5,
+      name: "Moles",
+      kind: "moles",
+      set_ids: [1],
+      moles: [
+        { u: 0.4, v: 0.4, d_mm: 2.5, part: "cheek" },
+        { u: 0.6, v: 0.6, d_mm: 2.5, part: "chin" },
+      ],
+    };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer, kind: "moles", characterId: 3, pictureId: 7, pictureSrc: "x.png", limits: LIMITS },
+    });
+    const img = wrapper.get("img").element;
+    Object.defineProperty(img, "naturalWidth", { value: 1000 });
+    Object.defineProperty(img, "naturalHeight", { value: 1200 });
+    await wrapper.get("img").trigger("load");
+    await flushPromises();
+
+    const selectedMark = () => wrapper.findAll('[data-testid="skin-layer-mark-selected"]');
+    const rows = () => wrapper.findAll(".skin-layer__moles li");
+    expect(selectedMark()).toHaveLength(1);
+    expect(selectedMark()[0].get("text").text()).toBe("1");
+    expect(rows()[0].classes()).toContain("skin-layer__row--selected");
+    expect(rows()[1].classes()).not.toContain("skin-layer__row--selected");
+    expect(rows()[0].get(".skin-layer__mole").attributes("aria-pressed")).toBe("true");
+    expect(selectedMark()[0].get("circle").attributes("cx")).toBe("100");
+    // A 4px ring on a 1000px picture gets a mark of 3 % of the width, the others 1.5 %.
+    expect(Number(selectedMark()[0].get("circle").attributes("r"))).toBe(30);
+    expect(Number(wrapper.get('[data-testid="skin-layer-mark"] circle').attributes("r"))).toBe(15);
+
+    await rows()[1].get(".skin-layer__mole").trigger("click");
+    expect(selectedMark()).toHaveLength(1);
+    expect(selectedMark()[0].get("text").text()).toBe("2");
+    expect(rows()[1].classes()).toContain("skin-layer__row--selected");
+    expect(rows()[0].classes()).not.toContain("skin-layer__row--selected");
+    expect(rows()[1].get(".skin-layer__mole").attributes("aria-pressed")).toBe("true");
+    expect(selectedMark()[0].get("circle").attributes("cy")).toBe("400");
+    // The selected mark is drawn last, on top of the others.
+    expect(wrapper.findAll(".skin-layer__mark").at(-1).attributes("data-testid")).toBe("skin-layer-mark-selected");
   });
 });

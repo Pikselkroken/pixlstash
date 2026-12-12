@@ -234,7 +234,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | DELETE | `/api/v1/pictures/{id}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}.{ext}` | picture_scoped | id=id |  |
 | GET | `/api/v1/pictures/{id}/anomaly_region` | picture_scoped | id=id |  |
-| GET | `/api/v1/pictures/{id}/character_likeness` | picture_scoped | id=id |  |
+| GET | `/api/v1/pictures/{id}/character_likeness` | picture_scoped | id=id | The gate also checks `reference_character_id` and `character_id` against `fetch_scope_allowed_character_ids` (`character_query_params`, §16.8) |
 | GET | `/api/v1/pictures/{id}/detections` | picture_scoped | id=id |  |
 | POST | `/api/v1/pictures/{id}/face` | picture_scoped | id=id |  |
 | DELETE | `/api/v1/pictures/{id}/face/{index}` | picture_scoped | id=id |  |
@@ -251,6 +251,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
+| POST | `/api/v1/pictures/tags/bulk_add` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/tags/bulk_fetch` | scoped_list |  |  |
 | POST | `/api/v1/pictures/tags/bulk_remove` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/tags/summary` | scoped_list |  |  |

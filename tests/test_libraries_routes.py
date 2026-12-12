@@ -21,6 +21,10 @@ from sqlmodel import select
 
 from pixlstash.db_models import Picture
 from pixlstash.server import Server
+from pixlstash.services.library_switch_service import (
+    LibrarySwitchError,
+    SwitchState,
+)
 from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
     VAULT_FILENAME,
@@ -395,6 +399,150 @@ class TestSwitching:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)
 
+    @pytest.mark.parametrize("ending", ["committed", "cancelled", "expired"])
+    def test_an_upload_with_staged_files_holds_the_library_until_it_ends(
+        self, server, spare_library, ending
+    ):
+        """An upload takes no lease before its commit, so a switch would clear
+        its staged files. While it has some, the switch is refused and they
+        stay; once it is imported, cancelled or idle past the TTL, it is not."""
+        from pixlstash.routes.pictures import _import as import_routes
+
+        client = _owner(server)
+        original = server.library_registry.active_library()
+        opened = client.post(f"{API}/pictures/import/staging", json={})
+        assert opened.status_code == 200, opened.text
+        staging_id = opened.json()["staging_id"]
+        encoded = io.BytesIO()
+        Image.new("RGB", (8, 8), (90, 12, 34)).save(encoded, format="PNG")
+        staged = client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files={"file": ("upload.png", encoded.getvalue(), "image/png")},
+        )
+        assert staged.status_code == 200, staged.text
+        staging_dir = server.staging_sessions[staging_id]["staging_dir"]
+
+        refused = client.post(
+            f"{API}/libraries/active", json={"uuid": spare_library.uuid}
+        )
+        assert refused.status_code == 409, refused.text
+        assert "pictures are still being uploaded" in refused.text
+        assert server.library_registry.active_library().uuid == original.uuid
+        assert os.listdir(staging_dir)
+
+        if ending == "committed":
+            committed = client.post(
+                f"{API}/pictures/import/staging/{staging_id}/commit"
+            )
+            assert committed.status_code == 200, committed.text
+            deadline = time.monotonic() + 20
+            while (
+                client.get(f"{API}/pictures/import/staging/{staging_id}/status").json()[
+                    "stage"
+                ]
+                != "completed"
+            ):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+        elif ending == "cancelled":
+            cancelled = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+            assert cancelled.status_code == 200, cancelled.text
+        else:
+            server.staging_sessions[staging_id]["last_update_epoch_ms"] -= (
+                import_routes._STAGING_SESSION_TTL_S + 60
+            ) * 1000
+
+        switched = client.post(
+            f"{API}/libraries/active", json={"uuid": spare_library.uuid}
+        )
+        assert switched.status_code == 200, switched.text
+
+    def test_first_files_staged_during_the_drain_still_hold_the_library(
+        self, server, spare_library, monkeypatch
+    ):
+        """The switch asks before its drain, while the upload's first request
+        is still in flight and nothing is staged; the drain then waits for that
+        request. Asked again once the drain ends, it is refused and the
+        files stay."""
+        client = _owner(server)
+        original = server.library_registry.active_library()
+        opened = client.post(f"{API}/pictures/import/staging", json={})
+        assert opened.status_code == 200, opened.text
+        staging_id = opened.json()["staging_id"]
+        staging_dir = server.staging_sessions[staging_id]["staging_dir"]
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+
+        def first_files_land_before_the_drain_ends(timeout=30.0):
+            encoded = io.BytesIO()
+            Image.new("RGB", (8, 8), (12, 90, 34)).save(encoded, format="PNG")
+            staged = client.post(
+                f"{API}/pictures/import/staging/{staging_id}/files",
+                files={"file": ("upload.png", encoded.getvalue(), "image/png")},
+            )
+            assert staged.status_code == 200, staged.text
+            real_begin_switch(timeout=timeout)
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    coordinator, "begin_switch", first_files_land_before_the_drain_ends
+                )
+                with pytest.raises(
+                    LibrarySwitchError, match="pictures are still being uploaded"
+                ):
+                    server.library_switch.switch_to(spare_library.uuid)
+            assert coordinator.state is SwitchState.READY
+            assert server.library_registry.active_library().uuid == original.uuid
+            assert os.listdir(staging_dir)
+        finally:
+            client.delete(f"{API}/pictures/import/staging/{staging_id}")
+
+    def test_a_refused_switch_keeps_an_idle_upload_whose_next_files_are_in_flight(
+        self, server, spare_library, monkeypatch
+    ):
+        """An upload idle past the TTL does not hold the library, but its next
+        request may still be arriving: that request holds a lease, so the drain
+        refuses the switch. The refused switch leaves the session and its
+        files in place."""
+        from pixlstash.routes.pictures import _import as import_routes
+
+        client = _owner(server)
+        opened = client.post(f"{API}/pictures/import/staging", json={})
+        assert opened.status_code == 200, opened.text
+        staging_id = opened.json()["staging_id"]
+        encoded = io.BytesIO()
+        Image.new("RGB", (8, 8), (34, 12, 90)).save(encoded, format="PNG")
+        staged = client.post(
+            f"{API}/pictures/import/staging/{staging_id}/files",
+            files={"file": ("upload.png", encoded.getvalue(), "image/png")},
+        )
+        assert staged.status_code == 200, staged.text
+        staging_dir = server.staging_sessions[staging_id]["staging_dir"]
+        server.staging_sessions[staging_id]["last_update_epoch_ms"] -= (
+            import_routes._STAGING_SESSION_TTL_S + 60
+        ) * 1000
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        # Stands for the upload's next request, still being received.
+        lease = coordinator.acquire_read()
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    coordinator,
+                    "begin_switch",
+                    lambda timeout=30.0: real_begin_switch(timeout=0.2),
+                )
+                with pytest.raises(LibrarySwitchError):
+                    server.library_switch.switch_to(spare_library.uuid)
+        finally:
+            coordinator.release_read(lease)
+        try:
+            assert staging_id in server.staging_sessions
+            assert os.listdir(staging_dir)
+        finally:
+            client.delete(f"{API}/pictures/import/staging/{staging_id}")
+
     def test_switch_discards_private_export_artifact_and_stale_status(
         self, server, spare_library, tmp_path
     ):
@@ -436,7 +584,7 @@ class TestSwitching:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)
 
-    def test_switch_waits_for_detached_import_and_never_cross_writes(
+    def test_a_switch_during_a_detached_import_is_refused_and_never_cross_writes(
         self, server, spare_library, monkeypatch
     ):
         from pixlstash.routes.pictures import _import as import_routes
@@ -448,8 +596,6 @@ class TestSwitching:
         )
         entered = threading.Event()
         release = threading.Event()
-        switched = threading.Event()
-        errors = []
         real_create = import_routes._create_picture_imports
 
         def paused_create(*args, **kwargs):
@@ -467,46 +613,28 @@ class TestSwitching:
         )
         assert response.status_code == 200, response.text
         task_id = response.json()["task_id"]
-        assert entered.wait(timeout=10)
-
-        def do_switch():
-            try:
-                server.library_switch.switch_to(spare_library.uuid)
-            except Exception as exc:  # pragma: no cover - surfaced below
-                errors.append(exc)
-            finally:
-                switched.set()
-
-        switch_thread = threading.Thread(target=do_switch)
-        switch_thread.start()
         try:
             try:
-                deadline = time.monotonic() + 5
-                while server.library_coordinator.state.value != "switching":
-                    assert time.monotonic() < deadline
-                    time.sleep(0.01)
-                assert not switched.is_set()
-            finally:
-                # Inside the try, so an assertion that fires still releases and
-                # joins the paused import instead of leaving it parked on
-                # release.wait(10) holding the import lease.
-                release.set()
-                switch_thread.join(timeout=20)
-            assert not errors
-            assert switched.is_set()
-            assert server.library_registry.active_library().uuid == spare_library.uuid
-            assert (
-                server.vault.db.run_immediate_read_task(
-                    lambda session: len(session.exec(select(Picture)).all())
+                assert entered.wait(timeout=10)
+                switch = client.post(
+                    f"{API}/libraries/active", json={"uuid": spare_library.uuid}
                 )
-                == 0
-            )
-            assert (
+            finally:
+                # Released even when an assertion fires, so the paused import
+                # is not left parked on release.wait(10) holding its lease.
+                release.set()
+            assert switch.status_code == 409, switch.text
+            assert "an import is still running" in switch.text
+            assert server.library_registry.active_library().uuid == original.uuid
+            deadline = time.monotonic() + 20
+            while (
                 client.get(
                     f"{API}/pictures/import/status", params={"task_id": task_id}
-                ).status_code
-                == 404
-            )
+                ).json()["status"]
+                == "in_progress"
+            ):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
         finally:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)

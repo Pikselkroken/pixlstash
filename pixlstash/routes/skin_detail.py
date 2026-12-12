@@ -160,6 +160,8 @@ class PersonChoice(BaseModel):
     layers: dict[str, LayerDraft] = Field(default_factory=dict)
     # Layers switched off for this preview (the eye in the layer row): not drawn, whatever their strength.
     hidden: list[str] = Field(default_factory=list)
+    # Draw the layers already on the picture again. Without it they are left out, as Apply leaves them out.
+    reapply: bool = False
 
 
 class PreviewBody(BaseModel):
@@ -801,6 +803,7 @@ def create_router(server) -> APIRouter:
                     for lid, draft in choice.layers.items()
                 },
                 "hidden": choice.hidden,
+                "reapply": choice.reapply,
             }
             # A blemish count is placed as a save would place it: away from the person's moles.
             if key in people and any(
@@ -811,7 +814,7 @@ def create_router(server) -> APIRouter:
                     lambda session, cid=int(key): S.person_moles(session, cid),
                 )
         try:
-            out, drawn, messages = S.draw_people(bgr, people, spec)
+            out, drawn, messages, _layer_ids = S.draw_people(bgr, people, spec)
         except ValueError as exc:
             raise _unprocessable(exc) from exc
         ok, jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 92])
@@ -825,6 +828,13 @@ def create_router(server) -> APIRouter:
             headers={
                 "X-Skin-Detail-Drawn": str(drawn),
                 "X-Skin-Detail-Skipped": str(len(messages)),
+                # The named people's layers already on the picture, drawn only with reapply.
+                "X-Skin-Detail-Applied": ",".join(
+                    str(lid)
+                    for key in spec
+                    if key in people
+                    for lid in people[key]["applied"]
+                ),
             },
         )
 

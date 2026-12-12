@@ -59,8 +59,9 @@ from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
 # Picture metadata-hash helpers
 # ---------------------------------------------------------------------------
 
-# Columns excluded from the metadata hash; matches _diff_picture's _SKIP set
-# in restore_service.py so that the hash detects exactly what the preview does.
+# Columns excluded from the metadata hash. The restore preview's
+# ``_diff_picture`` skips the same set, so the hash detects exactly what the
+# preview lists.
 _HASH_SKIP_COLS: frozenset = frozenset(
     {
         "id",
@@ -86,6 +87,33 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         "full_sha_stat",
         # The drawn-face pass's marker: regenerable bookkeeping.
         "drawn_faces_checked",
+        # Likeness data: derived from the picture's size and quality
+        # measures, recomputed by the likeness pass.
+        "likeness_parameters",
+        "size_bin_index",
+        # Scores the background passes compute from the picture, its prompt and
+        # its tag predictions.
+        "prompt_match",
+        "tag_uncertainty",
+        "anomaly_tag_uncertainty",
+        # Hashes of the image's pixels, recomputed from the file.
+        "perceptual_hash",
+        "pixel_sha",
+        # The layout-check scheduler's due time: internal bookkeeping.
+        "layout_check_due_at",
+        # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
+        # ``run_workflow_version`` stays hashed: it records which version of a
+        # workflow made the picture, and nothing can recompute that.
+        "workflow_topology_hash",
+        "workflow_structural_hash",
+        "workflow_instance_hash",
+        "workflow_hash_version",
+        # The thumbnail's size and square crop, recomputed with the thumbnail.
+        "thumbnail_width",
+        "thumbnail_height",
+        "square_crop_x",
+        "square_crop_y",
+        "square_crop_side",
     }
 )
 
@@ -340,7 +368,9 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
     whenever something about it changes.
     """
     dirty_pids: set = session.info.setdefault("_layout_dirty_pids", set())
-    for obj in itertools.chain(session.new, session.dirty, session.deleted):
+    # Rebuilt on every access; once per flush, not per row.
+    dirty, deleted = session.dirty, session.deleted
+    for obj in itertools.chain(session.new, dirty, deleted):
         if isinstance(obj, (PictureSetMember, PictureProjectMember)):
             if obj.picture_id is not None:
                 dirty_pids.add(obj.picture_id)
@@ -352,7 +382,7 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
             # narrowing, so face *detection* does not stamp the library.
             changed = (
                 obj.character_id is not None
-                if obj in session.deleted
+                if obj in deleted
                 else _attribute_changed(obj, "character_id")
             )
             if changed:
@@ -361,7 +391,7 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
             # Deliberately NOT session.new: a picture that has just been created
             # is either where the engine placed it or where the owner already
             # had it, and both are true by construction.
-            if obj in session.dirty and _attribute_changed(obj, "project_id"):
+            if obj in dirty and _attribute_changed(obj, "project_id"):
                 dirty_pids.add(obj.id)
 
 
