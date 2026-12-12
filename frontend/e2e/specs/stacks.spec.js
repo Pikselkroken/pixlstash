@@ -92,7 +92,7 @@ test.describe('stacks', () => {
       await grid.openContextMenu(grid.card(coverId))
       await grid.contextMenuItem('Edit stack').hover()
       await grid.contextMenu.getByRole('menuitem', { name: 'Open stack' }).click()
-      await expect(grid.card(coverId).locator('.stack-position-chip')).toBeVisible()
+      await expect(grid.card(coverId).locator('.stack-order-place')).toBeAttached()
     }
 
     /** Run one Edit stack ▸ action on an open stack's member. */
@@ -102,10 +102,12 @@ test.describe('stacks', () => {
       await grid.contextMenu.getByRole('menuitem', { name: action }).click()
     }
 
-    /** Each picture's place, as the grid's position chips show it. */
+    /** Each picture's place, as the grid's move bar names it. */
     async function expectChips(grid, order) {
       for (const [i, id] of order.entries()) {
-        await expect(grid.card(id).locator('.stack-position-chip')).toHaveText(String(i + 1))
+        await expect(grid.card(id).locator('.stack-order-place')).toHaveText(
+          `${i + 1} of ${order.length}`,
+        )
       }
     }
 
@@ -136,13 +138,13 @@ test.describe('stacks', () => {
       // Take the last one out: it becomes a loose picture.
       await editStack(grid, m3, /^Take out of stack/)
       await expect.poll(() => serverOrder(apiContext)).toEqual([m2, m0, m1])
-      await expect(grid.card(m3).locator('.stack-position-chip')).toHaveCount(0)
+      await expect(grid.card(m3).locator('.stack-order-place')).toHaveCount(0)
       await page.reload()
       await grid.waitForLoaded()
       await expect(grid.card(m3)).toBeVisible()
       await openStack(grid, m2)
       await expectChips(grid, [m2, m0, m1])
-      await expect(grid.card(m3).locator('.stack-position-chip')).toHaveCount(0)
+      await expect(grid.card(m3).locator('.stack-order-place')).toHaveCount(0)
 
       // Reorder from the lightbox filmstrip: move the cover one place later.
       await lightbox.openFromGrid(grid.card(m2).locator('.thumbnail-card'))

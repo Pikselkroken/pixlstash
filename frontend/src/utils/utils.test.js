@@ -17,6 +17,8 @@ import {
   applyStackBackgroundAlpha,
   applyStackBadgeTint,
   getStackColor,
+  spanGaps,
+  stackEdgeStripe,
 } from './utils.js'
 import { composite, contrastRatio } from './contrastAudit.js'
 
@@ -429,5 +431,44 @@ describe('debounce', () => {
     vi.advanceTimersByTime(100)
     expect(spy).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+})
+
+describe('spanGaps', () => {
+  it('returns the parts of a span that nothing covers', () => {
+    expect(spanGaps([100, 300], [])).toEqual([[100, 300]])
+    expect(spanGaps([100, 300], [[250, 900]])).toEqual([[100, 250]])
+    expect(spanGaps([100, 300], [[0, 180]])).toEqual([[180, 300]])
+    expect(spanGaps([100, 300], [[0, 900]])).toEqual([])
+  })
+
+  it('keeps the gap between two covered parts, in order', () => {
+    expect(spanGaps([0, 100], [[60, 70], [10, 20]])).toEqual([
+      [0, 10],
+      [20, 60],
+      [70, 100],
+    ])
+  })
+})
+
+describe('stackEdgeStripe', () => {
+  const solid = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+  it('paints the whole edge, or none of it', () => {
+    expect(stackEdgeStripe([100, 300], [[100, 300]])).toBe(solid)
+    expect(stackEdgeStripe([100, 300], [[0, 900]])).toBe(solid)
+    expect(stackEdgeStripe([100, 300], [])).toBe('none')
+    expect(stackEdgeStripe([100, 300], [[400, 700]])).toBe('none')
+    // Square grid: one column under another.
+    expect(stackEdgeStripe([2, 3], [[2, 3]])).toBe(solid)
+  })
+
+  it('paints only the parts the spans cover, in px from its left', () => {
+    expect(stackEdgeStripe([100, 300], [[100, 250]])).toBe(
+      'linear-gradient(to right, transparent 0px, var(--stack-mat) 0px 150px, transparent 150px)',
+    )
+    expect(stackEdgeStripe([100, 300], [[250, 280], [120, 140]])).toBe(
+      'linear-gradient(to right, transparent 20px, var(--stack-mat) 20px 40px, transparent 40px, transparent 150px, var(--stack-mat) 150px 180px, transparent 180px)',
+    )
   })
 })

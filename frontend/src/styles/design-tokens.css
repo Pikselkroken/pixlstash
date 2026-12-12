@@ -555,16 +555,17 @@
   --tag-silver: 192, 196, 200;
 
   /* ---------------------------------------------------------------------------
-     STACK MARK - the outline and fill round an open stack in the grid (#3670).
-     The hue comes from the stack (`--stack-hue`); these set the rest, one value
-     per theme, so a stack keeps the same colour on every row. The line clears
-     the 3:1 floor for marks on the grid canvas for all eight hues: 3.0:1 at
-     worst in light (yellow-green, 70, on #e7e5e1), 3.5:1 in dark (258). Light
-     values here; dark below.
+     STACK MAT - the solid surface in the gap round an open stack's pictures in
+     the grid, its cover tab, and a closed stack's tab and deck edges. The hue
+     comes from the stack (`--stack-hue`); these set the rest, so a stack keeps
+     the same colour on every row. The stack's outer edge also takes one more
+     line of it just inside the pictures (2px in the compact square grid,
+     which has no gap). One value for both themes: the mat is dark,
+     so the tab's `on-dark-surface` label is 4.75:1 on the lightest of the eight
+     hues (70) and 9.2:1 on the darkest (258).
      --------------------------------------------------------------------------- */
-  --stack-mark-line-lightness: 34%;
-  --stack-mark-fill-saturation: 50%;
-  --stack-mark-fill-alpha: 0.1;
+  --stack-mat-saturation: 38%;
+  --stack-mat-lightness: 30%;
 }
 
 /* The dark theme's tag colours: each hue lifted until it reads on the dark
@@ -594,10 +595,6 @@
   --tag-white: 255, 255, 255;
   --tag-grey: 150, 150, 150;
   --tag-silver: 200, 205, 210;
-
-  --stack-mark-line-lightness: 60%;
-  --stack-mark-fill-saturation: 45%;
-  --stack-mark-fill-alpha: 0.16;
 }
 
 /* Honour the OS "reduce motion" setting everywhere. Non-negotiable. */

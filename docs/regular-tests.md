@@ -145,7 +145,7 @@ provides both since #2320; until #2353 runs them for real, they stay manual.
 | Test | Covers | Status |
 |------|--------|--------|
 | expands and collapses stacks from the View menu | Expand-all / collapse-all stack controls in the View menu | ✅ |
-| make a cover, take a member out and reorder in the filmstrip; each survives a reload | On a stack of four loose pictures the spec creates: Edit stack ▸ Open stack, Make cover, Take out of stack, and the lightbox filmstrip's Move later; each checked against the server's order and the grid's position chips after a fresh load (`afterAll` takes the stack apart) | ✅ |
+| make a cover, take a member out and reorder in the filmstrip; each survives a reload | On a stack of four loose pictures the spec creates: Edit stack ▸ Open stack, Make cover, Take out of stack, and the lightbox filmstrip's Move later; each checked against the server's order and the place in the grid's move bar after a fresh load (`afterAll` takes the stack apart) | ✅ |
 
 ## Tags — `tags.spec.js` (plan §5)
 | Test | Covers | Status |
