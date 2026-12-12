@@ -116,6 +116,7 @@ from pixlstash.routes.characters_faces import (
 )
 from pixlstash.routes.picture_sets import create_router as create_picture_sets_router
 from pixlstash.routes.projects import create_router as create_projects_router
+from pixlstash.routes.projects import max_attachment_bytes
 from pixlstash.routes.tags import create_router as create_tags_router
 from pixlstash.routes.stacks import create_router as create_stacks_router
 from pixlstash.routes.dedup import create_router as create_dedup_router
@@ -957,7 +958,9 @@ class Server(
         # Added first, so it sits inside every BaseHTTPMiddleware: their task
         # group wraps the limit's 413 in an ExceptionGroup, which FastAPI
         # 0.138 answers as a 400 body-parsing error.
-        self.api.add_middleware(RequestBodyLimit)
+        self.api.add_middleware(
+            RequestBodyLimit, attachment_bytes=lambda: max_attachment_bytes(self)
+        )
         self.api.add_middleware(
             CORSMiddleware,
             allow_origins=self.allow_origins,

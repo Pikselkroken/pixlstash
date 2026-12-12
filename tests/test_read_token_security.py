@@ -6238,3 +6238,43 @@ class TestRequestBodyLimit(_SharedPictureLibrary):
         _assert_pictures_intact(owner, library_env.picture_ids, patched)
         r = owner.patch(f"{API}/pictures/{pid}", params={"score": original})
         assert r.status_code == 200, r.text
+
+    def test_project_attachments_are_limited_by_their_own_setting(
+        self, library_env, monkeypatch
+    ):
+        attachment_bytes = 4 * _TEST_BODY_LIMIT
+        monkeypatch.setitem(
+            library_env.server._server_config,
+            "max_attachment_size_mb",
+            attachment_bytes / (1024 * 1024),
+        )
+        path = f"{API}/projects/999999/attachments"
+        assert_real_route(
+            library_env.server.api,
+            "POST",
+            path,
+            template=f"{API}/projects/{{project_id}}/attachments",
+        )
+        owner = library_env.owner_client
+
+        # Over the server-wide limit, under the setting: the route reads the
+        # file, checks its size and answers for the missing project.
+        r = owner.post(path, files=_multipart_file(2 * _TEST_BODY_LIMIT))
+        assert r.status_code == 404, r.text
+
+        r = owner.post(
+            path,
+            files=_multipart_file(
+                attachment_bytes + helpers_module._MULTIPART_OVERHEAD_BYTES
+            ),
+        )
+        assert r.status_code == 413, r.text
+        assert r.text == "Content Too Large"
+
+        # Only a project id the route accepts gets the setting's allowance.
+        r = owner.post(
+            f"{API}/projects/abc/attachments",
+            files=_multipart_file(2 * _TEST_BODY_LIMIT),
+        )
+        assert r.status_code == 413, r.text
+        assert r.text == "Content Too Large"

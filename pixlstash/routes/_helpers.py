@@ -1,7 +1,7 @@
 """Shared route helpers. Import these instead of duplicating an inline guard."""
 
 from io import BytesIO
-from typing import Sequence
+from typing import Callable, Sequence
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
@@ -192,7 +192,7 @@ _SEARCH_UPLOAD_SUFFIXES = (
 )
 # Allowance for multipart framing (boundaries and part headers) on top of the
 # files themselves.
-_SEARCH_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+_MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 
 
 class SearchUploadLengthMiddleware:
@@ -238,7 +238,7 @@ class SearchUploadLengthMiddleware:
             else:
                 limit = (
                     SEARCH_UPLOAD_MAX_FILES * SEARCH_UPLOAD_MAX_BYTES
-                    + _SEARCH_MULTIPART_OVERHEAD_BYTES
+                    + _MULTIPART_OVERHEAD_BYTES
                 )
                 if length <= limit:
                     await self.app(scope, receive, send)
@@ -271,6 +271,9 @@ _BODY_LIMIT_EXEMPT_PATHS = tuple(
         "/api/v1/pictures/import/staging/{staging_id}/files",
     )
 )
+_ATTACHMENT_UPLOAD_PATH, _, _ = compile_path(
+    "/api/v1/projects/{project_id:int}/attachments"
+)
 
 
 class RequestBodyLimit:
@@ -281,28 +284,36 @@ class RequestBodyLimit:
     ``RequestBodyLimitMiddleware`` counts the bytes as the route reads them, so
     a body with no ``Content-Length`` is stopped too. It holds
     ``/login`` and the read-safe POSTs a share link may make. The import routes
-    and the three search uploads are left out (``_body_limit_exempt``).
+    and the three search uploads are left out (``_body_limit_exempt``). A
+    project attachment may be as large as ``attachment_bytes()`` allows, plus
+    the multipart framing, when that is more.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, attachment_bytes: Callable[[], int]) -> None:
         self.app = app
+        self.attachment_bytes = attachment_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or _body_limit_exempt(scope):
             await self.app(scope, receive, send)
             return
+        limit = REQUEST_BODY_MAX_BYTES
+        if scope["method"] == "POST" and _ATTACHMENT_UPLOAD_PATH.fullmatch(
+            scope["path"]
+        ):
+            limit = max(limit, self.attachment_bytes() + _MULTIPART_OVERHEAD_BYTES)
         try:
             declared = int(Headers(scope=scope).get("content-length", ""))
         except ValueError:
             declared = None
-        if declared is not None and declared > REQUEST_BODY_MAX_BYTES:
+        if declared is not None and declared > limit:
             # Starlette's middleware would still run the route and only replace
             # its answer, so a route that goes on past a failed read could
             # write first.
             response = PlainTextResponse("Content Too Large", status_code=413)
             await response(scope, receive, send)
             return
-        limited = RequestBodyLimitMiddleware(self.app, REQUEST_BODY_MAX_BYTES)
+        limited = RequestBodyLimitMiddleware(self.app, limit)
         await limited(scope, receive, send)
 
 
