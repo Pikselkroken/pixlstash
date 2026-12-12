@@ -517,7 +517,7 @@ class TestGuardOnSimulatedWindows:
         monkeypatch.setattr(
             trusted_sqlite,
             "_notices_logged",
-            {(None, str(library), "writers"): first[0].getMessage()},
+            {(None, str(library), "directory writers"): first[0].getMessage()},
         )
         TrustedSQLiteLocation.open(path).close()
         after = [r for r in caplog.records if str(library) in r.getMessage()]
@@ -560,6 +560,41 @@ class TestGuardOnSimulatedWindows:
         TrustedSQLiteLocation.open(path).close()
 
         assert len(warnings()) == 2
+
+    def test_a_folder_above_another_database_keeps_its_own_finding(
+        self, library, monkeypatch, caplog
+    ):
+        """Add-only rights are a finding for the hub's folder and none for the
+        same folder as the vault's ancestor, whose clean check must not clear it."""
+        (library / "images").mkdir()
+        hub = library / "hub.db"
+        vault = library / "images" / "vault.db"
+        hub.touch()
+        vault.touch()
+        loose = profile_default_dacl() + (allow(EVERYONE, GENERIC_WRITE),)
+        install_fake_windows_security(monkeypatch)
+        read_default = trusted_sqlite._read_windows_security
+        dacl = {"now": loose}
+
+        def read(target):
+            if str(target) == str(library):
+                return security(dacl=dacl["now"])
+            return read_default(target)
+
+        monkeypatch.setattr(trusted_sqlite, "_read_windows_security", read)
+        for now in (loose, loose, profile_default_dacl(), loose):
+            dacl["now"] = now
+            TrustedSQLiteLocation.open(
+                str(hub), private=True, trusted_root=str(library)
+            ).close()
+            TrustedSQLiteLocation.open(str(vault)).close()
+
+        warned = [
+            r
+            for r in caplog.records
+            if f"{library} can also be changed by Everyone" in r.getMessage()
+        ]
+        assert len(warned) == 2
 
     def test_the_unverifiable_decision_is_one_switch(self, library, monkeypatch):
         """Flipping ``_accept_unverifiable_windows_acl`` to raise refuses the open."""

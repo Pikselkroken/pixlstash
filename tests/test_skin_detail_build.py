@@ -25,7 +25,7 @@ from pixlstash.skin_detail.apply import (
     save_maps,
 )
 from pixlstash.skin_detail.layers import BLEMISH_KINDS, MAX_BLEMISHES
-from tests.test_skin_detail import _landmarks, _picture
+from tests.utils import synthetic_face_landmarks, synthetic_face_picture
 
 # Landmarks the blemishes must keep clear of.
 FEATURE_VERTICES = (33, 133, 263, 362, 159, 386, 61, 291, 13, 14, 98, 327)
@@ -43,8 +43,8 @@ PAD = (
 @pytest.fixture(scope="module")
 def scene():
     """The synthetic posed face and its picture, and a freckle map made for seed 5."""
-    lm0 = _landmarks()
-    img0 = _picture(G.fit_face(lm0.lm68, lm0.lm106))
+    lm0 = synthetic_face_landmarks()
+    img0 = synthetic_face_picture(G.fit_face(lm0.lm68, lm0.lm106))
     img = np.pad(img0, ((PAD, PAD), (PAD, PAD), (0, 0)), mode="edge")
     lm = FaceLandmarks(
         lm68=lm0.lm68 + [PAD, PAD, 0], lm106=lm0.lm106 + [PAD, PAD], ref="synthetic"
@@ -109,9 +109,14 @@ def test_place_blemishes_stays_on_skin_off_the_features():
     mm = _map_mm_per_px()
     uv = G.UV_PX
     mole_skin = SM.mole_skin()
+    # 8 mm clear of the face outline too: the average face fits a real one worst there, so a blemish placed in it
+    # lands on the hair, past the jaw or by the ear on another face.
+    outline = cv2.convexHull(uv.astype(np.float32))
     for seed in range(4):
         for r in B.place_blemishes(seed, 8, []):
             assert mole_skin[int(r["v"]), int(r["u"])] > 0.5, r
+            inside = cv2.pointPolygonTest(outline, (r["u"], r["v"]), True)
+            assert inside * mm >= 8.0, r
             for i in FEATURE_VERTICES:
                 assert np.hypot(*(uv[i] - [r["u"], r["v"]])) * mm >= 8.0 - 1e-6, (r, i)
 

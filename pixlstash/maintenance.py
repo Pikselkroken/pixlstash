@@ -13,6 +13,7 @@ from sqlmodel import select
 
 from pixlstash.db_models import Picture, VideoCopy
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.ffmpeg_utils import COPY_TMP_PREFIX
@@ -41,6 +42,7 @@ class MaintenanceMixin:
         roots = (self.vault.image_root, *self.vault.reference_folder_roots())
         mounts = self.vault.reference_folder_mount_points()
         missing_ids = []
+        missing_paths = []
         for row in rows:
             pic_id, file_path = row
             resolved = None
@@ -50,10 +52,18 @@ class MaintenanceMixin:
                 )
             if not resolved or picture_file_is_gone(resolved, roots, mounts):
                 missing_ids.append(pic_id)
+                missing_paths.append(file_path)
 
         if not missing_ids:
             logger.info("Startup missing-file cleanup found no stale picture records.")
             return
+
+        # A file at a render's name may be a picture the owner renamed there,
+        # and stays. Read before the rows go: one holding a dropped picture's
+        # bytes is such a rename, made while the server was stopped.
+        pictures = self.vault.db.run_immediate_read_task(
+            pictures_at_renders, self.vault.image_root, missing_paths
+        )
 
         def delete_rows(session, ids: list[int]):
             locked = locked_picture_ids(session, ids)
@@ -93,7 +103,9 @@ class MaintenanceMixin:
         for _pic_id, rel_path in deleted:
             if rel_path:
                 thumbnails_removed += ImageUtils.remove_thumbnail(
-                    self.vault.image_root, rel_path
+                    self.vault.image_root,
+                    rel_path,
+                    lambda stored: stored.casefold() in pictures,
                 )
 
         logger.info(

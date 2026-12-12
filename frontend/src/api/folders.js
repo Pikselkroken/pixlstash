@@ -118,6 +118,16 @@ export async function browseFilesystem(
 }
 
 /**
+ * The server's drives and common folders, for the folder picker's rail.
+ * @returns {Promise<Object>} the response body: `drives` and `places`, each a
+ *   list of `{ name, path, kind, ready }`. A drive with `ready: false` (an
+ *   empty DVD drive) cannot be opened.
+ */
+export async function fetchFilesystemPlaces() {
+  return unwrap(apiClient.get("/filesystem/places"));
+}
+
+/**
  * Create a directory on the server, for the picker's "new folder" action.
  * @param {string} path - the full path to create.
  * @returns {Promise<Object>} the response body, whose `path` is the created
