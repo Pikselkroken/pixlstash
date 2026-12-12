@@ -1360,8 +1360,55 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
     assert len(reads) == 2
 
 
+@pytest.fixture(scope="module")
+def listing_server():
+    """One logged-in server for the tests that read the import folder list. In
+    its own folder, so the data folder does not contain the tests' folders."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        with Server(f"{temp_dir}/server-config.json") as server:
+            with TestClient(server.api) as client:
+                response = client.post(
+                    f"{API_PREFIX}/login",
+                    json={"username": "testuser", "password": "testpassword"},
+                )
+                assert response.status_code == 200, response.text
+                yield server, client
+
+
+def _list_import_folders(listing_server, folders: dict[str, str]) -> dict:
+    """Save ``folders`` (label to path) as import folders, read the list and
+    remove them again. Returns the listed rows of those labels, by label."""
+    server, client = listing_server
+
+    def add_rows(session):
+        rows = [
+            ImportFolder(folder=folder, label=label)
+            for label, folder in folders.items()
+        ]
+        session.add_all(rows)
+        session.commit()
+        return [row.id for row in rows]
+
+    def remove_rows(session):
+        for row_id in row_ids:
+            session.delete(session.get(ImportFolder, row_id))
+        session.commit()
+
+    row_ids = server.vault.db.run_task(add_rows)
+    try:
+        response = client.get(f"{API_PREFIX}/import-folders")
+    finally:
+        server.vault.db.run_task(remove_rows)
+    assert response.status_code == 200, response.text
+    return {
+        row["label"]: row
+        for row in response.json()["folders"]
+        if row["label"] in folders
+    }
+
+
 def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, listing_server
 ):
     """A saved watch folder the scan refuses imports nothing (#3040). Wrong if
     the list gives no reason for a folder on a blocked path, one inside the
@@ -1382,34 +1429,21 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     # macOS keeps tmp_path under /private/var, which the aliases let through.
     monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
 
-    # In its own folder, so the data folder does not contain the others.
-    with Server(str(tmp_path / "server" / "server-config.json")) as server:
-        in_data = os.path.join(server.vault.image_root, "inbox")
-        os.mkdir(in_data)
-        rows = {
+    server, _ = listing_server
+    in_data = os.path.join(server.vault.image_root, "inbox")
+    os.mkdir(in_data)
+    listed = _list_import_folders(
+        listing_server,
+        {
             "blocked": str(blocked),
             "in-data": in_data,
             "plain": str(plain),
             "outer": str(outer),
             "inner": str(inner),
-        }
+        },
+    )
 
-        def add_rows(session):
-            for label, folder in rows.items():
-                session.add(ImportFolder(folder=folder, label=label))
-            session.commit()
-
-        server.vault.db.run_task(add_rows)
-        with TestClient(server.api) as client:
-            response = client.post(
-                f"{API_PREFIX}/login",
-                json={"username": "testuser", "password": "testpassword"},
-            )
-            assert response.status_code == 200, response.text
-            response = client.get(f"{API_PREFIX}/import-folders")
-            assert response.status_code == 200, response.text
-
-    refused = {row["label"]: row.get("refused") for row in response.json()["folders"]}
+    refused = {label: row.get("refused") for label, row in listed.items()}
     assert refused["blocked"] == (
         f"Path is in a restricted system directory: {os.path.realpath(blocked)}"
     )
@@ -1487,7 +1521,9 @@ def test_a_watch_folder_the_server_cannot_read_is_said_once(
 
 
 @pytest.mark.skipif(_CANNOT_LOCK_A_FOLDER, reason=_LOCK_SKIP_REASON)
-def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
+def test_the_import_folder_list_says_the_server_cannot_read_a_folder(
+    tmp_path, listing_server
+):
     """Wrong if a folder the server may not list reads as one with nothing new
     in it, one behind a parent the server may not enter reads as not found, or
     one it may list but not enter (``r`` without ``x``) reads as healthy,
@@ -1499,37 +1535,22 @@ def test_the_import_folder_list_says_the_server_cannot_read_a_folder(tmp_path):
     for folder in (locked, behind, unentered, plain):
         folder.mkdir(parents=True)
 
-    # In its own folder, so the data folder does not contain the others.
-    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+    locks = (locked, behind.parent, unentered)
+    try:
+        for folder in (locked, behind.parent):
+            folder.chmod(0)
+        unentered.chmod(0o400)
+        listed = _list_import_folders(
+            listing_server,
+            {folder.name: str(folder) for folder in (locked, behind, unentered, plain)},
+        )
+    finally:
+        for folder in locks:
+            folder.chmod(0o755)
 
-        def add_rows(session):
-            for folder in (locked, behind, unentered, plain):
-                session.add(ImportFolder(folder=str(folder), label=folder.name))
-            session.commit()
-
-        server.vault.db.run_task(add_rows)
-        locks = (locked, behind.parent, unentered)
-        try:
-            for folder in (locked, behind.parent):
-                folder.chmod(0)
-            unentered.chmod(0o400)
-            with TestClient(server.api) as client:
-                response = client.post(
-                    f"{API_PREFIX}/login",
-                    json={"username": "testuser", "password": "testpassword"},
-                )
-                assert response.status_code == 200, response.text
-                response = client.get(f"{API_PREFIX}/import-folders")
-                assert response.status_code == 200, response.text
-        finally:
-            for folder in locks:
-                folder.chmod(0o755)
-
-    listed = {
-        row["label"]: (row["missing"], row["refused"])
-        for row in response.json()["folders"]
-    }
-    assert listed == {
+    assert {
+        label: (row["missing"], row["refused"]) for label, row in listed.items()
+    } == {
         "locked": (False, _CANNOT_READ_REASON),
         "watch": (False, _CANNOT_READ_REASON),
         "unentered": (False, _CANNOT_READ_REASON),
@@ -1561,7 +1582,7 @@ def test_a_watch_folder_on_a_mount_that_stopped_answering_reads_as_missing(
 
 
 def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be_read(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, listing_server
 ):
     """On Windows ``os.access`` reads only the read-only flag, not the folder's
     access list, and on macOS it does not see a privacy (TCC) denial, so it
@@ -1580,32 +1601,16 @@ def test_the_import_folder_list_says_a_folder_the_system_will_not_list_cannot_be
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
         return scandir(path)
 
-    # In its own folder, so the data folder does not contain the others.
-    with Server(str(tmp_path / "server" / "server-config.json")) as server:
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", refuse_listing)
+        assert os.access(refused_path, os.R_OK | os.X_OK)
+        listed = _list_import_folders(
+            listing_server, {folder.name: str(folder) for folder in (denied, plain)}
+        )
 
-        def add_rows(session):
-            for folder in (denied, plain):
-                session.add(ImportFolder(folder=str(folder), label=folder.name))
-            session.commit()
-
-        server.vault.db.run_task(add_rows)
-        with TestClient(server.api) as client:
-            response = client.post(
-                f"{API_PREFIX}/login",
-                json={"username": "testuser", "password": "testpassword"},
-            )
-            assert response.status_code == 200, response.text
-            with monkeypatch.context() as patch:
-                patch.setattr(os, "scandir", refuse_listing)
-                assert os.access(refused_path, os.R_OK | os.X_OK)
-                response = client.get(f"{API_PREFIX}/import-folders")
-            assert response.status_code == 200, response.text
-
-    listed = {
-        row["label"]: (row["missing"], row["refused"])
-        for row in response.json()["folders"]
-    }
-    assert listed == {
+    assert {
+        label: (row["missing"], row["refused"]) for label, row in listed.items()
+    } == {
         "denied": (False, _CANNOT_READ_REASON),
         "plain": (False, None),
     }

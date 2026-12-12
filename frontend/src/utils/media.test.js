@@ -486,6 +486,18 @@ describe('extractSupportedImportFilesFromDataTransfer: a dropped folder tree', (
     expect(files.map((file) => file.name)).toEqual(['kept.png'])
   })
 
+  it("reads the drop's file list when no item hands over a file", async () => {
+    const drop = {
+      types: ['Files'],
+      files: [fileOf('x.png')],
+      items: [{ kind: 'file', getAsFile: () => null }],
+    }
+
+    const files = await extractSupportedImportFilesFromDataTransfer(drop)
+
+    expect(files.map((file) => file.name)).toEqual(['x.png'])
+  })
+
   it('reports a folder whose reader cannot be opened', async () => {
     const onUnreadable = vi.fn()
     const broken = {
