@@ -84,8 +84,13 @@ def upgrade() -> None:
     for table, columns in needed.items():
         if table not in tables:
             # Partial databases used by migration tests carry no picture table.
+            logger.info("Segment boxes: none turned, no %s table", table)
             return
-        if not columns <= {col["name"] for col in inspector.get_columns(table)}:
+        missing = columns - {col["name"] for col in inspector.get_columns(table)}
+        if missing:
+            logger.info(
+                "Segment boxes: none turned, %s lacks %s", table, sorted(missing)
+            )
             return
 
     rotated = set()
@@ -113,6 +118,7 @@ def upgrade() -> None:
             and not is_video
             and width
             and height
+            and bbox
         ):
             box = _shown_box(json.loads(bbox), orientation, width, height)
             updates.append({"id": det_id, "bbox": json.dumps(box)})
