@@ -4265,7 +4265,7 @@ General-purpose helpers.
 | `formatIsoDate(dateStr)` | Shorthand for `formatUserDate(str, 'iso')`. |
 | `getStackThreshold(value)` | Clamp to `[0.5, 0.99999]` with default 0.9. |
 | `getStackColor(stackIndex)` | HSL colour for a stack from the 8-hue palette, at one fixed lightness. |
-| `getStackHue(color)` | The hue of an `hsl()` stack colour, or null. The grid's open-stack mat, the stack tab and a closed stack's deck edges are drawn from the hue alone, at `--stack-mat-saturation` / `--stack-mat-lightness`. The compact square grid, which has no gap, draws a 2px line in the same colour inside the photos. |
+| `getStackHue(color)` | The hue of an `hsl()` stack colour, or null. The grid's open-stack mat, the stack tab and a closed stack's deck edges are drawn from the hue alone, at `--stack-mat-saturation` / `--stack-mat-lightness`. Each member's edges that face no other member of its stack also get a 1px line of the same colour inside the photo (`.stack-run-edge`; 2px in the compact square grid, which has no gap). Top and bottom edges are matched against the row across the seam, through `stackEdgePaint`, so a wrapped stack skips the part that faces its own members. |
 | `faceBoxColor(idx)` | Colour from a 10-colour palette for face bounding boxes. |
 | `applyStackBackgroundAlpha(color)` | Convert HSL/RGB to HSLA/RGBA with 0.6 alpha. Used by the lightbox filmstrip's open-stack wash. |
 | `getStackColorIndexFromId(stackId)` | Convert stack ID to a numeric palette index. |

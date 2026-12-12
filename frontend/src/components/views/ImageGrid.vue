@@ -645,10 +645,10 @@
           <!-- An open stack's mat: a solid surface in the stack's hue in
                the gap round each member, one owner per gap. -->
           <div
-            v-if="getStackMat(img, idx)"
+            v-if="stackDecorByLocalIdx[idx]"
             class="stack-run-mark"
             aria-hidden="true"
-            v-bind="getStackMat(img, idx)"
+            v-bind="stackDecorByLocalIdx[idx].mat"
           ></div>
           <div
             :class="[
@@ -995,6 +995,14 @@
                   aria-hidden="true"
                 ></div>
               </template>
+              <!-- An open stack's outer edge: one more line in the mat's
+                   colour, into the thumbnail, where no member is beside it. -->
+              <div
+                v-if="stackDecorByLocalIdx[idx]"
+                class="stack-run-edge"
+                aria-hidden="true"
+                :style="stackDecorByLocalIdx[idx].edge"
+              ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
                    about the tile, and hiding it until hover is what made stacks
@@ -1507,6 +1515,7 @@ import {
   everySlotHasPicture,
   rangeCovers,
   sleep,
+  stackEdgePaint,
 } from "../../utils/utils.js";
 import {
   isLockedRefusal,
@@ -6451,6 +6460,95 @@ function gridRowOf(index) {
   const starts = justifiedLayout.value?.rowStarts;
   return starts?.length ? rowOfIndex(starts, index) : null;
 }
+
+/** The first layout index of grid row `row`, and the one after its last. */
+function gridRowRange(row) {
+  if (!isJustifiedMode.value) {
+    const cols = Math.max(1, gridStore.columns || 1);
+    return [row * cols, (row + 1) * cols];
+  }
+  const layout = justifiedLayout.value;
+  const starts = layout?.rowStarts;
+  if (!starts?.length || row < 0 || row >= starts.length) return null;
+  return [starts[row], starts[row + 1] ?? layout.itemScaledWidths.length];
+}
+
+/**
+ * A tile's span along its row: columns in the square grid, pixels from the
+ * row's start in the justified grid.
+ */
+function gridTileSpan(index, rowStart) {
+  if (!isJustifiedMode.value) return [index - rowStart, index - rowStart + 1];
+  const widths = justifiedLayout.value.itemScaledWidths;
+  let x = 0;
+  for (let j = rowStart; j < index; j += 1) x += widths[j] + JUSTIFIED_ROW_GAP;
+  return [x, x + widths[index]];
+}
+
+// The rendered tiles by layout index, so an open stack's edge can look at the
+// row above and below it.
+const renderedTileByLayoutIndex = computed(() => {
+  const tiles = new Map();
+  gridImagesToRender.value.forEach((img, localIdx) =>
+    tiles.set(gridImageLayoutIndex(img, localIdx), img),
+  );
+  return tiles;
+});
+
+/**
+ * The paint for a member's top or bottom edge: the parts of it that face no
+ * member of its own stack in row `otherRow`. A row that is not rendered counts
+ * as facing none, which only ever draws an edge off screen.
+ */
+function stackEdgeAcross(index, ownRange, otherRow, stackId) {
+  const range = gridRowRange(otherRow);
+  let faced = null;
+  if (range) {
+    for (let j = range[0]; j < range[1]; j += 1) {
+      const other = renderedTileByLayoutIndex.value.get(j);
+      if (!other || getPictureStackId(other) !== stackId) continue;
+      const [a, b] = gridTileSpan(j, range[0]);
+      faced = faced ? [Math.min(faced[0], a), Math.max(faced[1], b)] : [a, b];
+    }
+  }
+  return stackEdgePaint(gridTileSpan(index, ownRange[0]), faced);
+}
+
+/**
+ * The open-stack decoration of every rendered tile, by local index: the mat's
+ * attributes, and the style of the 1px line into the thumbnail on each edge
+ * that faces no other member of the stack. The line is drawn as four
+ * background layers (top, bottom, left, right), so a top or bottom edge that
+ * half faces a wrapped run of its own stack can skip just that part.
+ */
+const stackDecorByLocalIdx = computed(() =>
+  gridImagesToRender.value.map((img, localIdx) => {
+    const mat = getStackMat(img, localIdx);
+    if (!mat) return null;
+    const index = gridImageLayoutIndex(img, localIdx);
+    const row = gridRowOf(index);
+    const ownRange = row === null ? null : gridRowRange(row);
+    const stackId = getPictureStackId(img);
+    const side = (outer) =>
+      outer ? stackEdgePaint([0, 1], null) : "none";
+    const across = (step) =>
+      ownRange
+        ? stackEdgeAcross(index, ownRange, row + step, stackId)
+        : stackEdgePaint([0, 1], null);
+    return {
+      mat,
+      edge: {
+        ...mat.style,
+        backgroundImage: [
+          across(-1),
+          across(1),
+          side(mat.class["stack-run-mark--start"]),
+          side(mat.class["stack-run-mark--end"]),
+        ].join(", "),
+      },
+    };
+  }),
+);
 
 function gridImageLayoutIndex(img, localIdx) {
   return Number.isFinite(img?.idx) ? img.idx : renderStart.value + localIdx;

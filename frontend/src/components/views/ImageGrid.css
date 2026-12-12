@@ -987,25 +987,43 @@
 .image-grid--justified .image-card-stack-expanded .selection-overlay {
   outline-offset: calc(-1 * var(--space-1));
 }
-/* The compact square grid has no gap for the mat: no fill, and a 2px line in
-   the mat's colour just inside the photos' outer edge, over the picture but
-   under the badges. The justified grid keeps its 2px seam in compact mode too,
-   so there the mat fills the seam as above. */
-.compact-mode:not(.image-grid--justified) .stack-run-mark {
+/* The stack's outer edge, one more line in the mat's colour just inside the
+   thumbnail, on each edge that faces no other member of the stack: the sides
+   where the run or the row starts and ends, and the parts of the top and
+   bottom with no member of the stack across the seam. Four background layers
+   (top, bottom, left, right), set inline, so a top or bottom edge can skip the
+   part that faces a wrapped row of its own stack. Over the picture, under the
+   badges. */
+.stack-run-edge {
+  --stack-mat: hsl(
+    var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
+  );
+  --stack-edge: calc(var(--space-1) / 2);
+  position: absolute;
   inset: 0;
-  border-radius: 0;
-  background: none;
-  border-block: var(--space-1) solid
-    hsl(var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness));
+  border-radius: var(--radius-md);
+  background-repeat: no-repeat;
+  background-position: top, bottom, left, right;
+  background-size:
+    100% var(--stack-edge),
+    100% var(--stack-edge),
+    var(--stack-edge) 100%,
+    var(--stack-edge) 100%;
+  pointer-events: none;
   z-index: var(--z-raised);
 }
-.compact-mode:not(.image-grid--justified) .stack-run-mark--start {
-  border-left: var(--space-1) solid
-    hsl(var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness));
+.image-grid--justified .stack-run-edge,
+.compact-mode .stack-run-edge {
+  border-radius: 0;
 }
-.compact-mode:not(.image-grid--justified) .stack-run-mark--end {
-  border-right: var(--space-1) solid
-    hsl(var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness));
+/* The compact square grid has no gap for the mat, so the edge alone marks the
+   stack there, at 2px. The justified grid keeps its 2px seam in compact mode
+   too, so there the mat fills the seam as above. */
+.compact-mode:not(.image-grid--justified) .stack-run-mark {
+  display: none;
+}
+.compact-mode:not(.image-grid--justified) .stack-run-edge {
+  --stack-edge: var(--space-1);
 }
 
 /* The members of an open stack sit on the mat, so they drop the resting drop

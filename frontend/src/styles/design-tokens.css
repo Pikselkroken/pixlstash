@@ -558,8 +558,9 @@
      STACK MAT - the solid surface in the gap round an open stack's pictures in
      the grid, its cover tab, and a closed stack's tab and deck edges. The hue
      comes from the stack (`--stack-hue`); these set the rest, so a stack keeps
-     the same colour on every row. The compact square grid, which has no gap,
-     draws a 2px line in the same colour just inside the pictures. One value for both themes: the mat is dark,
+     the same colour on every row. The stack's outer edge also takes one more
+     line of it just inside the pictures (2px in the compact square grid,
+     which has no gap). One value for both themes: the mat is dark,
      so the tab's `on-dark-surface` label is 4.75:1 on the lightest of the eight
      hues (70) and 9.2:1 on the darkest (258).
      --------------------------------------------------------------------------- */

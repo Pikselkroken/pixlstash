@@ -177,6 +177,32 @@ export function getStackHue(color) {
   return Number.isFinite(hue) ? hue : null;
 }
 
+const STACK_EDGE_SOLID = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+/**
+ * The paint for one top or bottom edge of an open-stack member: its 1px line
+ * into the thumbnail, on the parts of the edge that face no member of its own
+ * stack across the seam.
+ *
+ * Spans are along the row, in any one unit: pixels in the justified grid,
+ * columns in the square grid (where the answer is always all or nothing).
+ *
+ * @param {[number, number]} own - the member's span.
+ * @param {[number, number]|null} faced - the span of its own stack's members
+ *   across the seam, or null when it faces none.
+ * @returns {string} a CSS background image in `--stack-mat`: solid, `none`, or
+ *   a line that skips the faced part, its stops in px from the member's left.
+ */
+export function stackEdgePaint(own, faced) {
+  if (!faced) return STACK_EDGE_SOLID
+  const [x0, x1] = own
+  const a = Math.max(faced[0], x0) - x0
+  const b = Math.min(faced[1], x1) - x0
+  if (b <= a) return STACK_EDGE_SOLID
+  if (a <= 0 && b >= x1 - x0) return 'none'
+  return `linear-gradient(to right, var(--stack-mat) ${a}px, transparent ${a}px ${b}px, var(--stack-mat) ${b}px)`
+}
+
 /**
  * Renormalise a stack colour for the badge glyph, or null if it is not an
  * `hsl()` colour.

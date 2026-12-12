@@ -17,6 +17,7 @@ import {
   applyStackBackgroundAlpha,
   applyStackBadgeTint,
   getStackColor,
+  stackEdgePaint,
 } from './utils.js'
 import { composite, contrastRatio } from './contrastAudit.js'
 
@@ -429,5 +430,32 @@ describe('debounce', () => {
     vi.advanceTimersByTime(100)
     expect(spy).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+})
+
+describe('stackEdgePaint', () => {
+  const solid = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+  it('draws the whole edge when it faces no member of its stack', () => {
+    expect(stackEdgePaint([100, 300], null)).toBe(solid)
+    // Its stack sits further along the row, not across this edge.
+    expect(stackEdgePaint([100, 300], [400, 700])).toBe(solid)
+  })
+
+  it('draws nothing when the whole edge faces its own stack', () => {
+    expect(stackEdgePaint([100, 300], [50, 700])).toBe('none')
+    // Square grid: one column under another.
+    expect(stackEdgePaint([2, 3], [2, 3])).toBe('none')
+  })
+
+  it('skips only the part of the edge that faces its own stack', () => {
+    // A stack that wraps: the row above holds its members from x=250 on.
+    expect(stackEdgePaint([100, 300], [250, 900])).toBe(
+      'linear-gradient(to right, var(--stack-mat) 150px, transparent 150px 200px, var(--stack-mat) 200px)',
+    )
+    // ...and the row below holds them up to x=180.
+    expect(stackEdgePaint([100, 300], [0, 180])).toBe(
+      'linear-gradient(to right, var(--stack-mat) 0px, transparent 0px 80px, var(--stack-mat) 80px)',
+    )
   })
 })
