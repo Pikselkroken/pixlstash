@@ -606,6 +606,17 @@
   position: relative;
   aspect-ratio: 1 / 1;
 }
+/* A closed stack's deck edges (StackEdgeTicks). The box is the picture's own:
+   `.thumbnail-card` holds only the picture inside its `--space-2` padding, and
+   that padding is the room the edges peek into. It is a sibling BEFORE the
+   picture, not a child, for two reasons. `.thumbnail-container--cropped`
+   clips its children, and DOM order alone puts the edges behind the cover.
+   Only the square, non-compact grid draws the edges (`stackDeckEdgesFit`). */
+.thumbnail-stack-edges {
+  position: absolute;
+  inset: var(--space-2);
+  pointer-events: none;
+}
 /* A set dragged over a card (#3320): a ring in the set's colour and a tip
    naming what the drop does. A refused drop gets a neutral ring and the
    reason. Pointer-inert: the drop lands on the container under it. */

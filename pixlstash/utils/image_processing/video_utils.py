@@ -390,6 +390,11 @@ class VideoUtils:
         """
         try:
             require_regular_file(file_path)
+        except FileNotFoundError as exc:
+            # A file gone since it was listed is routine; callers already
+            # handle the capture that did not open.
+            logger.debug("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
         except OSError as exc:
             logger.warning("Not reading %s: %s", file_path, exc)
             return cv2.VideoCapture()

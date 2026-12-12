@@ -660,6 +660,21 @@
             @click.stop="handleThumbnailClick(img, img.idx, $event)"
             @dblclick="handleThumbnailDblClick(img, $event)"
           >
+            <!-- The stack count and the deck edges are permanent, not
+                 hover-only: how many pictures a tile stands for is a fact
+                 about the tile, and hiding it until hover is what made stacks
+                 invisible while browsing. The edges sit OUTSIDE the picture's
+                 box and before it: a cropped picture's box clips, so inside it
+                 the edges could only be drawn over the cover or hidden. -->
+            <div
+              v-if="shouldShowStackBadge(img) && stackDeckEdgesFit"
+              class="thumbnail-stack-edges"
+            >
+              <StackEdgeTicks
+                :count="getStackBadgeCount(img)"
+                :hue="getStackMatHue(img)"
+              />
+            </div>
             <div
               :class="[
                 'thumbnail-container',
@@ -1005,15 +1020,6 @@
                 aria-hidden="true"
                 :style="stackDecorByLocalIdx[idx].seam"
               ></div>
-              <!-- The stack count and the deck edges are permanent, not
-                   hover-only: how many pictures a tile stands for is a fact
-                   about the tile, and hiding it until hover is what made stacks
-                   invisible while browsing. -->
-              <StackEdgeTicks
-                v-if="shouldShowStackBadge(img) && stackDeckEdgesFit"
-                :count="getStackBadgeCount(img)"
-                :hue="getStackMatHue(img)"
-              />
               <!-- "← 2 of 5 · Make cover →", on the hovered or focused picture
                    of an open stack only: the place shows here and nowhere at
                    rest. Not tab stops: the keys on each tooltip do the same
@@ -1535,6 +1541,8 @@ import {
   getStackBadgeCount,
   getPictureStackId,
   getStackPositionValue,
+  groupCardsByStackId,
+  indexCardsById,
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
@@ -2081,7 +2089,17 @@ function handlePluginRunRequest(payload) {
   const stack = payload?.stack !== false;
   // The lightbox's filter menu: its result opens as a before / after.
   const compare = payload?.compare === true && pictureIds.length === 1;
-  runPluginWithParameters(pluginName, pictureIds, parameters, stack, compare);
+  // The picture on screen when it is not the one drawn on (Skin detail draws on
+  // the original of a result): the before / after opens from it.
+  const shownId = payload?.shownId ?? null;
+  runPluginWithParameters(
+    pluginName,
+    pictureIds,
+    parameters,
+    stack,
+    compare,
+    shownId,
+  );
 }
 
 async function runPluginWithParameters(
@@ -2090,6 +2108,7 @@ async function runPluginWithParameters(
   parameters,
   stack = true,
   compare = false,
+  shownId = null,
 ) {
   if (!pluginName || !Array.isArray(pictureIds) || !pictureIds.length) return;
   try {
@@ -2142,7 +2161,11 @@ async function runPluginWithParameters(
         const newest = newIds[newIds.length - 1];
         if (lightboxOpen.value && compare) {
           // Taken only while the reader is still on the source picture.
-          lightboxRef.value?.showRunResult?.(newest, pictureIds[0], null);
+          lightboxRef.value?.showRunResult?.(
+            newest,
+            shownId ?? pictureIds[0],
+            null,
+          );
         } else if (lightboxOpen.value) {
           // Through the lightbox, not the URL alone: the new picture is in
           // neither of its lists yet, and a bare move would find nothing.
@@ -4862,6 +4885,7 @@ async function applyRotatedCards(pictureIds) {
     ),
   ];
   if (!ids.length) return;
+  lightboxRef.value?.forgetFilmstripThumbs?.(ids);
 
   let thumbData;
   let records;
@@ -5493,18 +5517,9 @@ const selectionLockReason = computed(() => {
 // The grid's cards grouped by stack id, in grid order. Like gridCardById it
 // rebuilds only when the grid does, so the selection computeds below can find a
 // stack's members without walking every card on each click (#3336).
-const gridCardsByStackId = computed(() => {
-  const byStack = new Map();
-  for (const img of allGridImages.value || []) {
-    if (img?.id == null) continue;
-    const stackId = getPictureStackId(img);
-    if (!stackId) continue;
-    const held = byStack.get(stackId);
-    if (held) held.push(img);
-    else byStack.set(stackId, [img]);
-  }
-  return byStack;
-});
+const gridCardsByStackId = computed(() =>
+  groupCardsByStackId(allGridImages.value),
+);
 
 // The helper only reads the selected cards and their stacks' members, so it is
 // handed just those rather than the whole grid. Each stack's members go in
@@ -9266,13 +9281,7 @@ defineExpose({
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card
 // object rather than mutate it, so the rail looks its pictures up afresh.
-const gridCardById = computed(() => {
-  const byId = new Map();
-  for (const img of allGridImages.value) {
-    if (img?.id != null) byId.set(String(img.id), img);
-  }
-  return byId;
-});
+const gridCardById = computed(() => indexCardsById(allGridImages.value));
 
 /** The loaded cards for these ids, in the order given; unloaded ones skipped. */
 function cardsByIds(ids) {

@@ -87,7 +87,11 @@ from pixlstash.utils.service.smart_set_refresher import (
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import PredicateFilter, numeric_id
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    json_id,
+    numeric_id,
+)
 
 logger = get_logger(__name__)
 
@@ -2099,7 +2103,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            _announce_set_ids(operation["target_ids"], origin_client_id)
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2169,7 +2174,8 @@ def create_router(server) -> APIRouter:
             **operation_log_service.request_context(request),
         )
         if success:
-            _announce_set_ids(operation["target_ids"], origin_client_id)
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2194,7 +2200,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
@@ -2268,7 +2274,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            _announce_set_ids(operation["target_ids"], origin_client_id)
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             # Same as the single-picture add: a character's reference set
             # changing changes that character.
             if _find_reference_character_id_for_set(id) is not None:
@@ -2301,7 +2308,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"

@@ -879,6 +879,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                            |
 | POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                 |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
@@ -1907,6 +1908,12 @@ combined, 0 pixels different.
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
   seeded program freckles for the `amount` (0-1.10; 1.10 draws every program freckle of the full face, and the judged half face is 0.67) and `nose` (0-1) dials, and the 0-1 `size` (a few program freckles grow much larger), `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness) and `colour` (warmer, more saturated freckles and map) dials. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials` numbers into it. `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 24 records (faded / red / healed, each with a seed).
+  `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
+  outline where the average face fits a real one worst; placed in that band, a blemish that looked right on one
+  face landed on the hair, past the jaw or by the ear on another. Moles keep the band (`mole_skin`): they are
+  placed by hand on a real face. A layer saved before this keeps its records until its count changes or it is
+  reshuffled. A face turned near profile can still put a mark of either kind off the face: its far side fits
+  poorly.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
   them (`apply.check_strength`, `check_layer`). Do not widen one without a new judged round.
@@ -2003,6 +2010,22 @@ combined, 0 pixels different.
   the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
   `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
   The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
+- **A run draws on the original and replaces its earlier result** (`skin_detail_render`, migration 0167, PK
+  `picture_id`, `original_id` indexed, both foreign keys to `picture` with CASCADE and the 0155 triggers;
+  `db_models/skin_detail_render.py`). `POST /pictures/plugins/skin_detail` swaps each picture id for its original
+  (`originals_of`: the picture a result was drawn on, unless that picture is in the Scrapheap) before the scope
+  guard, so the guard checks the picture that is read. After the run, `take_over_renders` records each new output
+  against its original and returns the original's other results that are not in the Scrapheap, and the route moves
+  them there with `scrapheap_pictures` (one undoable move, locked sets skipped) and answers them as
+  `replaced_picture_ids`. Nothing is replaced when the run left the original unchanged, or when its output is an
+  existing picture that is not one of that original's results; a scoped token's run keeps an earlier result outside
+  its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
+  instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
+  the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
+  (picture-scoped) answers `{original_id, format}`, both null for a picture that is not a result; the id goes
+  through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
+  original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
+  in the Scrapheap.
 
 ---
 
@@ -6362,7 +6385,7 @@ The common cause is `Picture.metadata_fields()` = every scalar column minus the 
 
 **Why the clean routes are clean is not one reason, and the difference matters for the fix.** `Picture.grid_fields()` omits `project_id`, so `fields=grid` never selects it. But `GET /pictures?fields=full` and `GET /pictures/stream` *do* select `metadata_fields()`, `project_id` included — they are clean because they declare `response_model=list[GridPicture]` / `StreamPicturesResponse` (`routes/pictures/_listing.py`), and FastAPI validates every row against that model and drops keys it does not declare (`GridPicture` sets no `extra="allow"`; verified by round-tripping a row carrying `project_id` through the model, which comes back without it). The projection and the response model are two independent filters, and only the second one is enforced on the `fields=full` path. Any change that widens `GridPicture`, or drops the `response_model=` on those routes, re-opens them without touching a single query.
 
-**`set_ids` on grid rows is withheld whole, not narrowed (#3320).** `GridPicture.set_ids` lists the sets a picture is in, so the grid can draw a tab per set. `attach_picture_set_ids` in `filter_helpers.py` fills it for `fields=grid` on `GET /pictures`, `GET /pictures/stream` and `GET /stacks/{stack_id}/pictures`, in one query per page. A resource-scoped token never gets the ids (the field reads `null`, or is absent on the stack route): the picture's other sets are outside its grant. Every change to a picture's sets also sends a `pictures_changed` event with `fields: ["set_ids"]` naming the pictures whose sets changed (the set routes, a set's deletion, `refresh_smart_sets`, `POST /moves/apply`, and `operation_log_service._emit` for an undo or redo), and the grid re-reads those cards' sets.
+**`set_ids` on grid rows is withheld whole, not narrowed (#3320).** `GridPicture.set_ids` lists the sets a picture is in, so the grid can draw a tab per set. `attach_picture_set_ids` in `filter_helpers.py` fills it for `fields=grid` on `GET /pictures`, `GET /pictures/stream` and `GET /stacks/{stack_id}/pictures`, in one query per page. A resource-scoped token never gets the ids (the field reads `null`, or is absent on the stack route): the picture's other sets are outside its grant. Every change to a picture's sets also sends a `pictures_changed` event with `fields: ["set_ids"]` naming the pictures whose sets changed (the set routes, a set's deletion, `refresh_smart_sets`, `POST /moves/apply`, the stack routes that stack pictures, a duplicate verdict, and `operation_log_service._emit` for an undo or redo), and the grid re-reads those cards' sets.
 
 **The fix is `narrow_picture_project_ids(server, request, rows)`** in [`filter_helpers.py`](../pixlstash/utils/service/filter_helpers.py): the picture-row twin of `narrow_project_fields`, minus the `project_ids` list a picture payload does not carry. It re-derives the scalar from the picture's *narrowed* `PictureProjectMember` membership (batched, one query per request via `picture_project_ids_map`) instead of letting the model's own column reach the wire. Owners and unscoped tokens return on the first line, so their payload and their query count are both unchanged; only a scoped token pays for the extra read.
 
@@ -6622,12 +6645,12 @@ contains.
 
 ### 18.5 A restore always leaves the vault with no API tokens
 
-`full_restore.py::_clear_api_tokens` deletes every row from `usertoken`, and from `guest_score` then `guest_session` (child before parent — both reference a token id, and SQLite reuses the lowest free integer primary key, so a row left behind would come to describe whichever token is created next). **A full restore therefore always ends with no API tokens in the vault, whatever the snapshot held. Tokens have to be created again from Settings afterwards, and share links re-shared with their new values.**
+`full_restore.py::_clear_guest_state` deletes every row from `usertoken`, and from `guest_score` then `guest_session` (child before parent — both reference a token id, and SQLite reuses the lowest free integer primary key, so a row left behind would come to describe whichever token is created next). **A full restore therefore always ends with no API tokens in the vault, whatever the snapshot held. Tokens have to be created again from Settings afterwards, and share links re-shared with their new values.**
 
 Two properties are deliberate:
 
 - **Unconditional.** The clear never compares the snapshot's `alembic_version` against anything. This project squashes migrations, so a revision identifier is not a durable statement about what a snapshot contains, and a snapshot taken by the current release is cleared exactly like an old one. Relying on a particular migration still being in the chain would make the rule quietly dependent on migration history; making it a property of the restore path does not.
-- **Where it runs.** It is submitted as an ordinary writer task *after* `run_control_task(_do_swap)` has returned — the swap has therefore finished and released `exclusive_engine_access()`, and the task's session is opened on the re-created engine. No database work is done while the engine lock is held. It is submitted **before** `_post_restore_cleanup` so no later failure in the cleanup can leave a restored token row in place.
+- **Where it runs.** Inside `_do_swap`, the swap's own writer job, right after `_swap_database` returns. The swap has therefore finished and released `exclusive_engine_access()`, and the clear's session is opened on the re-created engine. No database work is done while the engine lock is held. The hub's tokens are revoked in the same job (`_clear_hub_api_tokens`), before the guest clear: they are the live ones, so a failed guest clear cannot leave them working. One job means an orderly server stop cannot fall between the swap and the clear and leave the pre-restore tokens live: closing the vault lets the running writer job finish and drops the queued ones. A kill inside the job still can. It also runs **before** `_post_restore_cleanup`, so no later failure in the cleanup can leave a restored token row in place.
 
 Per-resource restore (`resource_restore.py`) needs no equivalent: it never reads or writes `usertoken` / `guest_session` / `guest_score`, and it never replaces the live DB file. `_collect_rows_for_upsert` and `_collect_candidate_parents` are limited to `Picture`, `Face`, `Tag`, `PictureSetMember`, `PictureProjectMember`, `Character`, `PictureSet` and `Project`, so there is no path by which it can reinstate a token.
 
@@ -6635,13 +6658,13 @@ Per-resource restore (`resource_restore.py`) needs no equivalent: it never reads
 
 Clearing `usertoken` in the swapped-in database is only half of it. `AuthService` keeps process-local state derived from the *previous* file (§16.5) that the swap does not touch, so without a reset:
 
-- the **token cache** keeps validating verified tokens for the rest of its 5-minute TTL, including tokens absent from the restored database — and it is consulted *before* the database, so `_clear_api_tokens` does not reach it;
+- the **token cache** keeps validating verified tokens for the rest of its 5-minute TTL, including tokens absent from the restored database — and it is consulted *before* the database, so the token clear does not reach it;
 - `active_session_ids` and the session maps keep authenticating sessions established before the swap, against an owner account the restore may have replaced;
 - the cached `user` / `username` / `password_hash` describe the pre-restore owner row.
 
 `full_restore.py::_reset_auth_state` calls `AuthService.reset_after_restore()`, which flushes the token cache (through `_flush_token_cache`, so the revocation epoch is bumped), clears every session and both session maps, empties `_guest_sessions`, re-reads the owner row, and re-seeds the desktop shell's per-launch session. **Every client signs in again after a full restore.** That is the correct outcome, not a cost: restore is owner-only, and the identities the surviving state named have moved.
 
-- **Where it runs.** After `run_control_task(_do_swap)` has returned — so the swap has released `exclusive_engine_access()` and the engine has been re-created — and after `db.run_task(_clear_api_tokens)`, so the swapped-in database already holds no token rows and a request landing in the gap cannot re-populate the cache from one. The clearing itself is pure in-memory work, but `reset_after_restore` then re-reads the owner row through the ordinary writer queue, which is exactly why it **must not** be called from inside the swap: taking the writer queue while the engine lock is held would hang the request path.
+- **Where it runs.** After `run_control_task(_do_swap)` has returned — so the swap has released `exclusive_engine_access()` and the engine has been re-created — and therefore after the token clear inside it, so the swapped-in database already holds no token rows and a request landing in the gap cannot re-populate the cache from one. The clearing itself is pure in-memory work, but `reset_after_restore` then re-reads the owner row through the ordinary writer queue, which is exactly why it **must not** be called from inside the swap: taking the writer queue while the engine lock is held would hang the request path.
 - **Failures are logged, not raised.** The restore has already succeeded by this point; aborting here would leave the caller believing the swap did not happen.
 - **The vault reaches the auth service via `Vault.auth_service`**, attached by `Server.__init__` (`AuthService` takes `vault.db`, so it cannot exist when the `Vault` is built). A `Vault` constructed without a `Server` — tests, CLI tools — leaves it `None`, and the restore path treats that as "no in-memory state to invalidate".
 

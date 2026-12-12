@@ -598,7 +598,9 @@ class TaggingWorkflow:
                 len(image_paths),
             )
             return {str(p): [] for p in image_paths}
-        except Exception:
+        # SystemExit too: a sys.exit() in plugin code would otherwise end the
+        # tagging run, as the plugin loaders already guard against.
+        except (Exception, SystemExit):
             logger.exception(
                 "[TaggingWorkflow] Plugin %r failed during tag_images; returning empty results.",
                 plugin_name,
