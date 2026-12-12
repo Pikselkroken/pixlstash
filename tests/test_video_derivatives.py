@@ -316,6 +316,9 @@ def test_a_clip_that_does_not_say_how_long_it_is_is_searched_for_faces(tmp_path)
 def test_a_clip_that_does_not_say_how_long_it_is_is_prepared_for_tagging(tmp_path):
     """The taggers' dataset prepper reads its first frame."""
     path = _write_mkv_without_duration(tmp_path / "recorded.mkv")
+    capture = cv2.VideoCapture(path)
+    assert int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) <= 0, "the case under test"
+    capture.release()
 
     prepared = ImageLoadingDatasetPrepper([path])[0]
     assert prepared is not None and [name for _, name in prepared] == [f"{path}#frame0"]
