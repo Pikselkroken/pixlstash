@@ -1071,3 +1071,30 @@ def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, rend
     r = as_token()
     assert r.status_code == 200, r.text
     assert r.json()["original_id"] == env.picture
+
+
+def test_a_result_and_its_original_applied_together_make_one_result(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    redrawn = next(
+        s
+        for s in env.client.get(_url(env.Alder)).json()["sets"]
+        if s["name"] == "Redrawn"
+    )
+    layer_id = redrawn["layers"][0]["layer_id"]
+    # A strength not drawn before, so the run makes a new picture; both entries draw on the original.
+    choice = dict(renders.hidden[str(env.Alder)], strengths={str(layer_id): 0.6})
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [second, env.picture],
+            "parameters": {"people": json.dumps({str(env.Alder): choice})},
+        },
+    )
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert run["picture_ids"] == [env.picture, env.picture]
+    [made] = run["created_picture_ids"]
+    assert run["output_picture_ids"] == [made, made]
+    assert run["replaced_picture_ids"] == [second]
+    assert not _deleted(env, made)
+    assert _deleted(env, second)

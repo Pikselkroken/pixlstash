@@ -790,23 +790,29 @@ def take_over_renders(
         of its results.
     """
     created_ids = set(created)
+    # A picture named twice in one run (a result and its original) gives the same output twice: it is recorded
+    # once, and no output of this run replaces another.
+    this_run = set(outputs)
 
     def write(session: Session) -> list[int]:
         replaced: list[int] = []
         for original, output in zip(originals, outputs):
             if output == original:
                 continue
-            if output in created_ids:
-                session.add(SkinDetailRender(picture_id=output, original_id=original))
-            else:
-                row = session.get(SkinDetailRender, output)
-                if row is None or row.original_id != original:
+            row = session.get(SkinDetailRender, output)
+            if row is None:
+                if output not in created_ids:
                     continue
+                session.add(SkinDetailRender(picture_id=output, original_id=original))
+                session.flush()
+            elif row.original_id != original:
+                continue
             earlier = session.exec(
                 select(SkinDetailRender.picture_id)
                 .join(Picture, Picture.id == SkinDetailRender.picture_id)
                 .where(SkinDetailRender.original_id == original)
-                .where(SkinDetailRender.picture_id != output)
+                .where(SkinDetailRender.picture_id.notin_(this_run))
+                .where(SkinDetailRender.picture_id.notin_(replaced))
                 .where(Picture.deleted == False)  # noqa: E712
             ).all()
             kept = [
