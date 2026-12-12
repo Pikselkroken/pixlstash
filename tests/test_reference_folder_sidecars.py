@@ -397,6 +397,18 @@ def test_a_caption_in_a_folder_under_a_blocked_prefix_is_read(tmp_path, monkeypa
 # Server-backed scan / export / write-back tests
 # ---------------------------------------------------------------------------
 
+# Backfill finders whose tasks open a picture's file. Windows refuses to remove
+# or rename a file that another handle has open, so one of them reading the
+# picture a test is moving fails the move with WinError 32.
+_PICTURE_READING_FINDERS = (
+    TaskType.QUALITY,
+    TaskType.COMFYUI_EXTRACTION,
+    TaskType.TEXT_SCORE,
+    TaskType.THUMBNAIL_GENERATION,
+    TaskType.ORIENTATION,
+    TaskType.LIKENESS_PARAMETERS,
+)
+
 
 @pytest.fixture(scope="module")
 def server():
@@ -409,6 +421,9 @@ def server():
             # a tag edit and that edit's write-back.
             srv.vault._planner_work_finders.pop(TaskType.REFERENCE_FOLDER_SCAN)
             srv.vault._work_planner.detach_finders((TaskType.REFERENCE_FOLDER_SCAN,))
+            for task_type in _PICTURE_READING_FINDERS:
+                srv.vault._planner_work_finders.pop(task_type)
+            srv.vault._work_planner.detach_finders(_PICTURE_READING_FINDERS)
             yield srv
 
 
