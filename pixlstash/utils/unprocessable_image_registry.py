@@ -476,8 +476,9 @@ class UnprocessableImageRegistry:
     def discard(self, picture_id: "int | None") -> None:
         """Forget *picture_id*, as when the picture is deleted.
 
-        SQLite can give a deleted picture's id to the next picture added, and a
-        hold left behind would keep that picture out of every finder.
+        A row delete never frees its id (``sqlite_autoincrement``), but after a full
+        restore the next picture added can take a deleted picture's id, and a hold
+        left behind would keep that picture out of every finder.
         """
         if picture_id is None:
             return
