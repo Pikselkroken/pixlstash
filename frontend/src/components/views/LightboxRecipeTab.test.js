@@ -854,11 +854,12 @@ describe("the lightbox Edit tab", () => {
     wrapper.vm.chromeHidden = true;
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" }));
     await flush();
-    // Tool keys wait for the chrome; E must not bring it back as a tab key.
-    expect(wrapper.vm.chromeHidden).toBe(true);
+    // A tool key brings the chrome back first, then takes its tool (#3776).
+    expect(wrapper.vm.chromeHidden).toBe(false);
+    expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
 
-  it("keeps the chrome on a canvas click while the Edit tab is open", async () => {
+  it("keeps the chrome on a canvas click while an Edit tool is in hand", async () => {
     // Attached: a click on a detached target never hides the chrome at all.
     const wrapper = await openOn(7, undefined, { ...configured, attach: true });
     const shellHidden = () =>
@@ -867,10 +868,11 @@ describe("the lightbox Edit tab", () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
     try {
       await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      wrapper.vm.paint.tool.value = "brush";
       await wrapper.find(".lightbox-canvas").trigger("click");
       expect(shellHidden()).toBe(false);
-      // On another tab the same click still hides it.
-      await wrapper.findAll(".inspector-tab")[0].trigger("click");
+      // With no tool held the same click hides it, as on any tab (#3776).
+      wrapper.vm.paint.tool.value = null;
       await wrapper.find(".lightbox-canvas").trigger("click");
       expect(shellHidden()).toBe(true);
     } finally {
@@ -878,7 +880,7 @@ describe("the lightbox Edit tab", () => {
     }
   });
 
-  it("keeps the chrome on a canvas tap while the Edit tab is open", async () => {
+  it("keeps the chrome on a canvas tap while an Edit tool is in hand", async () => {
     const wrapper = await openOn(7, undefined, configured);
     wrapper.vm.isMobile = true;
     const shellHidden = () =>
@@ -891,10 +893,11 @@ describe("the lightbox Edit tab", () => {
       await canvas.trigger("touchend");
     };
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
+    wrapper.vm.paint.tool.value = "brush";
     await tap();
     expect(shellHidden()).toBe(false);
-    // On another tab the same tap still hides it.
-    await wrapper.findAll(".inspector-tab")[0].trigger("click");
+    // With no tool held the same tap hides it, as on any tab (#3776).
+    wrapper.vm.paint.tool.value = null;
     await tap();
     expect(shellHidden()).toBe(true);
   });
