@@ -513,7 +513,11 @@ def create_router(server) -> APIRouter:
                 try:
                     shutil.copystat(source, staged, follow_symlinks=False)
                 except FileNotFoundError:
-                    pass
+                    logger.info(
+                        "%s was gone before its times could be copied; the copy"
+                        " keeps its bytes without them.",
+                        source,
+                    )
             publish_no_clobber(staged, destination)
         except Exception:
             discard_partial(staged)
