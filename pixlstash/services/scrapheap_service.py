@@ -1715,7 +1715,8 @@ def remove_picture_files(
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
                 "path=%s (its library folder, or a link target's folder, is "
-                "missing or empty - unplugged drive or network share?) "
+                "missing or empty, or a folder on its path cannot be read - "
+                "unplugged drive, network share or permissions?) "
                 "reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
                 "file_removed=False rather than claiming it is gone",

@@ -2533,6 +2533,40 @@ def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, b
     assert _ledger_flags_for(server, path) == [True]
 
 
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+def test_a_folder_that_cannot_be_entered_is_named_as_a_cause(server, tmp_path, caplog):
+    """The purge and Delete forever, keeping a picture in a folder that cannot
+    be entered, name a folder that cannot be read among the causes, not only
+    an unplugged drive or a network share."""
+    client = _client(server)
+    locked = tmp_path / "refs" / "locked"
+    locked.mkdir(parents=True)
+    picture_id, _ = _make_reference_picture(
+        server, str(locked.parent), os.path.join("locked", "a.png"), allow_delete=True
+    )
+    assert client.delete(f"/pictures/{picture_id}").status_code == 200
+
+    os.chmod(locked, 0o000)
+    try:
+        assert _purge(server, picture_id)["purged"] == 0
+        _delete_forever(client, False)
+    finally:
+        os.chmod(locked, 0o755)
+
+    causes = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(
+            ("MissingFilePurgeTask: SKIPPING", "Delete-forever: cannot reach")
+        )
+    ]
+    assert len(causes) == 2
+    assert all("cannot be read" in cause for cause in causes), causes
+
+
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     server, tmp_path, monkeypatch
 ):

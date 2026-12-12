@@ -123,9 +123,10 @@ class MissingFilePurgeTask(BaseTask):
                 logger.warning(
                     "MissingFilePurgeTask: SKIPPING picture %s - its "
                     "location is unreachable (the library folder holding %s, "
-                    "or a link target's folder, is missing or empty; unplugged "
-                    "drive or network share?). Not purging, because the file "
-                    "may still exist.",
+                    "or a link target's folder, is missing or empty, or a "
+                    "folder on its path cannot be read; unplugged drive, "
+                    "network share or permissions?). Not purging, because the "
+                    "file may still exist.",
                     pic.id,
                     resolved,
                 )
