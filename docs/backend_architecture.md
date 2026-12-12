@@ -5588,13 +5588,14 @@ until it settles, so it holds the library while still queued). When the drain
 times out (30 s), the switch is refused with 409, naming such a holder if one
 started meanwhile, otherwise with the coordinator's own message.
 
-An unfinished LoRA run of the open library (`training_runs.unfinished_runs`,
-the runs the next start's reconcile takes over) refuses the switch the same way
-and is named, though it holds no read lease: closing the library only stops
-watching its trainer, which trains on after its GPU lease is released to the
-other library's work. A queued run counts too (`training_runs.next_queued_run`):
-the training worker claims it while its row still says queued and launches it
-after the close. A request the drain waited for may have queued one, so the
+An unfinished LoRA run of the open library (`training_runs.busy_runs`: queued,
+running or stopping, or completed but not yet imported) refuses the switch the
+same way and is named, though it holds no read lease: closing the library only
+stops watching its trainer, which trains on after its GPU lease is released to
+the other library's work. A queued run counts too: the training worker claims it
+while its row still says queued and launches it after the close. One query reads
+every status, so a run the worker starts during the check is seen as either
+queued or running. A request the drain waited for may have queued one, so the
 switch asks again once admission is closed and, if refused, reopens admission
 with `restore_ready()`.
 

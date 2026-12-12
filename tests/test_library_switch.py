@@ -621,6 +621,69 @@ class TestFailingToSwitch:
             else:
                 service.start()
 
+    def test_a_run_the_worker_starts_during_the_check_refuses_the_switch(
+        self, server, second_library, monkeypatch
+    ):
+        """The worker moves a claimed run from queued to running whenever it
+        launches the trainer, so the check after the drain must see the run in
+        one status or the other even when that happens while it reads."""
+        service = server.vault.training_service
+        service.stop()  # Its worker would claim the bare row and fail it.
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        hub = server.vault.hub
+        original = server.library_registry.active_library()
+        run_uuid = "lora-run-started-during-the-check"
+        switching_thread = None
+
+        def start_the_run_after_the_first_read(read):
+            def wrapped(sql, params=()):
+                nonlocal switching_thread
+                rows = read(sql, params)
+                if (
+                    switching_thread == threading.get_ident()
+                    and "FROM training_run" in sql
+                ):
+                    switching_thread = None
+                    training_runs.update_run(hub, run_uuid, status="running")
+                return rows
+
+            return wrapped
+
+        def drain_then_queue(timeout=30.0):
+            nonlocal switching_thread
+            real_begin_switch(timeout=timeout)
+            training_runs.create_run(
+                server.hub,
+                library_uuid=server.vault.library_uuid,
+                uuid=run_uuid,
+                name="Grandpa",
+                set_id=None,
+                character_id=None,
+                base_model=None,
+                trigger_word=None,
+            )
+            switching_thread = threading.get_ident()
+
+        for name in ("fetchall", "fetchone"):
+            monkeypatch.setattr(
+                hub, name, start_the_run_after_the_first_read(getattr(hub, name))
+            )
+        monkeypatch.setattr(coordinator, "begin_switch", drain_then_queue)
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match='LoRA training "Grandpa" has not finished'
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            monkeypatch.undo()
+            training_runs.update_run(server.hub, run_uuid, status="stopped")
+            if server.library_registry.active_library().uuid != original.uuid:
+                server.library_switch.switch_to(original.uuid)
+            else:
+                service.start()
+
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch
     ):

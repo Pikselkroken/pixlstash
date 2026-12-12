@@ -375,17 +375,18 @@ class LibrarySwitchService:
         # watching it: its trainer trains on, its GPU lease is given up to the
         # other library's work, and its LoRA is not imported until this
         # library opens again. A queued run counts too: the worker claims it
-        # while it is still "queued" and launches it after the close.
+        # while it is still "queued" and launches it after the close. One read
+        # takes every status, so a run the worker starts meanwhile is seen as
+        # either queued or running.
         vault = self._server.vault
         if vault is not None:
-            runs = training_runs.unfinished_runs(vault.hub, vault.library_uuid)
-            run = (
-                runs[0]
-                if runs
-                else training_runs.next_queued_run(vault.hub, vault.library_uuid)
-            )
-            if run is not None:
-                return f'LoRA training "{run["name"]}" has not finished'
+            runs = [
+                run
+                for run in training_runs.busy_runs(vault.hub)
+                if run["library_uuid"] == vault.library_uuid
+            ]
+            if runs:
+                return f'LoRA training "{runs[0]["name"]}" has not finished'
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             if isinstance(task, dict) and task.get("status") == "in_progress":
                 return "an import is still running"
