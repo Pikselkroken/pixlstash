@@ -64,6 +64,9 @@ let recipeThrows = false;
 // What a read of pictures by id (`/pictures?id=…&fields=grid`) answers.
 let gridRows = [];
 
+// What `POST /stacks` answers; set by the tests that stack from the strip.
+const postMock = vi.fn();
+
 const getMock = vi.fn(async (url) => {
   if (typeof url === "string" && url.includes("/recipe")) {
     if (recipeThrows) {
@@ -101,7 +104,11 @@ vi.mock("../../utils/apiClient", async () => ({
   API_BASE_URL: "/api/v1",
   onSessionReset: () => () => {},
   sessionContext: { value: null },
-  apiClient: { get: (...a) => getMock(...a), post: vi.fn(), delete: vi.fn() },
+  apiClient: {
+    get: (...a) => getMock(...a),
+    post: (...a) => postMock(...a),
+    delete: vi.fn(),
+  },
   appendShareToken: (u) => u,
   isReadOnly: (await import("vue")).ref(false),
 }));
@@ -192,6 +199,7 @@ beforeEach(() => {
   recipeThrows = false;
   gridRows = [];
   getMock.mockClear();
+  postMock.mockReset();
   isReadOnly.value = false;
 });
 
@@ -1367,7 +1375,134 @@ describe("the lightbox Edit tab", () => {
     await flush();
     await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
     expect(stripVerb("delete")).toBeNull();
+    expect(stripVerb("stack")).toBeNull();
     expect(stripVerb("save")).not.toBeNull();
+    thumb.remove();
+  });
+
+  it("Shift-click picks the run from the last pick, or the picture on screen", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+      { id: 2, tags: [], format: "png" },
+    ]);
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    // Nothing picked: the run starts on the picture on screen.
+    filmstrip.vm.$emit("pick-range", { id: 3, index: 2 });
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5", "3"]);
+    // Carried on from the last pick, without picking it twice.
+    filmstrip.vm.$emit("pick-range", { id: 2, index: 4 });
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual(["7", "5", "3", "9", "2"]);
+    // A run leftwards is picked in its own direction, ending on the click.
+    wrapper.vm.filmstripPicks = ["9"];
+    filmstrip.vm.$emit("pick-range", { id: 5, index: 1 });
+    await flush();
+    expect(wrapper.vm.filmstripPicks).toEqual(["9", "3", "5"]);
+  });
+
+  it("stacks the picks in the strip's order and folds them at once", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    const thumb = document.body.appendChild(document.createElement("button"));
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    // Picked out of order; one thumb alone has nothing to stack with.
+    await rightClickStrip(wrapper, { id: 9, index: 3 }, thumb);
+    expect(stripVerb("stack").disabled).toBe(true);
+    expect(stripVerb("stack").textContent).toContain("Pick two or more");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    for (const id of [9, 5]) filmstrip.vm.$emit("pick", { id });
+    await flush();
+    // The server picks 9 as the cover.
+    postMock.mockResolvedValue({
+      data: { id: 60, picture_ids: [9, 5] },
+    });
+    await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
+    expect(stripVerb("stack").disabled).toBe(false);
+    expect(stripVerb("stack").textContent).toContain("Stack 2 pictures");
+    stripVerb("stack").click();
+    await flush();
+    await flush();
+    expect(postMock).toHaveBeenCalledWith("/stacks", { picture_ids: [5, 9] });
+    expect(stripMenu()).toBeNull();
+    expect(wrapper.vm.filmstripPicks).toEqual([]);
+    expect(wrapper.emitted("lightbox-change")).toContainEqual([
+      { imageId: 7, fields: { stack: true }, stackId: "60" },
+    ]);
+    // Folded under the server's cover, where the cover was in the strip.
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(2);
+    // The two now share a stack, so stacking them again is refused.
+    wrapper.vm.filmstripPicks = ["9", "5"];
+    await rightClickStrip(wrapper, { id: 9, index: 2 }, thumb);
+    expect(stripVerb("stack").disabled).toBe(true);
+    expect(stripVerb("stack").textContent).toContain("Already stacked");
+    thumb.remove();
+  });
+
+  it("keeps the picture on screen when it folds under another cover", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png", stack_id: 40, stack_count: 3 },
+      { id: 3, tags: [], format: "png" },
+    ]);
+    const thumb = document.body.appendChild(document.createElement("button"));
+    postMock.mockResolvedValue({
+      data: { id: 40, picture_ids: [5, 8, 9, 7] },
+    });
+    wrapper.vm.filmstripPicks = ["7", "5"];
+    await rightClickStrip(wrapper, { id: 5, index: 1 }, thumb);
+    // The shut stack's members count, as the server merges it whole.
+    expect(stripVerb("stack").textContent).toContain("Stack 4 pictures");
+    stripVerb("stack").click();
+    await flush();
+    await flush();
+    expect(wrapper.vm.image.id).toBe(7);
+    expect(wrapper.vm.image.stack_id).toBe(40);
+    expect(wrapper.vm.image.stack_position).toBe(3);
+    // Its stack opens for it, so the picture on screen is still in the strip.
+    const ids = wrapper.vm.filmstripImages.map((item) => String(item.id));
+    expect(ids).toContain("7");
+    expect(ids).toContain("3");
+    thumb.remove();
+  });
+
+  it("keeps the strip and the picks when the server refuses a stack", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+    ]);
+    const thumb = document.body.appendChild(document.createElement("button"));
+    const error = vi.spyOn(useNoticeStore(), "error");
+    const refusal = new Error("locked");
+    refusal.response = {
+      status: 423,
+      data: { detail: "A locked set would grow." },
+    };
+    postMock.mockRejectedValue(refusal);
+    const filmstrip = wrapper.findComponent({ name: "LightboxFilmstrip" });
+    for (const id of [5, 3]) filmstrip.vm.$emit("pick", { id });
+    await flush();
+    await rightClickStrip(wrapper, { id: 3, index: 2 }, thumb);
+    stripVerb("stack").click();
+    await flush();
+    await flush();
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Couldn't stack those pictures."),
+      { key: "filmstrip-stack" },
+    );
+    expect(wrapper.vm.filmstripPicks).toEqual(["5", "3"]);
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 5, 3]);
+    expect(wrapper.emitted("lightbox-change")).toBeUndefined();
     thumb.remove();
   });
 

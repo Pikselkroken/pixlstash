@@ -944,6 +944,28 @@
               <v-icon class="ctx-icon">mdi-download</v-icon>
               {{ filmstripMenuView.saveLabel }}
             </button>
+            <button
+              v-if="!isReadOnly"
+              class="ctx-item"
+              role="menuitem"
+              type="button"
+              data-verb="stack"
+              :disabled="!!filmstripMenuView.stackReason"
+              @click="stackFromFilmstripMenu"
+            >
+              <Tooltip
+                :text="
+                  filmstripMenuView.stackReason ||
+                  'Stack these pictures under one cover'
+                "
+                activator="parent"
+              />
+              <v-icon class="ctx-icon">mdi-layers</v-icon>
+              {{ filmstripMenuView.stackLabel }}
+              <span v-if="filmstripMenuView.stackReason" class="ctx-meta">{{
+                FILMSTRIP_STACK_NOTES[filmstripMenuView.stackReason]
+              }}</span>
+            </button>
             <template v-if="filmstripMenu.picked">
               <div class="ctx-sep" role="separator" />
               <button
@@ -1001,6 +1023,7 @@
         :picked-ids="filmstripPicks"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
+        @pick-range="onFilmstripPickRange"
         @context-menu="onFilmstripContextMenu"
         @toggle-expand="toggleFilmstripStackExpand"
         @prefetch="prefetchFilmstripStackMembers"
@@ -1437,7 +1460,11 @@ import {
   getCharacterName,
   addCharacterFacesByFaceId,
 } from "../../api/characters";
-import { listStackPictures, setStackOrder } from "../../api/stacks";
+import {
+  createStack,
+  listStackPictures,
+  setStackOrder,
+} from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
 import { recipeForPanel } from "../../utils/pictureRecipe.js";
 import { listProjects } from "../../api/projects";
@@ -5613,10 +5640,11 @@ watch(
   { immediate: true },
 );
 
-// ── Filmstrip picks: Ctrl/Cmd-click ──────────────────────────────────────
+// ── Filmstrip picks: Ctrl/Cmd-click, Shift-click ─────────────────────────
 // Ids, in the order picked, as many as the reader picks. The picture on
 // screen is never picked for them: Compare with one pick lays the picture on
-// screen under it, so a Delete of the picks never takes it unasked.
+// screen under it, so a Delete of the picks never takes it unasked. Only a
+// Shift-click run that starts on it takes it, as the reader asked.
 const filmstripPicks = ref([]);
 
 function onFilmstripPick(item) {
@@ -5626,6 +5654,32 @@ function onFilmstripPick(item) {
   filmstripPicks.value = picks.includes(id)
     ? picks.filter((pick) => pick !== id)
     : [...picks, id];
+}
+
+// Shift-click adds the run of thumbs from the last pick, or from the picture
+// on screen when nothing is picked, up to this one. They are added in the
+// direction of the run, so the thumb clicked is the last pick and the next
+// Shift-click carries on from it.
+function onFilmstripPickRange(item) {
+  const id = item?.id == null ? "" : String(item.id);
+  if (!id) return;
+  const picks = filmstripPicks.value;
+  const anchor = picks.length
+    ? picks[picks.length - 1]
+    : String(image.value?.id ?? "");
+  const order = filmstripIndexById.value;
+  const from = order.get(anchor);
+  const to = order.get(id);
+  if (from == null || to == null) {
+    if (!picks.includes(id)) filmstripPicks.value = [...picks, id];
+    return;
+  }
+  const run = filmstripImages.value
+    .slice(Math.min(from, to), Math.max(from, to) + 1)
+    .map((item) => (item?.id == null ? "" : String(item.id)))
+    .filter((runId) => runId && !picks.includes(runId));
+  if (to < from) run.reverse();
+  if (run.length) filmstripPicks.value = [...picks, ...run];
 }
 
 const FILMSTRIP_PICK_REASON =
@@ -5667,6 +5721,25 @@ function filmstripCompareReasonFor(ids) {
   return compareBlockReason(
     pair.map((id) => filmstripRow(id) || { id, format: "png" }),
   );
+}
+
+const FILMSTRIP_STACK_PICK_REASON =
+  "Ctrl-click or Shift-click thumbs to pick the pictures to stack";
+const FILMSTRIP_STACK_SAME_REASON = "These pictures are already one stack";
+const FILMSTRIP_STACK_NOTES = {
+  [FILMSTRIP_STACK_PICK_REASON]: "Pick two or more",
+  [FILMSTRIP_STACK_SAME_REASON]: "Already stacked",
+};
+
+function filmstripStackReasonFor(ids) {
+  if (ids.length < 2) return FILMSTRIP_STACK_PICK_REASON;
+  const stackIds = new Set(
+    ids.map((id) => getPictureStackId(filmstripRow(id))),
+  );
+  if (stackIds.size === 1 && !stackIds.has(null)) {
+    return FILMSTRIP_STACK_SAME_REASON;
+  }
+  return null;
 }
 
 const filmstripCompareReason = computed(() =>
@@ -5713,6 +5786,9 @@ const filmstripMenuView = computed(() => {
     compareLabel: count === 1 ? "Compare with the picture on screen" : "Compare",
     compareReason: filmstripCompareReasonFor(menu.ids),
     saveLabel: `Save ${pictures}`,
+    // The server merges a shut stack whole, so count its members too.
+    stackLabel: doomed > 1 ? `Stack ${doomedPictures}` : "Stack",
+    stackReason: filmstripStackReasonFor(menu.ids),
     deleteLabel: props.inScrapheap
       ? `Delete ${many ? `${pictures} ` : ""}forever…`
       : doomed > 1
@@ -5771,6 +5847,103 @@ async function saveFromFilmstripMenu() {
   const rows = ids.map(filmstripRow);
   if (rows.length === 1 && rows[0]) await saveMedia(rows[0]);
   else if (rows.length) await savePictures(rows);
+}
+
+// Stacks the pictures in the strip's order: a merge of stacks keeps the one
+// that comes first there. The server picks the cover itself, by score.
+async function stackFromFilmstripMenu() {
+  const menu = filmstripMenu.value;
+  filmstripMenu.value = null;
+  // Most of the thumbs are about to fold under the cover.
+  lightboxCanvasRef.value?.focus?.();
+  if (!menu || isReadOnly.value || filmstripStackReasonFor(menu.ids)) return;
+  const order = filmstripIndexById.value;
+  const at = (id) => order.get(id) ?? Infinity;
+  const ids = [...menu.ids].sort((a, b) => at(a) - at(b));
+  let stack;
+  try {
+    stack = await createStack(ids.map(Number));
+  } catch (err) {
+    console.error(
+      `Failed to stack pictures ${ids.join(", ")} from the filmstrip`,
+      err,
+    );
+    noticeStore.error(
+      `Couldn't stack those pictures. ${errorDetail(err) || "Try again."}`,
+      { key: "filmstrip-stack" },
+    );
+    return;
+  }
+  const stacked = new Set(ids);
+  filmstripPicks.value = filmstripPicks.value.filter((id) => !stacked.has(id));
+  placeNewLightboxStack(stack);
+  emit("lightbox-change", {
+    imageId: image.value?.id ?? null,
+    fields: { stack: true },
+    stackId: String(stack.id),
+  });
+}
+
+/**
+ * Show a stack made here at once. The strip draws the snapshot frozen on
+ * open, which the grid's refetch does not reach until the lightbox closes, so
+ * every member takes its new place there: the stack folds under the cover the
+ * server chose, and a picture on screen that folded away stays shown with its
+ * stack opened for it.
+ *
+ * @param {Object} stack - the `POST /stacks` response, members in stack order.
+ */
+function placeNewLightboxStack(stack) {
+  const memberIds = Array.isArray(stack?.picture_ids)
+    ? stack.picture_ids.map(String)
+    : [];
+  if (stack?.id == null || memberIds.length < 2) return;
+  const stackId = String(stack.id);
+  const count = memberIds.length;
+  const placeById = new Map(
+    memberIds.map((id, position) => [
+      id,
+      {
+        stack_id: stack.id,
+        stackId: stack.id,
+        stack_position: position,
+        stackPosition: position,
+        stack_count: count,
+        stackCount: count,
+      },
+    ]),
+  );
+  // Stacks merged into this one leave their cached members behind.
+  const touched = new Set([stackId]);
+  const place = (item) => {
+    const where = placeById.get(String(item?.id));
+    if (!where) return item;
+    const before = getPictureStackId(item);
+    if (before) touched.add(before);
+    return { ...item, ...where };
+  };
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(place);
+  const shown = placeById.get(String(image.value?.id));
+  if (shown) Object.assign(image.value, shown);
+  const nextMembers = new Map(lightboxExpandedStackMembers.value);
+  for (const key of touched) nextMembers.delete(key);
+  lightboxExpandedStackMembers.value = nextMembers;
+  // Re-record each stack's signature, or the next grid repaint reads the new
+  // stack as a restructure and sends the reader to its cover.
+  const signatures = new Map(lightboxStackSignatures.value);
+  for (const key of signatures.keys()) {
+    signatures.set(key, getLightboxStackSignature(key));
+  }
+  lightboxStackSignatures.value = signatures;
+  if (lightboxExpandedStackIds.value.has(stackId)) {
+    void ensureLightboxStackMembersLoaded(
+      stackId,
+      allImageById.value.get(memberIds[0]) ?? null,
+      { force: true },
+    );
+  }
+  void ensureLightboxFilmstripForImage();
 }
 
 // The picks leave the picks as the grid removes them (`removePictures`): a
