@@ -610,9 +610,15 @@ onUnmounted(() => {
 const STRENGTH_SAVE_MS = 500;
 /** Strengths let go of and not saved yet: layerId -> {setId, setName, layerId, name, value, before, timer}. */
 const pendingStrengths = new Map();
-// Saves run one after another: each sends the whole membership, read when it runs, so two saves
-// in flight cannot each put back the strength the other changed.
+// Every save runs after the one before it lands. A membership save sends the whole set, read when it
+// runs, so two saves in flight cannot each put back the strength the other changed.
 let saveChain = Promise.resolve();
+
+function queueSave(job) {
+  const next = saveChain.then(job);
+  saveChain = next.catch((e) => console.error("A skin detail save failed unexpectedly", e));
+  return next;
+}
 
 function commitStrength(layer, value) {
   const set = selectedSet.value;
@@ -632,20 +638,31 @@ function commitStrength(layer, value) {
 
 /** Saves every strength still waiting, now: before the set or person changes, or the section goes. */
 function flushStrengths() {
-  for (const pending of [...pendingStrengths.values()]) {
-    clearTimeout(pending.timer);
-    saveStrength(pending);
-  }
+  for (const pending of [...pendingStrengths.values()]) saveStrength(pending);
 }
 
-/** Saves one layer's strength in its set and offers Undo. `before` null is the Undo itself. */
+/** The slider shows the set's strength again, unless it has been moved since. */
+function dropDraft(setId, layerId) {
+  if (selectedSetId.value !== setId || pendingStrengths.has(layerId)) return;
+  const { [layerId]: _saved, ...rest } = drafts.value;
+  drafts.value = rest;
+}
+
+/** Saves one layer's strength in its set and offers Undo. `before` null is the Undo itself, which
+ * also replaces a change to that layer still waiting to be saved. */
 function saveStrength({ setId, setName, layerId, name, value, before }) {
+  clearTimeout(pendingStrengths.get(layerId)?.timer);
   pendingStrengths.delete(layerId);
-  saveChain = saveChain.then(async () => {
+  return queueSave(async () => {
     const set = skin.sets.value.find((s) => s.id === setId);
-    // Removed from the set (or the set deleted) meanwhile: nothing to save it into.
-    if (!set?.layers.some((m) => m.layer_id === layerId)) return;
-    const ok = await runSave(() =>
+    if (!set?.layers.some((m) => m.layer_id === layerId)) {
+      console.warn(
+        `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
+      );
+      dropDraft(setId, layerId);
+      return;
+    }
+    const ok = await attemptSave(() =>
       skin.saveSet(setId, {
         layers: set.layers.map((m) => ({
           layer_id: m.layer_id,
@@ -653,13 +670,9 @@ function saveStrength({ setId, setName, layerId, name, value, before }) {
         })),
       }),
     );
-    if (!ok) return;
-    // The set now holds it; a slider moved again since keeps its own draft.
-    if (selectedSetId.value === setId && !pendingStrengths.has(layerId)) {
-      const { [layerId]: _saved, ...rest } = drafts.value;
-      drafts.value = rest;
-    }
-    if (before == null || before === value) return;
+    // Saved, or not and the error says so: either way the slider shows what the set holds.
+    dropDraft(setId, layerId);
+    if (!ok || before == null || before === value) return;
     noticeStore.success(`Saved ${name} at ${fmt(value)} in ${setName}.`, {
       key: `skin-detail-strength-${setId}-${layerId}`,
       action: {
@@ -668,11 +681,14 @@ function saveStrength({ setId, setName, layerId, name, value, before }) {
       },
     });
   });
-  return saveChain;
 }
 
-/** Saves a membership change, keeping the user's message on failure. */
-async function runSave(run) {
+/** Saves a change after any save still out, keeping the user's message on failure. */
+function runSave(run) {
+  return queueSave(() => attemptSave(run));
+}
+
+async function attemptSave(run) {
   saving.value = true;
   try {
     await run();

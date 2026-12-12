@@ -460,6 +460,51 @@ describe("SkinDetailSection", () => {
     });
   });
 
+  // Undo is the last word: a drag still waiting to be saved when it is pressed is not saved after it.
+  it("Undo pressed while a newer drag waits is not overwritten by that drag", async () => {
+    let sets = SETS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const notices = useNoticeStore();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.6";
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    input.element.value = "0.4";
+    await input.trigger("input");
+    await input.trigger("change");
+    const saved = notices.notices.find((n) => n.key === "skin-detail-strength-1-8");
+    notices.invokeAction(saved.id);
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinSet.mock.calls.map(([, , body]) => body.layers[1].strength)).toEqual([0.6, 0.8]);
+    expect(wrapper.get('[data-testid="skin-detail-strength-8"]').element.value).toBe("0.8");
+  });
+
+  // A save that fails says so and the slider goes back to what the set holds, not an unsaved value.
+  it("a failed strength save puts the slider back to the saved strength", async () => {
+    skinApi.patchSkinSet.mockRejectedValue(new Error("offline"));
+    const wrapper = mountSection();
+    await settle();
+    const notices = useNoticeStore();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.3";
+    await input.trigger("input");
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(1);
+    expect(notices.notices.some((n) => n.key === "skin-detail-save" && n.level === "error")).toBe(true);
+    expect(notices.notices.some((n) => n.key === "skin-detail-strength-1-8")).toBe(false);
+    expect(wrapper.vm.drafts).toEqual({});
+  });
+
   // The person picker answers in text; choosing the second person shows that person.
   it("choosing another person shows that person's sets", async () => {
     picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 5 }]);
