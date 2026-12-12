@@ -987,24 +987,25 @@
 .image-grid--justified .image-card-stack-expanded .selection-overlay {
   outline-offset: calc(-1 * var(--space-1));
 }
-/* Compact mode has no gap for the mat: no fill, and a 2px line in the stack's
-   hue just inside the photos' outer edge, over the picture but under the
-   badges. */
-.compact-mode .stack-run-mark {
+/* The compact square grid has no gap for the mat: no fill, and a 2px line in
+   the mat's colour just inside the photos' outer edge, over the picture but
+   under the badges. The justified grid keeps its 2px seam in compact mode too,
+   so there the mat fills the seam as above. */
+.compact-mode:not(.image-grid--justified) .stack-run-mark {
   inset: 0;
   border-radius: 0;
   background: none;
   border-block: var(--space-1) solid
-    hsl(var(--stack-hue) 60% var(--stack-mark-line-lightness));
+    hsl(var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness));
   z-index: var(--z-raised);
 }
-.compact-mode .stack-run-mark--start {
+.compact-mode:not(.image-grid--justified) .stack-run-mark--start {
   border-left: var(--space-1) solid
-    hsl(var(--stack-hue) 60% var(--stack-mark-line-lightness));
+    hsl(var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness));
 }
-.compact-mode .stack-run-mark--end {
+.compact-mode:not(.image-grid--justified) .stack-run-mark--end {
   border-right: var(--space-1) solid
-    hsl(var(--stack-hue) 60% var(--stack-mark-line-lightness));
+    hsl(var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness));
 }
 
 /* The members of an open stack sit on the mat, so they drop the resting drop

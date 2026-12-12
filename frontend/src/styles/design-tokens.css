@@ -558,19 +558,13 @@
      STACK MAT - the solid surface in the gap round an open stack's pictures in
      the grid, its cover tab, and a closed stack's tab and deck edges. The hue
      comes from the stack (`--stack-hue`); these set the rest, so a stack keeps
-     the same colour on every row. One value for both themes: the mat is dark,
+     the same colour on every row. The compact square grid, which has no gap,
+     draws a 2px line in the same colour just inside the pictures. One value for both themes: the mat is dark,
      so the tab's `on-dark-surface` label is 4.75:1 on the lightest of the eight
      hues (70) and 9.2:1 on the darkest (258).
      --------------------------------------------------------------------------- */
   --stack-mat-saturation: 38%;
   --stack-mat-lightness: 30%;
-
-  /* STACK MARK - compact mode has no gap for the mat, so an open stack keeps a
-     2px line just inside its pictures instead (#3670). It clears the 3:1 floor
-     for marks on the grid canvas for all eight hues: 3.0:1 at worst in light
-     (yellow-green, 70, on #e7e5e1), 3.5:1 in dark (258). Light value here; dark
-     below. */
-  --stack-mark-line-lightness: 34%;
 }
 
 /* The dark theme's tag colours: each hue lifted until it reads on the dark
@@ -600,8 +594,6 @@
   --tag-white: 255, 255, 255;
   --tag-grey: 150, 150, 150;
   --tag-silver: 200, 205, 210;
-
-  --stack-mark-line-lightness: 60%;
 }
 
 /* Honour the OS "reduce motion" setting everywhere. Non-negotiable. */
