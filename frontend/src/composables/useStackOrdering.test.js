@@ -347,9 +347,9 @@ describe("useStackOrdering: a selection change does not walk the grid", () => {
 });
 
 describe("useStackOrdering: making a stack while the grid streams in (#3417)", () => {
-  async function stackOf(grid) {
+  async function stackOf(grid, pictureIds = [1, 2], { loading = false } = {}) {
     const { createStack } = await import("../api/stacks");
-    createStack.mockResolvedValue({ id: 9, picture_ids: [1, 2] });
+    createStack.mockResolvedValue({ id: 9, picture_ids: pictureIds });
     const fetched = grid.filter((img) => img.id != null);
     const deps = {
       allGridImages: ref(grid),
@@ -367,6 +367,7 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
       selectedImageIds: ref([1, 2]),
       preserveScrollOnNextFetch: ref(false),
       loadFoldsStacks: ref(true),
+      imagesLoading: ref(loading),
     };
     const refetch = vi.fn();
     const stack = useStackOrdering(deps, {}, vi.fn(), {
@@ -412,10 +413,60 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     expect(grid.value.map((img) => img.id)).toEqual([1, null, 5]);
   });
 
-  it("still folds the stack at once on a fully loaded grid", async () => {
+  it("folds the stack at once on a fully loaded grid, with no refetch (#3709)", async () => {
     const { grid, refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }]);
     expect(grid.value.map((img) => img.id)).toEqual([1, 3]);
     expect(grid.value[0].stack_id).toBe(9);
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's cover when the grid sort puts it second (#3709)", async () => {
+    // The server ranked picture 2 the cover; the grid shows 1 before it.
+    const { grid, refetch } = await stackOf(
+      [{ id: 1 }, { id: 2 }, { id: 3 }],
+      [2, 1],
+    );
+    expect(grid.value.map((img) => img.id)).toEqual([2, 3]);
+    expect(grid.value[0].stackCount).toBe(2);
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it("still refetches when a member is not in the grid", async () => {
+    // A merge brought in picture 8, hidden inside its old stack.
+    const { grid, refetch } = await stackOf(
+      [{ id: 1 }, { id: 2 }, { id: 3 }],
+      [8, 1, 2],
+    );
+    expect(grid.value[0].stack_id).toBe(9);
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
+  });
+
+  it("still refetches under the stack-time sort, which moves the stack", async () => {
+    useSortStore().selectedSort = "STACK_UPDATED_AT";
+    const { refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
+  });
+
+  it("still refetches under the likeness sort, which the write re-ranks", async () => {
+    useSortStore().selectedSort = "LIKENESS_GROUPS";
+    const { refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
+  });
+
+  it("still refetches while a read from before the write is under way", async () => {
+    const { refetch } = await stackOf([{ id: 1 }, { id: 2 }, { id: 3 }], [1, 2], {
+      loading: true,
+    });
+    expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
+  });
+
+  it("still refetches when a member was already in a stack", async () => {
+    // Picture 2 is the visible cover of an open or merged stack 4.
+    const { refetch } = await stackOf([
+      { id: 1 },
+      { id: 2, stack_id: 4, stack_position: 0 },
+      { id: 3 },
+    ]);
     expect(refetch).toHaveBeenCalledWith({ force: true, preserveScroll: true });
   });
 });
