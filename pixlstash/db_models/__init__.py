@@ -79,6 +79,7 @@ from .user_token import UserToken  # noqa: F401
 from .video_copy import VideoCopy  # noqa: F401
 from .studio import Scene, SceneTake, StudioFavourite, StudioItem  # noqa: F401
 from .skin_detail import (  # noqa: F401
+    SkinDetailApplied,
     SkinDetailLayer,
     SkinDetailSet,
     SkinDetailSetLayer,

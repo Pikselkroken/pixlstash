@@ -1990,6 +1990,14 @@ combined, 0 pixels different.
   set out of the drawing; the plugin's `people` takes it too, and a layer not in the set is a 422. It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through
   the CORS middleware, `expose_headers`).
 - **Landmarks** are measured once per server by `landmark_app()` (CPU, reused), not per request.
+- **A layer is drawn on a picture once** (`skin_detail_applied`, migration 0166, PK `(picture_id, layer_id)`,
+  both keys cascade). `draw_people` returns the layer ids it drew on at least one face; the plugin puts them on
+  its picture context as `drawn_layer_ids`, and `apply_plugin_to_pictures` records them on the output picture.
+  `import_derived_outputs` copies the source's rows to every derived picture (any plugin, Open-with edit copies),
+  since the marks are in its pixels too. `picture_context` gives each person `applied`: their layers already on
+  the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
+  `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
+  The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
 
 ---
 

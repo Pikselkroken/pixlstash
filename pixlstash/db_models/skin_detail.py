@@ -7,6 +7,9 @@ under the vault, named by ``map_file``; the file holds the CIELAB arrays, the sh
 A **set** is a saved thing too: a name, a colour, and an ordered list of layer references, each with a strength.
 A layer can be in several sets. The order of a set's layers is display order only: drawing is order-free.
 
+A picture that skin detail was drawn on keeps which layers are on it (``skin_detail_applied``), so a later run
+leaves those layers out unless the user asks to draw them again.
+
 Every row belongs to one person (``character_id``), and a set's layer must belong to the same person. That is
 checked in the routes, which return 404 or 422 for anything else.
 """
@@ -91,4 +94,35 @@ class SkinDetailSetLayer(LibraryScoped, table=True):
     strength: float = Field(nullable=False)
 
 
-__all__ = ["SkinDetailLayer", "SkinDetailSet", "SkinDetailSetLayer"]
+class SkinDetailApplied(LibraryScoped, table=True):
+    """A layer that is already drawn on a picture.
+
+    Written when a skin-detail run makes the picture, and copied to every picture derived from it
+    (``image_plugins/service.import_derived_outputs``), since the marks are in its pixels too.
+    """
+
+    __tablename__ = "skin_detail_applied"
+
+    picture_id: int = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("picture.id", ondelete="CASCADE"),
+            primary_key=True,
+        )
+    )
+    layer_id: int = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("skin_detail_layer.id", ondelete="CASCADE"),
+            primary_key=True,
+            index=True,
+        )
+    )
+
+
+__all__ = [
+    "SkinDetailApplied",
+    "SkinDetailLayer",
+    "SkinDetailSet",
+    "SkinDetailSetLayer",
+]
