@@ -497,8 +497,6 @@ class InferenceEngine:
         service = self.pixlstash_tagger_service
         if service.is_loaded():
             return True
-        if service.needs_download():
-            service.download()
         return self.lifecycle.ensure_tagging_ready(
             self.wd14_service,
             service,
@@ -648,29 +646,30 @@ class InferenceEngine:
                 else 1
             ),
         )
-        if pixlstash_tagger_service.needs_download():
-            pixlstash_tagger_service.download()
-        missing_tagger_files = [
-            path
-            for path in (
-                pixlstash_tagger_service._model_path,
-                pixlstash_tagger_service._meta_path,
-                pixlstash_tagger_service._config_path,
-            )
-            if not os.path.isfile(path)
-        ]
-        if missing_tagger_files:
-            logger.warning(
-                "PixlStash tagger files missing (%s), disabling.",
-                ", ".join(missing_tagger_files),
-            )
-            pixlstash_tagger_enabled = False
-        else:
-            logger.info(
-                "PixlStash tagger loaded (version %d) from %s",
-                pixlstash_tagger_service.version(),
-                pixlstash_tagger_service._model_path,
-            )
+        if pixlstash_tagger_enabled:
+            if pixlstash_tagger_service.needs_download():
+                pixlstash_tagger_service.download()
+            missing_tagger_files = [
+                path
+                for path in (
+                    pixlstash_tagger_service._model_path,
+                    pixlstash_tagger_service._meta_path,
+                    pixlstash_tagger_service._config_path,
+                )
+                if not os.path.isfile(path)
+            ]
+            if missing_tagger_files:
+                logger.warning(
+                    "PixlStash tagger files missing (%s), disabling.",
+                    ", ".join(missing_tagger_files),
+                )
+                pixlstash_tagger_enabled = False
+            else:
+                logger.info(
+                    "PixlStash tagger loaded (version %d) from %s",
+                    pixlstash_tagger_service.version(),
+                    pixlstash_tagger_service._model_path,
+                )
 
         vram_budget = VramBudget(device)
         vram_budget.set_budget_gb(max_vram_gb)
@@ -686,7 +685,7 @@ class InferenceEngine:
             silent=True,
             vram_budget=vram_budget,
         )
-        if wd14_service.needs_download():
+        if wd14_enabled and wd14_service.needs_download():
             # Best-effort, mirroring the PixlStash tagger above: a transient
             # model-download failure (e.g. a HuggingFace 429) must disable WD14
             # tagging, not propagate out of engine creation and fail the
@@ -696,7 +695,7 @@ class InferenceEngine:
                 wd14_service.download()
             except Exception as exc:
                 logger.warning("WD14 tagger download failed (%s), disabling.", exc)
-        if wd14_service.needs_download():
+        if wd14_enabled and wd14_service.needs_download():
             logger.warning("WD14 tagger model not found in %s, disabling.", model_dir)
             wd14_enabled = False
 
