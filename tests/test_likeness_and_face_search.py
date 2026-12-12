@@ -1683,6 +1683,21 @@ def test_search_upload_refuses_missing_or_oversize_content_length(path):
     assert reached and not sent
 
 
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_refuses_a_transfer_encoding(path):
+    """A chunked body is framed by its chunks, not by a Content-Length sent
+    beside it, so that length bounds nothing. httptools refuses the pair, but
+    h11 hands both headers to the app."""
+    full = f"/api/v1{path}"
+    length = (b"content-length", b"10")
+    reached, sent = _run_upload_middleware(
+        full, [length, (b"transfer-encoding", b"chunked")]
+    )
+    assert not reached and _status(sent) == 411
+    reached, sent = _run_upload_middleware(full, [length])
+    assert reached and not sent
+
+
 def test_search_upload_length_gate_leaves_other_routes_alone():
     """N3. Imports and every other route stream large bodies on purpose, so the
     length gate must not touch them, even without a declared length."""

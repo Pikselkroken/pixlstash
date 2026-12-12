@@ -200,8 +200,10 @@ class SearchUploadLengthMiddleware:
     Starlette parses a multipart body before the handler runs, so the per-file
     caps only bound what the handler reads. This checks the declared
     ``Content-Length`` of the three search routes against the file count times
-    the per-file cap, and refuses a POST to them that declares no length. Scoped
-    to those routes on purpose: imports stream very large files.
+    the per-file cap, and refuses a POST to them that declares no length. A
+    ``Transfer-Encoding`` counts as no length: the chunks frame the body, not a
+    ``Content-Length`` sent beside them. Scoped to those routes on purpose:
+    imports stream very large files.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -219,7 +221,8 @@ class SearchUploadLengthMiddleware:
             (value for name, value in scope["headers"] if name == b"content-length"),
             None,
         )
-        if declared is None:
+        chunked = any(name == b"transfer-encoding" for name, _ in scope["headers"])
+        if declared is None or chunked:
             response = JSONResponse(
                 {"detail": "A Content-Length is required for this upload."},
                 status_code=411,
