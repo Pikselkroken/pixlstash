@@ -18,6 +18,7 @@ from pixlstash.tagger_plugins.pixlstash_tagger import (
     QUALITY_CROP_TAG_WHITELIST,
 )
 from pixlstash.tasks.tag_task import TagTask
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from tests.utils import named_pipe
 
 
@@ -142,8 +143,9 @@ class _FakeDb:
 
     def __init__(self, image_root, registry=None):
         self.image_root = image_root
-        if registry is not None:
-            self.unprocessable_images = registry
+        self.unprocessable_images = (
+            registry if registry is not None else UnprocessableImageRegistry()
+        )
 
 
 class _RecordingRegistry:
@@ -297,6 +299,7 @@ class _PredictionDb:
     def __init__(self, image_root, picture_ids):
         self.image_root = image_root
         self._picture_ids = picture_ids
+        self.unprocessable_images = UnprocessableImageRegistry()
         self.prediction_calls = []
         self.tag_payloads = []
         self.cleared_sentinels = []

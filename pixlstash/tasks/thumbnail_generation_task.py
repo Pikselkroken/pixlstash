@@ -113,9 +113,7 @@ class ThumbnailGenerationTask(BaseTask):
                     resolved,
                 )
             return None
-        registry = getattr(self._db, "unprocessable_images", None)
-        if registry is not None:
-            registry.read_succeeded(pic.id)
+        self._db.unprocessable_images.read_succeeded(pic.id)
         if not isinstance(img, Image.Image):
             img = Image.fromarray(img)
 

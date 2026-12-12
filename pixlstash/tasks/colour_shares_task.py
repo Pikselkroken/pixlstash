@@ -90,9 +90,7 @@ class ColourSharesTask(BaseTask):
                 error=exc,
             )
             return None
-        registry = getattr(self._db, "unprocessable_images", None)
-        if registry is not None:
-            registry.read_succeeded(pic.id)
+        self._db.unprocessable_images.read_succeeded(pic.id)
         return summary
 
     def _mark_unreadable(self, pic, path, reason: str, *, error=None) -> None:

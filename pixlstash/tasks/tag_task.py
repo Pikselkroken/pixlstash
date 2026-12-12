@@ -379,9 +379,7 @@ class TagTask(BaseTask):
                         self._mark_unprocessable(pic, file_path, read_error)
                     return None
                 preloaded_images[file_path] = img
-            registry = getattr(self._db, "unprocessable_images", None)
-            if registry is not None:
-                registry.read_succeeded(pic.id)
+            self._db.unprocessable_images.read_succeeded(pic.id)
             w, h = img.size
             if valid_faces:
                 largest_face = max(
