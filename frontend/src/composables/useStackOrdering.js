@@ -11,7 +11,6 @@ import {
 } from "../utils/stack.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import {
-  applyStackBadgeTint,
   arraysEqualByString,
   getStackColor,
   getStackColorIndexFromId,
@@ -879,34 +878,47 @@ export function useStackOrdering(
   }
 
   // ── Stack visual functions ────────────────────────────────────────────────
-  // The badge glyph's tint, not the raw stack colour: see `applyStackBadgeTint`
-  // for why the field colour cannot be used at glyph scale. Null when the tile
-  // has no stack colour, which the badge renders as its untinted default.
-  function getStackBadgeTint(img) {
-    return applyStackBadgeTint(getStackCardColor(img));
+  // The stack's hue, which the grid draws its mat, its cover tab and a closed
+  // stack's deck edges from, at the theme's `--stack-mat-*` lightness. Null when
+  // the tile has no `hsl()` stack colour, which draws the untinted badge.
+  function getStackMatHue(img) {
+    return getStackHue(getStackCardColor(img));
   }
 
   /**
-   * The open-stack mark for one tile (#3670): a thin outline round the whole
-   * run of members, and a faint fill behind them, both drawn from the stack's
-   * hue alone. The theme sets the lightness, so no row can turn it white.
+   * The open-stack mat for one tile: a solid surface in the stack's hue that
+   * fills only the gap round the picture, never the picture itself. The theme
+   * sets the lightness, so no row can turn it white.
+   *
+   * In the square grid every member takes half the gutter, which the CSS does
+   * alone. In the justified grid a member takes the whole 2px seam, except
+   * beside a member of another open stack, where each takes 1px and neither
+   * covers the other. Two members of one stack both take the whole seam: the
+   * overlap is one colour, and two halves that meet mid-pixel at a fractional
+   * display scale leave a dark anti-aliased line between them. The caller passes no neighbour across
+   * a row break, so a row end counts as an end of the run.
    *
    * @param {Object} img
-   * @param {Object} [prev] the tile drawn just before it, if any.
-   * @param {Object} [next] the tile drawn just after it, if any.
-   * @returns {{class: Object, style: Object}|null} the mark element's
-   *   attributes, or null when the tile is not in an open stack. The outline
-   *   draws its sides only on the tiles that start and end the run.
+   * @param {Object} [prev] the tile just before it on the same row, if any.
+   * @param {Object} [next] the tile just after it on the same row, if any.
+   * @returns {{class: Object, style: Object}|null} the mat element's
+   *   attributes, or null when the tile is not in an open stack.
    */
   function getStackRunMark(img, prev, next) {
     if (!img || !isStackExpandedForImage(img)) return null;
-    const hue = getStackHue(getStackCardColor(img));
+    const hue = getStackMatHue(img);
     if (hue === null) return null;
     const stackId = getPictureStackId(img);
+    const sharesSeam = (other) =>
+      !!other &&
+      isStackExpandedForImage(other) &&
+      getPictureStackId(other) !== stackId;
     return {
       class: {
         "stack-run-mark--start": getPictureStackId(prev) !== stackId,
         "stack-run-mark--end": getPictureStackId(next) !== stackId,
+        "stack-run-mark--share-start": sharesSeam(prev),
+        "stack-run-mark--share-end": sharesSeam(next),
       },
       style: { "--stack-hue": hue },
     };
@@ -1601,7 +1613,7 @@ export function useStackOrdering(
     hydrateGridImage,
     // Stack visual
     getStackCardColor,
-    getStackBadgeTint,
+    getStackMatHue,
     getStackRunMark,
     isStackExpandedForImage,
     // Stack expand / collapse

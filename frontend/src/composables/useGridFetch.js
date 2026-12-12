@@ -33,6 +33,7 @@ import {
   workflowFilterParams,
   colourFilterParams,
   dateFilterParams,
+  faceClusterFilterParams,
 } from "../stores/useFilterStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -296,10 +297,9 @@ export function useGridFetch(
   // The Likeness filter's cluster: only in one person's view, which is the
   // only view whose clusters it numbers.
   function _appendFaceClusterParams(params) {
-    const pick = filterStore.faceClusterFilter;
-    if (!pick) return;
-    params.set("face_cluster", String(pick.cluster));
-    params.set("face_cluster_threshold", String(pick.threshold));
+    faceClusterFilterParams(filterStore).forEach(([name, value]) =>
+      params.set(name, value),
+    );
   }
 
   function _appendSelectionParams(

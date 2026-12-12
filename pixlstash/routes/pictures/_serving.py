@@ -81,6 +81,81 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
     return stripped
 
 
+def derived_render(
+    file_path: str, fmt_lower: str, *, turn: bool, watermark: bytes | None
+) -> tuple[bytes, str]:
+    """The picture at *file_path* encoded again, turned upright if *turn* and
+    with *watermark* drawn on it if given: the render both the picture route
+    and a share link send in place of the stored file.
+
+    HEIC/HEIF comes out as JPEG, which browsers can show; every other format
+    comes out as itself, so the content type matches the URL. Returns the
+    bytes and their media type. Raises whatever Pillow raises for a file it
+    cannot read or write; the caller answers 500.
+    """
+    is_heic = fmt_lower in ("heic", "heif")
+    with Image.open(file_path) as pil_img:
+        # ComfyUI provenance rides in the PNG's text chunks
+        # (`workflow` / `prompt`), and a PIL re-save drops every one
+        # of them. This response is what "Save image as" hands the
+        # user, so they are carried across explicitly - the stored
+        # file is untouched either way, but a downloaded copy that
+        # silently lost its graph would be a worse bug than the one
+        # this branch exists to fix.
+        pil_img.load()
+        source_info = pil_img.info
+        source_text = getattr(pil_img, "text", None) or {}
+        # Turned FIRST, so anything composited below lands the right
+        # way up. `exif_transposed` also drops the orientation tag it
+        # has just applied, so the result cannot be turned twice.
+        if turn:
+            pil_img = exif_transposed(pil_img)
+        # The text chunks are the str values of the image's info,
+        # taken after the turn, which removes an orientation kept
+        # in the XMP or a ``Raw profile type exif`` chunk.
+        png_text = png_text_after_turn(source_info, pil_img.info)
+        # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
+        # which png_text_after_turn leaves out. An ``eXIf`` chunk
+        # fills the same ``info`` key but has no ``text`` entry.
+        # Carried as an ``eXIf`` chunk instead, through
+        # ``save(exif=...)``: PngInfo cannot write one. Taken after
+        # the turn, which has removed the orientation it applied.
+        png_exif = None
+        if isinstance(pil_img.info.get("exif"), bytes):
+            if "exif" in source_text:
+                png_text["exif"] = pil_img.info["exif"]
+            else:
+                png_exif = pil_img.info["exif"]
+        if watermark:
+            pil_img = apply_watermark(pil_img, watermark)
+        # HEIC/HEIF → JPEG (browser compat);
+        # other formats preserve original so content-type matches URL.
+        if is_heic:
+            out_fmt = "JPEG"
+            out_mime = "image/jpeg"
+            save_kwargs = {"quality": 92}
+            pil_img = pil_img.convert("RGB")
+        else:
+            out_fmt = pil_img.format or fmt_lower.upper()
+            if out_fmt.upper() in ("JPG", "JPEG"):
+                out_fmt = "JPEG"
+                pil_img = pil_img.convert("RGB")
+                save_kwargs = {"quality": 92}
+            else:
+                save_kwargs = {}
+                if out_fmt.upper() == "PNG" and png_text:
+                    png_info = PngInfo()
+                    for text_key, text_value in png_text.items():
+                        png_info.add_text(text_key, text_value)
+                    save_kwargs["pnginfo"] = png_info
+                if out_fmt.upper() == "PNG" and png_exif:
+                    save_kwargs["exif"] = png_exif
+            out_mime = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
+        buf = BytesIO()
+        pil_img.save(buf, format=out_fmt, **save_kwargs)
+        return buf.getvalue(), out_mime
+
+
 def register_routes(router, server):
     @router.get(
         "/pictures/{id}.{ext}",
@@ -315,69 +390,9 @@ def register_routes(router, server):
 
         if is_heic or apply_wm or needs_transpose:
             try:
-                with Image.open(file_path) as pil_img:
-                    # ComfyUI provenance rides in the PNG's text chunks
-                    # (`workflow` / `prompt`), and a PIL re-save drops every one
-                    # of them. This response is what "Save image as" hands the
-                    # user, so they are carried across explicitly - the stored
-                    # file is untouched either way, but a downloaded copy that
-                    # silently lost its graph would be a worse bug than the one
-                    # this branch exists to fix.
-                    pil_img.load()
-                    source_info = pil_img.info
-                    source_text = getattr(pil_img, "text", None) or {}
-                    # Turned FIRST, so anything composited below lands the right
-                    # way up. `exif_transposed` also drops the orientation tag it
-                    # has just applied, so the result cannot be turned twice.
-                    if needs_transpose:
-                        pil_img = exif_transposed(pil_img)
-                    # The text chunks are the str values of the image's info,
-                    # taken after the turn, which removes an orientation kept
-                    # in the XMP or a ``Raw profile type exif`` chunk.
-                    png_text = png_text_after_turn(source_info, pil_img.info)
-                    # Pillow hands a tEXt chunk keyed ``exif`` over as bytes,
-                    # which png_text_after_turn leaves out. An ``eXIf`` chunk
-                    # fills the same ``info`` key but has no ``text`` entry.
-                    # Carried as an ``eXIf`` chunk instead, through
-                    # ``save(exif=...)``: PngInfo cannot write one. Taken after
-                    # the turn, which has removed the orientation it applied.
-                    png_exif = None
-                    if isinstance(pil_img.info.get("exif"), bytes):
-                        if "exif" in source_text:
-                            png_text["exif"] = pil_img.info["exif"]
-                        else:
-                            png_exif = pil_img.info["exif"]
-                    if apply_wm:
-                        pil_img = apply_watermark(pil_img, wm_bytes)
-                    # HEIC/HEIF → JPEG (browser compat);
-                    # other formats preserve original so content-type matches URL.
-                    if is_heic:
-                        out_fmt = "JPEG"
-                        out_mime = "image/jpeg"
-                        save_kwargs = {"quality": 92}
-                        pil_img = pil_img.convert("RGB")
-                    else:
-                        out_fmt = pil_img.format or fmt_lower.upper()
-                        if out_fmt.upper() in ("JPG", "JPEG"):
-                            out_fmt = "JPEG"
-                            pil_img = pil_img.convert("RGB")
-                            save_kwargs = {"quality": 92}
-                        else:
-                            save_kwargs = {}
-                            if out_fmt.upper() == "PNG" and png_text:
-                                png_info = PngInfo()
-                                for text_key, text_value in png_text.items():
-                                    png_info.add_text(text_key, text_value)
-                                save_kwargs["pnginfo"] = png_info
-                            if out_fmt.upper() == "PNG" and png_exif:
-                                save_kwargs["exif"] = png_exif
-                        out_mime = MEDIA_TYPE_BY_FORMAT.get(
-                            fmt_lower, "application/octet-stream"
-                        )
-                    buf = BytesIO()
-                    pil_img.save(buf, format=out_fmt, **save_kwargs)
-                    buf.seek(0)
-                    encoded_bytes = buf.read()
+                encoded_bytes, out_mime = derived_render(
+                    file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                )
             except Exception as exc:
                 logger.error(
                     "Failed to process picture id=%s: %s",
