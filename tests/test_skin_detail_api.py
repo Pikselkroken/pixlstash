@@ -936,17 +936,18 @@ def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
     ok, generated_png = cv2.imencode(".png", generated)
     assert ok
     try:
-        _new, _dup, [out] = import_derived_outputs(
+        # The third value is the output id for each source.
+        [out] = import_derived_outputs(
             env.server,
             [source],
             [(png.tobytes(), ".png")],
             stack=False,
             keep_skin_detail=True,
-        )
+        )[2]
         # A generated picture (a character sheet, a location shot) does not carry the marks.
-        _new, _dup, [fresh] = import_derived_outputs(
+        [fresh] = import_derived_outputs(
             env.server, [source], [(generated_png.tobytes(), ".png")], stack=False
-        )
+        )[2]
     finally:
         # The shared picture goes back to having no skin detail on it.
         env.server.vault.db.run_task(
