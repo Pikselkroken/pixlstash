@@ -141,6 +141,8 @@ def _read_source(session: Session, ids: list[int]):
 def _copy_into(target, source, row) -> str:
     """Put one picture into *target*. Returns ``new``, ``duplicate`` or ``scrapheaped``."""
     source_path = source.library_picture_path(row.file_path)
+    if source_path is None:
+        raise FileNotFoundError(f"Picture {row.id} has no file in this library.")
     with open(source_path, "rb") as handle:
         data = handle.read()
     ext = os.path.splitext(row.file_path)[1].lower()
