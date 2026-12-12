@@ -6061,7 +6061,21 @@ async function placeStackChangeFromElsewhere(pictureIds) {
       if (stackId) stackIds.add(stackId);
       else placeById.set(String(row.id), stackPlace(null, null, null));
     }
-    for (const stack of await Promise.all([...stackIds].map(getStack))) {
+    // Each stack on its own: one merged away meanwhile (a 404) costs only its
+    // own pictures, and the change that removed it sends its own event.
+    const stacks = await Promise.all(
+      [...stackIds].map((stackId) =>
+        getStack(stackId).catch((err) => {
+          console.error(
+            `Could not re-read stack ${stackId} after a stack change elsewhere; its pictures keep their old stack in the filmstrip`,
+            err,
+          );
+          return null;
+        }),
+      ),
+    );
+    for (const stack of stacks) {
+      if (!stack) continue;
       const memberIds = Array.isArray(stack?.picture_ids)
         ? stack.picture_ids
         : [];

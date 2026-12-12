@@ -1564,6 +1564,43 @@ describe("the lightbox Edit tab", () => {
     expect(strip[1].stackCount).toBe(3);
   });
 
+  it("still folds the other stacks when one could not be read", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    gridRows = [
+      { id: 9, stack_id: 60, stack_position: 0 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+      { id: 3, stack_id: 61, stack_position: 0 },
+    ];
+    // Stack 61 was merged away meanwhile: its read answers 404.
+    stacksById = { 60: { id: 60, picture_ids: [9, 5] } };
+    getMock.mockImplementationOnce(async () => ({ data: gridRows }));
+    getMock.mockImplementationOnce(async () => ({
+      data: stacksById[60],
+    }));
+    getMock.mockImplementationOnce(async () => {
+      const gone = new Error("Stack not found");
+      gone.response = { status: 404 };
+      throw gone;
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [3, 5, 9] } });
+    await flush();
+    await flush();
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(2);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not re-read stack 61"),
+      expect.any(Error),
+    );
+    error.mockRestore();
+  });
+
   it("reads nothing for a stack change among pictures it does not hold", async () => {
     const wrapper = await openOn(7, [
       { id: 7, tags: [], format: "png" },
