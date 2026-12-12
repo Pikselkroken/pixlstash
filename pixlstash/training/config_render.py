@@ -118,7 +118,7 @@ TUNABLE_KEYS: dict[str, _Rule] = {
     "model.quantize": _flag(),
     "model.qtype": _one_of("qfloat8", "qint8", "qint4", "convrot8"),
     "model.quantize_te": _flag(),
-    "model.qtype_te": _one_of("qfloat8", "qint8", "qint4", "nvfp4"),
+    "model.qtype_te": _one_of("qfloat8", "qint8", "qint4", "nvfp4", "convrot8"),
     "model.low_vram": _flag(),
     "model.layer_offloading": _flag(),
     "model.layer_offloading_text_encoder_percent": _floats(0, 1),

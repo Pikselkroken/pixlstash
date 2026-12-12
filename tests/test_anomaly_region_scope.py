@@ -262,6 +262,48 @@ def test_anomaly_region_missing_picture_is_404():
         gc.collect()
 
 
+def test_anomaly_region_file_removed_during_the_request_is_404(monkeypatch):
+    """A file removed after the existence check answers the check's 404,
+    whether it goes before the route reads its mtime or before it opens it."""
+    temp_dir, server, client, picture_ids = _setup_server_with_pictures()
+    try:
+        gone_before_stat, gone_before_open = picture_ids[:2]
+        path_of = {
+            pid: server.vault.library_picture_path(
+                picture_service.fetch_picture_file_path(server.vault.db, pid)
+            )
+            for pid in (gone_before_stat, gone_before_open)
+        }
+
+        real_isfile = os.path.isfile
+        os.remove(path_of[gone_before_stat])
+        monkeypatch.setattr(
+            os.path,
+            "isfile",
+            lambda p: p == path_of[gone_before_stat] or real_isfile(p),
+        )
+
+        real_open = Image.open
+
+        def _open_after_removal(fp, *args, **kwargs):
+            if fp == path_of[gone_before_open]:
+                os.remove(fp)
+            return real_open(fp, *args, **kwargs)
+
+        monkeypatch.setattr(Image, "open", _open_after_removal)
+
+        for pid in (gone_before_stat, gone_before_open):
+            r = client.get(
+                f"{API}/pictures/{pid}/anomaly_region",
+                params={"tag": "malformed hand"},
+            )
+            assert r.status_code == 404, r.text
+    finally:
+        server.__exit__(None, None, None)
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_anomaly_region_model_not_loaded_is_503():
     """When the tagger service is unavailable the route reports 503, not 500."""
     temp_dir, server, client, picture_ids = _setup_server_with_pictures()

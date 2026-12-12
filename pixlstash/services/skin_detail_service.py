@@ -25,10 +25,12 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.db_models.skin_detail import (
+    SkinDetailApplied,
     SkinDetailLayer,
     SkinDetailSet,
     SkinDetailSetLayer,
 )
+from pixlstash.db_models.skin_detail_render import SkinDetailRender
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
@@ -409,6 +411,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
     faces that cannot be measured are listed in ``unfitted`` instead), and every set in display order with each
     layer's dict, strength and map file. A person with no set gets no faces measured and ``sets: []``, so a request
     naming a set for them is refused rather than passed over. Map files are loaded only when a set is drawn.
+    ``applied`` lists the person's layers already drawn on this picture, which a run leaves out unless asked again.
     """
 
     def fetch(session: Session):
@@ -441,6 +444,13 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             c.id: c.name
             for c in session.exec(select(Character).where(Character.id.in_(cids))).all()
         }
+        applied = set(
+            session.exec(
+                select(SkinDetailApplied.layer_id).where(
+                    SkinDetailApplied.picture_id == picture_id
+                )
+            ).all()
+        )
         people: dict[str, Any] = {}
         for cid in cids:
             own_sets = [s for s in sets if s.character_id == cid]
@@ -450,6 +460,12 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
                 "faces": [(f.id, f.bbox) for f in faces if f.character_id == cid]
                 if own_sets
                 else [],
+                "applied": sorted(
+                    m.layer_id
+                    for rows in members.values()
+                    for m in rows
+                    if m.layer_id in applied and layers[m.layer_id].character_id == cid
+                ),
                 "sets": [
                     {
                         "set_id": s.id,
@@ -513,6 +529,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             "faces": faces,
             "unfitted": unfitted,
             "sets": sets,
+            "applied": person["applied"],
         }
     return {"picture_id": picture_id, "people": people}
 
@@ -551,9 +568,10 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     return out
 
 
-def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
-    """The stack a person's choice draws: the named set (or the first set) at its saved strengths, with the
-    named overrides and any layer's unsaved settings (``_drafted``), leaving out the layers named in ``hidden``.
+def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry]]:
+    """The stack a person's choice draws, as (layer id, entry): the named set (or the first set) at its saved
+    strengths, with the named overrides and any layer's unsaved settings (``_drafted``), leaving out the layers
+    named in ``hidden`` and the layers already drawn on the picture (``applied``) unless ``reapply`` is true.
     ValueError when the choice names a set or a layer the person does not have."""
     sets = person["sets"]
     if choice is None:
@@ -577,6 +595,9 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
         raise ValueError(
             f"Layers {', '.join(unknown)} are not in set {chosen['set_id']}."
         )
+    # Drawn again only when the user asks: a second drawing doubles every mark.
+    if not (choice or {}).get("reapply"):
+        hidden |= {str(lid) for lid in person.get("applied") or ()}
     stack = []
     for key, lay in by_id.items():
         if key in hidden:
@@ -596,13 +617,18 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
         layer = lay["layer"]
         if key in drafts:
             layer = _drafted(layer, drafts[key], choice.get("avoid") or [])
-        stack.append(A.StackEntry(layer=layer, strength=strength, maps=maps))
+        stack.append(
+            (
+                int(lay["layer_id"]),
+                A.StackEntry(layer=layer, strength=strength, maps=maps),
+            )
+        )
     return stack
 
 
 def draw_people(
     img_bgr: np.ndarray, people: dict[str, Any], spec: Optional[dict] = None
-) -> tuple[np.ndarray, int, list[str]]:
+) -> tuple[np.ndarray, int, list[str], list[int]]:
     """The picture with each person's stack drawn on their faces.
 
     Args:
@@ -610,11 +636,13 @@ def draw_people(
         people: ``picture_context(...)["people"]``.
         spec: None draws each person's first set at its saved strengths. A dict maps a character id (a string)
             to ``{"set_id", "strengths": {layer_id: strength}, "layers": {layer_id: draft}, "hidden": [layer_id],
-            "avoid": [moles]}`` (``layers``, ``hidden`` and ``avoid`` optional, see ``_drafted``; a hidden layer is
-            not drawn), and draws only the people it names.
+            "avoid": [moles], "reapply": bool}`` (``layers``, ``hidden``, ``avoid`` and ``reapply`` optional, see
+            ``_drafted``; a hidden layer is not drawn, nor is a layer already on the picture unless ``reapply``),
+            and draws only the people it names.
 
     Returns:
-        (picture, faces drawn, plain-words messages for each face left as it was).
+        (picture, faces drawn, plain-words messages for each face left as it was, the layer ids drawn on at
+        least one face).
 
     Raises:
         ValueError: a set or layer that is not the person's, or a strength out of range.
@@ -622,6 +650,7 @@ def draw_people(
     out = img_bgr
     drawn = 0
     messages: list[str] = []
+    layer_ids: set[int] = set()
     if spec is None:
         chosen = {k: None for k in people}
     else:
@@ -633,13 +662,17 @@ def draw_people(
             messages.append(f"A face of {person['name']} was left as it was: {reason}")
         if not stack or not person["faces"]:
             continue
-        out, report = A.apply(out, person["faces"], stack, cache=DRAW_CACHE)
+        out, report = A.apply(
+            out, person["faces"], [entry for _, entry in stack], cache=DRAW_CACHE
+        )
         drawn += len(report.drawn)
+        if report.drawn:
+            layer_ids.update(lid for lid, _ in stack)
         for skipped in report.skipped:
             messages.append(
                 f"A face of {person['name']} was left as it was: {skipped['reason']}"
             )
-    return out, drawn, messages
+    return out, drawn, messages, sorted(layer_ids)
 
 
 def add_layer_row(
@@ -690,3 +723,112 @@ def new_freckle_map(image_root: str, character_id: int, seed: int):
     except BaseException:
         remove_map_file(image_root, rel)
         raise
+
+
+# ---- results and their originals ---------------------------------------------------------------------------------
+
+# The built-in plugin's name: a run of it draws on the original and replaces the earlier result.
+PLUGIN_NAME = "skin_detail"
+
+
+def _live_originals(session: Session, picture_ids: list[int]) -> dict[int, int]:
+    """picture id -> its original, for each of *picture_ids* that is a skin-detail result of a picture that is not
+    in the Scrapheap. A result whose original is in the Scrapheap stands as its own original."""
+    if not picture_ids:
+        return {}
+    rows = session.exec(
+        select(SkinDetailRender.picture_id, SkinDetailRender.original_id)
+        .join(Picture, Picture.id == SkinDetailRender.original_id)
+        .where(SkinDetailRender.picture_id.in_(set(picture_ids)))
+        .where(Picture.deleted == False)  # noqa: E712
+    ).all()
+    return {int(pid): int(oid) for pid, oid in rows}
+
+
+def originals_of(server, picture_ids: list[int]) -> list[int]:
+    """Each picture's original, in order: the picture a skin-detail result was drawn on, or the picture itself.
+
+    A run draws on these, so a layer hidden or changed since the result was made is gone from, or changed on, the
+    new result instead of being drawn over the old marks.
+    """
+    found = studio_db.run_read(
+        server.vault, lambda session: _live_originals(session, list(picture_ids))
+    )
+    return [found.get(pid, pid) for pid in picture_ids]
+
+
+def original_view(server, picture_id: int) -> dict[str, Any]:
+    """``{original_id, format}`` of the picture a skin-detail result was drawn on; both None for any other picture."""
+
+    def fetch(session: Session):
+        oid = _live_originals(session, [picture_id]).get(picture_id)
+        if oid is None:
+            return {"original_id": None, "format": None}
+        return {"original_id": oid, "format": session.get(Picture, oid).format}
+
+    return studio_db.run_read(server.vault, fetch)
+
+
+def take_over_renders(
+    server,
+    originals: list[int],
+    outputs: list[int],
+    created: list[int],
+    allowed: Optional[set[int]] = None,
+) -> list[int]:
+    """Record each new result against its original, and return the earlier results it replaces.
+
+    Args:
+        originals: the pictures the run drew on, in order.
+        outputs: the run's output picture per original (the original itself when nothing was drawn).
+        created: the outputs that are new pictures.
+        allowed: the picture ids the caller may change, or None for all. An earlier result outside them is kept.
+
+    Returns:
+        The earlier results of those originals that are not in the Scrapheap, for the caller to move there. Nothing
+        is replaced for an original the run left unchanged, or whose output is an existing picture that is not one
+        of its results.
+    """
+    created_ids = set(created)
+    # A picture named twice in one run (a result and its original) gives the same output twice: it is recorded
+    # once, and no output of this run replaces another.
+    this_run = set(outputs)
+
+    def write(session: Session) -> list[int]:
+        replaced: list[int] = []
+        for original, output in zip(originals, outputs):
+            if output == original:
+                continue
+            row = session.get(SkinDetailRender, output)
+            if row is None:
+                if output not in created_ids:
+                    continue
+                session.add(SkinDetailRender(picture_id=output, original_id=original))
+                session.flush()
+            elif row.original_id != original:
+                continue
+            earlier = session.exec(
+                select(SkinDetailRender.picture_id)
+                .join(Picture, Picture.id == SkinDetailRender.picture_id)
+                .where(SkinDetailRender.original_id == original)
+                .where(SkinDetailRender.picture_id.notin_(this_run))
+                .where(SkinDetailRender.picture_id.notin_(replaced))
+                .where(Picture.deleted == False)  # noqa: E712
+            ).all()
+            kept = [
+                pid for pid in earlier if allowed is not None and pid not in allowed
+            ]
+            if kept:
+                logger.info(
+                    "Skin detail: earlier results %s of picture %s are outside the token's scope and kept",
+                    kept,
+                    original,
+                )
+            replaced.extend(pid for pid in earlier if pid not in kept)
+        session.commit()
+        return replaced
+
+    replaced = studio_db.run_write(server.vault, write)
+    if replaced:
+        logger.info("Skin detail: new results replace earlier results %s", replaced)
+    return replaced

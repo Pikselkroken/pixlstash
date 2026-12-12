@@ -11,7 +11,7 @@ import { getWorkerProgress } from "../api/workers";
 import { stopRun } from "../api/workflows";
 import { cancelModelDownload } from "../api/modelDownloads";
 import { cancelLease, freeComfyui, runLeaseAnyway } from "../api/resources";
-import { useNoticeStore } from "./useNoticeStore";
+import { useNoticeStore, ACTION_TIMEOUT_MS } from "./useNoticeStore";
 import { notifySessionReset } from "../utils/apiClient";
 
 vi.mock("../api/workers", () => ({ getWorkerProgress: vi.fn() }));
@@ -254,8 +254,8 @@ describe("model downloads", () => {
       ]);
       const card = notices.notices.at(-1);
       expect(card.action.label).toBe("Open page");
-      // Sticky: the owner has a page to go to, not a sentence to skim.
-      expect(card.timeout).toBe(0);
+      // The action window: time to reach the page, but never sticky (#3668).
+      expect(card.timeout).toBeGreaterThanOrEqual(ACTION_TIMEOUT_MS);
       notices.invokeAction(card.id);
       expect(open).toHaveBeenCalledWith(page, "_blank", "noopener,noreferrer");
     } finally {
