@@ -42,6 +42,7 @@ from pixlstash.services.impossible_tag_clear_service import (
     clear_impossible_tags,
     restore_cleared_tags,
 )
+from pixlstash.services.tag_group_service import tag_picture_counts
 
 logger = get_logger(__name__)
 
@@ -790,8 +791,6 @@ def create_router(server) -> APIRouter:
     )
     def list_all_tags(request: Request):
         try:
-            from sqlalchemy import func
-
             # Scope guard (BOLA): a READ-scoped share token may only see the tag
             # vocabulary (and counts) drawn from pictures within its granted
             # resource. None == owner / unscoped == no filter (full list). An
@@ -803,24 +802,16 @@ def create_router(server) -> APIRouter:
             allowed_ids = list(scope_allowed) if scope_allowed is not None else None
 
             def fetch(session: Session):
-                query = (
-                    select(Tag.tag, func.count(Tag.id).label("count"))
-                    .join(Picture, Picture.id == Tag.picture_id)
-                    .where(
-                        Picture.deleted.is_(False),
-                        Tag.tag.is_not(None),
-                        ~Tag.tag.like(
-                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                        ),
-                    )
-                )
+                scope = None
                 if allowed_ids is not None:
                     scope = scope_id_subquery(
                         session, allowed_ids, name="_pixlstash_tag_list_scope_ids"
                     )
-                    query = query.where(Tag.picture_id.in_(scope))
+                counts = tag_picture_counts(pictures=scope)
                 rows = session.exec(
-                    query.group_by(Tag.tag).order_by(func.count(Tag.id).desc(), Tag.tag)
+                    select(counts.c.tag, counts.c.pictures).order_by(
+                        counts.c.pictures.desc(), counts.c.tag
+                    )
                 ).all()
                 return [{"tag": tag, "count": count} for tag, count in rows if tag]
 

@@ -1348,6 +1348,19 @@ def test_the_map_and_listing_leave_out_pictures_in_the_scrapheap(client, server)
     assert _listing(client, group="none", q="bin-only").json()["total"] == 0
 
 
+def test_the_tag_list_and_the_board_count_a_tag_alike(client, server):
+    """``GET /tags`` and the board's listing give one tag the same count."""
+    kept = _upload(client)
+    binned = _upload(client)
+    _seed_tags(server, kept, ["same-count"])
+    _seed_tags(server, binned, ["same-count"])
+    assert client.delete(f"{API}/pictures/{binned}").status_code == 200
+
+    tag_list = {row["tag"]: row["count"] for row in client.get(f"{API}/tags").json()}
+    board = _listing(client, group="all", q="same-count").json()["tags"]
+    assert [row["count"] for row in board] == [tag_list["same-count"]]
+
+
 def test_the_listing_answers_by_group_none_and_all(client, server):
     meta = _create(client, "Meta")
     first = _upload(client)
