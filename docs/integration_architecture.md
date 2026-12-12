@@ -2118,8 +2118,8 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 - `groups`: position order. `tag_count` counts every tag filed in the group, library or not.
 - `tags`: **only** tags some picture carries (sentinels excluded), name → group id. A
   filed tag no picture carries is not here; read it from the listing.
-- `ungrouped_count`: library tags with no filing. `all_count`: distinct known tags,
-  filed or in the library.
+- `ungrouped_count`: tags some picture outside the Scrapheap carries, with no filing.
+  `all_count`: distinct known tags, filed or in the library.
 
 **The listing** (`GET /tag_groups/tags`):
 
@@ -2127,8 +2127,9 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 {"total": 114066, "tags": [{"tag": "arisel uwu", "count": 18, "group_id": 3}]}
 ```
 
-- `group=<id>`: every tag filed there; `count` is the library's pictures carrying the
-  tag (0 when none). `group=none`: library tags with no filing (`group_id` null).
+- `group=<id>`: every tag filed there; `count` is the pictures outside the Scrapheap
+  carrying the tag (0 when none). `group=none`: library tags with no filing
+  (`group_id` null).
   `group=all`: the union, with `group_id` null for an unfiled tag.
 - `q`: case-insensitive substring (max 200 characters). `total` counts every match,
   not the page. `sort=pictures`: count descending, then name; `sort=name`: name ascending.
