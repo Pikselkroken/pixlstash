@@ -92,6 +92,14 @@ class TaskRunner:
         self._requeue_counts: dict[str, int] = {}
         # Task id -> why it was stopped to make room, for the ones preempted.
         self._preempted: dict[str, str] = {}
+        # Cancel generations, under ``_active_task_lock``. ``submit`` stamps
+        # each task with the ones in force and each cancel bumps its own. A
+        # worker takes a task off its queue outside any lock and registers it
+        # only after admission, so a cancel landing in between finds it
+        # nowhere: the stale stamp catches it (``_refusal_locked``).
+        self._cancel_generation = 0
+        self._preempt_generation = 0
+        self._preempt_reason = ""
         self._closed = False
         self._on_task_complete_callbacks: list[
             Callable[[BaseTask, Optional[BaseException]], None]
@@ -175,11 +183,15 @@ class TaskRunner:
     def cancel_pending_tasks(self) -> int:
         """Drain and cancel all tasks waiting in both CPU and GPU queues.
 
-        Tasks that are already executing are not interrupted.
+        Tasks that are already executing are not interrupted. A task a worker
+        has taken off its queue but not yet started is cancelled when it
+        would start.
 
         Returns:
             Number of tasks cancelled.
         """
+        with self._active_task_lock:
+            self._cancel_generation += 1
         cancelled = 0
         for q in (self._queue, self._gpu_queue):
             while True:
@@ -235,6 +247,8 @@ class TaskRunner:
             ]
             for task in running:
                 self._preempted[task.id] = reason
+            self._preempt_generation += 1
+            self._preempt_reason = reason
         for task in running:
             try:
                 task.on_cancel()
@@ -439,6 +453,43 @@ class TaskRunner:
         timer.start()
         return False, None
 
+    def _refusal_locked(self, task: BaseTask) -> Optional[str]:
+        """Why *task*, about to start, must be cancelled; None if it may run.
+
+        Call under ``_active_task_lock``, which the cancels bump their
+        generation under: either they find the task registered or it finds
+        the bumped generation here.
+        """
+        if self._stop.is_set():
+            return "runner stopped before the task ran"
+        cancel_generation, preempt_generation = task._runner_generations
+        if cancel_generation != self._cancel_generation:
+            return "drained from the queue"
+        if (
+            preempt_generation != self._preempt_generation
+            and task.queue_type == QueueType.GPU
+            and not self._interactive(task)
+        ):
+            return self._preempt_reason
+        return None
+
+    def _release_lease(self, task: BaseTask, lease: Lease) -> None:
+        """Give back *task*'s lease, logging rather than raising a failure.
+
+        The completion callbacks that follow must still fire, or the finder
+        never releases its claims.
+        """
+        try:
+            lease.release()
+        except Exception as exc:
+            logger.error(
+                "Task %s (%s) could not give back its GPU lease: %s",
+                task.id,
+                task.type,
+                exc,
+                exc_info=True,
+            )
+
     def _take_requeued(self, task_id: str) -> Optional[BaseTask]:
         with self._active_task_lock:
             entry = self._requeued.pop(task_id, None)
@@ -566,7 +617,14 @@ class TaskRunner:
         target_queue = (
             self._gpu_queue if task.queue_type == QueueType.GPU else self._queue
         )
-        target_queue.put((task.priority, next(self._queue_seq), task))
+        # Stamped and queued under the lock the cancels bump their generation
+        # under, so a cancel either drains the task or finds its stamp stale.
+        with self._active_task_lock:
+            task._runner_generations = (
+                self._cancel_generation,
+                self._preempt_generation,
+            )
+            target_queue.put((task.priority, next(self._queue_seq), task))
         qsize = target_queue.qsize()
         logger.debug(
             "TaskRunner %s: submitted task id=%s type=%s queue=%s queue_depth=%s",
@@ -681,9 +739,16 @@ class TaskRunner:
         error: Optional[BaseException] = None
         thread_ident = threading.current_thread().ident
         with self._active_task_lock:
-            self._active_tasks[thread_ident] = task
-            if lease is not None and not lease.on_cpu:
-                self._leased_on_gpu.add(task.id)
+            refusal = self._refusal_locked(task)
+            if refusal is None:
+                self._active_tasks[thread_ident] = task
+                if lease is not None and not lease.on_cpu:
+                    self._leased_on_gpu.add(task.id)
+        if refusal is not None:
+            if lease is not None:
+                self._release_lease(task, lease)
+            self._cancel_queued_task(task, refusal)
+            return
         try:
             task.run(on_vram_oom=self._pause_and_report_vram_oom)
             # ``vram_oom_attempts`` decides whether the user has a card open
@@ -735,18 +800,7 @@ class TaskRunner:
                 self._leased_on_gpu.discard(task.id)
                 self._preempted.pop(task.id, None)
             if lease is not None:
-                try:
-                    lease.release()
-                except Exception as exc:
-                    # Logged, not raised: the completion callbacks below must
-                    # still fire, or the finder never releases its claims.
-                    logger.error(
-                        "Task %s (%s) could not give back its GPU lease: %s",
-                        task.id,
-                        task.type,
-                        exc,
-                        exc_info=True,
-                    )
+                self._release_lease(task, lease)
             # Always flush PyTorch's CUDA allocator cache after a GPU-queue
             # task so that activation tensors (data, not models) are returned
             # promptly.  CPU-queue tasks only flush when they held a VRAM

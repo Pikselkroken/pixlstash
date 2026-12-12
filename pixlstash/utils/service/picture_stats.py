@@ -18,7 +18,7 @@ from pixlstash.utils.service.filter_helpers import (
     project_membership_exists_clause,
     project_unassigned_clause,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import PredicateFilter, numeric_id
 from pixlstash.utils.service.scope_table import scope_id_subquery
 
 logger = get_logger(__name__)
@@ -219,10 +219,9 @@ def _build_filtered_picture_subquery(
         "",
         "ALL",
     ):
-        try:
-            char_id_int = int(params.character_id_raw)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="Invalid character_id") from exc
+        char_id_int = numeric_id(params.character_id_raw)
+        if char_id_int is None:
+            raise HTTPException(status_code=400, detail="Invalid character_id")
         pic_q = pic_q.where(
             exists(
                 select(Face.id).where(
