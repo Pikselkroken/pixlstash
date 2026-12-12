@@ -263,15 +263,11 @@ const title = computed(() => {
   color: rgb(var(--v-theme-dark-surface-warning));
 }
 
-/* Quieter than a real stack, deliberately. Same scrim so it stays legible over
-   any photo, muted foreground so it never competes with a resolved count. The
-   lighter chip is the second axis: a suggestion and a fact differ in both
-   chroma and weight, which is what keeps them apart at grid scale. */
 /* The picture grid's stack tab: cut from the open stack's mat, in the same
    colour, so it reads as part of the stack rather than as a chip on the photo.
-   The mat is dark in both themes, so the label is `on-dark-surface`: 4.4:1 on
-   the lightest stack hue, 8.5:1 on the darkest. The host places it in the
-   tile's corner and sets its corner radii. */
+   The mat is dark in both themes, so the label is `on-dark-surface`: 4.75:1
+   on the lightest stack hue (70), 9.2:1 on the darkest (258). The host places
+   it in the tile's corner and sets its corner radii. */
 .sbadge--tab {
   gap: var(--space-2);
   min-height: calc(var(--badge-size) + var(--space-2));
@@ -287,6 +283,10 @@ const title = computed(() => {
   background-image: var(--hover-shade);
 }
 
+/* Quieter than a real stack, deliberately. Same scrim so it stays legible over
+   any photo, muted foreground so it never competes with a resolved count. The
+   lighter chip is the second axis: a suggestion and a fact differ in both
+   chroma and weight, which is what keeps them apart at grid scale. */
 .sbadge--unresolved {
   color: rgba(var(--v-theme-on-dark-surface), 0.75);
 }

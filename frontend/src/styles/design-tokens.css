@@ -559,8 +559,8 @@
      the grid, its cover tab, and a closed stack's tab and deck edges. The hue
      comes from the stack (`--stack-hue`); these set the rest, so a stack keeps
      the same colour on every row. One value for both themes: the mat is dark,
-     so the tab's `on-dark-surface` label is 4.4:1 on the lightest of the eight
-     hues and 8.5:1 on the darkest.
+     so the tab's `on-dark-surface` label is 4.75:1 on the lightest of the eight
+     hues (70) and 9.2:1 on the darkest (258).
      --------------------------------------------------------------------------- */
   --stack-mat-saturation: 38%;
   --stack-mat-lightness: 30%;

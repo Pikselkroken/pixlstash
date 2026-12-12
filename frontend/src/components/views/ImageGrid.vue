@@ -6432,7 +6432,10 @@ function getStackMat(img, localIdx) {
   const row = gridRowOf(gridImageLayoutIndex(img, localIdx));
   const beside = (step) => {
     const other = tiles[localIdx + step];
-    if (!other) return null;
+    // Before the justified layout is packed no row is known, so every tile
+    // closes its own mat rather than joining a neighbour that may not be on
+    // its row.
+    if (!other || row === null) return null;
     return gridRowOf(gridImageLayoutIndex(other, localIdx + step)) === row
       ? other
       : null;
