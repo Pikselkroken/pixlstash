@@ -2100,7 +2100,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            _announce_set_ids(operation["target_ids"], origin_client_id)
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2170,7 +2171,8 @@ def create_router(server) -> APIRouter:
             **operation_log_service.request_context(request),
         )
         if success:
-            _announce_set_ids(operation["target_ids"], origin_client_id)
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -2269,7 +2271,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
-            _announce_set_ids(operation["target_ids"], origin_client_id)
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             # Same as the single-picture add: a character's reference set
             # changing changes that character.
             if _find_reference_character_id_for_set(id) is not None:

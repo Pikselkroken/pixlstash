@@ -1535,6 +1535,8 @@ import {
   getStackBadgeCount,
   getPictureStackId,
   getStackPositionValue,
+  groupCardsByStackId,
+  indexCardsById,
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
@@ -4862,6 +4864,7 @@ async function applyRotatedCards(pictureIds) {
     ),
   ];
   if (!ids.length) return;
+  lightboxRef.value?.forgetFilmstripThumbs?.(ids);
 
   let thumbData;
   let records;
@@ -5493,18 +5496,9 @@ const selectionLockReason = computed(() => {
 // The grid's cards grouped by stack id, in grid order. Like gridCardById it
 // rebuilds only when the grid does, so the selection computeds below can find a
 // stack's members without walking every card on each click (#3336).
-const gridCardsByStackId = computed(() => {
-  const byStack = new Map();
-  for (const img of allGridImages.value || []) {
-    if (img?.id == null) continue;
-    const stackId = getPictureStackId(img);
-    if (!stackId) continue;
-    const held = byStack.get(stackId);
-    if (held) held.push(img);
-    else byStack.set(stackId, [img]);
-  }
-  return byStack;
-});
+const gridCardsByStackId = computed(() =>
+  groupCardsByStackId(allGridImages.value),
+);
 
 // The helper only reads the selected cards and their stacks' members, so it is
 // handed just those rather than the whole grid. Each stack's members go in
@@ -9266,13 +9260,7 @@ defineExpose({
 
 // The cards by id, for `cardsByIds`. Rating and favouriting replace a card
 // object rather than mutate it, so the rail looks its pictures up afresh.
-const gridCardById = computed(() => {
-  const byId = new Map();
-  for (const img of allGridImages.value) {
-    if (img?.id != null) byId.set(String(img.id), img);
-  }
-  return byId;
-});
+const gridCardById = computed(() => indexCardsById(allGridImages.value));
 
 /** The loaded cards for these ids, in the order given; unloaded ones skipped. */
 function cardsByIds(ids) {
