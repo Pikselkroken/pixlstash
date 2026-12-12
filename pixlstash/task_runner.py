@@ -493,9 +493,18 @@ class TaskRunner:
             and not self._interactive(task)
         ):
             # The first preempt after it, not the newest.
-            return self._preempt_reasons.get(
-                preempt_generation + 1, self._preempt_reason
-            )
+            reason = self._preempt_reasons.get(preempt_generation + 1)
+            if reason is None:
+                logger.warning(
+                    "Task %s (%s) was caught by preempt %d, older than the "
+                    "reasons kept; naming the newest preempt (%d) instead",
+                    task.id,
+                    task.type,
+                    preempt_generation + 1,
+                    self._preempt_generation,
+                )
+                reason = self._preempt_reason
+            return reason
         return None
 
     def _release_lease(self, task: BaseTask, lease: Lease) -> None:
