@@ -660,6 +660,21 @@
             @click.stop="handleThumbnailClick(img, img.idx, $event)"
             @dblclick="handleThumbnailDblClick(img, $event)"
           >
+            <!-- The stack count and the deck edges are permanent, not
+                 hover-only: how many pictures a tile stands for is a fact
+                 about the tile, and hiding it until hover is what made stacks
+                 invisible while browsing. The edges sit OUTSIDE the picture's
+                 box and before it: a cropped picture's box clips, so inside it
+                 the edges could only be drawn over the cover or hidden. -->
+            <div
+              v-if="shouldShowStackBadge(img) && stackDeckEdgesFit"
+              class="thumbnail-stack-edges"
+            >
+              <StackEdgeTicks
+                :count="getStackBadgeCount(img)"
+                :hue="getStackMatHue(img)"
+              />
+            </div>
             <div
               :class="[
                 'thumbnail-container',
@@ -1005,15 +1020,6 @@
                 aria-hidden="true"
                 :style="stackDecorByLocalIdx[idx].seam"
               ></div>
-              <!-- The stack count and the deck edges are permanent, not
-                   hover-only: how many pictures a tile stands for is a fact
-                   about the tile, and hiding it until hover is what made stacks
-                   invisible while browsing. -->
-              <StackEdgeTicks
-                v-if="shouldShowStackBadge(img) && stackDeckEdgesFit"
-                :count="getStackBadgeCount(img)"
-                :hue="getStackMatHue(img)"
-              />
               <!-- "← 2 of 5 · Make cover →", on the hovered or focused picture
                    of an open stack only: the place shows here and nowhere at
                    rest. Not tab stops: the keys on each tooltip do the same
