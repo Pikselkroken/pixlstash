@@ -642,25 +642,13 @@
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
         >
-          <!-- An open stack's mark (#3670): an outline round the run of
-               members and a faint fill behind them, in the stack's hue. -->
+          <!-- An open stack's mat: a solid surface in the stack's hue in
+               the gap round each member, one owner per gap. -->
           <div
-            v-if="
-              getStackRunMark(
-                img,
-                gridImagesToRender[idx - 1],
-                gridImagesToRender[idx + 1],
-              )
-            "
+            v-if="getStackMat(img, idx)"
             class="stack-run-mark"
             aria-hidden="true"
-            v-bind="
-              getStackRunMark(
-                img,
-                gridImagesToRender[idx - 1],
-                gridImagesToRender[idx + 1],
-              )
-            "
+            v-bind="getStackMat(img, idx)"
           ></div>
           <div
             :class="[
@@ -699,14 +687,13 @@
                   handleStackReorderDragLeave(img, $event)
               "
             >
-              <!-- Top-left permanent badges (top→bottom): stack count, new run,
-                   stack place, problem, reference folder, lock, share -->
+              <!-- Top-left permanent badges (top→bottom): stack tab, new run,
+                   problem, reference folder, lock, share -->
               <div
                 v-if="
                   isThumbnailReady(img.id) &&
                   img.thumbnail &&
                   (shouldShowStackBadge(img) ||
-                    getOpenStackPlace(img) ||
                     newBatch.isNew(img.id) ||
                     (gridStore.showProblemIcon && hasPenalisedTags(img)) ||
                     img.reference_folder_id ||
@@ -717,11 +704,12 @@
               >
                 <!-- The stack count leads: it is permanent, so leading means it
                      never moves, and the top-right corner belongs to the score
-                     strip alone. -->
+                     strip alone. With a stack hue it is the tab cut from the
+                     stack's mat, on a closed stack and an open one's cover. -->
                 <StackBadge
                   v-if="shouldShowStackBadge(img)"
                   :count="getStackBadgeCount(img)"
-                  :tint="getStackBadgeTint(img)"
+                  :hue="getStackMatHue(img)"
                   @activate="toggleStackExpand(img)"
                   @mouseenter.stop="prefetchStackMembers(img)"
                 />
@@ -732,24 +720,6 @@
                   class="new-run-chip"
                   data-testid="new-run-chip"
                   ><Tooltip text="Made by your last run" activator="parent" />New</span
-                >
-                <!-- Every picture of an open stack carries its place, so the
-                     order is visible before anyone hovers: the signal that the
-                     order exists and can be changed. -->
-                <span
-                  v-if="getOpenStackPlace(img)"
-                  class="stack-position-chip"
-                  :class="{
-                    'stack-position-chip--cover':
-                      getOpenStackPlace(img).position === 0,
-                  }"
-                  ><Tooltip
-                    :text="`${stackOrdinal(getOpenStackPlace(img).position + 1)} of ${getOpenStackPlace(img).count} in this stack`"
-                    activator="parent" /><v-icon
-                    v-if="getOpenStackPlace(img).position === 0"
-                    class="stack-position-chip__star"
-                    >mdi-star</v-icon
-                  >{{ getOpenStackPlace(img).position + 1 }}</span
                 >
                 <div
                   v-if="gridStore.showProblemIcon && hasPenalisedTags(img)"
@@ -1032,22 +1002,12 @@
               <StackEdgeTicks
                 v-if="shouldShowStackBadge(img) && stackDeckEdgesFit"
                 :count="getStackBadgeCount(img)"
+                :hue="getStackMatHue(img)"
               />
-              <!-- Once a stack is expanded its members look like any other
-                   picture, so the one that the collapsed tile stands for has to
-                   say so. Without this, expanding a stack loses the answer to
-                   "which of these is the keeper". -->
-              <span
-                v-if="isExpandedStackCover(img)"
-                class="stack-cover-flag"
-                ><Tooltip
-                  text="This picture is the stack's cover"
-                  activator="parent"
-                />Cover</span
-              >
-              <!-- Move earlier / Make cover / Move later, on the hovered or
-                   focused picture of an open stack only. Not tab stops: the
-                   keys on each tooltip do the same from the keyboard. -->
+              <!-- "← 2 of 5 · Make cover →", on the hovered or focused picture
+                   of an open stack only: the place shows here and nowhere at
+                   rest. Not tab stops: the keys on each tooltip do the same
+                   from the keyboard. -->
               <div
                 v-if="!isReadOnly && getOpenStackPlace(img)"
                 class="stack-order-bar"
@@ -1073,6 +1033,10 @@
                   />
                   <v-icon>mdi-arrow-left</v-icon>
                 </button>
+                <span class="stack-order-place"
+                  >{{ getOpenStackPlace(img).position + 1 }} of
+                  {{ getOpenStackPlace(img).count }}</span
+                >
                 <button
                   v-if="getOpenStackPlace(img).position > 0"
                   type="button"
@@ -1084,7 +1048,7 @@
                     :text="`Make this the cover (${stackKeyHints.cover})`"
                     activator="parent"
                   />
-                  <v-icon>mdi-star-outline</v-icon>
+                  <v-icon>mdi-image-multiple</v-icon>
                   <span class="stack-order-btn__label">Make cover</span>
                 </button>
                 <button
@@ -1557,7 +1521,6 @@ import {
 } from "../../utils/tags.js";
 import {
   getStackBadgeCount,
-  stackOrdinal,
   getPictureStackId,
   getStackPositionValue,
   selectNewestStackMember,
@@ -1876,19 +1839,6 @@ const badgeCssVars = computed(() => {
     "--badge-padding": `${paddingV}px ${paddingH}px`,
   };
 });
-
-/**
- * Whether this tile is the cover of a stack the user has expanded.
- *
- * Only meaningful while the stack is expanded: collapsed, the cover IS the
- * tile, so flagging it would be noise.
- *
- * @param {Object} img
- * @returns {boolean}
- */
-function isExpandedStackCover(img) {
-  return isStackExpandedForImage(img) && getStackPositionValue(img) === 0;
-}
 
 /** The reorder keys, as the handle tooltips name them. */
 const stackKeyHints = computed(() => {
@@ -6466,6 +6416,39 @@ const stackDeckEdgesFit = computed(
   () => !isJustifiedMode.value && !gridStore.compactMode,
 );
 
+/**
+ * The open-stack mat's attributes for the tile at `localIdx`, or null.
+ *
+ * Its neighbours are the tiles beside it on the same row. Across a row break
+ * there is none, so the mat closes at a row end as it does at the end of the
+ * run: rounded in the square grid, and the whole seam in the justified grid.
+ *
+ * @param {Object} img
+ * @param {number} localIdx
+ * @returns {{class: Object, style: Object}|null}
+ */
+function getStackMat(img, localIdx) {
+  const tiles = gridImagesToRender.value;
+  const row = gridRowOf(gridImageLayoutIndex(img, localIdx));
+  const beside = (step) => {
+    const other = tiles[localIdx + step];
+    if (!other) return null;
+    return gridRowOf(gridImageLayoutIndex(other, localIdx + step)) === row
+      ? other
+      : null;
+  };
+  return getStackRunMark(img, beside(-1), beside(1));
+}
+
+/** The grid row of a layout index, or null when the layout is not packed. */
+function gridRowOf(index) {
+  if (!isJustifiedMode.value) {
+    return Math.floor(index / Math.max(1, gridStore.columns || 1));
+  }
+  const starts = justifiedLayout.value?.rowStarts;
+  return starts?.length ? rowOfIndex(starts, index) : null;
+}
+
 function gridImageLayoutIndex(img, localIdx) {
   return Number.isFinite(img?.idx) ? img.idx : renderStart.value + localIdx;
 }
@@ -7100,7 +7083,7 @@ const {
   selectedMultipleStackIds,
   mapGridImages,
   getStackRunMark,
-  getStackBadgeTint,
+  getStackMatHue,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
   refreshExpandedStacksAfterFetch,

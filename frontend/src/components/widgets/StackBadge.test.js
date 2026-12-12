@@ -313,3 +313,34 @@ describe("StackBadge: the dense rule, and how it inverts", () => {
     expect(wrapper.find(".sbcount").exists()).toBe(true);
   });
 });
+
+describe("StackBadge - the picture grid's stack tab", () => {
+  it("becomes a tab in the stack's mat colour when given a hue", () => {
+    // The same label on a closed stack and an open one's cover, in the
+    // stack's own colour.
+    const badge = mountBadge({ count: 5, hue: 295 }).get(
+      '[data-testid="stack-badge"]',
+    );
+    expect(badge.classes()).toContain("sbadge--tab");
+    expect(badge.attributes("style")).toContain("--stack-hue: 295");
+    expect(badge.find(".sbcount").text()).toBe("5");
+    expect(badge.attributes("aria-label")).toBe("Stack of 5 pictures");
+  });
+
+  it("keeps a flag or a suggestion off the tab", () => {
+    // A stack colour on a queue suggestion would say the stack exists, and
+    // the flag owns the badge's paint when it is up.
+    for (const props of [{ unresolved: true }, { flagged: true }]) {
+      const badge = mountBadge({ count: 3, hue: 70, ...props }).get(
+        '[data-testid="stack-badge"]',
+      );
+      expect(badge.classes()).not.toContain("sbadge--tab");
+      expect(badge.attributes("style")).toBeUndefined();
+    }
+  });
+
+  it("stays a plain badge with no hue", () => {
+    const badge = mountBadge({ count: 3 }).get('[data-testid="stack-badge"]');
+    expect(badge.classes()).not.toContain("sbadge--tab");
+  });
+});

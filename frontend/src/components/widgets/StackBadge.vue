@@ -7,7 +7,9 @@
       'sbadge--unresolved': unresolved,
       'sbadge--tinted': variant === 'tinted',
       'sbadge--flagged': variant === 'flagged',
+      'sbadge--tab': variant === 'tab',
     }"
+    :style="variant === 'tab' ? { '--stack-hue': hue } : null"
     :aria-label="title"
     :aria-expanded="expanded === null ? undefined : String(expanded)"
     :data-flagged="variant === 'flagged' ? 'true' : undefined"
@@ -77,6 +79,12 @@ const props = defineProps({
    */
   tint: { type: String, default: null },
   /**
+   * This stack's hue (0-360). Set, the badge is the picture grid's stack tab:
+   * a solid chip in the stack's mat colour, flush in the tile's corner, so a
+   * stack wears the same label closed and open. It outranks `tint`.
+   */
+  hue: { type: Number, default: null },
+  /**
    * When the press opens a DISCLOSURE, whether that disclosure is currently
    * open. Null (the default) publishes no `aria-expanded` at all, which is
    * the honest answer on the surfaces where the press navigates or selects
@@ -121,7 +129,7 @@ const visible = computed(() => props.count >= 2);
 
 /**
  * Which of the badge's paints applies, as one closed ladder:
- * expanded > flagged > per-stack tint > plain.
+ * expanded > flagged > stack tab > per-stack tint > plain.
  *
  * A ladder rather than three independent classes, because two of them set the
  * same backing and the glyph's colour, and "whichever rule came last in the
@@ -134,6 +142,7 @@ const variant = computed(() => {
   if (props.flagged) return "flagged";
   // An unresolved group has no stack, so it has no stack colour, and tinting it
   // would hand a suggestion the one signal that says "this stack exists".
+  if (props.hue != null && !props.unresolved) return "tab";
   if (props.tint && !props.unresolved) return "tinted";
   return "plain";
 });
@@ -258,6 +267,26 @@ const title = computed(() => {
    any photo, muted foreground so it never competes with a resolved count. The
    lighter chip is the second axis: a suggestion and a fact differ in both
    chroma and weight, which is what keeps them apart at grid scale. */
+/* The picture grid's stack tab: cut from the open stack's mat, in the same
+   colour, so it reads as part of the stack rather than as a chip on the photo.
+   The mat is dark in both themes, so the label is `on-dark-surface`: 4.4:1 on
+   the lightest stack hue, 8.5:1 on the darkest. The host places it in the
+   tile's corner and sets its corner radii. */
+.sbadge--tab {
+  gap: var(--space-2);
+  min-height: calc(var(--badge-size) + var(--space-2));
+  padding: 0 var(--space-3);
+  border-radius: 0;
+  background-color: hsl(
+    var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
+  );
+  font-size: var(--text-xs);
+}
+
+.sbadge--tab:hover {
+  background-image: var(--hover-shade);
+}
+
 .sbadge--unresolved {
   color: rgba(var(--v-theme-on-dark-surface), 0.75);
 }
