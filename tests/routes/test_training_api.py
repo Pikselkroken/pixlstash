@@ -42,6 +42,7 @@ from pixlstash.training import preset_updates, presets
 from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service
+from pixlstash.services.model_shelf_service import fetch_attachments
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
@@ -951,6 +952,54 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
         live = owner.get(f"/training/jobs/{job_id}/live")
         assert live.status_code == 200, live.text
         assert live.json()["cover_step"] == 1000
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora():
+    """The step picked still carries a set deleted since, so it cannot take
+    the run's set (409), and nothing moves: the set keeps the run's LoRA it
+    had and the stack its cover."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        deleted = _make_picture_set(owner, name="Deleted since")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        with server.vault.hub.transaction() as conn:
+            stack_id = conn.execute(
+                "INSERT INTO adapter_stack (name, created_at, updated_at) "
+                "VALUES ('my_run', '2026-10-26T00:00:00+00:00', "
+                "'2026-10-26T00:00:00+00:00')"
+            ).lastrowid
+            for position, (step, sha) in enumerate([(750, cover), (1000, picked)]):
+                conn.execute(
+                    "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                    "training_run_id, training_step, stack_id, stack_position) "
+                    "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                    (sha, job_id, step, stack_id, position),
+                )
+        for sha, entity_id in ((cover, set_id), (picked, deleted)):
+            r = owner.put(
+                f"/adapters/{sha}/attachments",
+                json=[{"entity_type": "set", "entity_id": entity_id}],
+            )
+            assert r.status_code == 200, r.text
+        assert owner.delete(f"/picture_sets/{deleted}").status_code == 200
+
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 409, r.text
+        assert fetch_attachments(server.vault, sha256=cover) == {
+            cover: [{"entity_type": "set", "entity_id": set_id}]
+        }
+        assert (
+            server.vault.hub.fetchone(
+                "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+                (stack_id,),
+            )["sha256"]
+            == cover
+        )
     finally:
         _teardown(temp_dir, server)
 
