@@ -552,6 +552,10 @@ class FullRestoreMixin:
                 # soon-to-be-disposed engine. _swap_database holds
                 # exclusive_engine_access internally to fence out readers.
                 self._swap_database(live_db_path, upgraded_snapshot)
+                # Revoke tokens in this job, not a later one: a server stop
+                # closes the vault after the running job and refuses every job
+                # behind it, and the next start does not revoke them.
+                self._clear_hub_api_tokens()
                 # Holds are keyed by picture id, and in the restored library an id
                 # names another picture, or none until an import takes it back.
                 holds = self._vault.db.unprocessable_images
@@ -833,7 +837,6 @@ class FullRestoreMixin:
             # swap has finished and released ``exclusive_engine_access``; this
             # writer task opens its session on the re-created engine.
             db.run_task(self._clear_guest_state, priority=0)
-            self._clear_hub_api_tokens()
             db.run_task(_post_restore_cleanup, priority=0)
             # Rebuild process-local auth state only after the restored database
             # is in its final form. A reset failure is fatal and intentionally
@@ -953,8 +956,8 @@ class FullRestoreMixin:
         """
         cleared: dict[str, int] = {}
         # Clear the abandoned legacy vault token table as well. Live tokens
-        # are revoked from the hub below, but a restored portable credential
-        # copy must remain inert and blank.
+        # are revoked from the hub in the swap's job, but a restored portable
+        # credential copy must remain inert and blank.
         for model in (GuestScore, GuestSession, UserToken):
             cleared[model.__name__] = session.execute(sa_delete(model)).rowcount
         session.commit()
