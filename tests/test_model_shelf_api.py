@@ -8815,6 +8815,54 @@ def test_choosing_a_trained_runs_cover_moves_its_lora(shelf_env):
             conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
 
 
+def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(shelf_env):
+    """The model picked still carries a set deleted since, so it cannot take
+    the run's set (409), and nothing moves: the set keeps the run's LoRA it
+    had and the stack its cover."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    r = shelf_env.owner.post(f"{API}/picture_sets", json={"name": "Deleted since"})
+    assert r.status_code in {200, 201}, r.text
+    deleted = r.json()["picture_set"]["id"]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    _attach(server, ADAPTER_NO_BASE_2, "set", deleted)
+    r = shelf_env.owner.delete(f"{API}/picture_sets/{deleted}")
+    assert r.status_code == 200, r.text
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('refused-run', ?, 'Refused run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+    try:
+        r = shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": dana}
+        )
+
+        assert r.status_code == 409, r.text
+        rows = {
+            row["id"]: row
+            for row in shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        }
+        assert rows[alice]["attachments"] == [
+            {"entity_type": "set", "entity_id": shelf_env.set_id}
+        ]
+        assert rows[alice]["stack_position"] == 0
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
 def test_choosing_a_cover_that_is_not_in_the_stack_is_a_404(shelf_env):
     """A member of somebody else's run is a wrong address, and writes nothing."""
     bob = shelf_env.model_ids["bob.safetensors"]

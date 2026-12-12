@@ -390,8 +390,9 @@ def create_router(server) -> APIRouter:
             "model of one of this library's training runs, the set or "
             "character the run trained for loads the new cover, as `PUT "
             '/training/jobs/{job_id}/cover` ("Use this step") does, and like '
-            "it answers 409, with the cover already moved, when that set or "
-            "character has been deleted since.\n\n"
+            "it answers 409, with the cover where it was, when that set or "
+            "character, or one a model of the run is still attached to, has "
+            "been deleted since.\n\n"
             "Nothing on disk is touched. A `model_id` that is not in this stack "
             "is a 404 and nothing is written."
         ),
@@ -410,7 +411,8 @@ def create_router(server) -> APIRouter:
             # that moved under a well-aimed request.
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except UnknownAttachmentEntityError as exc:
-            # The run's set or character was deleted since it trained.
+            # A set or character the move names is gone: the run's own, or one
+            # a model of the run is still attached to. The cover has not moved.
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return SetCoverResponse(stack_id=stack_id, model_ids=model_ids)
 
