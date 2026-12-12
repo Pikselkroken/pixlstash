@@ -429,7 +429,7 @@ should become the host's own variants.
 | **Dismiss** | icon button, `mdi-close` at 16px, 24×24 visual box, `border-radius: var(--radius-sm)`, `color: rgba(var(--v-theme-on-surface), 0.7)` → `1` on hover, hover `background: var(--hover-wash)`, focus `box-shadow: var(--focus-ring)`, `aria-label="Dismiss notification"` |
 | **Dismiss hit area** | expanded to 40×40 with a transparent `::before` inset expansion — clears WCAG 2.5.8 (24×24) with room, without a 40px hole in the layout |
 | **Gap action→dismiss** | `var(--space-2)` |
-| **Countdown** (timed notices only) | bottom edge, full width, `var(--space-1)` (2px) tall, same hue as the rail (`--notice-status`); drains linearly (`scaleX` → 0) and pauses whenever the timer does (§6 rule 3). The store hands it the fraction left and a fresh key on every timer start, so it re-syncs after a hover, a hidden tab, a demotion or a coalesced repeat instead of trusting its own CSS clock. Sticky notices have none. Hidden under `prefers-reduced-motion`. `aria-hidden` |
+| **Countdown** (every notice) | bottom edge, full width, `var(--space-1)` (2px) tall, same hue as the rail (`--notice-status`); drains linearly (`scaleX` → 0) and pauses whenever the timer does (§6 rule 3). The store hands it the fraction left and a fresh key on every timer start, so it re-syncs after a hover, a hidden tab, a demotion or a coalesced repeat instead of trusting its own CSS clock. Hidden under `prefers-reduced-motion`. `aria-hidden` |
 
 **Action labels name the destination, not the question.** The label is a button, so it
 reads as the thing the user gets: `Undo`, `Retry`, `Help`, `Open set`. A label phrased as
@@ -482,7 +482,7 @@ matching the dialogs it is a sibling of.
   coalescing key; without one the store applies this rule itself, by variant and text.
   A notice carrying an action is never folded onto another that way: the repeat would
   replace its handler, and the first card's Undo would act on the second. Nor is one
-  with a different window, which would turn a sticky card into a timed one.
+  with a different window, which would quietly change the window its caller chose.
 - Stack reflow when a card is added or removed animates per §7.
 
 ---
@@ -496,20 +496,22 @@ The store's `DEFAULT_TIMEOUTS` are close to right and are kept:
 | `success` | 3000 ms | keep |
 | `info` | 4000 ms | keep |
 | `warning` | 6000 ms | keep — a partial outcome takes longer to parse than a confirmation |
-| `error` | 10000 ms | The longest window, not a sticky one: a card that never leaves piles up behind the next attempt. Rule 3's pause keeps an error up while it is being read; a caller that needs one to stay passes `timeout: 0`. |
+| `error` | 10000 ms | The longest window, not a sticky one: a card that never leaves piles up behind the next attempt. Rule 3's pause keeps an error up while it is being read. |
+
+**No notice is sticky (#3668).** Every card has a timeout and a countdown bar that drains
+until it goes. A `timeout` of 0 or less is not "sticky": the store ignores it and uses the
+level default. A card that has to be closed by hand piles up and outlives what it says.
 
 Three rules on top, none of which the store enforces today:
 
-1. **A notice carrying an `action` does not auto-dismiss *by default*,** whatever its
-   variant. A 3s window to hit "Undo" is a failure of WCAG 2.2.1 and of common sense. If
-   a level default would apply, it is overridden to sticky.
+1. **A notice carrying an `action` gets a longer window by default** (`ACTION_TIMEOUT_MS`,
+   10000 ms), whatever its variant. A 3s window to hit "Undo" is a failure of WCAG 2.2.1
+   and of common sense. It used to be sticky; that left cards such as "Favourited. It is
+   now the cover of this stack." on screen until the ✕ (#3668). The hover/`:focus-within`
+   pause (rule 3) satisfies WCAG 2.2.1: a pointer or keyboard on the card stops the clock.
 
-   **This is a default, not a law.** A caller passing an explicit `timeout` overrides it.
-   The rule was written for actions that stay true forever ("Undo", "Retry"); it is wrong
-   for a card whose sentence is about the *current* state, which should expire rather than
-   sit there needing a manual ✕. Two things make the override safe: the hover/`:focus-within`
-   pause (rule 3) already satisfies WCAG 2.2.1 on its own, and rule 2's floor still guarantees
-   the sentence is readable. Use it only where the sentence has its own expiry — and pair it
+   **This is a default, not a law.** A caller passing an explicit positive `timeout`
+   overrides it. Do that only where the sentence has its own, shorter expiry — and pair it
    with a scope (§9.6), because a timeout alone does not know the selection changed.
 
    **Do not stretch the window to cover the fix the card names.** A notice that says
@@ -535,7 +537,7 @@ Three rules on top, none of which the store enforces today:
 - The ✕ button (always present, every variant).
 - The action, if invoked: **invoking the action dismisses the notice** unless its handler
   explicitly returns `false`. §9.4.
-- Timeout, for non-sticky variants.
+- Timeout, for every notice.
 - `Esc` dismisses the newest notice **only while focus is inside the notice host.**
   A global `Esc` binding is not available: `Esc` already clears the grid selection and
   closes the plugin/ComfyUI/tag menus in `SelectionBar`. Making `Esc` steal from those is
@@ -617,9 +619,9 @@ only if measured; do not build it speculatively.
   not before it.
 - Both buttons are real `<button>`s in the natural tab order, showing `--focus-ring` on
   `:focus-visible`.
-- Reaching an action by keyboard is guaranteed by the §6 rule that a notice with an
-  action is sticky by default. Without that rule, a keyboard-only user can be structurally
-  unable to reach an "Undo". A caller that overrides it with an explicit timeout must only
+- Reaching an action by keyboard is helped by the §6 rule that a notice with an action
+  gets the longer action window, and `:focus-within` stops the clock once the keyboard is
+  inside the card. A caller that overrides it with a shorter explicit timeout must only
   do so for an action that is a shortcut to something reachable elsewhere (the run-started
   card's "Show" opens the title bar's task list, which has its own control).
 - `:focus-within` pauses the timer, so tabbing into a notice does not race it.
@@ -677,7 +679,7 @@ the tab is hidden. `setTimeout` is fire-and-forget. Add `pause(id)` / `resume(id
 **9.4 `action` has no dismissal contract.** `{ label, handler }` says nothing about
 whether invoking it closes the notice. Specify: **invoking the action dismisses the
 notice unless the handler returns `false`**, and enforce §6 rule 1 in `push()` — if
-`action` is set, the resolved timeout becomes `0`.
+`action` is set, the resolved timeout is at least the action window (no longer `0`, #3668).
 
 **9.5 Minor.** `text` is coerced with `String(text ?? "")`, so `push({})` yields a card
 with no message. The store should refuse an empty-text notice (and log it) rather than
@@ -686,15 +688,16 @@ leave the host to filter blanks.
 **9.6 Scoped notices — added in use, not in review.** The five gaps above were found by
 reading the store. This one was found by using it: the locked-delete warning stayed on
 screen after the selection it described was gone, because rule 1 of §6 makes any
-action-carrying notice sticky and nothing else could take it down. A sticky card that
-asserts something about the *present* has a second deadline the store knew nothing about.
+action-carrying notice sticky (since changed, #3668) and nothing else could take it down.
+A card that asserts something about the *present* has a second deadline the store knew
+nothing about.
 
 **Two deadlines, not one.** Scope answers "is this still true?"; the timeout answers "has
 this been read?". A card about the current state needs both, and the fix is not to pick
 one. Scope alone leaves the card up indefinitely whenever the user simply stops touching
 the selection — reading their email with a stale warning on screen. A timeout alone leaves
 it up through a selection change it no longer describes. So the locked-delete card takes
-the ordinary `warning` window (explicitly, to opt out of rule 1's sticky default) *and*
+the ordinary `warning` window (explicitly, to opt out of rule 1's longer action window) *and*
 declares a scope, and whichever deadline lands first wins.
 
 The contract:
@@ -994,8 +997,8 @@ happens to be on screen at that instant — the user presses `Esc` to clear a se
 a success toast is still up, and the toast eats the keystroke. There is no affordance
 that could tell them which one will win.
 
-Every notice already has three other dismissal routes (the ✕, the timeout for non-sticky
-variants, and the action). Nothing is unreachable, and the ✕'s hit area is 40×40.
+Every notice already has three other dismissal routes (the ✕, the timeout, and the
+action). Nothing is unreachable, and the ✕'s hit area is 40×40.
 
 **This one genuinely changes what a control does, so the line is:** *narrowing* to the
 host is a confirmation of the safe default and is decided here; *widening* `Esc` to
