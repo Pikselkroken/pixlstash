@@ -500,6 +500,45 @@ def test_a_picture_the_tagger_always_fails_on_gets_zero_rows_after_the_limit(
         assert (sorted(rows), finder.find_task()) == (sorted(expected), None)
 
 
+def test_a_tagger_that_answers_none_of_several_pictures_gives_none_of_them_zero_rows(
+    tmp_path,
+):
+    """A failed inference stops the tagger for the rest of the batch, so a
+    pass that answers none of several pictures says nothing about any one of
+    them: however often it happens, they get no rows and stay due."""
+    names = ("a.png", "b.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        ids = [_add_picture(session, name, tags=["dog"]) for name in names]
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True,
+            _image_size_full=8,
+            tag_and_score_items=lambda items, **kwargs: ({}, {}),
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db, failures = _Db(), {}
+        for _ in range(TAGGER_FAILURE_LIMIT):
+            pictures = [session.get(Picture, pid) for pid in ids]
+            task = TagPredictionBackfillTask(
+                db, workflow, pictures, tagger_failures=failures
+            )
+            with contextlib.suppress(RuntimeError):
+                task.run()
+
+        rows = session.exec(select(TagPrediction)).all()
+        due = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
+        assert (rows, [p.id for p in due]) == ([], ids)
+
+
 def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
     """Retrying a tagger that cannot load on every planner sweep would load it
     over and over; a stop to make room on the GPU says nothing about it."""

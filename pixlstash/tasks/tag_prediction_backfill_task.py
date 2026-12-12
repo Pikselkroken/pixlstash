@@ -232,8 +232,13 @@ class TagPredictionBackfillTask(BaseTask):
     ) -> set[int]:
         """Count a failure for each of *never_scored*; return those at the limit.
 
-        A picture returned here, or *scored* now, leaves the count.
+        A failed inference stops the tagger for the rest of the batch, so a
+        pass that scored nothing and left several pictures unanswered tells
+        nothing about any one of them, and counts nothing. A picture returned
+        here, or *scored* now, leaves the count.
         """
+        if not scored and len(never_scored) > 1:
+            return set()
         for pid in scored:
             self._tagger_failures.pop(pid, None)
         given_up = set()
