@@ -559,6 +559,40 @@ describe("useDedupStore - paging", () => {
     store.loadMore();
     expect(listGroups).toHaveBeenCalledTimes(4);
   });
+
+  // The same for the upward page an End jump pages in.
+  it("keeps the new session's upward page slot when an older one lands", async () => {
+    const serveByOffset = async ({ offset = 0, limit }) => ({
+      groups: Array.from({ length: limit }, (_, i) =>
+        group(`g${offset + i + 1}`),
+      ),
+      total: 200,
+      offset,
+      limit,
+    });
+    listGroups.mockImplementation(serveByOffset);
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    await store.focusEnd();
+    let answerOldPage;
+    listGroups.mockImplementationOnce(
+      () => new Promise((resolve) => (answerOldPage = resolve)),
+    );
+    const oldPage = store.loadPrevious();
+    store.reset();
+
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    await store.focusEnd();
+    listGroups.mockImplementation(() => new Promise(() => {}));
+    store.loadPrevious();
+    answerOldPage(await serveByOffset({ offset: 160, limit: 20 }));
+    await oldPage;
+    const calls = listGroups.mock.calls.length;
+    store.loadPrevious();
+    expect(listGroups).toHaveBeenCalledTimes(calls);
+  });
 });
 
 describe("useDedupStore - the focus", () => {
