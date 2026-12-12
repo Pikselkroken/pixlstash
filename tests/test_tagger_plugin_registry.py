@@ -1,5 +1,6 @@
 """Tests for TaggerPluginManager and first-party plugin schemas."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -209,6 +210,33 @@ def test_joycaption_schema_has_required_parameters(manager):
 def test_joycaption_is_not_loaded_before_init(manager):
     plugin = manager.get_plugin("joycaption")
     assert plugin.is_loaded() is False
+
+
+def test_joycaption_needs_download_until_every_weight_shard_is_cached(
+    manager, tmp_path, monkeypatch
+):
+    """An interrupted download leaves the config cached without every shard."""
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(
+        json.dumps(
+            {"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}
+        )
+    )
+    cached = {
+        "config.json": "config",
+        index.name: str(index),
+        "model-1.safetensors": "shard",
+        "model-2.safetensors": "shard",
+    }
+    monkeypatch.setattr(
+        "huggingface_hub.try_to_load_from_cache",
+        lambda repo_id, filename, revision=None: cached.get(filename),
+    )
+    plugin = manager.get_plugin("joycaption")
+    assert plugin.needs_download() is False
+
+    del cached["model-2.safetensors"]
+    assert plugin.needs_download() is True
 
 
 # --- Plugin-sourced tag predictions ----------------------------------------------
