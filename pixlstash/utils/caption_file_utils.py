@@ -14,7 +14,7 @@ suffix configured, known conventions are probed and each candidate file is
 classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 """
 
-import io
+import codecs
 import os
 import re
 import tempfile
@@ -30,7 +30,6 @@ from pixlstash.utils.path_utils import (
     is_within,
     open_within,
     real_path,
-    require_regular_file,
     resolve_path_within,
 )
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
@@ -262,9 +261,7 @@ def sniff_caption(
         return None
     if b"\x00" in head:
         return None
-    # utf-8-sig: a BOM would otherwise survive .strip() and become part of
-    # the first tag.
-    text = head.decode("utf-8-sig", errors="replace").strip()
+    text = _decode_caption(head, path, final=len(head) < _SNIFF_BYTES).strip()
     if text[:1] in ("{", "[", "<"):
         return None
     excerpt = " ".join(text.split())[:_EXCERPT_CHARS]
@@ -456,12 +453,35 @@ def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str 
         # Checked on the handle as well, so a link swapped in since the check
         # above is not read through.
         with open_within(path, _bound(folder, resolved)) as handle:
-            return io.TextIOWrapper(
-                handle, encoding="utf-8-sig", errors="replace"
-            ).read()
+            raw = handle.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
+    return _decode_caption(raw, path)
+
+
+def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:
+    """The text of caption file *path* from its bytes *raw*.
+
+    UTF-8 when *raw* is valid UTF-8; else Windows-1252; else Latin-1, which
+    decodes any byte. A UTF-8 BOM is dropped whichever is used (it would
+    otherwise become part of the first tag). Never a replacement character:
+    the text is written back over the file, and one in place of a byte
+    would lose that character. Line endings read as ``\\n``, as a text-mode
+    read gives them. *final* ``False`` is for the head of a longer file: a
+    character the cut splits is left out instead of making the head read as
+    Windows-1252.
+    """
+    try:
+        text = codecs.getincrementaldecoder("utf-8-sig")().decode(raw, final)
+    except UnicodeDecodeError:
+        body = raw.removeprefix(codecs.BOM_UTF8)
+        try:
+            text, encoding = body.decode("cp1252"), "Windows-1252"
+        except UnicodeDecodeError:
+            text, encoding = body.decode("latin-1"), "Latin-1"
+        logger.debug("Caption file %s is not UTF-8; read it as %s", path, encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def parse_caption_tags(raw_text: str) -> list[str]:
@@ -581,22 +601,42 @@ def attach_sidecars(
     return tags
 
 
-def write_sidecar(path: str, content: str) -> float | None:
+def write_sidecar(path: str, content: str, folder: str) -> float | None:
     """Write *content* to *path* atomically (temp file + rename).
 
     Returns the modification time of the written file as a Unix timestamp, or
     ``None`` on failure.  Callers should persist this so the next folder scan
     does not re-import their own write-back as an external change.
 
-    Writing is skipped when the file already holds exactly *content*, so a
-    no-op write-back (e.g. tags changed but the description did not) leaves the
-    file's mtime untouched.
+    Writing is skipped when the file's text, decoded as `read_caption_text`
+    decodes it, is already *content*, so a no-op write-back (e.g. tags changed
+    but the description did not) leaves the file and its mtime untouched.
+
+    A file that is not UTF-8 is not replaced by *content* holding U+FFFD:
+    that is the mark an earlier read left for a character it could not
+    decode, and writing it would lose the character the file still holds.
+    Returns ``None`` then, as for a failed write.
+
+    *folder* is the folder the caption is in, as for `read_caption_text`: the
+    compare read does not follow a link out of it, and a file it does not read
+    is written over.
     """
     try:
-        require_regular_file(path)
-        with open(path, "r", encoding="utf-8") as fh:
-            if fh.read() == content:
-                return get_sidecar_mtime(path)
+        with open_within(path, real_path(folder)) as fh:
+            raw = fh.read()
+        if _decode_caption(raw, path) == content:
+            return get_sidecar_mtime(path)
+        if "\ufffd" in content:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                logger.warning(
+                    "Not writing caption file %s: it is not UTF-8, and the "
+                    "new text holds U+FFFD where an earlier read could not "
+                    "decode a character, so writing would lose it.",
+                    path,
+                )
+                return None
     except OSError as exc:
         # Missing, unreadable or not a regular file - fall through and (re)write
         # it. Logged at DEBUG so it satisfies the no-silent-failure policy
