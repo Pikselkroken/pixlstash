@@ -240,6 +240,7 @@ describe("api/pictures", () => {
     await purgeScrapheap({ includeProtected: true, confirmToken: "tok-a" });
     expect(apiClient.delete).toHaveBeenCalledWith("/pictures/scrapheap", {
       data: { include_protected: true, confirm_token: "tok-a" },
+      timeout: 0,
     });
   });
 
@@ -252,6 +253,7 @@ describe("api/pictures", () => {
         confirm_token: "tok-b",
         picture_ids: [3],
       },
+      timeout: 0,
     });
   });
 
@@ -263,6 +265,7 @@ describe("api/pictures", () => {
     await purgeScrapheap({});
     expect(apiClient.delete).toHaveBeenCalledWith("/pictures/scrapheap", {
       data: { include_protected: false, confirm_token: undefined },
+      timeout: 0,
     });
   });
 
@@ -272,15 +275,18 @@ describe("api/pictures", () => {
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/scrapheap/restore",
       undefined,
+      { timeout: 0 },
     );
   });
 
   it("restoreScrapheap scopes to the given ids", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await restoreScrapheap([3]);
-    expect(apiClient.post).toHaveBeenCalledWith("/pictures/scrapheap/restore", {
-      picture_ids: [3],
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/scrapheap/restore",
+      { picture_ids: [3] },
+      { timeout: 0 },
+    );
   });
 
   it("startExport appends the selection query", async () => {
