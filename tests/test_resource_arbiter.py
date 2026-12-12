@@ -31,7 +31,7 @@ from pixlstash.resources.arbiter import (
     safety_margin_mb,
 )
 from pixlstash.resources.comfyui_tenant import ComfyUIProbe
-from pixlstash.resources.ledger import Ledger, SmiNvml
+from pixlstash.resources.ledger import DeviceReading, Ledger, SmiNvml
 from pixlstash.utils.accelerator import empty_accelerator_cache
 from tests.arbiter_fakes import CARD, TOTAL, FakeCheckpoint, FakeLedger, make
 
@@ -1439,6 +1439,35 @@ def test_a_comfyui_on_a_card_whose_name_only_starts_alike_is_not_on_this_card(
     probe.watch("http://comfy.invalid")
     probe._get = lambda path: stats
     assert probe.device() is None
+
+
+def test_a_comfyui_on_a_card_whose_driver_name_has_extra_spaces_is_on_this_card(
+    monkeypatch,
+):
+    """NVML and torch read the same driver name, and ComfyUI's is collapsed
+    before the compare. A card missed here reads as remote, whose runs are
+    granted unchecked."""
+
+    class SpacedLedger(FakeLedger):
+        def devices(self, max_age_s=1.0, strict=False):
+            return [
+                DeviceReading(
+                    uuid=CARD,
+                    name="Test  GPU ",
+                    total_mb=TOTAL,
+                    used_mb=0,
+                    free_mb=TOTAL,
+                )
+            ]
+
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test  GPU  : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", SpacedLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() == CARD
 
 
 def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(

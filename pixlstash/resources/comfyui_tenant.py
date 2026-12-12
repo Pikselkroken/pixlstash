@@ -227,11 +227,13 @@ class ComfyUIProbe:
             return UNMEASURED_DEVICE if loopback else None
         name, _ = _comfyui_device([first])
         total = _mb(first.get("vram_total")) or 0
+        # ComfyUI's name has its whitespace collapsed; NVML's, read from the
+        # same driver, is collapsed the same way to compare.
         candidates = [
             card
             for card in cards
             if card.name
-            and card.name == name
+            and " ".join(card.name.split()) == name
             and abs(card.total_mb - total) <= SAME_CARD_TOTAL_TOLERANCE_MB
         ]
         if not candidates:
