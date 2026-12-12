@@ -125,7 +125,22 @@
               <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
                 kindIcon(layer.kind)
               }}</v-icon>
-              <span class="skin-detail__name">{{ layer.name }}</span>
+              <span class="skin-detail__label">
+                <span class="skin-detail__name">{{ layer.name }}</span>
+                <!-- The last saved visibility change of this layer, taken back here or on the notice. -->
+                <button
+                  v-if="undoable[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
+                  :data-testid="`skin-detail-undo-${layer.id}`"
+                  @click="undoStrength(undoable[layer.id], true)"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
+                </button>
+              </span>
               <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
                 <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
                 also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
@@ -366,6 +381,8 @@ const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHe
 
 /** Strengths the slider shows ahead of the set: while it is dragged, and until its save lands. */
 const drafts = ref({});
+/** The last saved strength change per layer of the selected set, for its row's Undo: layerId -> save. */
+const undoable = ref({});
 const previewing = ref(false);
 /** A preview is asked for and has not landed yet. */
 const previewBusy = ref(false);
@@ -451,6 +468,7 @@ watch(
 
 watch(personId, () => {
   flushStrengths();
+  undoable.value = {};
   selectedSetId.value = null;
   drafts.value = {};
   hidden.value = [];
@@ -460,6 +478,7 @@ watch(personId, () => {
 
 watch(selectedSetId, () => {
   flushStrengths();
+  undoable.value = {};
   drafts.value = {};
   hidden.value = [];
   editor.value = null;
@@ -673,14 +692,27 @@ function saveStrength({ setId, setName, layerId, name, value, before }) {
     // Saved, or not and the error says so: either way the slider shows what the set holds.
     dropDraft(setId, layerId);
     if (!ok || before == null || before === value) return;
+    const saved = { setId, setName, layerId, name, value, before };
+    if (selectedSetId.value === setId) undoable.value = { ...undoable.value, [layerId]: saved };
     noticeStore.success(`Saved ${name} at ${fmt(value)} in ${setName}.`, {
-      key: `skin-detail-strength-${setId}-${layerId}`,
-      action: {
-        label: "Undo",
-        handler: () => saveStrength({ setId, setName, layerId, name, value: before, before: null }),
-      },
+      key: undoKey(saved),
+      action: { label: "Undo", handler: () => undoStrength(saved) },
     });
   });
+}
+
+function undoKey({ setId, layerId }) {
+  return `skin-detail-strength-${setId}-${layerId}`;
+}
+
+/** Puts a layer back to its strength before `saved`, from its row or its notice; the other one goes. */
+function undoStrength(saved, fromRow = false) {
+  noticeStore.dismissByKey(undoKey(saved));
+  const { [saved.layerId]: _done, ...rest } = undoable.value;
+  undoable.value = rest;
+  // The row's Undo button goes with it: the layer's slider takes the focus.
+  if (fromRow) nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
+  return saveStrength({ ...saved, value: saved.before, before: null });
 }
 
 /** Saves a change after any save still out, keeping the user's message on failure. */
@@ -1029,8 +1061,16 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   opacity: var(--opacity-text-secondary);
 }
 
-.skin-detail__name {
+/* The name, then the row's Undo right after it; the rest of the line sits at the end. */
+.skin-detail__label {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.skin-detail__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

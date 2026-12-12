@@ -487,6 +487,43 @@ describe("SkinDetailSection", () => {
     expect(wrapper.get('[data-testid="skin-detail-strength-8"]').element.value).toBe("0.8");
   });
 
+  // The row has its own Undo, right after the layer name, for as long as the set is open. It takes
+  // the notice with it, and moves the focus to the slider since the button goes.
+  it("a saved strength offers Undo on its row, beside the name", async () => {
+    let sets = SETS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const notices = useNoticeStore();
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    input.element.value = "0.6";
+    await input.trigger("change");
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+
+    const undo = wrapper.get('[data-testid="skin-detail-undo-8"]');
+    expect(undo.element.previousElementSibling.classList.contains("skin-detail__name")).toBe(true);
+    expect(undo.attributes("aria-label")).toBe("Undo Blemishes · six visibility, back to 0.80");
+    expect(wrapper.find('[data-testid="skin-detail-undo-7"]').exists()).toBe(false);
+
+    await undo.trigger("click");
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.5 },
+        { layer_id: 8, strength: 0.8 },
+      ],
+    });
+    expect(wrapper.find('[data-testid="skin-detail-undo-8"]').exists()).toBe(false);
+    expect(notices.notices.some((n) => n.key === "skin-detail-strength-1-8")).toBe(false);
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="skin-detail-strength-8"]').element);
+  });
+
   // A save that fails says so and the slider goes back to what the set holds, not an unsaved value.
   it("a failed strength save puts the slider back to the saved strength", async () => {
     skinApi.patchSkinSet.mockRejectedValue(new Error("offline"));
