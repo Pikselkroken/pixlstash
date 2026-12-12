@@ -1602,6 +1602,67 @@ def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
         _load_input_images(server, [outside_id])
 
 
+def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def sharpest_frames(path, ends_on_picture=False):
+        read.append(path)
+        raise location_angles.ShotsNotFound("Stop after the read.")
+
+    monkeypatch.setattr(location_angles, "sharpest_frames", sharpest_frames)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.mp4"
+    ok.write_bytes(b"video")
+    outside_file = tmp_path / "outside" / "elsewhere.mp4"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"video")
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    with pytest.raises(location_angles.ShotsNotFound):
+        location_angles.frames_of_video(server, ok_id, 2)
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.frames_of_video(server, outside_id, 2)
+    assert read == [str(ok)]
+
+
+def test_the_things_view_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def describe_regions(paths):
+        read.extend(paths)
+        return {}
+
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(describe_regions=describe_regions),
+        raising=False,
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    assert location_angles.things_in_picture(server, ok_id) == []
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.things_in_picture(server, outside_id)
+    assert read == [str(ok)]
+
+
 # ---------------------------------------------------------------------------
 # The blocklists and the reachability verdicts read the rows as stored
 # ---------------------------------------------------------------------------
