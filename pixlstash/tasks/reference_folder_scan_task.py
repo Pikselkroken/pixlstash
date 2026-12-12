@@ -858,6 +858,10 @@ class ReferenceFolderScanTask(BaseTask):
             )
             removals: list[tuple[int, str]] = []
             unplugged = 0
+            # A path that is gone, link included, is judged by its folder
+            # alone, so each folder is asked about once: on a share every ask
+            # lists the folder over the network.
+            unreachable_by_folder: dict[str, bool] = {}
             for pic in still_missing:
                 on_disk = self._on_disk(pic.file_path)
                 # lexists, because the walk lists symlinked files, dangling
@@ -871,7 +875,12 @@ class ReferenceFolderScanTask(BaseTask):
                         pic.file_path,
                     )
                     continue
-                if file_location_is_unreachable(on_disk, (resolved,), mounts):
+                folder = os.path.dirname(on_disk)
+                if folder not in unreachable_by_folder:
+                    unreachable_by_folder[folder] = file_location_is_unreachable(
+                        on_disk, (resolved,), mounts
+                    )
+                if unreachable_by_folder[folder]:
                     unplugged += 1
                     continue
                 removals.append((pic.id, pic.file_path))

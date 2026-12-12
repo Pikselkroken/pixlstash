@@ -1712,6 +1712,35 @@ def test_the_scan_looks_at_the_disk_before_its_write_not_in_it(
     assert writer not in looked_from, "the scan looked at the disk inside its write"
 
 
+def test_the_scan_asks_about_each_folder_once_before_its_write(
+    server, tmp_path, monkeypatch
+):
+    """On a share each location check lists the folder over the network."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = [
+        _make_image(os.path.join(folder_dir, f"gone_{n}.png"), (10 * n, 20, 30))
+        for n in range(1, 4)
+    ]
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    for path in gone:
+        os.remove(path)
+    asked = []
+
+    def recording(file_path, roots, mount_points=()):
+        asked.append(file_path)
+        return file_location_is_unreachable(file_path, roots, mount_points)
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.file_location_is_unreachable",
+        recording,
+    )
+    assert _run_scan(server, folder_id, folder_dir)["removed_count"] == 3
+
+    assert len(asked) == 1, asked
+
+
 def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
     server, tmp_path, monkeypatch
 ):
