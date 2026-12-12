@@ -1829,6 +1829,7 @@ def register_routes(router, server):
         # discarding the files it hands off. A refused commit is put back, and
         # the status gives its reason to a client that never got the answer.
         session["stage"] = "committing"
+        session.pop("error", None)
         try:
             return _hand_off_staging_session(request, session, staging_id)
         except HTTPException as exc:

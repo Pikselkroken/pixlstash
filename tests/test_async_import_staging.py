@@ -501,6 +501,45 @@ def test_a_commit_still_checking_reads_committing_and_keeps_its_files(
     assert r.json()["stage"] == "cancelled", r.text
 
 
+def test_a_commit_that_fails_after_a_refusal_gives_no_old_reason(
+    owner_server, monkeypatch
+):
+    """A refusal's reason is that commit's: when the next commit fails without
+    a refusal, the status does not give the old reason."""
+    srv, client = owner_server
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    worker_unavailable_reason = srv.vault.worker_unavailable_reason
+    monkeypatch.setattr(
+        srv.vault, "worker_unavailable_reason", lambda _: "test-face worker down"
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 400, r.text
+
+    def broken_submit(task):
+        raise RuntimeError("test-runner refused the task")
+
+    monkeypatch.setattr(
+        srv.vault, "worker_unavailable_reason", worker_unavailable_reason
+    )
+    monkeypatch.setattr(srv.vault, "submit_task", broken_submit)
+    failing = TestClient(srv.api, raise_server_exceptions=False)
+    failing.cookies = client.cookies
+    r = failing.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 500, r.text
+
+    r = client.get(f"{API}/pictures/import/staging/{staging_id}/status")
+    assert r.json()["stage"] == "staging", r.text
+    assert r.json()["error"] is None, r.text
+    r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
+    assert r.json()["stage"] == "cancelled", r.text
+
+
 def test_staging_status_unknown_session_404(owner_server):
     _srv, client = owner_server
     r = client.get(f"{API}/pictures/import/staging/does-not-exist/status")
