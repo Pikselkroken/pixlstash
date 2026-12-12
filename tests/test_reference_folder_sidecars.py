@@ -148,12 +148,92 @@ def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
     target = tmp_path / "photo_tags.txt"
 
     with named_pipe(str(target)) as freed:
-        written = write_sidecar(str(target), "cat, dog")
+        written = write_sidecar(str(target), "cat, dog", str(tmp_path))
         content = target.read_text(encoding="utf-8")
 
     assert freed == [], "the compare read opened the named pipe"
     assert written is not None
     assert content == "cat, dog"
+
+
+def test_write_sidecar_does_not_compare_through_a_link_out_of_its_folder(tmp_path):
+    """The compare read is bounded by the folder, as the import's read is, so
+    whether a link out of it is written over does not depend on what the file
+    it leads to holds. That file is left as it is."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write(str(tmp_path / "secret.txt"), "test-hunter2")
+    link = folder / "photo_tags.txt"
+    os.symlink(tmp_path / "secret.txt", link)
+
+    assert write_sidecar(str(link), "test-hunter2", str(folder)) is not None
+
+    assert not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "test-hunter2"
+    assert (tmp_path / "secret.txt").read_text(encoding="utf-8") == "test-hunter2"
+
+
+def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
+    """A caption another tool saved in a legacy encoding is replaced by new
+    text that holds no U+FFFD."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    written = write_sidecar(str(target), "cat, dog", str(tmp_path))
+
+    assert written is not None
+    assert target.read_text(encoding="utf-8") == "cat, dog"
+
+
+def test_write_sidecar_does_not_write_u_fffd_over_a_caption_that_is_not_utf8(
+    tmp_path, caplog
+):
+    """Text read in with U+FFFD for the characters of a legacy caption would
+    lose those characters from the file, so the file is left as it is."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
+        assert write_sidecar(str(target), "caf\ufffd, dog, cat", str(tmp_path)) is None
+
+    assert target.read_bytes() == "café, dog".encode("cp1252")
+    assert any(
+        "Not writing caption file" in m and str(target) in m for m in caplog.messages
+    )
+
+
+def test_write_sidecar_leaves_a_cp1252_caption_that_holds_the_text(tmp_path):
+    """The compare read decodes the file as the import does, so writing the
+    text it already holds leaves it as it is."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    assert write_sidecar(str(target), "café, dog", str(tmp_path)) is not None
+    assert target.read_bytes() == "café, dog".encode("cp1252")
+
+
+def test_a_byte_order_mark_is_not_read_into_a_caption_that_is_not_utf8(tmp_path):
+    """A byte order mark is dropped on the Windows-1252 read too, so it does
+    not start the first tag."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes(b"\xef\xbb\xbf" + "café, dog".encode("cp1252"))
+
+    assert read_caption_text(str(target), str(tmp_path)) == "café, dog"
+
+
+def test_sniff_caption_reads_a_caption_that_is_not_utf8(tmp_path):
+    """A Windows-1252 caption shows its accents, and a UTF-8 caption whose
+    read limit cuts a character in two still reads as UTF-8."""
+    legacy = tmp_path / "a_tags.txt"
+    legacy.write_bytes("café, dog".encode("cp1252"))
+    long_utf8 = tmp_path / "b_description.txt"
+    long_utf8.write_bytes(("x" + "é" * 3000).encode("utf-8"))
+
+    assert sniff_caption(str(legacy), str(tmp_path)) == ("tags", "café, dog")
+    assert sniff_caption(str(long_utf8), str(tmp_path)) == (
+        "description",
+        "x" + "é" * 99,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -836,6 +916,30 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert _read(tags_path) == "bird"
     assert _read(desc_path) == "A blue bird."  # untouched
     assert os.stat(desc_path).st_mtime == desc_mtime
+
+
+def test_a_tag_edit_keeps_the_accents_of_a_cp1252_tags_file(server, tmp_path):
+    """A tags file another tool saved in Windows-1252 keeps its accented
+    characters through a scan and a tag edit; only the encoding changes."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cake.png")
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    with open(tags_path, "wb") as fh:
+        fh.write("café, crème brûlée, dog".encode("cp1252"))
+    _run_scan(server, folder_id, folder_dir)
+    pic_id = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.id).where(Picture.reference_folder_id == folder_id)
+        ).first()
+    )
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "cat"})
+    assert resp.status_code == 200, resp.text
+
+    with open(tags_path, "rb") as fh:
+        assert fh.read() == "café, crème brûlée, dog, cat".encode("utf-8")
 
 
 def _changed_outside(server, folder_id, folder_dir, tags, description):

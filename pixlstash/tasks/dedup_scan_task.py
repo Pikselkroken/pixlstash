@@ -30,6 +30,7 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -366,11 +367,11 @@ class DedupScanTask(BaseTask):
         scope = DedupScanTask._scope_for(scan)
 
         dedup_tier_service.prune_stale_groups_in_session(session)
-        total_query = select(Picture.id).where(Picture.deleted.is_(False))
+        total_query = select(func.count(Picture.id)).where(Picture.deleted.is_(False))
         predicate = scope.picture_predicate()
         if predicate is not None:
             total_query = total_query.where(predicate)
-        total_pictures = len(session.exec(total_query).all())
+        total_pictures = session.exec(total_query).one()
 
         scan.status = SCAN_RUNNING
         scan.total_pictures = total_pictures
@@ -643,11 +644,11 @@ class DedupScanTask(BaseTask):
 
         dedup_tier_service.prune_stale_groups_in_session(session)
 
-        total_query = select(Picture.id).where(Picture.deleted.is_(False))
+        total_query = select(func.count(Picture.id)).where(Picture.deleted.is_(False))
         predicate = scope.picture_predicate()
         if predicate is not None:
             total_query = total_query.where(predicate)
-        total_pictures = len(session.exec(total_query).all())
+        total_pictures = session.exec(total_query).one()
 
         scan.status = SCAN_RUNNING
         scan.total_pictures = total_pictures

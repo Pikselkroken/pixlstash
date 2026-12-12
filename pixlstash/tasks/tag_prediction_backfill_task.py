@@ -10,14 +10,20 @@ from pixlstash.db_models import (
     TAG_SENTINEL_ESCAPE_CHAR,
 )
 from pixlstash.db_models.tag_prediction import TagPrediction
-from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.inference.workflows.tagging import TaggingWorkflow, tagger_items
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 
 logger = get_logger(__name__)
+
+# How many backfills in a row may leave one decodable picture unscored before
+# it gets zero-confidence rows, as a file that does not decode does. Until then
+# each such backfill fails, and the finder hands the picture out again first.
+TAGGER_FAILURE_LIMIT = 3
 
 
 class TagPredictionBackfillTask(BaseTask):
@@ -49,6 +55,7 @@ class TagPredictionBackfillTask(BaseTask):
         tagging_workflow: TaggingWorkflow,
         pictures: list,
         reset_generation: int | None = None,
+        tagger_failures: dict[int, int] | None = None,
     ):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
@@ -68,6 +75,9 @@ class TagPredictionBackfillTask(BaseTask):
         if reset_generation is None and self._tag_resets is not None:
             reset_generation = self._tag_resets.current()
         self._reset_generation = reset_generation
+        # Picture id -> backfills in a row that left it unscored although it
+        # decodes. The finder passes the same dict to each of its tasks.
+        self._tagger_failures = {} if tagger_failures is None else tagger_failures
 
     @property
     def priority(self) -> TaskPriority:
@@ -134,7 +144,50 @@ class TagPredictionBackfillTask(BaseTask):
             if pic.id not in label_scores_by_pic_id
             and self._db.unprocessable_images.hold_if_unreachable(pic.id, path)
         }
-        attempted_pic_ids = [pid for pid in attempted_pic_ids if pid not in held]
+        # A picture the tagger decoded and did not answer was never scored
+        # (inference failed partway), so it gets no rows and stays due, and the
+        # task fails below, until the limit gives it zero rows. One that cannot
+        # be read for now (out of file handles, say) gets no rows either and is
+        # read again, a few times at most, then held until its file changes or
+        # the server restarts. Held pictures are left out: their files are not
+        # opened while the drive is away.
+        never_scored: set[int] = set()
+        read_again: set[int] = set()
+        for path, pic in pic_by_path.items():
+            if pic.id in held or path in full_scores_by_path:
+                continue
+            try:
+                if tagger_items(path):
+                    never_scored.add(pic.id)
+            except Exception as exc:
+                registry = self._db.unprocessable_images
+                if registry.retry_after_read_error(pic.id, path, exc):
+                    read_again.add(pic.id)
+                elif read_error_is_transient(exc):
+                    registry.mark_unprocessable(
+                        pic.id, path, reason="the file cannot be read", error=exc
+                    )
+                    held.add(pic.id)
+                else:
+                    logger.debug("%s does not decode for the tagger: %s", path, exc)
+        given_up = self._count_tagger_failures(never_scored, label_scores_by_pic_id)
+        if given_up:
+            logger.error(
+                "The PixlStash tagger has failed %d times on picture(s) %s; writing "
+                "zero-confidence rows for them. Its log names each error by path.",
+                TAGGER_FAILURE_LIMIT,
+                {
+                    pic.id: path
+                    for path, pic in pic_by_path.items()
+                    if pic.id in given_up
+                },
+            )
+            never_scored -= given_up
+        attempted_pic_ids = [
+            pid
+            for pid in attempted_pic_ids
+            if pid not in held and pid not in never_scored and pid not in read_again
+        ]
         unscored = [
             pid for pid in attempted_pic_ids if pid not in label_scores_by_pic_id
         ]
@@ -171,10 +224,39 @@ class TagPredictionBackfillTask(BaseTask):
             model_version,
             inference_s,
         )
+        if never_scored:
+            raise RuntimeError(
+                f"The PixlStash tagger did not score {len(never_scored)} "
+                "picture(s) it could decode"
+            )
         return {
             "backfilled": int(written or 0),
             "pictures": len(attempted_pic_ids),
         }
+
+    def _count_tagger_failures(
+        self, never_scored: set[int], scored: dict[int, dict]
+    ) -> set[int]:
+        """Count a failure for each of *never_scored*; return those at the limit.
+
+        A failed inference stops the tagger for the rest of the batch, so a
+        pass that scored nothing cannot tell which of several unanswered
+        pictures is at fault. It counts only the lowest id, which the finder
+        hands out first again: a fault in the tagger gives one picture, not
+        the batch, the zero rows per TAGGER_FAILURE_LIMIT backfills, and a run
+        of pictures the tagger can never prepare still leaves the head of the
+        queue. Each pass keeps a count only for the pictures it counts, so a
+        picture scored now, returned here, or not handed out this time
+        (deleted, held or retagged) leaves it.
+        """
+        if not scored and never_scored:
+            never_scored = {min(never_scored)}
+        failures = {pid: self._tagger_failures.get(pid, 0) + 1 for pid in never_scored}
+        self._tagger_failures.clear()
+        self._tagger_failures.update(
+            {pid: n for pid, n in failures.items() if n < TAGGER_FAILURE_LIMIT}
+        )
+        return {pid for pid, n in failures.items() if n >= TAGGER_FAILURE_LIMIT}
 
     def _backfill_predictions_unless_reset(
         self,
