@@ -1035,21 +1035,22 @@
    first top image fills the seam and 1px of thumbnail where the member faces
    a picture outside any open stack; its second, 1px lower, fills half the seam
    and 1px of thumbnail where it faces another open stack, whose own mat fills
-   the upper half. */
+   the upper half. The side lines start 1px lower, in the half of the seam
+   the member always owns, so they never poke into another stack's half. */
 .image-grid--justified .stack-run-edge {
   top: calc(-1 * var(--space-1));
   background-position:
     top,
     0 calc(var(--space-1) / 2),
     bottom,
-    left,
-    right;
+    left 0 top calc(var(--space-1) / 2),
+    right 0 top calc(var(--space-1) / 2);
   background-size:
     100% calc(var(--space-1) * 1.5),
     100% var(--stack-edge),
     100% var(--stack-edge),
-    var(--stack-edge) 100%,
-    var(--stack-edge) 100%;
+    var(--stack-edge) calc(100% - var(--space-1) / 2),
+    var(--stack-edge) calc(100% - var(--space-1) / 2);
 }
 /* The compact square grid has no gap for the mat, so the edge alone marks the
    stack there, at 2px. The justified grid keeps its 2px seam in compact mode

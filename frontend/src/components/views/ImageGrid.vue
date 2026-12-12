@@ -6502,8 +6502,8 @@ const renderedTileByLayoutIndex = computed(() => {
 
 /**
  * What a member's top or bottom edge faces across the seam, in row
- * `otherRow`: the span of its own stack's members there, and one span per
- * other open stack. A row that is not rendered faces nothing, which only ever
+ * `otherRow`: the spans of its own stack's members there, and of every other
+ * open stack's, one per run of neighbouring members. A row that is not rendered faces nothing, which only ever
  * draws an edge off screen.
  *
  * @returns {{own: [number, number], same: Array, others: Array}} spans along
@@ -6515,25 +6515,45 @@ function stackEdgeFacing(index, ownRange, otherRow, stackId) {
   const spansByStack = new Map();
   const range = gridRowRange(otherRow);
   if (range) {
+    let prevKey = null;
     for (let j = range[0]; j < range[1]; j += 1) {
       const other = renderedTileByLayoutIndex.value.get(j);
-      if (!other || !isStackExpandedForImage(other)) continue;
-      const key = getPictureStackId(other);
-      const [a, b] = gridTileSpan(j, range[0]);
-      const span = spansByStack.get(key);
-      spansByStack.set(
-        key,
-        span ? [Math.min(span[0], a), Math.max(span[1], b)] : [a, b],
-      );
+      const key =
+        other && isStackExpandedForImage(other)
+          ? getPictureStackId(other)
+          : null;
+      if (key !== null) {
+        const [a, b] = gridTileSpan(j, range[0]);
+        const spans = spansByStack.get(key) ?? [];
+        // A member next to the one before extends its run; any other starts
+        // a new one, so the gap between two runs of a stack keeps its edge.
+        if (key === prevKey) spans[spans.length - 1][1] = b;
+        else spans.push([a, b]);
+        spansByStack.set(key, spans);
+      }
+      prevKey = key;
     }
   }
   const [x0, x1] = gridTileSpan(index, ownRange[0]);
   const own = isJustifiedMode.value
     ? [x0 - STACK_EDGE_OUTSET, x1 + STACK_EDGE_OUTSET]
     : [x0, x1];
-  const same = spansByStack.has(stackId) ? [spansByStack.get(stackId)] : [];
+  // In the justified grid the spans across the seam are matched to the
+  // member's own 1px reach: the stack's own span stops 1px short at each end,
+  // so an outer edge carries on to meet that member's side line instead of
+  // leaving a notch of photo at the corner; another stack's span reaches 1px
+  // further, as its side line does, so this edge never paints into its half
+  // of the seam.
+  const reach = isJustifiedMode.value ? STACK_EDGE_OUTSET : 0;
+  const same = spansByStack.get(stackId) ?? [];
   spansByStack.delete(stackId);
-  return { own, same, others: [...spansByStack.values()] };
+  return {
+    own,
+    same: same.map(([a, b]) => [a + reach, b - reach]),
+    others: [...spansByStack.values()]
+      .flat()
+      .map(([a, b]) => [a - reach, b + reach]),
+  };
 }
 
 /**
