@@ -64,6 +64,9 @@ let recipeThrows = false;
 // What a read of pictures by id (`/pictures?id=…&fields=grid`) answers.
 let gridRows = [];
 
+// What `GET /stacks/{id}` answers, by stack id: its members in stack order.
+let stacksById = {};
+
 // What `POST /stacks` answers; set by the tests that stack from the strip.
 const postMock = vi.fn();
 
@@ -87,6 +90,9 @@ const getMock = vi.fn(async (url) => {
   }
   if (typeof url === "string" && url.startsWith("/pictures?id=")) {
     return { data: gridRows };
+  }
+  if (typeof url === "string" && /^\/stacks\/\d+$/.test(url)) {
+    return { data: stacksById[url.slice("/stacks/".length)] };
   }
   if (typeof url === "string" && url.includes("/metadata")) {
     return { data: { id: 7, tags: [] } };
@@ -198,6 +204,7 @@ beforeEach(() => {
   recipeRefusal = null;
   recipeThrows = false;
   gridRows = [];
+  stacksById = {};
   getMock.mockClear();
   postMock.mockReset();
   isReadOnly.value = false;
@@ -1485,18 +1492,20 @@ describe("the lightbox Edit tab", () => {
       { id: 9, tags: [], format: "png" },
     ]);
     // The server picked 9 as the cover; 8 is a member this strip never held.
+    // A `fields=grid` row has no count, so the stack is read for it.
     gridRows = [
-      { id: 9, stack_id: 60, stack_position: 0, stack_count: 3 },
-      { id: 5, stack_id: 60, stack_position: 1, stack_count: 3 },
+      { id: 9, stack_id: 60, stack_position: 0 },
+      { id: 5, stack_id: 60, stack_position: 1 },
     ];
+    stacksById = { 60: { id: 60, picture_ids: [9, 5, 8] } };
     getMock.mockClear();
     await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
     await flush();
     await flush();
     const reads = getMock.mock.calls
       .map(([url]) => url)
-      .filter((url) => url.startsWith("/pictures?id="));
-    expect(reads).toEqual(["/pictures?id=5&id=9&fields=grid"]);
+      .filter((url) => url.startsWith("/pictures?id=") || url.startsWith("/stacks/"));
+    expect(reads).toEqual(["/pictures?id=5&id=9&fields=grid", "/stacks/60"]);
     let strip = wrapper.vm.filmstripImages;
     expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
     expect(strip[2].stackCount).toBe(3);
@@ -1508,14 +1517,51 @@ describe("the lightbox Edit tab", () => {
     ).toHaveLength(1);
     // Unstacked in the other window: the pictures stand alone again.
     gridRows = [
-      { id: 9, stack_id: null, stack_position: null, stack_count: null },
-      { id: 5, stack_id: null, stack_position: null, stack_count: null },
+      { id: 9, stack_id: null, stack_position: null },
+      { id: 5, stack_id: null, stack_position: null },
     ];
     await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [5, 9] } });
     await flush();
     await flush();
     strip = wrapper.vm.filmstripImages;
     expect(strip.map((item) => item.id)).toEqual([7, 5, 3, 9]);
+  });
+
+  it("lets no slow read undo a newer stack change, nor lose its own", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    // The first read is held open; it answers with what was true before.
+    let releaseFirst;
+    getMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = () =>
+            resolve({ data: [{ id: 5, stack_id: null }, { id: 9, stack_id: null }] });
+        }),
+    );
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 9] } });
+    await flush();
+    // Then 3 joins: the newer read covers 5 and 9 as well.
+    gridRows = [
+      { id: 3, stack_id: 60, stack_position: 2 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+      { id: 9, stack_id: 60, stack_position: 0 },
+    ];
+    stacksById = { 60: { id: 60, picture_ids: [9, 5, 3] } };
+    await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [3] } });
+    await flush();
+    await flush();
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 9]);
+    releaseFirst();
+    await flush();
+    await flush();
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 9]);
+    expect(strip[1].stackCount).toBe(3);
   });
 
   it("reads nothing for a stack change among pictures it does not hold", async () => {

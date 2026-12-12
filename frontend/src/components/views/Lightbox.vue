@@ -1463,6 +1463,7 @@ import {
 } from "../../api/characters";
 import {
   createStack,
+  getStack,
   listStackPictures,
   setStackOrder,
 } from "../../api/stacks";
@@ -5955,6 +5956,9 @@ function placeNewLightboxStack(stack) {
       ]),
     ),
   );
+  // A read of a change from elsewhere still out may predate this stack: read
+  // again, after it.
+  if (stackChangesWaiting.size) void placeStackChangeFromElsewhere([]);
 }
 
 /** A picture's stack fields, in both spellings; a null stack unstacks it. */
@@ -6019,49 +6023,66 @@ function placeLightboxStackMembers(placeById) {
   void ensureLightboxFilmstripForImage();
 }
 
+// Held pictures named by stack changes from elsewhere and not yet placed, and
+// the newest read of them (see placeStackChangeFromElsewhere).
+const stackChangesWaiting = new Set();
+let stackChangeRead = 0;
+
 /**
  * Fold a stack change made in another tab or window (#3773): the grid in the
  * main window while this is the detached Lightbox, or the other way round.
  * Like a stack made here, it cannot wait for close: the detached window's
  * Lightbox never closes while the reader works in the grid. The event names
- * the pictures, not their stacks, so the ones this Lightbox holds are re-read.
+ * the pictures, not their stacks, so the ones this Lightbox holds are re-read
+ * for their stack, and each stack for its members in order and its count
+ * (a `fields=grid` row carries no count).
+ *
+ * Only the newest read is applied, and it reads every picture still waiting,
+ * so a slow read can neither undo a newer change nor lose an older one.
  *
  * @param {Array<number|string>} pictureIds - every picture the change moved.
  */
 async function placeStackChangeFromElsewhere(pictureIds) {
   const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
   if (image.value?.id != null) held.add(String(image.value.id));
-  const ids = [...new Set((pictureIds ?? []).map(String))].filter((id) =>
-    held.has(id),
-  );
+  for (const id of pictureIds ?? []) {
+    if (held.has(String(id))) stackChangesWaiting.add(String(id));
+  }
+  const ids = [...stackChangesWaiting];
   if (!ids.length) return;
-  let rows;
+  const read = ++stackChangeRead;
+  const placeById = new Map();
   try {
-    rows = await listPicturesByIds(ids, { fields: "grid" });
+    const rows = await listPicturesByIds(ids, { fields: "grid" });
+    const stackIds = new Set();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row?.id == null) continue;
+      const stackId = getPictureStackId(row);
+      if (stackId) stackIds.add(stackId);
+      else placeById.set(String(row.id), stackPlace(null, null, null));
+    }
+    for (const stack of await Promise.all([...stackIds].map(getStack))) {
+      const memberIds = Array.isArray(stack?.picture_ids)
+        ? stack.picture_ids
+        : [];
+      memberIds.forEach((id, position) => {
+        placeById.set(
+          String(id),
+          stackPlace(stack.id ?? stack.stack_id, position, memberIds.length),
+        );
+      });
+    }
   } catch (err) {
     console.error(
-      `Could not re-read pictures ${ids.join(", ")} after a stack change elsewhere; the filmstrip keeps their old stacks until the lightbox closes`,
+      `Could not re-read pictures ${ids.join(", ")} after a stack change elsewhere; the filmstrip keeps their old stacks until the next change or close`,
       err,
     );
     return;
   }
-  if (!open.value || !Array.isArray(rows) || !rows.length) return;
-  const placeById = new Map();
-  for (const row of rows) {
-    if (row?.id == null) continue;
-    const stackId = getPictureStackId(row);
-    placeById.set(
-      String(row.id),
-      stackId
-        ? stackPlace(
-            row.stack_id ?? row.stackId,
-            row.stack_position ?? row.stackPosition ?? null,
-            row.stack_count ?? row.stackCount ?? null,
-          )
-        : stackPlace(null, null, null),
-    );
-  }
-  if (placeById.size) placeLightboxStackMembers(placeById);
+  // Overtaken by a newer read, which covers these pictures too.
+  if (read !== stackChangeRead) return;
+  stackChangesWaiting.clear();
+  if (open.value && placeById.size) placeLightboxStackMembers(placeById);
 }
 
 // The picks leave the picks as the grid removes them (`removePictures`): a
