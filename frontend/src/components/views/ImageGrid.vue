@@ -6466,24 +6466,16 @@ function gridRowOf(index) {
 // `inset` of `.stack-run-edge` in ImageGrid.css.
 const STACK_EDGE_OUTSET = 1;
 
-/** The first layout index of grid row `row`, and the one after its last. */
+/** The first layout index of justified row `row`, and the one after its last. */
 function gridRowRange(row) {
-  if (!isJustifiedMode.value) {
-    const cols = Math.max(1, gridStore.columns || 1);
-    return [row * cols, (row + 1) * cols];
-  }
   const layout = justifiedLayout.value;
   const starts = layout?.rowStarts;
   if (!starts?.length || row < 0 || row >= starts.length) return null;
   return [starts[row], starts[row + 1] ?? layout.itemScaledWidths.length];
 }
 
-/**
- * A tile's span along its row: columns in the square grid, pixels from the
- * row's start in the justified grid.
- */
+/** A justified tile's span along its row, in px from the row's start. */
 function gridTileSpan(index, rowStart) {
-  if (!isJustifiedMode.value) return [index - rowStart, index - rowStart + 1];
   const widths = justifiedLayout.value.itemScaledWidths;
   let x = 0;
   for (let j = rowStart; j < index; j += 1) x += widths[j] + JUSTIFIED_ROW_GAP;
@@ -6491,7 +6483,7 @@ function gridTileSpan(index, rowStart) {
 }
 
 // The rendered tiles by layout index, so an open stack's edge can look at the
-// row above and below it.
+// row above it.
 const renderedTileByLayoutIndex = computed(() => {
   const tiles = new Map();
   gridImagesToRender.value.forEach((img, localIdx) =>
@@ -6501,109 +6493,60 @@ const renderedTileByLayoutIndex = computed(() => {
 });
 
 /**
- * What a member's top or bottom edge faces across the seam, in row
- * `otherRow`: the spans of its own stack's members there, and of every other
- * open stack's, one per run of neighbouring members. A row that is not rendered faces nothing, which only ever
- * draws an edge off screen.
- *
- * @returns {{own: [number, number], same: Array, others: Array}} spans along
- *   the row; `own` is the member's edge layer, which reaches
- *   STACK_EDGE_OUTSET into the seam on each side in the justified grid.
- *   Square-grid spans are columns, all or nothing, and need no widening.
+ * The top edge of a justified-grid member, as a background image: the seam
+ * above it, where it faces no member of another open stack. There the stack
+ * fills the whole seam; beside another stack it keeps to its own half, as
+ * that stack's mat fills the other. Each tile of another stack counts 1px
+ * wider at each end, as far as that tile's own side line reaches, so this
+ * edge never paints into that stack's half at a corner.
  */
-function stackEdgeFacing(index, ownRange, otherRow, stackId) {
-  const spansByStack = new Map();
-  const range = gridRowRange(otherRow);
-  if (range) {
-    let prevKey = null;
-    for (let j = range[0]; j < range[1]; j += 1) {
-      const other = renderedTileByLayoutIndex.value.get(j);
-      const key =
-        other && isStackExpandedForImage(other)
-          ? getPictureStackId(other)
-          : null;
-      if (key !== null) {
-        const [a, b] = gridTileSpan(j, range[0]);
-        const spans = spansByStack.get(key) ?? [];
-        // A member next to the one before extends its run; any other starts
-        // a new one, so the gap between two runs of a stack keeps its edge.
-        if (key === prevKey) spans[spans.length - 1][1] = b;
-        else spans.push([a, b]);
-        spansByStack.set(key, spans);
-      }
-      prevKey = key;
-    }
+function stackEdgeTopAbove(index, row, stackId) {
+  const own = gridRowRange(row);
+  const [x0, x1] = gridTileSpan(index, own[0]);
+  const span = [x0 - STACK_EDGE_OUTSET, x1 + STACK_EDGE_OUTSET];
+  const others = [];
+  const range = gridRowRange(row - 1);
+  for (let j = range?.[0] ?? 0; j < (range?.[1] ?? 0); j += 1) {
+    const other = renderedTileByLayoutIndex.value.get(j);
+    if (!other || !isStackExpandedForImage(other)) continue;
+    if (getPictureStackId(other) === stackId) continue;
+    const [a, b] = gridTileSpan(j, range[0]);
+    others.push([a - STACK_EDGE_OUTSET, b + STACK_EDGE_OUTSET]);
   }
-  const [x0, x1] = gridTileSpan(index, ownRange[0]);
-  const own = isJustifiedMode.value
-    ? [x0 - STACK_EDGE_OUTSET, x1 + STACK_EDGE_OUTSET]
-    : [x0, x1];
-  // In the justified grid the spans across the seam are matched to the
-  // member's own 1px reach: the stack's own span stops 1px short at each end,
-  // so an outer edge carries on to meet that member's side line instead of
-  // leaving a notch of photo at the corner; another stack's span reaches 1px
-  // further, as its side line does, so this edge never paints into its half
-  // of the seam.
-  const reach = isJustifiedMode.value ? STACK_EDGE_OUTSET : 0;
-  const same = spansByStack.get(stackId) ?? [];
-  spansByStack.delete(stackId);
-  return {
-    own,
-    same: same.map(([a, b]) => [a + reach, b - reach]),
-    others: [...spansByStack.values()]
-      .flat()
-      .map(([a, b]) => [a - reach, b + reach]),
-  };
+  return stackEdgeStripe(span, spanGaps(span, others));
 }
 
 /**
  * The open-stack decoration of every rendered tile, by local index: the mat's
  * attributes, and the edge layer's five background images, in the order
- * ImageGrid.css sizes them: top, top beside another stack, bottom, left,
- * right. Each paints the stack's outer edge, 1px into the seam and 1px into
- * the thumbnail, only where it faces no member of the stack.
+ * ImageGrid.css sizes them: top, top line, bottom, left, right. Every member
+ * gets the same frame, 1px into the seam and 1px into the thumbnail on all
+ * four sides, so a line never stops partway along a picture.
  *
- * In the justified grid a member's mat takes only half the seam above it, and
- * the edge layer reaches out for the rest: the whole seam where it faces a
- * picture outside any open stack (the first top image), half of it where it
- * faces another open stack (the second), whose own mat fills the other half.
- * So two stacks across a row seam get 1px each, as they do side by side.
+ * In the justified grid a member's mat takes only half the seam above it.
+ * The first image fills the rest where the member faces no other open stack
+ * (stackEdgeTopAbove), so two stacks across a row seam get 1px each, as they
+ * do side by side. The square grid's gutter is all mat, so it needs none.
  */
 const stackDecorByLocalIdx = computed(() =>
   gridImagesToRender.value.map((img, localIdx) => {
     const mat = getStackMat(img, localIdx);
     if (!mat) return null;
-    const index = gridImageLayoutIndex(img, localIdx);
-    const row = gridRowOf(index);
-    const ownRange = row === null ? null : gridRowRange(row);
-    const stackId = getPictureStackId(img);
     const solid = stackEdgeStripe([0, 1], [[0, 1]]);
-    const side = (outer) => (outer ? solid : "none");
-    let top = [solid, "none"];
-    let bottom = solid;
-    if (ownRange) {
-      const above = stackEdgeFacing(index, ownRange, row - 1, stackId);
-      const below = stackEdgeFacing(index, ownRange, row + 1, stackId);
-      const besideOthers = isJustifiedMode.value ? above.others : [];
-      top = [
-        stackEdgeStripe(
-          above.own,
-          spanGaps(above.own, [...above.same, ...besideOthers]),
-        ),
-        stackEdgeStripe(above.own, besideOthers),
-      ];
-      bottom = stackEdgeStripe(below.own, spanGaps(below.own, below.same));
+    let seamAbove = "none";
+    if (isJustifiedMode.value) {
+      const index = gridImageLayoutIndex(img, localIdx);
+      const row = gridRowOf(index);
+      seamAbove =
+        row === null
+          ? solid
+          : stackEdgeTopAbove(index, row, getPictureStackId(img));
     }
     return {
       mat,
       edge: {
         ...mat.style,
-        backgroundImage: [
-          ...top,
-          bottom,
-          side(mat.class["stack-run-mark--start"]),
-          side(mat.class["stack-run-mark--end"]),
-        ].join(", "),
+        backgroundImage: [seamAbove, solid, solid, solid, solid].join(", "),
       },
     };
   }),
