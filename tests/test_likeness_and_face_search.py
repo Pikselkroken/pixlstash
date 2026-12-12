@@ -1303,7 +1303,7 @@ def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, 
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
     "Cluster N", in the view's order (reference first), on both the plain and
-    the likeness-sorted path, and the count agrees."""
+    the likeness-sorted path, and the count and the stats agree."""
     client, server, ids, sets = set_env
     resp = client.post(f"{API_PREFIX}/characters", json={"name": "Ida"})
     assert resp.status_code == 200, resp.text
@@ -1377,10 +1377,14 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert sorted(p["id"] for p in resp.json()["pictures"]) == sorted(
             ids[k] for k in small
         )
-        # Search and the likeness groups read it too: without a person they
-        # refuse it rather than ignore it. (The fixture's embeddings are not
-        # CLIP's, so a text search finds nothing to narrow.)
-        for path, extra in (("search", {"query": "picture"}), ("likeness-groups", {})):
+        # Search, the likeness groups and the stats read it too: without a
+        # person they refuse it rather than ignore it. (The fixture's
+        # embeddings are not CLIP's, so a text search finds nothing to narrow.)
+        for path, extra in (
+            ("search", {"query": "picture"}),
+            ("likeness-groups", {}),
+            ("stats", {}),
+        ):
             resp = client.get(
                 f"{API_PREFIX}/pictures/{path}", params={"face_cluster": 1, **extra}
             )
@@ -1409,6 +1413,25 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida},
+            headers=shared,
+        )
+        assert resp.status_code == 200, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 1},
+            headers=shared,
+        )
+        assert resp.status_code == 403, resp.text
+        # Cached before the swap below, after which Cluster 2 is other pictures.
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(small)
 
         # Picking the small cluster as the reference moves it to Cluster 1.
         resp = client.put(
@@ -1432,6 +1455,12 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(big)
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(big)
 
         # A cluster belongs to one person.
         resp = client.get(f"{API_PREFIX}/pictures", params={"face_cluster": 1})

@@ -387,6 +387,20 @@ describe("the view's stats", () => {
     ]);
   });
 
+  it("count one face cluster of the person, as the grid shows", async () => {
+    useSelectionStore().selectedCharacter = "5";
+    useFilterStore().faceClusterFilter = {
+      cluster: 2,
+      threshold: 0.6,
+      label: "Cluster 2",
+    };
+    mountRail();
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "character_id=5&face_cluster=2&face_cluster_threshold=0.6",
+    ]);
+  });
+
   it("keep a newer answer when an older read fails after it started", async () => {
     let failOlder;
     let answerNewer;

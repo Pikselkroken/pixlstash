@@ -14534,14 +14534,15 @@ translates.
   is the grid filter's numbering (`person_cluster_ids`), which a leading
   seeded entry would shift. Nothing is stored.
 - **The grid filter.** `/pictures`, `/pictures/stream`, `/pictures/count`,
-  `/pictures/search` and `/pictures/likeness-groups` take `face_cluster=N`
-  (+ `face_cluster_threshold`, default `SAME_PERSON`) beside one
-  `character_id`: only that person's "Cluster N" as the view numbers it
+  `/pictures/search`, `/pictures/likeness-groups` and `/pictures/stats` take
+  `face_cluster=N` (+ `face_cluster_threshold`, default `SAME_PERSON`) beside
+  one `character_id`: only that person's "Cluster N" as the view numbers it
   (`person_cluster_ids`, which shares `reference_first` with the route, so the
-  two cannot order differently). One helper resolves it for all five
+  two cannot order differently). One helper resolves it for all six
   (`routes/pictures/_helpers._face_cluster_ids`). The listing narrows through
   `query_params["id"]` like a scope; search and the likeness groups intersect
-  their candidate sets. Without a single
+  their candidate sets; the stats narrow their picture subquery
+  (`PictureStatsParams.face_cluster_ids`). Without a single
   `character_id` it is a 422. It is **owner only** (403 for any scoped token,
   `require_unscoped_owner`), as `/face-clusters` is: the grouping spans the
   person's whole library, so a token could otherwise read it through the
