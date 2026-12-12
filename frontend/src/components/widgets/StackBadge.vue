@@ -85,6 +85,11 @@ const props = defineProps({
    */
   hue: { type: Number, default: null },
   /**
+   * This picture's place in an open stack, counted from 1. Set, the count
+   * reads as a place: "2 / 5". Every member of an open stack wears one.
+   */
+  position: { type: Number, default: null },
+  /**
    * When the press opens a DISCLOSURE, whether that disclosure is currently
    * open. Null (the default) publishes no `aria-expanded` at all, which is
    * the honest answer on the surfaces where the press navigates or selects
@@ -168,9 +173,12 @@ const showsCount = computed(() => !props.dense || variant.value !== "flagged");
 
 // The question mark is the point: it is what stops an unresolved group reading
 // as a stack that already exists.
-const label = computed(() =>
-  props.unresolved ? `${props.count}?` : `${props.count}`,
-);
+const label = computed(() => {
+  if (props.unresolved) return `${props.count}?`;
+  // Thin spaces round the slash, as the design sets it.
+  if (props.position != null) return `${props.position}\u2009/\u2009${props.count}`;
+  return `${props.count}`;
+});
 
 const title = computed(() => {
   // The caller's sentence wins whenever it has one: a badge that expands must
@@ -181,7 +189,9 @@ const title = computed(() => {
     props.actionTitle ||
     (props.unresolved
       ? `${props.count} possible duplicates, not stacked yet. Open Duplicates to decide.`
-      : `Stack of ${props.count} pictures`);
+      : props.position != null
+        ? `Picture ${props.position} of ${props.count} in this stack`
+        : `Stack of ${props.count} pictures`);
   if (variant.value !== "flagged") return base;
   const suffix = `These ${props.count} pictures don't all match. Review it under Mixed stacks.`;
   return /[.!?]$/.test(base) ? `${base} ${suffix}` : `${base}. ${suffix}`;

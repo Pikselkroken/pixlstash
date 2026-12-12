@@ -975,7 +975,8 @@
 /* Justified tiles are square and sit behind a 2px seam. A member takes the
    whole seam, also towards its own stack's members (the overlap is one colour,
    and two halves meeting mid-pixel leave a dark line), and half of it towards
-   another open stack, so two stacks that touch get 1px each. */
+   another open stack, so two stacks that touch get 1px each. Above, it takes
+   only half: `.stack-run-seam` fills the rest. */
 .image-grid--justified .stack-run-mark {
   inset: calc(-1 * var(--space-1));
   top: calc(var(--space-1) / -2);
@@ -992,82 +993,29 @@
 .image-grid--justified .image-card-stack-expanded .selection-overlay {
   outline-offset: calc(-1 * var(--space-1));
 }
-/* A frame in the mat's colour round every member of an open stack, one line
-   just inside the thumbnail on all four sides, so no line stops partway along
-   a picture. Five background layers (the seam above, then the top, bottom,
-   left and right lines), set inline, so the justified grid can fill the seam
-   above only where it faces no other open stack. Over the picture, under the
-   badges.
-
-   It starts 1px out, in the seam the stack always owns (at least half of
-   it), so each line is 2px: 1px of seam and 1px of thumbnail. A line drawn
-   only inside the photo leaves a sliver of photo between it and the seam
-   whenever the photo and the line snap to different device pixels, which a
-   fractional display scale does all the time. Overlapping the photo's edge
-   from the seam side joins the two whichever way the edge snaps.
-   `STACK_EDGE_OUTSET` in ImageGrid.vue is the same 1px. */
-.stack-run-edge {
+/* Justified: the seam above a member. The mat takes only its lower half
+   (`.stack-run-mark` above), so two stacks across a row seam get 1px each.
+   Facing anything else the stack fills the whole seam: one background image,
+   set inline, painted only where no other open stack is across it. It
+   reaches 1px past the member on each side, as the mat does, so the corners
+   join. `STACK_SEAM_OUTSET` in ImageGrid.vue is the same 1px. */
+.stack-run-seam {
   --stack-mat: hsl(
     var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
   );
-  --stack-edge: var(--space-1);
   position: absolute;
-  inset: calc(var(--space-1) / -2);
-  border-radius: calc(var(--radius-md) + var(--space-1) / 2);
-  background-repeat: no-repeat;
-  background-position: top, top, bottom, left, right;
-  background-size:
-    100% var(--stack-edge),
-    100% var(--stack-edge),
-    100% var(--stack-edge),
-    var(--stack-edge) 100%,
-    var(--stack-edge) 100%;
-  pointer-events: none;
-  z-index: var(--z-raised);
-}
-.image-grid--justified .stack-run-edge,
-.compact-mode .stack-run-edge {
-  border-radius: 0;
-}
-/* Justified: the mat takes only the lower half of the seam above a member
-   (`.stack-run-mark` above), so the edge layer reaches the whole seam up. Its
-   first image fills the seam where the member faces no other open stack; the
-   top line, 1px lower, fills the half the member always owns and 1px of
-   thumbnail. The side lines start in that half too, so they never poke into
-   another stack's half. */
-.image-grid--justified .stack-run-edge {
   top: calc(-1 * var(--space-1));
-  background-position:
-    top,
-    0 calc(var(--space-1) / 2),
-    bottom,
-    left 0 top calc(var(--space-1) / 2),
-    right 0 top calc(var(--space-1) / 2);
-  background-size:
-    100% calc(var(--space-1) * 1.5),
-    100% var(--stack-edge),
-    100% var(--stack-edge),
-    var(--stack-edge) calc(100% - var(--space-1) / 2),
-    var(--stack-edge) calc(100% - var(--space-1) / 2);
+  left: calc(var(--space-1) / -2);
+  right: calc(var(--space-1) / -2);
+  height: var(--space-1);
+  background-repeat: no-repeat;
+  pointer-events: none;
 }
-/* The compact square grid has no gap for the mat, so the edge alone marks the
-   stack there, at 2px. The justified grid keeps its 2px seam in compact mode
-   too, so there the mat fills the seam as above. */
+/* The compact square grid has no gap, so nothing is drawn round its members
+   and the tabs alone mark the stack. The justified grid keeps its 2px seam in
+   compact mode too, so there the mat fills the seam as above. */
 .compact-mode:not(.image-grid--justified) .stack-run-mark {
   display: none;
-}
-.compact-mode:not(.image-grid--justified) .stack-run-edge {
-  inset: 0;
-}
-/* The hover glow starts inside the edge's line, so a hovered stack's outer
-   edge stays one colour instead of a dark seam beside a washed line. */
-.image-card-stack-expanded .thumbnail-container::after {
-  inset: calc(var(--space-1) / 2);
-}
-.compact-mode:not(.image-grid--justified)
-  .image-card-stack-expanded
-  .thumbnail-container::after {
-  inset: var(--space-1);
 }
 
 /* The members of an open stack sit on the mat, so they drop the resting drop
@@ -1085,14 +1033,21 @@
 /* The stack tab sits flush in the photo's top-left corner, out of the badge
    column's inset, so it reads as cut from the mat. In the square grid its
    outer corner follows the photo's curve; only its inner corner is rounded in
-   the justified and compact grids. */
+   the justified and compact grids. The chips below it sit 4px under it. */
 .thumbnail-top-left-badges > .sbadge--tab {
-  margin: calc(-1 * var(--space-1)) 0 0 calc(-1 * var(--space-1));
+  margin: calc(-1 * var(--space-1)) 0 var(--space-1) calc(-1 * var(--space-1));
   border-radius: var(--radius-md) 0 var(--radius-md) 0;
 }
 .image-grid--justified .thumbnail-top-left-badges > .sbadge--tab,
 .compact-mode .thumbnail-top-left-badges > .sbadge--tab {
   border-radius: 0 0 var(--radius-sm) 0;
+}
+/* In the justified grid the tab reaches 1px into the seam above and beside
+   it, which is the stack's own colour there, so no sliver of photo shows
+   between the two at a fractional display scale. */
+.image-grid--justified .thumbnail-top-left-badges > .sbadge--tab {
+  margin-top: calc(var(--space-1) * -1.5);
+  margin-left: calc(var(--space-1) * -1.5);
 }
 
 /* The last run's pictures (#1868): a pill on the photo scrim, in the selected

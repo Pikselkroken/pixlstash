@@ -693,7 +693,7 @@
                 v-if="
                   isThumbnailReady(img.id) &&
                   img.thumbnail &&
-                  (shouldShowStackBadge(img) ||
+                  (stackTabOf(img) ||
                     newBatch.isNew(img.id) ||
                     (gridStore.showProblemIcon && hasPenalisedTags(img)) ||
                     img.reference_folder_id ||
@@ -702,13 +702,15 @@
                 "
                 class="thumbnail-top-left-badges"
               >
-                <!-- The stack count leads: it is permanent, so leading means it
+                <!-- The stack tab leads: it is permanent, so leading means it
                      never moves, and the top-right corner belongs to the score
-                     strip alone. With a stack hue it is the tab cut from the
-                     stack's mat, on a closed stack and an open one's cover. -->
+                     strip alone. With a stack hue it is the tab in the stack's
+                     mat colour: the count on a closed stack, and on every
+                     member of an open one its place, "2 / 5". -->
                 <StackBadge
-                  v-if="shouldShowStackBadge(img)"
-                  :count="getStackBadgeCount(img)"
+                  v-if="stackTabOf(img)"
+                  :count="stackTabOf(img).count"
+                  :position="stackTabOf(img).position"
                   :hue="getStackMatHue(img)"
                   @activate="toggleStackExpand(img)"
                   @mouseenter.stop="prefetchStackMembers(img)"
@@ -995,13 +997,13 @@
                   aria-hidden="true"
                 ></div>
               </template>
-              <!-- An open stack's outer edge: one more line in the mat's
-                   colour, into the thumbnail, where no member is beside it. -->
+              <!-- The justified grid's seam above an open stack's member, where
+                   no other open stack is across it. -->
               <div
-                v-if="stackDecorByLocalIdx[idx]"
-                class="stack-run-edge"
+                v-if="stackDecorByLocalIdx[idx]?.seam"
+                class="stack-run-seam"
                 aria-hidden="true"
-                :style="stackDecorByLocalIdx[idx].edge"
+                :style="stackDecorByLocalIdx[idx].seam"
               ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
@@ -6462,9 +6464,9 @@ function gridRowOf(index) {
   return starts?.length ? rowOfIndex(starts, index) : null;
 }
 
-// How far an open stack's edge layer reaches out into the seam, in px: the
-// `inset` of `.stack-run-edge` in ImageGrid.css.
-const STACK_EDGE_OUTSET = 1;
+// How far the seam above an open stack's member reaches past it on each side,
+// in px: the `left` and `right` of `.stack-run-seam` in ImageGrid.css.
+const STACK_SEAM_OUTSET = 1;
 
 /** The first layout index of justified row `row`, and the one after its last. */
 function gridRowRange(row) {
@@ -6493,17 +6495,17 @@ const renderedTileByLayoutIndex = computed(() => {
 });
 
 /**
- * The top edge of a justified-grid member, as a background image: the seam
- * above it, where it faces no member of another open stack. There the stack
- * fills the whole seam; beside another stack it keeps to its own half, as
- * that stack's mat fills the other. Each tile of another stack counts 1px
- * wider at each end, as far as that tile's own side line reaches, so this
- * edge never paints into that stack's half at a corner.
+ * The seam above a justified-grid member, as a background image: filled
+ * where it faces no member of another open stack. A member's mat takes only
+ * the lower half of that seam, so beside another stack each gets 1px; facing
+ * anything else the stack fills it all. Each tile of another stack counts 1px
+ * wider at each end, as far as that stack's mat reaches into the seam beside
+ * it, so this one never paints into its half at a corner.
  */
-function stackEdgeTopAbove(index, row, stackId) {
+function stackSeamAbove(index, row, stackId) {
   const own = gridRowRange(row);
   const [x0, x1] = gridTileSpan(index, own[0]);
-  const span = [x0 - STACK_EDGE_OUTSET, x1 + STACK_EDGE_OUTSET];
+  const span = [x0 - STACK_SEAM_OUTSET, x1 + STACK_SEAM_OUTSET];
   const others = [];
   const range = gridRowRange(row - 1);
   for (let j = range?.[0] ?? 0; j < (range?.[1] ?? 0); j += 1) {
@@ -6511,46 +6513,42 @@ function stackEdgeTopAbove(index, row, stackId) {
     if (!other || !isStackExpandedForImage(other)) continue;
     if (getPictureStackId(other) === stackId) continue;
     const [a, b] = gridTileSpan(j, range[0]);
-    others.push([a - STACK_EDGE_OUTSET, b + STACK_EDGE_OUTSET]);
+    others.push([a - STACK_SEAM_OUTSET, b + STACK_SEAM_OUTSET]);
   }
   return stackEdgeStripe(span, spanGaps(span, others));
 }
 
 /**
  * The open-stack decoration of every rendered tile, by local index: the mat's
- * attributes, and the edge layer's five background images, in the order
- * ImageGrid.css sizes them: top, top line, bottom, left, right. Every member
- * gets the same frame, 1px into the seam and 1px into the thumbnail on all
- * four sides, so a line never stops partway along a picture.
- *
- * In the justified grid a member's mat takes only half the seam above it.
- * The first image fills the rest where the member faces no other open stack
- * (stackEdgeTopAbove), so two stacks across a row seam get 1px each, as they
- * do side by side. The square grid's gutter is all mat, so it needs none.
+ * attributes and, in the justified grid, the seam above the member
+ * (stackSeamAbove). The square grid's gutter is all mat, so it needs none.
  */
 const stackDecorByLocalIdx = computed(() =>
   gridImagesToRender.value.map((img, localIdx) => {
     const mat = getStackMat(img, localIdx);
     if (!mat) return null;
-    const solid = stackEdgeStripe([0, 1], [[0, 1]]);
-    let seamAbove = "none";
-    if (isJustifiedMode.value) {
-      const index = gridImageLayoutIndex(img, localIdx);
-      const row = gridRowOf(index);
-      seamAbove =
-        row === null
-          ? solid
-          : stackEdgeTopAbove(index, row, getPictureStackId(img));
-    }
-    return {
-      mat,
-      edge: {
-        ...mat.style,
-        backgroundImage: [seamAbove, solid, solid, solid, solid].join(", "),
-      },
-    };
+    if (!isJustifiedMode.value) return { mat, seam: null };
+    const index = gridImageLayoutIndex(img, localIdx);
+    const row = gridRowOf(index);
+    const backgroundImage =
+      row === null
+        ? stackEdgeStripe([0, 1], [[0, 1]])
+        : stackSeamAbove(index, row, getPictureStackId(img));
+    return { mat, seam: { ...mat.style, backgroundImage } };
   }),
 );
+
+/**
+ * The stack tab a tile wears, or null: on every member of an open stack its
+ * place ("2 / 5"), and on a closed stack its count.
+ */
+function stackTabOf(img) {
+  const place = getOpenStackPlace(img);
+  if (place) return { count: place.count, position: place.position + 1 };
+  return shouldShowStackBadge(img)
+    ? { count: getStackBadgeCount(img), position: null }
+    : null;
+}
 
 function gridImageLayoutIndex(img, localIdx) {
   return Number.isFinite(img?.idx) ? img.idx : renderStart.value + localIdx;

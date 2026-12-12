@@ -343,4 +343,17 @@ describe("StackBadge - the picture grid's stack tab", () => {
     const badge = mountBadge({ count: 3 }).get('[data-testid="stack-badge"]');
     expect(badge.classes()).not.toContain("sbadge--tab");
   });
+
+  it("reads as a place in an open stack", () => {
+    // Every member of an open stack wears the tab: its place, a thin-spaced
+    // slash, and the stack's size.
+    const badge = mountBadge({ count: 5, hue: 295, position: 2 }).get(
+      '[data-testid="stack-badge"]',
+    );
+    expect(badge.classes()).toContain("sbadge--tab");
+    expect(badge.find(".sbcount").text()).toBe("2\u2009/\u20095");
+    expect(badge.attributes("aria-label")).toBe(
+      "Picture 2 of 5 in this stack",
+    );
+  });
 });
