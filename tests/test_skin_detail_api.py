@@ -583,6 +583,32 @@ def test_the_picture_is_read_again_when_its_file_changes(env):
     assert np.array_equal(restored, original)
 
 
+def test_a_picture_stored_outside_the_library_is_not_read(env, tmp_path):
+    outside = str(tmp_path / "outside.png")
+    cv2.imwrite(outside, np.zeros((8, 8, 3), np.uint8))
+
+    def add(session):
+        pic = Picture(file_path=outside, deleted=False)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    def remove(session):
+        session.delete(session.get(Picture, pid))
+        session.commit()
+
+    pid = env.server.vault.db.run_task(add)
+    try:
+        r = env.client.post(f"{API_PREFIX}/pictures/{pid}/skin-detail/preview", json={})
+        assert r.status_code == 422, r.headers["content-type"]
+    finally:
+        env.server.vault.db.run_task(remove)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview", json={}
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_an_empty_mole_layer_is_made_for_its_editor_and_previews(env):
     # Add layer opens a new mole layer's editor at once, so the layer starts with no moles and no picture.
     mine = _make_set(env, env.Alder, "Empty moles")
