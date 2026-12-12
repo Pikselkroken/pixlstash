@@ -334,4 +334,13 @@ describe('the path-taking IPC handlers validate before they use the value', () =
     // config, not a value invented in the desktop shell.
     assert.match(main, /^const LOOPBACK_HOST = 'localhost';$/m);
   });
+
+  it('replaces server-config.json in one rename wherever main writes it', () => {
+    // Written in place, a crash partway leaves a truncated file the backend
+    // refuses to parse at its next start.
+    const start = main.indexOf('async function writeServerSettings(');
+    const body = main.slice(start, main.indexOf('\nfunction ', start));
+    assert.match(body, /writeServerConfigAtomically\(JSON\.stringify\(cfg, null, 2\)\)/);
+    assert.match(main, /writeConfig: \(imageRoot\) =>\s*writeServerConfigAtomically\(/);
+  });
 });

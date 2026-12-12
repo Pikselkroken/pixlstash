@@ -897,7 +897,7 @@ async function writeServerSettings(settings: ServerSettings): Promise<void> {
   // into a fresh server config, not a new one invented here.
   cfg.host = settings.enabled ? '0.0.0.0' : LOOPBACK_HOST;
   mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  writeServerConfigAtomically(JSON.stringify(cfg, null, 2));
   // Keep the tray's "Enable server" checkbox in sync with the new config.
   refreshTrayMenu();
   await startWithOverlayFallback(await activeOverlayAccel());
@@ -1977,8 +1977,7 @@ function registerIpc(): void {
         // Loopback HTTP; the active runtime drives the device (default_device
         // left as auto).
         writeConfig: (imageRoot) =>
-          writeFileSync(
-            serverConfigPath(),
+          writeServerConfigAtomically(
             JSON.stringify(
               {
                 host: '127.0.0.1',
