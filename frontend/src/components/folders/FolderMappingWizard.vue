@@ -302,14 +302,25 @@ function close() {
     // being the owner's, with nothing of PixlStash's left in it. Deliberately
     // not silent-keep - a library nobody finished would sit there working but
     // invisible, and its folder would read as "already a library" next time.
+    // The dialog stays open until the server says yes. A refusal (an import
+    // still holds the library) is shown here, so the owner knows the folder
+    // was not given back and can close again once the work has finished.
+    buildError.value = "";
     discardLibrary(pending)
-      .then(reloadPage)
+      .then(() => {
+        emit("close");
+        reloadPage();
+      })
       .catch((error) => {
         console.warn("Could not give the folder back", {
           uuid: pending,
           error,
         });
+        buildError.value = `Could not give the folder back. ${
+          errorDetail(error) || "Try closing again."
+        }`;
       });
+    return;
   }
   emit("close");
 }

@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlmodel import select
 
 from pixlstash.db_models import Picture
 from pixlstash.server import Server
@@ -591,9 +590,6 @@ class TestSwitching:
 
         client = _owner(server)
         original = server.library_registry.active_library()
-        old_count = server.vault.db.run_immediate_read_task(
-            lambda session: len(session.exec(select(Picture)).all())
-        )
         entered = threading.Event()
         release = threading.Event()
         real_create = import_routes._create_picture_imports
@@ -627,23 +623,24 @@ class TestSwitching:
             assert "an import is still running" in switch.text
             assert server.library_registry.active_library().uuid == original.uuid
             deadline = time.monotonic() + 20
-            while (
-                client.get(
+            while True:
+                status = client.get(
                     f"{API}/pictures/import/status", params={"task_id": task_id}
-                ).json()["status"]
-                == "in_progress"
-            ):
+                ).json()
+                if status["status"] != "in_progress":
+                    break
                 assert time.monotonic() < deadline
                 time.sleep(0.05)
         finally:
             if server.library_registry.active_library().uuid != original.uuid:
                 server.library_switch.switch_to(original.uuid)
-        assert (
-            server.vault.db.run_immediate_read_task(
-                lambda session: len(session.exec(select(Picture)).all())
-            )
-            == old_count + 1
+        # The import landed in the library it started in, as a new picture.
+        (result,) = status["results"]
+        assert result["status"] == "success", status
+        imported = server.vault.db.run_immediate_read_task(
+            lambda session: session.get(Picture, result["picture_id"])
         )
+        assert imported is not None
 
     def test_an_import_whose_worker_cannot_start_is_not_left_running(
         self, server, monkeypatch

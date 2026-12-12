@@ -2077,6 +2077,10 @@ def register_routes(router, server):
             outcomes = list(task.outcomes[max(0, outcomes_from) :])
             status = getattr(task, "status", None)
             status_value = getattr(status, "value", status)
+            if status_value == "completed" and not task.announced.is_set():
+                # Done, but its pictures are not announced yet. A caller that
+                # polls until "completed" may watch for events of its own next.
+                status_value = "running"
             if status_value == "completed":
                 stage = "completed"
                 result = task.result if isinstance(task.result, dict) else {}

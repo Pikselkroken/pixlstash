@@ -835,6 +835,23 @@ describe("a folder still waiting on the question", () => {
     expect(reloadPage).toHaveBeenCalled();
   });
 
+  it("stays open and says so when the server refuses to give the folder back", async () => {
+    pending();
+    discardLibrary.mockRejectedValue({
+      response: { status: 409, data: { detail: "This library is busy." } },
+    });
+    const wrapper = mountWizard();
+
+    await wrapper.findComponent(AppDialog).vm.$emit("close");
+    await settle();
+
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect(wrapper.emitted("close")).toBeUndefined();
+    expect(wrapper.find('[role="alert"]').text()).toContain(
+      "This library is busy.",
+    );
+  });
+
   it("leaves a real library alone when the dialog is closed", async () => {
     const libraries = useLibrariesStore();
     libraries.importingUuid = "";

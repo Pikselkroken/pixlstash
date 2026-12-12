@@ -1488,6 +1488,37 @@ def test_a_one_shot_import_announces_its_pictures_before_it_reports_completed(
     assert (EventType.CHANGED_PICTURES, restored) in delivered
 
 
+def test_a_staged_import_announces_its_pictures_before_it_reports_completed(
+    owner_server, monkeypatch
+):
+    """The staged import's task is COMPLETED before the vault announces its
+    pictures, so the status waits for the announcement to say "completed"."""
+    srv, client = owner_server
+    delivered = []
+    real_notify = srv.vault.notify
+
+    def slow_notify(kind, payload=None):
+        if kind in (EventType.CHANGED_PICTURES, EventType.PICTURE_IMPORTED):
+            time.sleep(0.5)  # a slow listener
+        delivered.append(kind)
+        return real_notify(kind, payload)
+
+    monkeypatch.setattr(srv.vault, "notify", slow_notify)
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("a.png", _png_bytes((7, 77, 177)), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+
+    status = _wait_for_stage(client, staging_id, target=("completed",))
+    assert status["imported_count"] == 1, status
+    assert EventType.PICTURE_IMPORTED in delivered
+
+
 def _record_planner_holds(srv, monkeypatch) -> tuple:
     """Record every hold and release on the server's work planner.
 

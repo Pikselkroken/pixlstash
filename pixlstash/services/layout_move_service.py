@@ -851,7 +851,9 @@ def pictures_at_renders(
     indexed picture's bytes: the owner renamed a picture there and no scan has
     followed it, or the scan could not because the picture has a copy or the
     scan never indexes the name. A render or a thumbnail is re-encoded, so it
-    never holds a picture's bytes. A file that cannot be read is kept.
+    never holds a picture's bytes. A file that cannot be read is kept, and so
+    is every file while a row has neither a hash nor a size: that row could
+    hold any of them.
 
     A caller passes a whole batch of old paths: ``lower(file_path)`` has no
     index, so each query reads the whole table, and there is one query per
@@ -890,6 +892,7 @@ def pictures_at_renders(
     sized: set[tuple[str, int]] = set()
     unsized: set[str] = set()
     unhashed: set[int] = set()
+    unknown = False
     for chunk in chunked(candidates, SQLITE_ID_CHUNK // 3):
         rows = session.exec(
             select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
@@ -898,10 +901,16 @@ def pictures_at_renders(
                         [func.lower(stored) for stored, _, _ in chunk]
                     ),
                     Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
-                    # A row not hashed yet could hold any file of its size.
+                    # A row not hashed yet could hold any file of its size, and
+                    # one with no size either could hold any file at all.
                     and_(
                         Picture.pixel_sha.is_(None),
-                        Picture.size_bytes.in_(sorted({size for _, _, size in chunk})),
+                        or_(
+                            Picture.size_bytes.is_(None),
+                            Picture.size_bytes.in_(
+                                sorted({size for _, _, size in chunk})
+                            ),
+                        ),
                     ),
                 )
             )
@@ -910,7 +919,9 @@ def pictures_at_renders(
             if file_path:
                 names.add(file_path.casefold())
             if row_key is None:
-                if row_size is not None:
+                if row_size is None:
+                    unknown = True
+                else:
                     unhashed.add(row_size)
             elif row_size is None:
                 unsized.add(row_key)
@@ -918,7 +929,8 @@ def pictures_at_renders(
                 sized.add((row_key, row_size))
     for stored, key, size in candidates:
         if (
-            stored.casefold() in names
+            unknown
+            or stored.casefold() in names
             or (key, size) in sized
             or key in unsized
             or size in unhashed
