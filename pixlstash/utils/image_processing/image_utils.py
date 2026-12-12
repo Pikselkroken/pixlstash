@@ -302,6 +302,7 @@ class ImageUtils:
         a file whose bytes cannot be read from one that reads but does not
         decode.
         """
+        require_regular_file(file_path)
         with open(file_path, "rb") as handle:
             handle.read(1)
 
@@ -581,19 +582,39 @@ class ImageUtils:
         return found
 
     @staticmethod
-    def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
+    def remove_thumbnail(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+        sibling: bool = True,
+    ) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
         Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
         renders the picture route cached beside a picture in the vault. Both
         the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
-        folder. Failures are logged, not raised: the picture is already gone
-        and a stray bitmap is the lesser problem.
+        folder. A render, or the legacy thumbnail beside a library picture,
+        stays when *keep* answers ``True`` for its stored path: the owner may
+        have renamed a picture to that name.
+
+        With *sibling* ``False`` the legacy ``<stem>_thumb.webp`` beside a
+        library picture stays. A scan passes that: it only knows the picture's
+        file has gone, and a file at that name in the owner's folder may be
+        another tool's. Delete forever removes it, because the owner asked for
+        the picture to go. Failures are logged, not raised: the picture is
+        already gone and a stray bitmap is the lesser problem.
         """
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
-        candidates += ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        legacy = ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        if legacy and not os.path.isabs(file_path):
+            stem, _ = os.path.splitext(file_path)
+            if not sibling or (
+                keep is not None and keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}")
+            ):
+                legacy = []
+        candidates += legacy
         candidates += [
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
@@ -606,7 +627,7 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
-        return removed + ImageUtils.remove_renders(image_root, file_path)
+        return removed + ImageUtils.remove_renders(image_root, file_path, keep)
 
     @staticmethod
     def remove_renders(
@@ -718,6 +739,9 @@ class ImageUtils:
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Image.DecompressionBombError as exc:
+            logger.warning("Could not load image %s: %s", file_path, exc)
+            return None
         except Exception as exc:
             logger.debug(
                 "Could not load image %s via PIL fallback (%s); returning None.",
@@ -1277,8 +1301,14 @@ class ImageUtils:
         return f"{version}-{digest}"
 
     @staticmethod
-    def calculate_hash_from_bytes(image_bytes: bytes) -> str:
-        """Compute a content hash for raw image bytes."""
+    def calculate_hash_from_bytes(
+        image_bytes: bytes, source_label: Optional[str] = None
+    ) -> str:
+        """Compute a content hash for raw image bytes.
+
+        *source_label* names the file in the debug log line, as
+        :meth:`calculate_hash_from_file` does.
+        """
         file_size = len(image_bytes)
 
         def _read_chunk(offset, size):
@@ -1287,6 +1317,7 @@ class ImageUtils:
         return ImageUtils._calculate_sha256_digest(
             file_size=file_size,
             read_chunk=_read_chunk,
+            source_label=source_label,
         )
 
     @staticmethod
@@ -1454,18 +1485,36 @@ class ImageUtils:
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
         # A rename cannot cross filesystems, and a layout folder can be a mount
         # inside the library root.
-        move = bool(move_from) and model_mover.same_device(
-            move_from, os.path.dirname(full_path)
+        # A link would be moved in as a link: its bytes are written instead.
+        move = (
+            bool(move_from)
+            and not os.path.islink(move_from)
+            and model_mover.same_device(move_from, os.path.dirname(full_path))
         )
         # "x" claims the name: a file already there, even one written a moment
         # ago by an import given the same name, is neither overwritten nor
         # taken as this picture's. A moved file then replaces only the claim,
         # with os.replace: shutil.move copies over an existing file on Windows.
-        with open(full_path, "xb") as f:
-            if not move:
-                f.write(image_bytes)
+        claim = open(full_path, "xb")
+        try:
+            with claim as f:
+                if not move:
+                    f.write(image_bytes)
+            if move:
+                os.replace(move_from, full_path)
+        except BaseException:
+            # An empty or half-written claim would stay in the library as a
+            # picture with no row.
+            try:
+                os.remove(full_path)
+            except OSError as rm_err:
+                logger.warning(
+                    "Could not remove the claimed name %s after a failed import: %s",
+                    full_path,
+                    rm_err,
+                )
+            raise
         if move:
-            os.replace(move_from, full_path)
             # Fresh, like a written file: the library root scan leaves a
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.
@@ -1631,6 +1680,9 @@ class ImageUtils:
             # coords.  Both axes have the same factor because the resize is proportional.
             inv_scale = orig_long / max(h, w) if w > 0 else 1.0
             return bgr, inv_scale
+        except Image.DecompressionBombError as exc:
+            logger.warning("load_image_bgr_reduced failed for %s: %s", file_path, exc)
+            return None, 1.0
         except Exception as exc:
             logger.debug("load_image_bgr_reduced failed for %s: %s", file_path, exc)
             return None, 1.0

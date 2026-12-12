@@ -46,51 +46,14 @@ from pixlstash.skin_detail.layers import (
     face_marks,
     mole_shape_record,
 )
-
-SIZE = 420
-YAW_DEG = 20.0
-SCALE = 22.0  # px per cm of the canonical face
-
-
-def _posed(points, yaw_deg=YAW_DEG):
-    a = np.radians(yaw_deg)
-    ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
-    flip = np.diag([1.0, -1.0, -1.0])  # canonical y up, z out -> picture y down, z away
-    return (SCALE * (flip @ ry @ points.T)).T + [SIZE / 2, SIZE / 2 - 10, 0]
-
-
-def _landmarks(yaw_deg=YAW_DEG):
-    lm68 = _posed(G.A68, yaw_deg)
-    lm106 = np.zeros((106, 2))
-    lm106[G.NOSE106] = _posed(G.N106, yaw_deg)[:, :2]
-    return FaceLandmarks(lm68=lm68, lm106=lm106, ref="synthetic")
-
-
-def _picture(face):
-    """Flat skin lit from the left, with dark eyes, brows and lips so the face has edges to measure."""
-    rng = np.random.default_rng(7)
-    img = np.empty((SIZE, SIZE, 3), np.float32)
-    img[:] = (150, 172, 214)  # BGR skin
-    img *= np.linspace(1.08, 0.92, SIZE)[None, :, None]
-    for loop in SM.LOOPS.values():
-        cv2.fillPoly(img, [np.round(face.pts[loop]).astype(np.int32)], (60, 60, 90))
-    img += rng.normal(0, 1.5, img.shape)
-    return np.clip(cv2.GaussianBlur(img, (0, 0), 0.8), 0, 255).astype(np.uint8)
-
-
-def _freckle_maps():
-    """A seeded freckle map: brown spots on the map's skin, grown to the padded canvas unchanged."""
-    rng = np.random.default_rng(11)
-    lab = np.zeros((G.MAP, G.MAP, 3), np.float32)
-    ys, xs = np.where(SM.skin_mask() > 0.9)
-    for i in rng.choice(len(xs), 400, replace=False):
-        spot = np.zeros((G.MAP, G.MAP), np.float32)
-        cv2.circle(spot, (int(xs[i]), int(ys[i])), int(rng.integers(3, 7)), 1.0, -1)
-        spot = cv2.GaussianBlur(spot, (0, 0), 1.5)
-        lab += spot[..., None] * np.array([-rng.uniform(3, 7), 1.0, 2.0], np.float32)
-    ext = np.zeros((G.EXT_N, G.EXT_N, 3), np.float32)
-    ext[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = lab
-    return lab, ext
+from tests.utils import (
+    SYNTHETIC_FACE_SIZE,
+    SYNTHETIC_FACE_YAW_DEG,
+    posed_face_points,
+    seeded_freckle_maps,
+    synthetic_face_landmarks,
+    synthetic_face_picture,
+)
 
 
 def _layers(sha):
@@ -122,11 +85,11 @@ def _layers(sha):
 
 @pytest.fixture(scope="module")
 def scene(tmp_path_factory):
-    lm = _landmarks()
+    lm = synthetic_face_landmarks()
     face = G.fit_face(lm.lm68, lm.lm106)
-    img = _picture(face)
+    img = synthetic_face_picture(face)
     path = tmp_path_factory.mktemp("skin_detail") / "freckles.npz"
-    sha = save_maps(path, *_freckle_maps())
+    sha = save_maps(path, *seeded_freckle_maps())
     maps = load_maps(path, sha)
     freckles, moles, blemishes = _layers(sha)
     stack = [
@@ -142,8 +105,8 @@ def scene(tmp_path_factory):
 
 def test_the_fit_lands_on_the_posed_face(scene):
     face = scene["face"]
-    assert np.allclose(face.pts[:468], _posed(G.V)[:, :2], atol=1e-6)
-    assert abs(abs(face.yaw) - YAW_DEG) < 1e-6
+    assert np.allclose(face.pts[:468], posed_face_points(G.V)[:, :2], atol=1e-6)
+    assert abs(abs(face.yaw) - SYNTHETIC_FACE_YAW_DEG) < 1e-6
 
 
 def test_every_layer_draws_and_only_on_the_face(scene):
@@ -528,7 +491,7 @@ def _edge_shift(scene):
     vis[np.unique(G.TRIS[G.front_facing(face)])] = True
     uv = np.round(G.UV_PX).astype(int)
     vis &= SM.mole_skin()[uv[:, 1], uv[:, 0]] >= 0.5
-    return SIZE - 0.25 - face.pts[:468][vis, 1].max()
+    return SYNTHETIC_FACE_SIZE - 0.25 - face.pts[:468][vis, 1].max()
 
 
 @pytest.mark.parametrize("extra", [0.0, 40.0])

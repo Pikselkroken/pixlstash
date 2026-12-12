@@ -10,6 +10,39 @@ export function getPictureStackId(img) {
   return String(stackId);
 }
 
+/**
+ * The grid's cards by id, keyed by the id as a string. Cards with no id are
+ * left out.
+ * @param {Array<Object>} images
+ * @returns {Map<string, Object>}
+ */
+export function indexCardsById(images) {
+  const byId = new Map();
+  for (const img of images || []) {
+    if (img?.id != null) byId.set(String(img.id), img);
+  }
+  return byId;
+}
+
+/**
+ * The grid's cards grouped by stack id, each group in grid order. Cards that
+ * are not in a stack are left out.
+ * @param {Array<Object>} images
+ * @returns {Map<string, Array<Object>>}
+ */
+export function groupCardsByStackId(images) {
+  const byStack = new Map();
+  for (const img of images || []) {
+    if (img?.id == null) continue;
+    const stackId = getPictureStackId(img);
+    if (!stackId) continue;
+    const held = byStack.get(stackId);
+    if (held) held.push(img);
+    else byStack.set(stackId, [img]);
+  }
+  return byStack;
+}
+
 export function normalizeStackIdValue(stackId) {
   if (stackId === null || stackId === undefined) return null;
   const asNumber = Number(stackId);
@@ -80,15 +113,22 @@ export function selectNewestStackMember(members) {
   }, null);
 }
 
+/**
+ * The card each stack folds to: the member with the lowest stack_position,
+ * which is the server's cover. The list is in grid-sort order, so the first
+ * member met is the cover only by chance (#3709). Members without a position
+ * rank after those with one; ties keep the first met.
+ */
 export function buildStackLeaderMap(images) {
   const leaders = new Map();
+  const bestPosition = new Map();
   for (const img of images) {
     const stackId = getPictureStackId(img);
     if (!stackId || img?.id == null) continue;
-    // Preserve backend ordering by taking the first stack member encountered
-    // in the incoming list as the collapsed leader.
-    if (!leaders.has(stackId)) {
+    const position = getStackPositionValue(img) ?? Infinity;
+    if (!leaders.has(stackId) || position < bestPosition.get(stackId)) {
       leaders.set(stackId, String(img.id));
+      bestPosition.set(stackId, position);
     }
   }
   return leaders;

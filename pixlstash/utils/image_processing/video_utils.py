@@ -230,6 +230,7 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
@@ -392,6 +393,8 @@ class VideoUtils:
         try:
             require_regular_file(file_path)
         except FileNotFoundError as exc:
+            # A file gone since it was listed is routine; callers already
+            # handle the capture that did not open.
             logger.debug("Not reading %s: %s", file_path, exc)
             return cv2.VideoCapture()
         except OSError as exc:
@@ -598,7 +601,7 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         if not cap.isOpened():
             return []
 
