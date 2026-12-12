@@ -1136,6 +1136,21 @@ def test_the_reservation_refuses_a_taken_name_too(two_folders, monkeypatch):
     assert os.path.exists(partial), "the caller still owns its own copy"
 
 
+def test_a_symlink_is_published_as_the_link(tmp_path):
+    """A symlink moves as itself, as a rename moves it, and not as a second
+    name for the file it points at."""
+    real = tmp_path / "real.safetensors"
+    real.write_bytes(b"weights")
+    link = tmp_path / "link.safetensors"
+    os.symlink(real, link)
+    published = str(tmp_path / "moved.safetensors")
+
+    mover_module.publish_no_clobber(str(link), published)
+
+    assert os.readlink(published) == str(real)
+    assert not os.path.lexists(link)
+
+
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
 def test_a_destination_row_that_appears_at_commit_time_leaves_no_dangling_row(
     two_folders, hub, monkeypatch, force_copy

@@ -1060,10 +1060,7 @@ def _prepare_move(
         return None, "source_file_missing"
     if os.path.islink(source):
         # A symlink standing inside the library is not a file the library owns.
-        # ``publish_no_clobber`` links the TARGET, so moving one would pull
-        # whatever it points at - anywhere on the machine - into the tree under
-        # the link's name. Same read-escape-in-a-write-sink shape #1024 closed
-        # for the rotate sink, and the same answer: decline the picture and
+        # Same answer as #1024 gave for the rotate sink: decline the picture and
         # change nothing about it.
         return None, "source_is_symlink"
     destination_path = os.path.join(

@@ -667,7 +667,9 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
 
     ``os.link`` is the no-clobber primitive: it never replaces an existing name,
     a symlink standing at that name included, and it leaves the content
-    reachable under both names so the caller decides when the old one goes.
+    reachable under both names so the caller decides when the old one goes. A
+    symlink at *temporary_path* is linked as the link, as a rename moves it:
+    ``os.link`` follows it by default on some systems (Linux from Python 3.14).
 
     Hard links are not universal, and a move that used to work must not start
     failing because of the fix: a destination on exFAT/FAT or an SMB share has
@@ -688,7 +690,7 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
         it, so there is nothing left for the caller to unlink.
     """
     try:
-        os.link(temporary_path, destination_path)
+        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
