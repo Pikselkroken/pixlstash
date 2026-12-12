@@ -38,6 +38,7 @@ import SkinDetailSection from "./SkinDetailSection.vue";
 import SkinDetailSetBand from "./SkinDetailSetBand.vue";
 import SkinDetailDeleteSetDialog from "./SkinDetailDeleteSetDialog.vue";
 import SkinDetailLayerEditor from "./SkinDetailLayerEditor.vue";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 // Limits chosen so that no value in the component could be a coincidence:
 // the mole range here is 0.3 to 0.7, not the 0.4 to 0.65 default.
@@ -412,6 +413,51 @@ describe("SkinDetailSection", () => {
       ],
     });
     expect(wrapper.vm.drafts).toEqual({ 8: 0.3 });
+  });
+
+  // Letting go of a slider saves it, with no Save link to find. A burst of keyboard steps is one save,
+  // and its Undo puts back the strength from before the burst.
+  it("a strength is saved when the slider is let go, and Undo puts it back", async () => {
+    // The server keeps what it is sent, so Undo cannot pass by re-sending what was already saved.
+    let sets = SETS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets }));
+    skinApi.patchSkinSet.mockImplementation(async (_cid, setId, body) => {
+      sets = sets.map((s) => (s.id === setId ? { ...s, layers: body.layers } : s));
+      return sets.find((s) => s.id === setId);
+    });
+    const wrapper = mountSection();
+    await settle();
+    const notices = useNoticeStore();
+    const input = wrapper.get('[data-testid="skin-detail-strength-8"]');
+    for (const value of ["0.7", "0.6"]) {
+      input.element.value = value;
+      await input.trigger("input");
+      await input.trigger("change");
+    }
+    expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(1);
+    expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.5 },
+        { layer_id: 8, strength: 0.6 },
+      ],
+    });
+    expect(wrapper.find('[data-testid="skin-detail-save-set"]').exists()).toBe(false);
+    const saved = notices.notices.find((n) => n.key === "skin-detail-strength-1-8");
+    expect(saved.text).toBe("Saved Blemishes · six at 0.60 in Everyday.");
+    expect(saved.action.label).toBe("Undo");
+
+    notices.invokeAction(saved.id);
+    await settle();
+    expect(skinApi.patchSkinSet).toHaveBeenCalledTimes(2);
+    expect(skinApi.patchSkinSet).toHaveBeenLastCalledWith(3, 1, {
+      layers: [
+        { layer_id: 7, strength: 0.5 },
+        { layer_id: 8, strength: 0.8 },
+      ],
+    });
   });
 
   // The person picker answers in text; choosing the second person shows that person.

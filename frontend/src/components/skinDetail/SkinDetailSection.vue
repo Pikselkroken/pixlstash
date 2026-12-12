@@ -214,6 +214,7 @@
                   :disabled="isHidden(layer)"
                   :data-testid="`skin-detail-strength-${layer.id}`"
                   @input="setDraft(layer.id, Number($event.target.value))"
+                  @change="commitStrength(layer, Number($event.target.value))"
                 />
                 <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
               </label>
@@ -241,13 +242,6 @@
         <p v-if="!members.length" class="skin-detail__note">
           {{ selectedSet.name }} has no layers yet. Use Add layer at the top to add one.
         </p>
-
-        <div v-if="changed" class="skin-detail__changed" role="status">
-          <span>Changed for this run.</span>
-          <button type="button" class="skin-detail__action" data-testid="skin-detail-save-set" @click="saveDraftsToSet">
-            Save to {{ selectedSet.name }}
-          </button>
-        </div>
 
         <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
           Previewing {{ selectedSet.name }} · not applied
@@ -312,7 +306,6 @@ import {
 } from "../../api/skinDetail.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import {
-  changedLayerIds,
   deletePlan,
   kindIcon,
   layersOfSet,
@@ -371,11 +364,8 @@ const layerDraft = ref(null);
 const setDialog = ref({ open: false, mode: "new", set: null, copy: false });
 const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHere: [] } });
 
-/** Strength drafts for the selected set, changed for this run only. */
+/** Strengths the slider shows ahead of the set: while it is dragged, and until its save lands. */
 const drafts = ref({});
-const changed = computed(
-  () => !!selectedSet.value && changedLayerIds(strengthsOf(selectedSet.value), drafts.value).length > 0,
-);
 const previewing = ref(false);
 /** A preview is asked for and has not landed yet. */
 const previewBusy = ref(false);
@@ -460,6 +450,7 @@ watch(
 );
 
 watch(personId, () => {
+  flushStrengths();
   selectedSetId.value = null;
   drafts.value = {};
   hidden.value = [];
@@ -468,6 +459,7 @@ watch(personId, () => {
 });
 
 watch(selectedSetId, () => {
+  flushStrengths();
   drafts.value = {};
   hidden.value = [];
   editor.value = null;
@@ -603,6 +595,7 @@ async function apply() {
 }
 
 onUnmounted(() => {
+  flushStrengths();
   clearTimeout(previewTimer);
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
@@ -612,18 +605,70 @@ onUnmounted(() => {
 
 // ---- strengths -------------------------------------------------------------
 
-async function saveDraftsToSet() {
+// A strength is saved when the slider is let go. Keyboard steps each fire a change, so a burst on one
+// layer is saved once, STRENGTH_SAVE_MS after the last step, and its Undo goes back to before the burst.
+const STRENGTH_SAVE_MS = 500;
+/** Strengths let go of and not saved yet: layerId -> {setId, setName, layerId, name, value, before, timer}. */
+const pendingStrengths = new Map();
+// Saves run one after another: each sends the whole membership, read when it runs, so two saves
+// in flight cannot each put back the strength the other changed.
+let saveChain = Promise.resolve();
+
+function commitStrength(layer, value) {
   const set = selectedSet.value;
   if (!set) return;
-  const ok = await runSave(() =>
-    skin.saveSet(set.id, {
-      layers: members.value.map((l) => ({
-        layer_id: l.id,
-        strength: drafts.value[l.id] ?? l.strength,
-      })),
-    }),
-  );
-  if (ok) drafts.value = {};
+  const pending = pendingStrengths.get(layer.id) ?? {
+    setId: set.id,
+    setName: set.name,
+    layerId: layer.id,
+    name: layer.name,
+    before: layer.strength,
+  };
+  clearTimeout(pending.timer);
+  pending.value = value;
+  pending.timer = setTimeout(() => saveStrength(pending), STRENGTH_SAVE_MS);
+  pendingStrengths.set(layer.id, pending);
+}
+
+/** Saves every strength still waiting, now: before the set or person changes, or the section goes. */
+function flushStrengths() {
+  for (const pending of [...pendingStrengths.values()]) {
+    clearTimeout(pending.timer);
+    saveStrength(pending);
+  }
+}
+
+/** Saves one layer's strength in its set and offers Undo. `before` null is the Undo itself. */
+function saveStrength({ setId, setName, layerId, name, value, before }) {
+  pendingStrengths.delete(layerId);
+  saveChain = saveChain.then(async () => {
+    const set = skin.sets.value.find((s) => s.id === setId);
+    // Removed from the set (or the set deleted) meanwhile: nothing to save it into.
+    if (!set?.layers.some((m) => m.layer_id === layerId)) return;
+    const ok = await runSave(() =>
+      skin.saveSet(setId, {
+        layers: set.layers.map((m) => ({
+          layer_id: m.layer_id,
+          strength: m.layer_id === layerId ? value : m.strength,
+        })),
+      }),
+    );
+    if (!ok) return;
+    // The set now holds it; a slider moved again since keeps its own draft.
+    if (selectedSetId.value === setId && !pendingStrengths.has(layerId)) {
+      const { [layerId]: _saved, ...rest } = drafts.value;
+      drafts.value = rest;
+    }
+    if (before == null || before === value) return;
+    noticeStore.success(`Saved ${name} at ${fmt(value)} in ${setName}.`, {
+      key: `skin-detail-strength-${setId}-${layerId}`,
+      action: {
+        label: "Undo",
+        handler: () => saveStrength({ setId, setName, layerId, name, value: before, before: null }),
+      },
+    });
+  });
+  return saveChain;
 }
 
 /** Saves a membership change, keeping the user's message on failure. */
@@ -1060,14 +1105,6 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   background: transparent;
   color: inherit;
   cursor: pointer;
-}
-
-.skin-detail__changed {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
 }
 
 /* The heading row: the label, then Add layer at its end. */
