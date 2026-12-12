@@ -333,6 +333,16 @@ def test_a_file_written_at_the_source_name_after_the_check_is_not_unlinked(
     assert not _taken_aside(str(source))
 
 
+def test_a_source_with_a_long_name_is_unlinked(tmp_path):
+    """A name near the 255-byte limit still has room to be taken aside."""
+    source = tmp_path / ("a" * 228 + ".safetensors")
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+
+    assert mover_module.unlink_source(str(source), copied) is True
+    assert os.listdir(tmp_path) == []
+
+
 def test_a_source_that_cannot_be_removed_is_reported_as_kept(
     two_folders, cross_device, monkeypatch
 ):

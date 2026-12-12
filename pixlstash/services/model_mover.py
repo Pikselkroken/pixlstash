@@ -482,7 +482,10 @@ def unlink_source(
     """
     if copied is None or file_signature(source_path) != copied:
         return False
-    aside = f"{source_path}.{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
+    # Not named after the source: a name near the length limit leaves no room.
+    aside = os.path.join(
+        os.path.dirname(source_path), f".pixlstash-{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
+    )
     try:
         os.rename(source_path, aside)
     except OSError:

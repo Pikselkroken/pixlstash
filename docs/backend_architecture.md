@@ -12488,7 +12488,7 @@ names, after the only other copy was removed.
   Move left exactly those rows clickable and failing.
 - **The unlink removes only the file that was copied, and says when it did
   not** (#2932). `unlink_source` renames the source to a private
-  `<name>.<hex>.pixlstash-removing` in the same directory, checks the identity
+  `.pixlstash-<hex>.pixlstash-removing` in the same directory, checks the identity
   there, and only then unlinks it, so a file written at the source name between
   the check and the removal keeps that name; a file that fails the check is
   linked back under its own name if that is still free (renamed back where the
