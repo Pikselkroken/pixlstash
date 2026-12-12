@@ -5,6 +5,9 @@ finder selects, the matching count, and that the task writes correct prediction
 rows while never touching the Tag table.
 """
 
+import importlib.util
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +15,7 @@ from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, delete, select
 
+from pixlstash.database import VaultDatabase
 from pixlstash.db_models import TAG_PENDING_SENTINEL
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
@@ -263,6 +267,49 @@ def test_backfill_holds_a_picture_on_an_unplugged_drive_rather_than_scoring_it_z
 
         assert session.exec(select(TagPrediction)).all() == []
         assert db.unprocessable_images.active_suppressed_ids() == {pic_id}
+
+
+def test_backfill_script_stops_when_only_held_pictures_are_left(tmp_path, monkeypatch):
+    """The task counts a held picture as not processed, so the script's fetch
+    must leave it out, or every pass fetches and tags it again."""
+    db_path = tmp_path / "vault.db"
+    seed_db = VaultDatabase(str(db_path))
+    try:
+        seed_db.run_task(
+            _add_picture, str(tmp_path / "unplugged" / "a.jpg"), tags=["dog"]
+        )
+    finally:
+        seed_db.close()
+
+    tagged_batches = []
+
+    class _Tagger(_RecordingWorkflow):
+        def suggested_task_size(self):
+            return 8
+
+        def tag_images(self, image_paths, out_raw_scores=None, engine_override=None):
+            tagged_batches.append(image_paths)
+            if len(tagged_batches) > 1:
+                raise AssertionError("the script fetched the held picture again")
+            return {}
+
+    engine = SimpleNamespace(tagging_workflow=_Tagger(None), close=lambda: None)
+    script_path = (
+        Path(__file__).resolve().parents[1] / "scripts" / "backfill_tag_predictions.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "backfill_tag_predictions", script_path
+    )
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(
+        script, "InferenceEngine", SimpleNamespace(create=lambda **_: engine)
+    )
+    monkeypatch.setattr(sys, "argv", ["backfill_tag_predictions.py", str(db_path)])
+
+    script.main()
+
+    assert len(tagged_batches) == 1
 
 
 def test_finder_captures_the_reset_generation_before_reading():
