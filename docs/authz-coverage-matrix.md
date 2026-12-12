@@ -785,6 +785,7 @@ The reads of a person's skin detail are character-scoped, so a share token for t
 | DELETE | `/api/v1/characters/{character_id}/skin-detail/layers/{layer_id}` | owner_only |  | Deletes a layer, its set memberships and its map file; DELETE blocked for READ tokens |
 | POST | `/api/v1/pictures/{picture_id}/skin-detail/preview` | picture_scoped | id=picture_id | Draws the picture with the chosen sets, saves nothing. Reads the picture and the person's maps. POST is refused to READ tokens by method |
 | POST | `/api/v1/pictures/{picture_id}/skin-detail/face-map` | picture_scoped | id=picture_id | Maps points between the picture and the person's face map, saves nothing. POST is refused to READ tokens by method |
+| GET | `/api/v1/pictures/{picture_id}/skin-detail/original` | picture_scoped | id=picture_id | The picture a skin-detail result was drawn on, as `{original_id, format}`; both null for any other picture. The original's id is withheld (null) from a token whose scope does not hold that picture |
 
 ### other
 

@@ -84,6 +84,7 @@ from .skin_detail import (  # noqa: F401
     SkinDetailSet,
     SkinDetailSetLayer,
 )
+from .skin_detail_render import SkinDetailRender  # noqa: F401
 from .guest_session import GuestSession  # noqa: F401
 from .library_settings import LibrarySettings  # noqa: F401
 from .pending_score_invalidation import PendingScoreInvalidation  # noqa: F401

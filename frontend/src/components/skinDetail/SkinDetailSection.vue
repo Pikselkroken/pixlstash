@@ -240,7 +240,7 @@
               :layer="editor.layer"
               :kind="editor.layer.kind"
               :character-id="person.id"
-              :picture-id="picture?.id ?? null"
+              :picture-id="work?.id ?? null"
               :picture-src="pictureSrc"
               :set-name="selectedSet.name"
               :other-sets="otherSetsOf(editor.layer)"
@@ -328,6 +328,7 @@ import { getCharacterName } from "../../api/characters.js";
 import {
   copySkinLayer,
   getSkinDetail,
+  getSkinDetailOriginal,
   previewSkinDetail,
 } from "../../api/skinDetail.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
@@ -378,8 +379,11 @@ const otherSetLayers = computed(() =>
   ),
 );
 const unsetLayers = computed(() => skin.layers.value.filter((l) => !l.set_ids.length));
+/** The picture the section draws on: the original when the open picture is a skin-detail result, so a change
+ * is drawn on the original and not over the old marks. Null until it is known. */
+const work = ref(null);
 const pictureSrc = computed(() =>
-  props.picture?.id ? pictureMediaUrl(props.picture.id, props.picture.format || "jpg") : "",
+  work.value?.id ? pictureMediaUrl(work.value.id, work.value.format || "jpg") : "",
 );
 const saving = ref(false);
 const root = ref(null);
@@ -452,16 +456,19 @@ let peopleSeq = 0;
 
 async function loadPeople() {
   const seq = (peopleSeq += 1);
-  const id = props.picture?.id;
+  const shown = props.picture;
   people.value = [];
   personId.value = null;
-  if (!id) {
+  work.value = null;
+  if (!shown?.id) {
     peopleLoading.value = false;
     return;
   }
   peopleLoading.value = true;
   try {
-    const faces = await listPictureFaces(id);
+    const origin = await getSkinDetailOriginal(shown.id);
+    const target = origin?.original_id ? { id: origin.original_id, format: origin.format } : shown;
+    const faces = await listPictureFaces(target.id);
     const list = Array.isArray(faces) ? faces : (faces?.faces ?? []);
     const ids = [...new Set(list.map((f) => f.character_id).filter((c) => c != null))];
     const named = await Promise.all(
@@ -476,6 +483,7 @@ async function loadPeople() {
       }),
     );
     if (seq !== peopleSeq) return;
+    work.value = target;
     people.value = named;
     personId.value = named[0]?.id ?? null;
   } catch (e) {
@@ -575,12 +583,12 @@ function clearPreview() {
 
 async function refreshPreview() {
   const seq = (previewSeq += 1);
-  if (!props.picture?.id || !selectedSet.value || !members.value.length) {
+  if (!work.value?.id || !selectedSet.value || !members.value.length) {
     clearPreview();
     return;
   }
   // Read now: the answer is labelled with what was asked, not with what is chosen when it lands.
-  const pictureId = props.picture.id;
+  const pictureId = work.value.id;
   const label = selectedSet.value.name;
   const draft = layerDraft.value;
   try {
@@ -631,7 +639,7 @@ watch(
 );
 
 async function apply() {
-  if (!props.picture?.id || !members.value.length) return;
+  if (!work.value?.id || !members.value.length) return;
   let people;
   try {
     people = await buildPeople();
@@ -644,7 +652,10 @@ async function apply() {
   }
   emit("run-plugin", {
     pluginName: "skin_detail",
-    pictureIds: [props.picture.id],
+    // Drawn on the original; the result opens beside the picture on screen, which it replaces when that was a
+    // result too.
+    pictureIds: [work.value.id],
+    shownId: props.picture.id,
     parameters: { people: JSON.stringify(people) },
     stack: true,
     compare: true,

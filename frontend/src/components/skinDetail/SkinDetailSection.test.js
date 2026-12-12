@@ -13,6 +13,7 @@ vi.mock("vuetify/components", () => ({
 
 vi.mock("../../api/skinDetail.js", () => ({
   getSkinDetail: vi.fn(),
+  getSkinDetailOriginal: vi.fn(),
   createSkinSet: vi.fn(),
   patchSkinSet: vi.fn(),
   deleteSkinSet: vi.fn(),
@@ -82,6 +83,7 @@ beforeEach(() => {
   picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }]);
   charactersApi.getCharacterName.mockResolvedValue({ name: "The Botanist" });
   skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS, sets: SETS });
+  skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: null, format: null });
   skinApi.previewSkinDetail.mockResolvedValue({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
   skinApi.copySkinLayer.mockResolvedValue(undefined);
   skinApi.deleteSkinSet.mockResolvedValue({ deleted_set: 1, deleted_layers: [] });
@@ -651,5 +653,48 @@ describe("SkinDetailSection", () => {
       "Draw it again",
     );
     expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeUndefined();
+  });
+
+  // A result of an earlier Apply is worked on through its original: its people,
+  // preview, mole editor and Apply all use the original, so a hidden layer is gone
+  // from the next result instead of staying drawn underneath.
+  it("a skin-detail result is drawn on its original, and Apply names the picture on screen", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png" });
+    const wrapper = mountSection();
+    await settle();
+    expect(skinApi.getSkinDetailOriginal).toHaveBeenCalledWith(42);
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledWith(41);
+    // The mole editor places rings on the original.
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    expect(wrapper.getComponent(SkinDetailLayerEditor).props("pictureId")).toBe(41);
+    expect(picturesApi.pictureMediaUrl).toHaveBeenLastCalledWith(41, "png");
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+
+    await wrapper.get('[data-testid="skin-detail-eye-8"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] },
+    });
+
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(request.pictureIds).toEqual([41]);
+    expect(request.shownId).toBe(42);
+  });
+
+  // Any other picture is its own original.
+  it("a picture that is not a result is drawn on itself", async () => {
+    const wrapper = mountSection();
+    await settle();
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledWith(42);
+    await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
+    await settle();
+    const [request] = wrapper.emitted("run-plugin").at(-1);
+    expect(request.pictureIds).toEqual([42]);
+    expect(request.shownId).toBe(42);
   });
 });

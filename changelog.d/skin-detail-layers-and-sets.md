@@ -7,3 +7,7 @@
   do copies made from it with a filter or an outside editor. Applying the set
   again leaves those layers out, so marks are not doubled by accident. Tick
   "Draw them again" in the Edit tab to draw them a second time.
+- Applying skin detail again, to the original picture or to the picture skin
+  detail made, starts from the original and replaces the earlier result. The
+  earlier result goes to the Scrapheap. So a layer you hide or change is gone
+  from, or changed on, the new picture.
