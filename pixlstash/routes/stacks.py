@@ -809,6 +809,26 @@ def create_router(server) -> APIRouter:
             },
         )
 
+    def _announce_set_ids(context: dict, picture_ids) -> None:
+        """Name the pictures whose sets a stacking may have changed.
+
+        Stacking gives every member the union of the stack's sets, and a card's
+        set tabs read ``set_ids``, which only the listing carries. The grid
+        re-reads those for the named cards (#3701).
+        """
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": sorted({int(pid) for pid in picture_ids}),
+                "origin_client_id": context["origin_client_id"],
+                "change_kind": "updated",
+                "fields": ["set_ids"],
+                "source": context["source"],
+            },
+        )
+
     @router.get(
         "/stacks/{stack_id}",
         summary="Get stack details",
@@ -1193,6 +1213,7 @@ def create_router(server) -> APIRouter:
             **context,
         )
         _announce_membership_change(context, changed_ids)
+        _announce_set_ids(context, changed_ids)
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
@@ -1339,10 +1360,10 @@ def create_router(server) -> APIRouter:
         stack = server.vault.db.run_task(add_members, stack_id, picture_ids)
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
-        _announce_membership_change(
-            operation_log_service.request_context(request),
-            [*picture_ids, *(pic.id for pic in pictures)],
-        )
+        context = operation_log_service.request_context(request)
+        member_ids = [*picture_ids, *(pic.id for pic in pictures)]
+        _announce_membership_change(context, member_ids)
+        _announce_set_ids(context, member_ids)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = safe_model_dict(stack)
         payload["picture_ids"] = [pic.id for pic in pictures]

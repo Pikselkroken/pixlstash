@@ -4563,6 +4563,13 @@ watch(open, (value) => {
 // which a plain URL the browser keeps for an hour would not show.
 const filmstripThumbs = ref(new Map());
 
+// A picture whose thumbnail was rebuilt while this Lightbox stays open (the
+// detached window never closes it): its cached URL goes, so the next draw
+// reads the new `?v=`.
+function forgetFilmstripThumbs(ids) {
+  for (const id of ids ?? []) filmstripThumbs.value.delete(String(id));
+}
+
 const filmstripCanvasData = computed(() => {
   const images = filmstripImages.value;
   const safeCurrentIndex = filmstripCurrentIndex.value ?? -1;
@@ -7239,6 +7246,7 @@ defineExpose({
     showDetections.value = true;
   },
   restoreRating,
+  forgetFilmstripThumbs,
 });
 </script>
 <style scoped src="./Lightbox.css"></style>

@@ -1922,12 +1922,26 @@ def _notify_pictures_changed(
     """
     if not picture_ids:
         return
+    ids = sorted({int(pid) for pid in picture_ids})
     vault.notify(
         EventType.CHANGED_PICTURES,
         {
-            "picture_ids": sorted({int(pid) for pid in picture_ids}),
+            "picture_ids": ids,
             "origin_client_id": origin_client_id,
             "change_kind": "updated",
+            "source": source,
+        },
+    )
+    # A stack verdict gives every member the union of the stack's sets, and a
+    # card's set tabs read ``set_ids``, which the event above does not lead the
+    # grid to re-read (#3701).
+    vault.notify(
+        EventType.CHANGED_PICTURES,
+        {
+            "picture_ids": ids,
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+            "fields": ["set_ids"],
             "source": source,
         },
     )

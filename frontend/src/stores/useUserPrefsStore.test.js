@@ -80,3 +80,16 @@ describe("font size", () => {
     expect(prefs.fontSize).toBe("medium");
   });
 });
+
+describe("Smart score turns", () => {
+  it("runs the next turn after a failed one, and the caller sees the failure", async () => {
+    const prefs = useUserPrefsStore();
+    const failed = prefs.inSmartScoreTurn(() => {
+      throw new Error("save failed");
+    });
+    const next = prefs.inSmartScoreTurn(() => "read");
+
+    await expect(failed).rejects.toThrow("save failed");
+    await expect(next).resolves.toBe("read");
+  });
+});

@@ -353,4 +353,25 @@ describe("Lightbox filmstrip thumbnails", () => {
       "http://test/pictures/thumbnails/2.webp?v=r2",
     );
   });
+
+  it("reads a thumb again when the grid says it was rebuilt, without a close", async () => {
+    version = "r1";
+    apiClient.post.mockImplementation(thumbsAnswer);
+    const wrapper = await openLightboxOn(1, [
+      { id: 1, tags: [], thumbnail: "/pictures/thumbnails/1.webp?v=g1" },
+      { id: 2, tags: [] },
+    ]);
+    await flush();
+    expect(thumbSrcs(wrapper)[1]).toBe(
+      "http://test/pictures/thumbnails/2.webp?v=r1",
+    );
+
+    version = "r2";
+    wrapper.vm.forgetFilmstripThumbs([2]);
+    await flush();
+    await flush();
+    expect(thumbSrcs(wrapper)[1]).toBe(
+      "http://test/pictures/thumbnails/2.webp?v=r2",
+    );
+  });
 });

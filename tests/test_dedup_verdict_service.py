@@ -3417,6 +3417,14 @@ def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
         "change_kind": "updated",
         "source": "test",
     }
+    # A stack verdict merges the members' sets, so the set tabs are named too.
+    assert notifications[1][1] == {
+        "picture_ids": [1, 2, 3],
+        "origin_client_id": "tab-1",
+        "change_kind": "updated",
+        "fields": ["set_ids"],
+        "source": "test",
+    }
 
 
 # ── B2: the cover may be a folded stack's leader ──────────────────────────────

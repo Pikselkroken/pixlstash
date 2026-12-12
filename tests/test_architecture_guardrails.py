@@ -4059,10 +4059,6 @@ def test_sqlite_connection_string_guardrail_has_teeth():
 _DIRECT_CAPTURE_SITES = {
     ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
     ("pixlstash/utils/image_processing/video_utils.py", "describe"),
-    (
-        "pixlstash/utils/image_processing/video_utils.py",
-        "extract_representative_video_frames",
-    ),
     ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
 }
 
