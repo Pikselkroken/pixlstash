@@ -1477,6 +1477,20 @@ def test_a_comfyui_figure_that_is_no_number_reads_as_missing(monkeypatch, key):
         assert probe.device() is None
 
 
+@pytest.mark.parametrize("stats", [["x"], {"devices": {"0": {}}}])
+def test_comfyui_stats_of_another_shape_read_as_unread(monkeypatch, stats):
+    """ComfyUI's answer is outside input: JSON that is not an object, or
+    ``devices`` that is not a list, is no reading, and GET /compute/gpus asks
+    this probe for ComfyUI's card."""
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    # Unread, so taken as sharing PixlStash's card, as an unreachable one is.
+    assert probe.device() == CARD
+    assert probe.usage_mb() is None
+
+
 _BUSY_QUEUE = {
     "queue_running": [[0, "p", {}, {"client_id": "someone-else"}]],
     "queue_pending": [],

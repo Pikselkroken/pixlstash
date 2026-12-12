@@ -139,6 +139,9 @@ class ComfyUIProbe:
                 "ComfyUI's stats at %s cannot be read: %s", self._base_url, exc
             )
             value = None
+        if not isinstance(value, dict):
+            # JSON that is not an object is not ComfyUI's stats: no answer.
+            value = None
         with self._lock:
             if generation == self._generation:
                 self._stats = (time.monotonic(), value)
@@ -176,8 +179,9 @@ class ComfyUIProbe:
 
     def _device_row(self, max_age_s: float = STATS_TTL_S) -> dict | None:
         stats = self.stats(max_age_s)
-        devices = (stats or {}).get("devices") or []
-        return devices[0] if devices and isinstance(devices[0], dict) else None
+        devices = (stats or {}).get("devices")
+        first = devices[0] if isinstance(devices, list) and devices else None
+        return first if isinstance(first, dict) else None
 
     # ── TenantProbe ──────────────────────────────────────────────────────
 
