@@ -11,6 +11,7 @@ exception to the origin-aware event envelope; its contract is documented on the
 function itself and in ``docs/backend_architecture.md`` §15. Preserve it exactly.
 """
 
+import functools
 import ipaddress
 import json
 import math
@@ -22,6 +23,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -1636,13 +1638,26 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
     return response.content, ext
 
 
-def _unique_edit_filename(output_dir: str, stem: str, ext: str) -> str:
-    """Return ``{stem}_edit{n}{ext}`` with the first n >= 1 that is unused in output_dir."""
+def _create_edit_picture(
+    output_dir: str, stem: str, ext: str, create: Callable[..., Picture]
+) -> Picture:
+    """Create the picture as ``{stem}_edit{n}{ext}`` with the first n >= 1 free.
+
+    *create* takes the name as ``picture_uuid`` and raises ``FileExistsError``
+    when the name is taken, as it is when another edit of the same picture
+    wrote it after this one found it free; the next n is then tried.
+    """
     n = 1
     while True:
         candidate = f"{stem}_edit{n}{ext}"
         if not os.path.exists(os.path.join(output_dir, candidate)):
-            return candidate
+            try:
+                return create(picture_uuid=candidate)
+            except FileExistsError:
+                # Raised for something else in the way, such as a file where
+                # the folder should be, which no other number gets past.
+                if not os.path.lexists(os.path.join(output_dir, candidate)):
+                    raise
         n += 1
 
 
@@ -1688,19 +1703,21 @@ def _import_comfyui_outputs(
         if fingerprint in existing_map or fingerprint in new_picture_map:
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
-        if output_dir and source_file_stem:
-            pic_uuid = _unique_edit_filename(output_dir, source_file_stem, ext)
-        else:
-            pic_uuid = f"{uuid.uuid4()}{ext}"
-        new_picture_map[fingerprint] = ImageUtils.create_picture_from_bytes(
+        create = functools.partial(
+            ImageUtils.create_picture_from_bytes,
             image_root_path=server.vault.image_root,
             image_bytes=img_bytes,
-            picture_uuid=pic_uuid,
             pixel_sha=sampled_sha,
             output_dir=output_dir,
             reference_folder_id=reference_folder_id,
             subfolder=subfolder,
         )
+        if output_dir and source_file_stem:
+            new_picture_map[fingerprint] = _create_edit_picture(
+                output_dir, source_file_stem, ext, create
+            )
+        else:
+            new_picture_map[fingerprint] = create(picture_uuid=f"{uuid.uuid4()}{ext}")
         import_dedup_service.stamp_full_sha(
             new_picture_map[fingerprint], fingerprint, server.vault.image_root
         )

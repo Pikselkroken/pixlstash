@@ -14,7 +14,7 @@ import tempfile
 from contextlib import closing
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, text, update as sa_update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, create_engine, delete, select
@@ -42,6 +42,7 @@ from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.server import Server
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.services import scrapheap_service
 from pixlstash.services.restore import full_restore as full_restore_module
@@ -1084,7 +1085,9 @@ def test_restore_resource_picture_replaces_dependents(server):
         # Snapshot state for pic: 2 tags, 1 face, member of set_a.
         session.add(Tag(picture_id=pic.id, tag="keep1"))
         session.add(Tag(picture_id=pic.id, tag="keep2"))
-        session.add(Face(picture_id=pic.id, frame_index=0, face_index=0))
+        session.add(
+            Face(picture_id=pic.id, frame_index=0, face_index=0, model_pack="buffalo_l")
+        )
         set_a = PictureSet(name="set_a")
         session.add(set_a)
         session.commit()
@@ -1136,7 +1139,8 @@ def test_restore_resource_picture_replaces_dependents(server):
         )
         live_faces = session.exec(
             text(
-                "SELECT id, frame_index, face_index FROM face WHERE picture_id = :pid"
+                "SELECT id, frame_index, face_index, model_pack FROM face "
+                "WHERE picture_id = :pid"
             ).bindparams(pid=pic.id)
         ).all()
         live_psm_set_ids = [
@@ -1161,6 +1165,7 @@ def test_restore_resource_picture_replaces_dependents(server):
     # Faces: only the snapshot's one face remains; live-added face is gone.
     assert len(live_faces) == 1, f"got {len(live_faces)} faces, expected 1"
     assert live_faces[0].frame_index == 0
+    assert live_faces[0].model_pack == "buffalo_l"
     # PSM: only the snapshot's set_a membership, not the live set_b membership.
     assert live_psm_set_ids == [set_a_id], (
         f"expected membership in [{set_a_id}], got {live_psm_set_ids}"
@@ -1850,6 +1855,40 @@ def test_compare_hashes_detects_mutation(server):
         f"Mutated picture must be reported as changed; got {result}"
     )
     assert result["identical_ids"] == []
+
+
+def test_a_likeness_recalculation_leaves_the_picture_identical_to_its_snapshot(
+    server,
+):
+    """The likeness pass writes its derived data with a bulk UPDATE that leaves
+    the stored hash alone; the next ORM write of the picture rehashes the row."""
+    _create_file(server, "cmp_likeness.jpg")
+    pic = _add_picture(server, filename="cmp_likeness.jpg", description="same")
+
+    def _write_aesthetic_score(score):
+        def _write(session):
+            session.get(Picture, pic.id).aesthetic_score = score
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    def _recalculate_likeness(session):
+        LikenessParameterUtils.write_blob_updates(
+            session,
+            [{"id": pic.id, "likeness_parameters": b"recalc", "size_bin_index": 7}],
+        )
+        session.commit()
+
+    # Hash the stored row before the snapshot, as any earlier write would.
+    _write_aesthetic_score(5.0)
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+    server.vault.db.run_task(_recalculate_likeness)
+    _write_aesthetic_score(7.5)
+
+    result = server.vault.restore_service.compare_hashes(cp.id, [pic.id])
+    assert result["identical_ids"] == [pic.id]
+    preview = server.vault.restore_service.preview_resource(cp.id, "picture", pic.id)
+    assert preview.resources[0].changed_fields == []
 
 
 # ---------------------------------------------------------------------------
@@ -2944,6 +2983,25 @@ def test_preview_full_detects_set_membership_change(server):
     assert pic.id in {r.id for r in preview.resources}
 
 
+def test_preview_full_hashes_a_picture_with_no_stored_hash(server):
+    """A migration that changes the hash resets every stored hash to NULL, and
+    a live row stays NULL until the next snapshot or write. The preview must
+    hash such a row, so an unchanged picture shows as unchanged."""
+    _create_file(server, "nohash.jpg")
+    _add_picture(server, filename="nohash.jpg", description="same")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _null_live(session):
+        session.execute(sa_update(Picture).values(metadata_hash=None))
+        session.commit()
+
+    server.vault.db.run_task(_null_live)
+
+    preview = server.vault.restore_service.preview_full(cp.id)
+    assert preview.summary["pictures_to_revert"] == 0, preview.summary
+    assert preview.summary["pictures_unchanged"] == 1, preview.summary
+
+
 # ---------------------------------------------------------------------------
 # Permanent-deletion ledger (deleted_file_log) cross-check
 # ---------------------------------------------------------------------------
@@ -3442,6 +3500,38 @@ def test_reference_folder_reimport_flag_is_one_shot(server):
         assert _ref_ledger_flags(server, abs_path) == [False], (
             "A routine second scan must leave the ledger entry intact."
         )
+
+
+def test_reference_folder_reimport_flag_waits_for_a_scan_that_can_list(
+    server, monkeypatch
+):
+    """A scan that cannot list the folder is a mount_error exit and leaves the
+    explicit re-add's flag for the scan that can, even where ``os.access`` calls
+    the folder readable (a Windows access list, a macOS privacy denial)."""
+    from pixlstash.db_models.reference_folder import ReferenceFolderStatus
+
+    with tempfile.TemporaryDirectory() as ref_dir:
+        _make_ref_image(ref_dir, "waiting.png")
+        folder_id = _add_ref_folder(server, ref_dir, pending_reimport=True)
+        scandir = os.scandir
+
+        def refuse_listing(path="."):
+            if path == ref_dir:
+                raise PermissionError(f"listing refused: {path}")
+            return scandir(path)
+
+        # Undone before the block ends: the folder's cleanup lists it too.
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", refuse_listing)
+            assert os.access(ref_dir, os.R_OK | os.X_OK)
+            result = _run_ref_scan(server, folder_id, ref_dir)
+
+        assert result["status"] == "mount_error", result
+        status = server.vault.db.run_immediate_read_task(
+            lambda s: s.get(ReferenceFolder, folder_id).status
+        )
+        assert status == ReferenceFolderStatus.MOUNT_ERROR
+        assert _ref_pending_reimport(server, folder_id) is True
 
 
 def test_reference_folder_routine_rescan_does_not_reimport(server):

@@ -1,4 +1,4 @@
-import { ref, computed } from "vue";
+import { ref, computed, toRaw } from "vue";
 import {
   applyStackOrderToList,
   buildStackLeaderMap,
@@ -11,11 +11,11 @@ import {
 } from "../utils/stack.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import {
-  applyStackBackgroundAlpha,
   applyStackBadgeTint,
   arraysEqualByString,
   getStackColor,
   getStackColorIndexFromId,
+  getStackHue,
   shiftRangesForDelta,
 } from "../utils/utils.js";
 import {
@@ -67,6 +67,7 @@ export function useStackOrdering(
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    imagesLoading = ref(false),
   },
   props,
   emit,
@@ -97,13 +98,21 @@ export function useStackOrdering(
   const expandedStackLoadPromises = new Map();
 
   // ── Stack visual order map ────────────────────────────────────────────────
+  // Stacked cards read this while they render. Reading each row through
+  // the reactive proxy made it depend on two things per picture, so on a large
+  // library a re-render after a size change spent tens of seconds re-checking
+  // and re-running it (#3662). `map` tracks the array once, and fires on any
+  // row replaced by index; rows are read raw. Rows are only ever replaced, never
+  // given a new stack id in place, so nothing is missed.
   const stackVisualOrderMap = computed(() => {
-    const images = allGridImages.value;
+    const stackIds = (allGridImages.value ?? []).map((img) =>
+      getPictureStackId(toRaw(img)),
+    );
     const cols = Math.max(1, gridStore.columns || 1);
     const result = new Map();
     let stackAppearanceIndex = 0;
-    for (let i = 0; i < images.length; i++) {
-      const sid = getPictureStackId(images[i]);
+    for (let i = 0; i < stackIds.length; i++) {
+      const sid = stackIds[i];
       if (sid != null && !result.has(sid)) {
         const row = Math.floor(i / cols);
         const col = i % cols;
@@ -242,7 +251,7 @@ export function useStackOrdering(
     if (stackId == null) return null;
     const visualEntry = stackVisualOrderMap.value.get(stackId);
     if (visualEntry != null) {
-      return getStackColor(visualEntry.index, visualEntry.row, visualEntry.col);
+      return getStackColor(visualEntry.index);
     }
     const index = getStackColorIndexFromId(stackId);
     if (index === null) return null;
@@ -555,10 +564,51 @@ export function useStackOrdering(
     }
   }
 
-  function rebuildGridImagesFromLastFetch() {
-    const source = Array.isArray(lastFetchedGridImages.value)
+  /**
+   * The list a rebuild starts from: the fetched rows, plus the placeholders a
+   * stream has not filled yet, each kept after the row it followed (#3417).
+   *
+   * While a large grid streams in, `lastFetchedGridImages` holds only the rows
+   * loaded so far. Rebuilding from that alone dropped every placeholder, and
+   * the stream writes each batch at its server offset and ignores offsets past
+   * the end, so the grid stopped at that point with rows in the wrong places.
+   *
+   * @returns {Array<Object>}
+   */
+  function rebuildSource() {
+    const fetched = Array.isArray(lastFetchedGridImages.value)
       ? lastFetchedGridImages.value
       : [];
+    const grid = Array.isArray(allGridImages.value) ? allGridImages.value : [];
+    if (!grid.some((img) => img?.id == null)) return fetched;
+    const fetchedIds = new Set(fetched.map((img) => getPictureId(img?.id)));
+    // Placeholders by the last still-fetched picture before them (null: none).
+    const placeholdersAfter = new Map();
+    let anchor = null;
+    for (const img of grid) {
+      const id = getPictureId(img?.id);
+      if (id === null) {
+        if (!placeholdersAfter.has(anchor)) placeholdersAfter.set(anchor, []);
+        placeholdersAfter.get(anchor).push(img);
+      } else if (fetchedIds.has(id)) {
+        anchor = id;
+      }
+    }
+    const source = [...(placeholdersAfter.get(null) || [])];
+    for (const img of fetched) {
+      source.push(img);
+      const id = getPictureId(img?.id);
+      const after = id === null ? null : placeholdersAfter.get(id);
+      if (after) {
+        source.push(...after);
+        placeholdersAfter.delete(id);
+      }
+    }
+    return source;
+  }
+
+  function rebuildGridImagesFromLastFetch() {
+    const source = rebuildSource();
     syncExpandAllStacksFromFetchedImages();
     const collapsed = collapseStackImages(source);
     const newImages = mapGridImages(collapsed);
@@ -829,20 +879,6 @@ export function useStackOrdering(
   }
 
   // ── Stack visual functions ────────────────────────────────────────────────
-  function getStackCardStyle(img) {
-    if (!img) return {};
-    if (!isStackExpandedForImage(img)) {
-      return {};
-    }
-    const color = applyStackBackgroundAlpha(getStackCardColor(img));
-    if (!color) return {};
-    return {
-      backgroundColor: color,
-      borderRadius: "0px",
-      boxShadow: "none",
-    };
-  }
-
   // The badge glyph's tint, not the raw stack colour: see `applyStackBadgeTint`
   // for why the field colour cannot be used at glyph scale. Null when the tile
   // has no stack colour, which the badge renders as its untinted default.
@@ -850,18 +886,29 @@ export function useStackOrdering(
     return applyStackBadgeTint(getStackCardColor(img));
   }
 
-  function getStackBandStyle(img) {
-    if (!img || !getPictureStackId(img)) return null;
-    if (!isStackExpandedForImage(img)) return null;
-    const color = getStackCardColor(img);
-    if (!color) return null;
+  /**
+   * The open-stack mark for one tile (#3670): a thin outline round the whole
+   * run of members, and a faint fill behind them, both drawn from the stack's
+   * hue alone. The theme sets the lightness, so no row can turn it white.
+   *
+   * @param {Object} img
+   * @param {Object} [prev] the tile drawn just before it, if any.
+   * @param {Object} [next] the tile drawn just after it, if any.
+   * @returns {{class: Object, style: Object}|null} the mark element's
+   *   attributes, or null when the tile is not in an open stack. The outline
+   *   draws its sides only on the tiles that start and end the run.
+   */
+  function getStackRunMark(img, prev, next) {
+    if (!img || !isStackExpandedForImage(img)) return null;
+    const hue = getStackHue(getStackCardColor(img));
+    if (hue === null) return null;
+    const stackId = getPictureStackId(img);
     return {
-      // Semi-transparent, on the same 0.6 the expanded card's background uses:
-      // one alpha per stack colour, no second value to keep in sync. The ribbon
-      // is the one stack mark that sits ON the picture (after `.thumbnail-img`
-      // on the same rung) rather than on the canvas, so at full opacity it
-      // blanks an 8px strip of the very photo it exists to group.
-      borderBottom: `8px solid ${applyStackBackgroundAlpha(color)}`,
+      class: {
+        "stack-run-mark--start": getPictureStackId(prev) !== stackId,
+        "stack-run-mark--end": getPictureStackId(next) !== stackId,
+      },
+      style: { "--stack-hue": hue },
     };
   }
 
@@ -1119,6 +1166,20 @@ export function useStackOrdering(
   }
 
   // ── Stack CRUD actions ────────────────────────────────────────────────────
+  /**
+   * Re-read the grid after a stack write, keeping the person's place.
+   *
+   * Forced (#3417): the server changed, so a read already under way is stale.
+   * Unforced, the fetch is dropped while that read runs or just after it, and
+   * the grid keeps showing the pictures as they were before this stack.
+   */
+  function refetchAfterStackWrite() {
+    preserveScrollOnNextFetch.value = true;
+    // Passed as well: the flag alone is cleared by a live update that lands
+    // in the debounce window, and the refetch then blanks the grid (#3417).
+    debouncedFetchAllGridImages({ force: true, preserveScroll: true });
+  }
+
   function getLikenessGroupId(img) {
     if (!img) return null;
     const raw = img.stackIndex ?? img.stack_index ?? null;
@@ -1130,16 +1191,28 @@ export function useStackOrdering(
   /**
    * Fold just-created stacks in the grid straight away.
    *
-   * The refetch that follows reads the whole list before it shows anything,
-   * which takes a while on a large library. Folding here means the person
-   * sees the stack at once, and the refetch only confirms it (#3337).
-   * ponytail: the card shown is the first member in grid order. Under a sort
-   * that puts the cover elsewhere, the refetch moves it.
+   * A refetch reads the whole list before it shows anything, which takes a
+   * while on a large library. Folding here means the person sees the stack at
+   * once (#3337), with the server's cover on it: `picture_ids` comes back in
+   * stack order and the fold shows position 0 (#3709).
+   *
+   * The fold is the whole answer when the grid already held every member and
+   * nothing else about the grid moved. Then a refetch would only re-read the
+   * same picture, so the caller skips it. Otherwise it still runs:
+   * - a member is not in the grid (a merged stack's hidden members, perhaps
+   *   its cover, or Scrapheap members that change the badge);
+   * - a member was already in a stack: an append or a merge, where an open
+   *   stack's member strip was read before the write;
+   * - a grid read is under way or the grid is still streaming in, so its rows
+   *   are from before the write and would undo the fold (#3417);
+   * - the sort is by stack time or likeness, which the write reorders.
    *
    * @param {Array<Object>} stacks - `POST /stacks` responses.
+   * @returns {Promise<boolean>} true when the grid now matches the server and
+   *   no refetch is needed.
    */
   async function foldNewStacksLocally(stacks) {
-    if (!loadFoldsStacks.value) return;
+    if (!loadFoldsStacks.value) return false;
     const placeById = new Map();
     for (const stack of stacks) {
       const memberIds = Array.isArray(stack?.picture_ids)
@@ -1154,13 +1227,18 @@ export function useStackOrdering(
         });
       });
     }
-    if (!placeById.size) return;
+    if (!placeById.size) return false;
+    let folded = 0;
+    let restacked = false;
     try {
       await keepViewAnchored(() => {
         lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
           (img) => {
             const place = placeById.get(getPictureId(img?.id));
-            return place ? { ...img, ...place } : img;
+            if (!place) return img;
+            folded += 1;
+            if (getPictureStackId(img)) restacked = true;
+            return { ...img, ...place };
           },
         );
         rebuildGridImagesFromLastFetch();
@@ -1172,7 +1250,19 @@ export function useStackOrdering(
         stacks.map((stack) => stack?.id),
         e,
       );
+      return false;
     }
+    const streaming =
+      imagesLoading.value ||
+      (allGridImages.value || []).some((img) => img?.id == null);
+    const sort = String(sortStore.selectedSort || "").toUpperCase();
+    return (
+      folded === placeById.size &&
+      !restacked &&
+      !streaming &&
+      sort !== "STACK_UPDATED_AT" &&
+      sort !== LIKENESS_GROUPS_SORT_KEY
+    );
   }
 
   async function createStackFromSelection() {
@@ -1194,9 +1284,7 @@ export function useStackOrdering(
     try {
       const stack = await createStack(sortedIds);
       clearSelection();
-      await foldNewStacksLocally([stack]);
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      if (!(await foldNewStacksLocally([stack]))) refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stack from selection:", e);
     }
@@ -1245,8 +1333,7 @@ export function useStackOrdering(
         }),
       );
       clearSelection();
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to dissolve selected stacks:", e);
       reportStackDetachRefusal(e, "unstack");
@@ -1278,8 +1365,7 @@ export function useStackOrdering(
     }
     // The optimistic writes above landed for whichever stacks succeeded, and
     // the refetch that would have corrected them was skipped by the throw.
-    preserveScrollOnNextFetch.value = true;
-    debouncedFetchAllGridImages();
+    refetchAfterStackWrite();
   }
 
   async function removeSelectedFromStack() {
@@ -1345,8 +1431,7 @@ export function useStackOrdering(
         expandedStackMembers.value = nextMembers;
       }
       clearSelection();
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to remove selected images from stack:", e);
       reportStackDetachRefusal(e, "remove these from the stack");
@@ -1437,9 +1522,7 @@ export function useStackOrdering(
         );
       }
       clearSelection();
-      await foldNewStacksLocally(stacks);
-      preserveScrollOnNextFetch.value = true;
-      debouncedFetchAllGridImages();
+      if (!(await foldNewStacksLocally(stacks))) refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stacks from groups:", e);
     }
@@ -1517,10 +1600,9 @@ export function useStackOrdering(
     setGridIndices,
     hydrateGridImage,
     // Stack visual
-    getStackCardStyle,
     getStackCardColor,
     getStackBadgeTint,
-    getStackBandStyle,
+    getStackRunMark,
     isStackExpandedForImage,
     // Stack expand / collapse
     rebuildGridImagesFromLastFetch,

@@ -267,7 +267,7 @@ at the top) and send it as `Authorization: Bearer …` on every request.
 
 - `POST /login` - authenticate a username/password and set a session cookie.
 - `GET /login` - report whether first-run registration is still needed.
-- `GET /check-session` - validate the current session or token.
+- `GET /check-session` - validate the session cookie; the answer carries the updates socket's `epoch`.
 - `POST /logout` - end the session.
 """
 

@@ -38,6 +38,7 @@ const {
 }));
 
 const patchWorkflowCard = vi.hoisted(() => vi.fn(async () => ({})));
+const bootEpoch = vi.hoisted(() => vi.fn(() => null));
 vi.mock("../api/workflows", () => ({ patchWorkflowCard }));
 
 vi.mock("../stores/useDedupStore", () => ({
@@ -68,7 +69,7 @@ vi.mock("../utils/fullRestoreTransition", () => ({
 
 vi.mock("../utils/apiClient", async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, isReadOnly };
+  return { ...actual, isReadOnly, bootEpoch };
 });
 
 import {
@@ -85,6 +86,7 @@ import { useSelectionStore } from "../stores/useSelectionStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useInboxStore } from "../stores/useInboxStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
@@ -179,6 +181,14 @@ function stubResyncReads() {
     workflows: vi.spyOn(useWorkflowsStore(), "onWorkflowsChanged"),
     snapshots: vi.spyOn(snapshots, "fetchSnapshots").mockResolvedValue(),
     snapshotStatus: vi.spyOn(snapshots, "fetchStatus").mockResolvedValue(),
+    tasks: vi.spyOn(useTasksStore(), "nudge").mockReturnValue(),
+    modelShelf: vi.spyOn(useModelShelfStore(), "fetchRows").mockResolvedValue(),
+    templates: vi
+      .spyOn(useWorkflowTemplatesStore(), "onModelsArrived")
+      .mockReturnValue(),
+    modelFolders: vi
+      .spyOn(useModelFoldersStore(), "refresh")
+      .mockResolvedValue(),
   };
 }
 
@@ -192,6 +202,7 @@ beforeEach(() => {
   socket = null;
   socketCount = 0;
   isReadOnly.value = false;
+  bootEpoch.mockReset().mockReturnValue(null);
   applyPictureEvent.mockClear();
   dedupResync.mockClear();
   getPendingMoves.mockReset();
@@ -450,6 +461,9 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     // external_moves_pending frame went nowhere.
     const move = { review_id: 1, picture_id: 7 };
     getPendingMoves.mockResolvedValue({ unambiguous: [move] });
+    // The shelf and the model folders re-read only once they have been read.
+    useModelShelfStore().loaded = true;
+    useModelFoldersStore().loaded = true;
     socket.onclose({ code: 1006 });
     await vi.advanceTimersByTimeAsync(2000);
     receive({ type: "connected", epoch: "test-epoch-a" });
@@ -463,7 +477,54 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
+    expect(reads.tasks).toHaveBeenCalledOnce();
+    expect(reads.modelShelf).toHaveBeenCalledOnce();
+    // As a scan: what arrived while the socket was down wears its New badge.
+    expect(reads.modelShelf).toHaveBeenCalledWith({ markNew: true });
+    expect(reads.templates).toHaveBeenCalledOnce();
+    expect(reads.modelFolders).toHaveBeenCalledWith({ quiet: true });
     expect(useWsStore().wsResync.key).toBe(1);
+    vi.useRealTimers();
+  });
+
+  it("leaves the model shelf and folders alone on reopening when neither has been read", async () => {
+    vi.useFakeTimers();
+    const reads = stubResyncReads();
+    connect();
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    socket.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(2000);
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(useWsStore().wsResync.key).toBe(1);
+    expect(reads.modelShelf).not.toHaveBeenCalled();
+    expect(reads.modelFolders).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  // A share session is sent no events, so it has missed none.
+  it("re-reads nothing when a read-only session's socket reopens", async () => {
+    vi.useFakeTimers();
+    isReadOnly.value = true;
+    const reads = stubResyncReads();
+    const refreshSidebar = vi.fn();
+    const refetchInPlace = vi.fn();
+    connect({ refreshSidebar, gridContainer: ref({ refetchInPlace }) });
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    socket.onclose({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(2000);
+    receive({ type: "connected", epoch: "test-epoch-a" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(refetchInPlace).not.toHaveBeenCalled();
+    expect(refreshSidebar).not.toHaveBeenCalled();
+    expect(getPendingMoves).not.toHaveBeenCalled();
+    expect(dedupResync).not.toHaveBeenCalled();
+    for (const read of Object.values(reads)) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(useWsStore().wsResync.key).toBe(0);
     vi.useRealTimers();
   });
 
@@ -496,6 +557,50 @@ describe("useUpdatesSocket: connection lifecycle", () => {
         value: location,
       });
       vi.useRealTimers();
+    }
+  });
+
+  // A switch after the session check and before the first socket: the tab's
+  // first reads may be the old library's, and no reconnect will compare.
+  it("reloads a tab whose first socket opens on another epoch than its session check", () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      bootEpoch.mockReturnValue("test-epoch-a");
+      connect({ gridContainer: ref({ refetchInPlace: vi.fn() }) });
+      receive({ type: "connected", epoch: "test-epoch-b" });
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
+    }
+  });
+
+  // With no session check (a share link), the first frame only records.
+  it("keeps a tab whose first socket opens on its session check's epoch", () => {
+    const reload = vi.fn();
+    const location = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { reload },
+    });
+    try {
+      bootEpoch.mockReturnValue("test-epoch-a");
+      connect({ gridContainer: ref({ refetchInPlace: vi.fn() }) });
+      receive({ type: "connected", epoch: "test-epoch-a" });
+      expect(reload).not.toHaveBeenCalled();
+      expect(socketCount).toBe(1);
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: location,
+      });
     }
   });
 
@@ -919,6 +1024,19 @@ describe("the view-changed pill while the tagger runs", () => {
   });
 });
 
+describe("useWsStore: the view-changed pill", () => {
+  // useGridRealtimeSync raises this pill straight on the store, for a smart
+  // score that lands on a fresh import under a smart-score sort.
+  it("does not offer a picture the new-pictures pill holds", () => {
+    const wsStore = useWsStore();
+    wsStore.addPendingExternalImportIds([5, 6]);
+
+    wsStore.addSortChangedExternalIds([5, 7]);
+
+    expect(wsStore.sortChangedExternalIds).toEqual([7]);
+  });
+});
+
 describe("useUpdatesSocket: the grid adapter", () => {
   it("passes insert options on, so a Scrapheap comeback does not flash as new", () => {
     const insertGridImagesById = vi.fn();
@@ -1108,6 +1226,18 @@ describe("useUpdatesSocket: models_arrived", () => {
     const reread = vi.spyOn(useWorkflowTemplatesStore(), "onModelsArrived");
     receive({ type: "models_arrived", model_ids: [4] });
     expect(reread).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads the model folders' counts only once they have been read", () => {
+    connect();
+    const folders = useModelFoldersStore();
+    const refresh = vi.spyOn(folders, "refresh").mockResolvedValue();
+    receive({ type: "models_arrived", model_ids: [4] });
+    expect(refresh).not.toHaveBeenCalled();
+
+    folders.loaded = true;
+    receive({ type: "models_arrived", model_ids: [5] });
+    expect(refresh).toHaveBeenCalledWith({ quiet: true });
   });
 });
 

@@ -226,7 +226,7 @@ export const useTasksStore = defineStore("tasks", () => {
         });
       } else if (download.status === "failed") {
         // A gated model's page, where its licence is accepted. The action
-        // makes the card sticky, so it waits for the owner to read it.
+        // gives the card a longer window to reach the button.
         const page = download.page_url;
         notices.error(
           `Could not download ${download.file}: ${download.error || "it failed."}`,

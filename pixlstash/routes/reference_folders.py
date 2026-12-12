@@ -1551,7 +1551,7 @@ def create_router(server) -> APIRouter:
                             pic.tags_file,
                         )
                         mtime = (
-                            write_sidecar(target, ", ".join(tags))
+                            write_sidecar(target, ", ".join(tags), root)
                             if target is not None
                             else None
                         )
@@ -1570,7 +1570,7 @@ def create_router(server) -> APIRouter:
                             pic.description_file,
                         )
                         mtime = (
-                            write_sidecar(target, description)
+                            write_sidecar(target, description, root)
                             if target is not None
                             else None
                         )
@@ -1772,6 +1772,8 @@ def create_router(server) -> APIRouter:
         # announces them.
         server.vault.likeness_rankings.clear()
         server.vault.revoke_share_links("picture", picture_ids)
+        for picture_id in picture_ids:
+            server.vault.db.unprocessable_images.discard(picture_id)
         logger.info("Reference folder removed: %s", folder_path)
         server.vault.unwatch_reference_folder(folder_id)
 

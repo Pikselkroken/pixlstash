@@ -15,8 +15,10 @@ import json
 import tempfile
 
 import pytest
+from sqlalchemy import inspect as sa_inspect
 from sqlmodel import select
 
+from pixlstash.database import _HASH_SKIP_COLS
 from pixlstash.db_models import (
     Character,
     Face,
@@ -268,3 +270,52 @@ def test_face_character_assignment_changes_hash(server):
         "Re-assigning a face's character_id must change the picture's "
         f"metadata_hash; got identical before={before!r} after={after!r}."
     )
+
+
+# ---------------------------------------------------------------------------
+# Which Picture columns the hash covers
+# ---------------------------------------------------------------------------
+
+# Every Picture column the hash covers. The rest must be in _HASH_SKIP_COLS:
+# a value PixlStash recalculates on its own goes there, since a background
+# rewrite of it would make a picture nobody changed differ from its snapshot.
+# A new Picture column goes in one or the other.
+_HASHED_PICTURE_COLUMNS = frozenset(
+    {
+        "comfyui_loras",
+        "comfyui_models",
+        "comfyui_positive_prompt",
+        "deleted",
+        "deleted_at",
+        "description",
+        "description_file",
+        "description_file_mtime",
+        "favourite",
+        "format",
+        "height",
+        "import_source_folder",
+        "imported_at",
+        "is_video",
+        "library_id",
+        "orientation",
+        "original_file_name",
+        "pending_character_id",
+        "project_id",
+        "reference_folder_id",
+        "run_workflow_id",
+        "run_workflow_version",
+        "score",
+        "size_bytes",
+        "source_picture_id",
+        "stack_id",
+        "stack_position",
+        "tags_file",
+        "tags_file_mtime",
+        "width",
+    }
+)
+
+
+def test_every_picture_column_is_hashed_or_skipped():
+    columns = {attr.key for attr in sa_inspect(Picture).column_attrs}
+    assert columns - _HASH_SKIP_COLS == _HASHED_PICTURE_COLUMNS

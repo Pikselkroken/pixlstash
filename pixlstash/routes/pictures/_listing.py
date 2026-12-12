@@ -50,14 +50,17 @@ from pixlstash.utils.service.filter_helpers import (
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    redact_generation_fields,
 )
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
+    numeric_id,
     parse_colour_entry,
     parse_instant,
 )
@@ -666,8 +669,12 @@ def select_pictures_for_listing(
     stream_state: dict | None = None,
     count_only: bool = False,
     only_deleted: bool = False,
+    check_only: bool = False,
 ):
     """List pictures for a request.
+
+    With `check_only`, it returns None right after the key check, which
+    raises 400 for a key that may not reach ``Picture.find``.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
@@ -708,6 +715,8 @@ def select_pictures_for_listing(
             if "smart_score" in d:
                 d["smartScore"] = d["smart_score"]
             result.append(d)
+        # A share link that removes metadata gets no generation data (#3143).
+        redact_generation_fields(request, result)
         return result
 
     def parse_request_params():
@@ -717,9 +726,6 @@ def select_pictures_for_listing(
             format = request.query_params.getlist("format")
             query_params = dict(request.query_params)
             query_params.pop("format", None)
-            if exclude_query_params:
-                for key in exclude_query_params:
-                    query_params.pop(key, None)
             picture_ids = request.query_params.getlist("id")
             if picture_ids:
                 query_params["id"] = picture_ids
@@ -773,14 +779,19 @@ def select_pictures_for_listing(
             )
             if impossible_sources_param:
                 query_params["impossible_sources"] = impossible_sources_param
+            # After the ``getlist`` reads, which put a repeated parameter back.
+            if exclude_query_params:
+                for key in exclude_query_params:
+                    query_params.pop(key, None)
         return format, query_params
 
     def _character_id(value):
         if value == "ALL":
             return None
-        if value is not None and value != "" and str(value).isdigit():
-            return int(value)
-        return value
+        # Anything that is not a person's id ("UNASSIGNED", or a stray value
+        # such as "³") stays a string and matches no face.
+        person_id = numeric_id(value) if isinstance(value, str) else None
+        return value if person_id is None else person_id
 
     format, query_params = parse_request_params()
     if project_id is not None:
@@ -801,8 +812,8 @@ def select_pictures_for_listing(
     # that is not a column without a word.
     inbox_period = query_params.pop("inbox", None)
     imported_since = inbox_cutoff(inbox_period)
+    character_id = inbox_character_id(inbox_period, character_id)
     if inbox_period is not None:
-        character_id = "UNASSIGNED"
         unassigned_by = None
     _character_ids_raw = query_params.pop("character_ids", None)
     character_id_list: list[int] = []
@@ -812,11 +823,10 @@ def select_pictures_for_listing(
             if isinstance(_character_ids_raw, list)
             else [_character_ids_raw]
         ):
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
+            _cid = numeric_id(_v)
+            if _cid:
+                character_id_list.append(_cid)
+            else:
                 logger.warning(
                     "Ignoring invalid character_ids value %r in /pictures request",
                     _v,
@@ -831,10 +841,21 @@ def select_pictures_for_listing(
     set_mode_raw = query_params.pop("set_mode", "union")
     base_set_id_raw = query_params.pop("base_set_id", None)
     reference_character_id = query_params.pop("reference_character_id", None)
+    # The routes' typed int accepts text such as "1.0", which int() refuses.
     min_score_raw = query_params.pop("min_score", None)
-    min_score = int(min_score_raw) if min_score_raw is not None else None
+    try:
+        min_score = int(min_score_raw) if min_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid min_score: must be an integer"
+        ) from exc
     max_score_raw = query_params.pop("max_score", None)
-    max_score = int(max_score_raw) if max_score_raw is not None else None
+    try:
+        max_score = int(max_score_raw) if max_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid max_score: must be an integer"
+        ) from exc
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.
@@ -893,6 +914,8 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail=f"Cannot filter pictures by '{key}'{hint}",
             )
+    if check_only:
+        return None
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
@@ -1223,6 +1246,18 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail="reference_character_id is required for CHARACTER_LIKENESS sort",
             )
+        if reference_character_id:
+            reference_character_id = numeric_id(reference_character_id)
+            # No person has id 0, and 0 would read as no reference below.
+            if not reference_character_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id must be a person's id",
+                )
+        # A person id that names no one ("nobody", "³") matches no face, as in
+        # the listing without this sort.
+        if isinstance(character_id, str) and character_id not in ("", "UNASSIGNED"):
+            return _empty_result()
         candidate_ids = server.vault.db.run_immediate_read_task(
             fetch_smart_score_candidate_ids,
             character_id,
@@ -1343,6 +1378,33 @@ def select_pictures_for_listing(
             if not allowed:
                 return _empty_result()
             query_params["id"] = allowed
+    if set_filter_ids:
+        set_candidate_ids = server.vault.db.run_immediate_read_task(
+            _set_candidate_ids_for_session
+        )
+        if not set_candidate_ids:
+            return _empty_result()
+        existing_ids = query_params.get("id")
+        # `existing_ids` may already be `[]` -- a real "nothing matches
+        # this token's scope" result computed by scope_picture_id/
+        # shared_only/split above -- which is falsy but distinct from "no
+        # id filter was ever set" (None). `is not None` preserves that
+        # distinction; a plain truthiness check would treat the
+        # already-empty scope intersection as unset and hand back every
+        # picture in the set, discarding the scope narrowing.
+        if existing_ids is not None:
+            # existing_ids may be a list of strings (query params, or ids
+            # populated by an earlier filter such as scope_picture_id,
+            # shared_only, or split -- all of which stringify their ids),
+            # while set_candidate_ids is always set[int]. Intersecting the
+            # two directly with mismatched types silently yields an empty
+            # set every time, which is why a scoped token's ?split= query
+            # came back empty instead of narrowed. Normalize to int first.
+            existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+            query_params["id"] = list(existing_id_set & set_candidate_ids)
+        else:
+            query_params["id"] = list(set_candidate_ids)
+
     if character_id == "UNASSIGNED":
         unassigned_project_id = None
         unassigned_project_only = False
@@ -1510,33 +1572,6 @@ def select_pictures_for_listing(
         )
         pics = _record_sql_count(pics)
     else:
-        if set_filter_ids:
-            set_candidate_ids = server.vault.db.run_immediate_read_task(
-                _set_candidate_ids_for_session
-            )
-            if not set_candidate_ids:
-                return _empty_result()
-            existing_ids = query_params.get("id")
-            # `existing_ids` may already be `[]` -- a real "nothing matches
-            # this token's scope" result computed by scope_picture_id/
-            # shared_only/split above -- which is falsy but distinct from "no
-            # id filter was ever set" (None). `is not None` preserves that
-            # distinction; a plain truthiness check would treat the
-            # already-empty scope intersection as unset and hand back every
-            # picture in the set, discarding the scope narrowing.
-            if existing_ids is not None:
-                # existing_ids may be a list of strings (query params, or ids
-                # populated by an earlier filter such as scope_picture_id,
-                # shared_only, or split -- all of which stringify their ids),
-                # while set_candidate_ids is always set[int]. Intersecting the
-                # two directly with mismatched types silently yields an empty
-                # set every time, which is why a scoped token's ?split= query
-                # came back empty instead of narrowed. Normalize to int first.
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
-                query_params["id"] = list(existing_id_set & set_candidate_ids)
-            else:
-                query_params["id"] = list(set_candidate_ids)
-
         if character_id is not None and character_id != "":
 
             def get_picture_ids_for_character(session, character_id):

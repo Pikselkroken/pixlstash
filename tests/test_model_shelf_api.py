@@ -96,8 +96,10 @@ from tests.utils import (
     mint_read_token,
     quiesce_background_work,
     serve_bytes,
+    tensor_entry,
     write_adapter,
     write_checkpoint,
+    write_safetensors,
 )
 
 API = "/api/v1"
@@ -3642,6 +3644,37 @@ def test_pick_up_does_not_look_in_a_folder_the_path_rules_now_refuse(
     ]
 
 
+def test_the_list_says_why_the_path_rules_refuse_a_folder(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The scan skips a refused folder with only a log line, so the list carries
+    the reason; the folder beside it carries none."""
+    hub = shelf_env.server.hub
+    folder_ids = {}
+    for name in ("refused", "allowed"):
+        folder = tmp_path / name
+        folder.mkdir()
+        with hub.transaction() as conn:
+            folder_ids[name] = conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-09T00:00:00Z')",
+                (str(folder),),
+            ).lastrowid
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(tmp_path / "refused")}),
+    )
+
+    r = shelf_env.owner.get(f"{API}/model-folders")
+
+    assert r.status_code == 200, r.text
+    refused = {row["id"]: row.get("refused") for row in r.json()["folders"]}
+    assert "restricted system directory" in (refused[folder_ids["refused"]] or "")
+    assert refused[folder_ids["allowed"]] is None
+
+
 def test_a_path_that_is_not_a_directory_is_refused(shelf_env, tmp_path):
     """An existing directory or nothing: a file or a missing path registers a
     folder that can only ever scan as unreachable."""
@@ -5540,16 +5573,9 @@ _IMPORT_ROUTES = (
 
 def _write_run_adapter(path, seed):
     """A header-only safetensors with LoRA markers and a distinguishing payload."""
-    import struct
-
-    header = {f"blocks.{i}.lora_A.weight": _TENSOR for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _TENSOR
-    header["__metadata__"] = {"format": "pt"}
-    blob = json.dumps(header).encode()
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob + seed)
-
-
-_TENSOR = {"dtype": "F16", "shape": [8, 16], "data_offsets": [0, 0]}
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([8, 16])
+    write_safetensors(path, header, {"format": "pt"}, payload=seed)
 
 
 @pytest.fixture
@@ -9421,6 +9447,56 @@ def test_the_picker_lists_a_directory_symlink_that_leaves_the_tree(
     )
     assert into.status_code == 200, into.text
     assert [entry["name"] for entry in into.json()["entries"]] == ["VAE"]
+
+
+def test_the_picker_can_reach_every_drive_and_stops_at_a_drives_top(
+    shelf_env, tmp_path
+):
+    """#3665: on Windows the picker could not leave the drive it opened on.
+
+    The up row looped from ``C:\\`` back to ``C:\\`` (the dirname of a drive's
+    top is itself) and nothing listed the other drives. Now a drive's top has no
+    parent, and ``/filesystem/places`` lists the drives for the picker's rail.
+    """
+    folder = os.path.realpath(tmp_path)
+    drive = os.path.realpath(os.path.splitdrive(folder)[0] + os.sep)
+
+    top = shelf_env.owner.get(f"{API}/filesystem/browse", params={"path": drive})
+    assert top.status_code == 200, top.text
+    assert top.json()["parent"] is None
+
+    inside = shelf_env.owner.get(f"{API}/filesystem/browse", params={"path": folder})
+    assert inside.status_code == 200, inside.text
+    assert inside.json()["parent"] == os.path.dirname(folder)
+
+    r = shelf_env.owner.get(f"{API}/filesystem/places")
+    assert r.status_code == 200, r.text
+    drives = {item["path"]: item for item in r.json()["drives"]}
+    assert drive in drives, f"{drive} missing from {sorted(drives)}"
+    assert drives[drive]["ready"] is True
+    home = os.path.realpath(os.path.expanduser("~"))
+    places = {item["kind"]: item["path"] for item in r.json()["places"]}
+    assert places.get("home") == home
+
+    # A configured root is the top: no parent above it, and the rail offers
+    # nothing the picker would then refuse to open.
+    config = shelf_env.server._server_config
+    saved = config.get("filesystem_roots")
+    config["filesystem_roots"] = [folder]
+    try:
+        at_root = shelf_env.owner.get(
+            f"{API}/filesystem/browse", params={"path": folder}
+        )
+        assert at_root.status_code == 200, at_root.text
+        assert at_root.json()["parent"] is None
+        confined = shelf_env.owner.get(f"{API}/filesystem/places")
+        assert confined.status_code == 200, confined.text
+        assert drive not in {item["path"] for item in confined.json()["drives"]}
+    finally:
+        if saved is None:
+            config.pop("filesystem_roots", None)
+        else:
+            config["filesystem_roots"] = saved
 
 
 def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(

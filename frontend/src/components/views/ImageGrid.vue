@@ -21,6 +21,7 @@
     :showStacks="gridStore.showStacks"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
+    :in-scrapheap="isScrapheapView"
     :availablePlugins="availablePlugins"
     :comfyuiProgress="comfyuiProgress"
     :comfyuiProgressPercent="comfyuiProgressPercent"
@@ -457,7 +458,7 @@
           variant="primary"
           icon-left="image-plus-outline"
           data-testid="pending-imports-pill"
-          @click="emit('load-pending-imports')"
+          @click="handlePendingImportsPillClick"
         >
           <!-- The click runs the search again, and the new pictures may not
                match it: say what the click does, not that they will show. -->
@@ -598,7 +599,7 @@
         <div
           v-for="(img, idx) in gridImagesToRender"
           :key="img.id ? `img-${img.id}-${img.idx}` : `placeholder-${img.idx}`"
-          :style="[getStackCardStyle(img), getJustifiedCardStyle(img, idx)]"
+          :style="getJustifiedCardStyle(img, idx)"
           :class="[
             'image-card',
             {
@@ -641,6 +642,26 @@
           @touchmove.passive="handleTouchMove"
           @touchend.passive="handleTouchEnd"
         >
+          <!-- An open stack's mark (#3670): an outline round the run of
+               members and a faint fill behind them, in the stack's hue. -->
+          <div
+            v-if="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+            class="stack-run-mark"
+            aria-hidden="true"
+            v-bind="
+              getStackRunMark(
+                img,
+                gridImagesToRender[idx - 1],
+                gridImagesToRender[idx + 1],
+              )
+            "
+          ></div>
           <div
             :class="[
               'thumbnail-card',
@@ -1004,12 +1025,6 @@
                   aria-hidden="true"
                 ></div>
               </template>
-              <!-- Stack band overlay (top+bottom color stripe for compact mode) -->
-              <div
-                v-if="getStackBandStyle(img)"
-                class="stack-band-overlay"
-                :style="getStackBandStyle(img)"
-              ></div>
               <!-- The stack count and the deck edges are permanent, not
                    hover-only: how many pictures a tile stands for is a fact
                    about the tile, and hiding it until hover is what made stacks
@@ -1195,29 +1210,6 @@
         </AppButton>
         <AppButton variant="ghost" @click="handleGuestConsentRejected">
           No thanks
-        </AppButton>
-      </template>
-    </v-snackbar>
-
-    <!-- Clear impossible tags result + Undo -->
-    <v-snackbar
-      v-model="impossibleSnackbarVisible"
-      location="bottom"
-      :timeout="8000"
-      color="surface"
-      elevation="4"
-    >
-      <span>{{ impossibleSnackbarText }}</span>
-      <template #actions>
-        <AppButton
-          v-if="lastImpossibleRemoved.length"
-          variant="ghost"
-          @click="handleUndoImpossibleTags"
-        >
-          Undo
-        </AppButton>
-        <AppButton variant="ghost" @click="impossibleSnackbarVisible = false">
-          Dismiss
         </AppButton>
       </template>
     </v-snackbar>
@@ -1415,7 +1407,7 @@ import {
   squareCropBboxRect,
   coverBboxRect,
 } from "../../utils/squareCrop.js";
-import { errorMessage } from "../../utils/apiError.js";
+import { errorMessage, noServerAnswer } from "../../utils/apiError.js";
 import {
   isSupportedImageFile,
   isSupportedVideoFile,
@@ -1921,10 +1913,6 @@ const allGridImages = ref([]);
 
 // ---- Clear impossible tags (bulk action) ----
 const clearingImpossibleTags = ref(false);
-const impossibleSnackbarVisible = ref(false);
-const impossibleSnackbarText = ref("");
-// Stash of the last clear's removed {picture_id, tag} pairs, for Undo.
-const lastImpossibleRemoved = ref([]);
 
 async function handleClearImpossibleTags() {
   const pictureIds = selectedPictureIds();
@@ -1939,35 +1927,48 @@ async function handleClearImpossibleTags() {
     const body = await clearImpossibleTags(pictureIds, filters);
     const removed = Array.isArray(body?.removed) ? body.removed : [];
     const count = typeof body?.count === "number" ? body.count : removed.length;
-    lastImpossibleRemoved.value = removed;
-    impossibleSnackbarText.value =
+    noticeStore.success(
       count > 0
         ? `Removed ${count} tag${count === 1 ? "" : "s"}`
-        : "No impossible tags found";
-    impossibleSnackbarVisible.value = true;
+        : "No impossible tags found",
+      {
+        key: "impossible-tags",
+        action: removed.length
+          ? {
+              label: "Undo",
+              handler: () => {
+                handleUndoImpossibleTags(removed);
+              },
+            }
+          : null,
+      },
+    );
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to clear impossible tags:", e);
-    lastImpossibleRemoved.value = [];
-    impossibleSnackbarText.value = "Failed to clear impossible tags";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to clear impossible tags. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+    });
   } finally {
     clearingImpossibleTags.value = false;
   }
 }
 
-async function handleUndoImpossibleTags() {
-  const pairs = lastImpossibleRemoved.value;
-  if (!Array.isArray(pairs) || !pairs.length) return;
+async function handleUndoImpossibleTags(pairs) {
   try {
     await restoreImpossibleTags(pairs);
-    impossibleSnackbarVisible.value = false;
-    lastImpossibleRemoved.value = [];
     debouncedFetchAllGridImages({ force: true });
   } catch (e) {
     console.error("[ImageGrid.vue] Failed to restore impossible tags:", e);
-    impossibleSnackbarText.value = "Failed to undo";
-    impossibleSnackbarVisible.value = true;
+    noticeStore.error(`Failed to undo. ${errorDetail(e)}`, {
+      key: "impossible-tags",
+      action: {
+        label: "Retry",
+        handler: () => {
+          handleUndoImpossibleTags(pairs);
+        },
+      },
+    });
   }
 }
 
@@ -1999,6 +2000,9 @@ const exportProgress = reactive({
   message: "",
   cancelRequested: false,
 });
+// Abort unmounts with the grid, so an export poll that gets no answer stops
+// retrying once this is set.
+let gridUnmounted = false;
 
 const pluginProgress = reactive({
   visible: false,
@@ -2594,11 +2598,16 @@ function buildThumbnailInfoKey(imageId, infoKey) {
   return `${imageId}-${infoKey}`;
 }
 
-function measureTextWidth(text, el) {
+// `font` is the element's resolved CSS font shorthand; pass `undefined` to
+// resolve it here. Resolving per CALL means one getComputedStyle per call —
+// callers in a loop must hoist it and pass it in, or every measurement forces
+// a synchronous style recalculation (see setThumbnailInfoRef's scheduling
+// note: these reads must never interleave with Vue's patch mutations).
+function measureTextWidth(text, el, font) {
   if (!textMeasureContext || !el) return 0;
-  const font = getInfoFont(el);
-  if (font) {
-    textMeasureContext.font = font;
+  const resolved = font !== undefined ? font : getInfoFont(el);
+  if (resolved) {
+    textMeasureContext.font = resolved;
   }
   return textMeasureContext.measureText(text).width;
 }
@@ -2607,13 +2616,15 @@ function truncateTextToFit(fullText, el) {
   if (!fullText || !el) return "";
   const maxWidth = el.clientWidth || 0;
   if (!maxWidth) return fullText;
-  if (measureTextWidth(fullText, el) <= maxWidth) return fullText;
+  // One getComputedStyle for the whole word loop, not one per word.
+  const font = getInfoFont(el);
+  if (measureTextWidth(fullText, el, font) <= maxWidth) return fullText;
   const words = fullText.split(/\s+/).filter(Boolean);
   if (!words.length) return "";
   let current = "";
   for (const word of words) {
     const next = current ? `${current} ${word}` : word;
-    if (measureTextWidth(next, el) <= maxWidth) {
+    if (measureTextWidth(next, el, font) <= maxWidth) {
       current = next;
     } else {
       break;
@@ -2636,12 +2647,37 @@ function updateThumbnailInfoDisplay(key, fullText, el) {
   }
 }
 
+// Template ref callback: Vue calls function refs unconditionally on EVERY
+// patch of every card (an inline arrow is a new identity each render), so a
+// single selection change — which re-renders the grid several times over —
+// runs this ~300× per render. Measuring the text inside it (getComputedStyle
+// + clientWidth per word, interleaved with Vue's DOM mutations) forced a
+// synchronous style recalculation per read against an ever-growing dirty set:
+// quadratic in selection size, seconds per click (the "deselection is slow"
+// hunt, Dec 2026). Keep the callback O(1) bookkeeping and measure in ONE
+// coalesced batch on the next frame, when style/layout has settled and the
+// reads that follow are cheap.
+let thumbnailInfoRefreshScheduled = false;
+function scheduleThumbnailInfoRefresh() {
+  if (thumbnailInfoRefreshScheduled) return;
+  thumbnailInfoRefreshScheduled = true;
+  const run = () => {
+    thumbnailInfoRefreshScheduled = false;
+    refreshAllThumbnailInfoDisplays();
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(run);
+  } else {
+    setTimeout(run, 16);
+  }
+}
+
 function setThumbnailInfoRef(imageId, infoKey, fullText, el) {
   const key = buildThumbnailInfoKey(imageId, infoKey);
   if (el) {
     thumbnailInfoRefs[key] = el;
     thumbnailInfoFullMap[key] = fullText || "";
-    updateThumbnailInfoDisplay(key, fullText || "", el);
+    scheduleThumbnailInfoRefresh();
   } else {
     delete thumbnailInfoRefs[key];
     delete thumbnailInfoFullMap[key];
@@ -2744,6 +2780,7 @@ watch(
 );
 
 onUnmounted(() => {
+  gridUnmounted = true;
   window.removeEventListener("resize", triggerFaceOverlayRedraw);
   window.removeEventListener("drop", clearGridDragOverlay, true);
   window.removeEventListener("dragend", clearGridDragOverlay, true);
@@ -2802,8 +2839,7 @@ watch(
 
 // Count the pill's pictures as seen so the reload its click asks for does not
 // flash them as new. An id the New pictures pill also holds is a real import
-// (a scan's bare change or a smart-score recompute can put it in both), so it
-// keeps its flash.
+// (one this pill took before that pill did), so it keeps its flash.
 function handleSortChangedPillClick() {
   const imports = new Set(wsStore.pendingExternalImportIds);
   for (const id of wsStore.sortChangedExternalIds) {
@@ -2811,6 +2847,21 @@ function handleSortChangedPillClick() {
     previousImageIds.add(getPictureId(id));
   }
   emit("load-sort-changed");
+}
+
+// The insert skips a picture the grid already shows, and a load that was
+// running when an import arrived can show it while this pill still holds it:
+// the View changed externally reload places it, with any change since.
+function handlePendingImportsPillClick() {
+  const shown = new Set(
+    lastFetchedGridImages.value.map((img) => getPictureId(img?.id)),
+  );
+  const held = wsStore.pendingExternalImportIds;
+  if (held.some((id) => shown.has(getPictureId(id)))) {
+    handleSortChangedPillClick();
+    return;
+  }
+  emit("load-pending-imports");
 }
 
 watch(
@@ -3531,16 +3582,6 @@ watch(
   { immediate: true },
 );
 
-// Publish the total number of pictures matching the active filter/sort so the
-// Filter menu header can show a live "N matches" count. allGridImages holds the
-// full fetched set, so its length is the match total.
-watch(
-  () => allGridImages.value.length,
-  (count) => {
-    emit("update:match-count", count);
-  },
-  { immediate: true },
-);
 // ────────────────────────────────────────────────────────────────
 
 function prefetchFullImage(img) {
@@ -4231,7 +4272,7 @@ function showLockedDeleteNotice(message) {
     // user retrying a locked selection gets one card with a count, not a stack.
     key: "delete-skipped-locked",
     // The ordinary `warning` window, restated explicitly for one reason: to opt
-    // out of the action⇒sticky default (§6 rule 1). This card reports what just
+    // out of the longer action window (§6 rule 1). This card reports what just
     // happened to the current selection; it is not a companion to the unlock,
     // which is several clicks deep in a sidebar context menu and will outlast
     // any sane notice. It should be long gone by then. The reading-time floor
@@ -4405,10 +4446,7 @@ async function deleteSelected(
   if (moveTo) {
     // Copying can take time, so say that it started.
     // Same key as the outcome, which replaces this card when it lands.
-    noticeStore.info(`Moving to ${moveTo.name}…`, {
-      key: "pictures-move",
-      timeout: 0,
-    });
+    noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
   // Retain confirmed successes if a later chunk fails or loses its response.
@@ -4436,12 +4474,12 @@ async function deleteSelected(
     const copiedButNotMoved = new Set();
     const copiedSourceUnknown = new Set();
     // One selection remains one undo batch across request chunks.
-    const moveBatchId = moveTo ? newOperationBatchId() : undefined;
+    const batchId = newOperationBatchId();
     for (let i = 0; i < idsToRemove.length; i += BULK_DELETE_CHUNK) {
       const chunk = idsToRemove.slice(i, i + BULK_DELETE_CHUNK);
       const resp = moveTo
-        ? await movePicturesToLibrary(chunk, moveTo.uuid, moveBatchId)
-        : await deletePictures(chunk);
+        ? await movePicturesToLibrary(chunk, moveTo.uuid, batchId)
+        : await deletePictures(chunk, batchId);
       const skipped = resp?.skipped_locked;
       if (Array.isArray(skipped)) {
         for (const id of skipped) skippedLocked.add(String(id));
@@ -6339,8 +6377,8 @@ onUnmounted(() => {
 const newBatch = useNewBatchStore();
 
 // The locked-delete cards (`showLockedDeleteNotice`) are scoped to the context
-// they describe: the sentence is about THIS selection in THIS view, and it
-// carries an action, so it is sticky and nothing would otherwise take it down.
+// they describe: the sentence is about THIS selection in THIS view, and its
+// timeout alone does not know when that selection changes.
 // The signature is everything the message asserts - which pictures are selected,
 // where they are being viewed, and which sets are locked. Change any of them and
 // the card is describing the past, so it goes. Unlocking the set is the
@@ -7061,8 +7099,7 @@ const {
   selectedStackId,
   selectedMultipleStackIds,
   mapGridImages,
-  getStackCardStyle,
-  getStackBandStyle,
+  getStackRunMark,
   getStackBadgeTint,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
@@ -7103,6 +7140,7 @@ const {
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    imagesLoading,
   },
   props,
   emit,
@@ -7493,7 +7531,8 @@ function handleLightboxChange(payload) {
       return;
     }
     preserveScrollOnNextFetch.value = true;
-    void fetchAllGridImages();
+    // Forced like the grid's own stack writes (#3417).
+    void fetchAllGridImages({ force: true });
     return;
   }
   if (!imageId) return;
@@ -7842,7 +7881,7 @@ watch(
 // ============================================================
 // THUMBNAIL TRACKING STATE
 // ============================================================
-// Debounce timer for scroll-triggered fetches
+// Pending timer for scroll-triggered fetches
 let thumbFetchTimeout = null;
 const thumbnailRequestEpoch = ref(0);
 const suppressVisibleThumbFetch = ref({
@@ -7991,6 +8030,22 @@ const gridFetchPending = computed(
 );
 const emptyStateLoading = computed(
   () => gridFetchPending.value || !!imagesError.value,
+);
+
+// Publish the total number of pictures matching the active filter/sort for the
+// "N of M" in the filter strip and the Filter menu header. allGridImages holds
+// the full fetched set, so its length is the match total once a read has
+// answered. While the grid is empty and the card says "Loading…" or "Couldn't
+// load pictures", the count is null (unknown), not 0.
+watch(
+  () =>
+    allGridImages.value.length === 0 && emptyStateLoading.value
+      ? null
+      : allGridImages.value.length,
+  (count) => {
+    emit("update:match-count", count);
+  },
+  { immediate: true },
 );
 
 function retryGridFetch() {
@@ -8436,16 +8491,25 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       return;
     }
     // id → current slot, for results whose slot moved while the batch was in
-    // flight. Built once per batch (not per image) so the write-back stays linear.
+    // flight. Built once per batch (not per image) so the write-back stays linear,
+    // and only when a picture is no longer in its slot: it walks the whole grid,
+    // and a large library asks for thumbnails often, one picture at a time on a
+    // retry (#3662).
     // First occurrence wins: an expanded stack can repeat a picture id, and the
     // leader row is the one a positional write would have targeted.
-    const movedIndexById = new Map();
-    for (let i = 0; i < allGridImages.value.length; i += 1) {
-      const existingId = allGridImages.value[i]?.id;
-      if (existingId == null) continue;
-      const key = String(existingId);
-      if (!movedIndexById.has(key)) movedIndexById.set(key, i);
-    }
+    let movedIndexById = null;
+    const movedIndexOf = (id) => {
+      if (!movedIndexById) {
+        movedIndexById = new Map();
+        for (let i = 0; i < allGridImages.value.length; i += 1) {
+          const existingId = allGridImages.value[i]?.id;
+          if (existingId == null) continue;
+          const key = String(existingId);
+          if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+        }
+      }
+      return movedIndexById.get(String(id));
+    };
     for (let i = 0; i < gridImages.length; i++) {
       const img = gridImages[i];
       // Skip null-id slots: the snapshot was taken before the grid was fully
@@ -8466,7 +8530,7 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
       // holds the right picture, so the common no-movement case is unchanged.
       let targetIndex = start + i;
       if (String(allGridImages.value[targetIndex]?.id) !== String(img.id)) {
-        const moved = movedIndexById.get(String(img.id));
+        const moved = movedIndexOf(img.id);
         if (moved === undefined) {
           // Picture left the grid entirely (filtered out, or collapsed into a
           // stack) - nothing to update.
@@ -8511,13 +8575,31 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
 // ============================================================
 // SCROLL + VIEWPORT UPDATE
 // ============================================================
+/**
+ * The part of the render window still to ask for, as `[start, end)`, or null.
+ *
+ * It runs from the first to the last slot no loaded range covers. A scroll
+ * step moves the window a row or two, so the window as a whole is never inside
+ * one loaded range and would otherwise be asked for again in full.
+ */
+function unloadedRenderWindow() {
+  let start = Math.max(0, renderStart.value);
+  let end = Math.min(allGridImages.value.length, renderEnd.value);
+  const loadedAt = (slot) =>
+    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
+  while (start < end && loadedAt(start)) start++;
+  while (end > start && loadedAt(end - 1)) end--;
+  if (start >= end || rangeCovers(pendingRanges, start, end)) return null;
+  return [start, end];
+}
+
 function updateVisibleThumbnails() {
   // Fetch exactly the render window. In square mode renderStart/renderEnd are
   // identical to visibleStart/End ± renderBuffer; in justified mode they are
   // additionally snapped outward to row boundaries, so fetching them keeps the
   // fetch window equal to what is actually painted (anti-blank-tile).
-  let start = Math.max(0, renderStart.value);
-  let end = Math.min(allGridImages.value.length, renderEnd.value);
+  const start = Math.max(0, renderStart.value);
+  const end = Math.min(allGridImages.value.length, renderEnd.value);
   if (shouldSuppressVisibleWindowFetch(start, end)) {
     return;
   }
@@ -8525,23 +8607,26 @@ function updateVisibleThumbnails() {
   // Lazily load members for expanded stacks that have scrolled into view.
   void loadExpandedStacksInView();
 
-  if (rangeCovers(loadedRanges.value, start, end)) return;
-  if (rangeCovers(pendingRanges, start, end)) return;
+  if (!unloadedRenderWindow()) return;
+  scheduleSharedPictureFetch();
 
-  // Debounce fetches to avoid excessive requests
-  if (thumbFetchTimeout) clearTimeout(thumbFetchTimeout);
-
+  // A pending fetch is kept, not restarted: a scroll calls this at every step
+  // for as long as it lasts, so a restarted one would not fire until it
+  // stopped. The window is read when the timer fires, so the fetch asks for
+  // wherever the grid is by then.
+  if (thumbFetchTimeout) return;
   const requestEpoch = thumbnailRequestEpoch.value;
   thumbFetchTimeout = setTimeout(async () => {
     thumbFetchTimeout = null;
     if (requestEpoch !== thumbnailRequestEpoch.value) {
       return;
     }
-    await fetchThumbnailsBatch(start, end, {
+    const range = unloadedRenderWindow();
+    if (!range) return;
+    await fetchThumbnailsBatch(range[0], range[1], {
       reason: "visible-window",
     });
   }, 80);
-  scheduleSharedPictureFetch();
 }
 
 // ============================================================
@@ -8803,11 +8888,12 @@ let lightboxDeleteBusy = false;
  * behind leaves the grid the same way a grid delete's does, and the lightbox's
  * receipt carries the Undo.
  * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean}} [options] - from a key held down.
+ * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
+ *   held down; `ids` in place of `img`, the filmstrip menu's picks.
  */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const id = img?.id;
-  if (id == null || lightboxDeleteBusy) return;
+  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!ids.length || lightboxDeleteBusy) return;
   // Delete forever asks first: a held key must not open its confirm again the
   // moment it is cancelled.
   if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
@@ -8819,7 +8905,7 @@ async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
     // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
     // once it is confirmed.
     const removed = await deleteSelected(
-      [id],
+      ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
     );
@@ -9427,15 +9513,30 @@ function selectionCoversView() {
  * The pictures an export sends: the selected ids, or the view's own query when
  * nothing is selected or the selection is the whole view - which is what the
  * toolbar's whole-grid export sent, collapsed stack members and the unloaded
- * tail included.
+ * tail included. A search narrowed to "In text" sends the ids of the pictures
+ * the grid holds, ghosts left out: the server's search has no such filter, so
+ * the query would export every result.
+ *
+ * Null, after a notice, when that narrowed list is empty: an export naming no
+ * picture and no query is read by the server as the whole library.
  */
 function exportPictureParams() {
-  const selectedIds = selectedImageIds.value;
-  if (!selectedIds?.length || selectionCoversView()) {
-    return buildPictureIdsQueryParams();
+  let ids = selectedImageIds.value;
+  if (!ids?.length || selectionCoversView()) {
+    if (!searchStore.textMatchesOnly) return buildPictureIdsQueryParams();
+    const ghosts = ghostedIdSet.value;
+    ids = allGridImages.value
+      .map((img) => getPictureId(img?.id))
+      .filter((id) => id !== null && !ghosts?.has(id));
+    if (!ids.length) {
+      noticeStore.warning("Nothing to export: no pictures in view.", {
+        key: "export-empty",
+      });
+      return null;
+    }
   }
   const params = new URLSearchParams();
-  for (const id of selectedIds) params.append("id", getPictureId(id));
+  for (const id of ids) params.append("id", getPictureId(id));
   return params.toString();
 }
 
@@ -9449,6 +9550,7 @@ async function exportCurrentViewToZip(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   if (exportType) {
     extraParams.append("export_type", exportType);
@@ -9496,8 +9598,10 @@ async function exportCurrentViewToZip(options = {}) {
     }
 
     // No deadline: the server ends every export as completed or failed, and
-    // answers 404 once it has lost the task, so the loop always stops. A
-    // large export can run well past ten minutes.
+    // answers 404 once it has lost the task. A large export can run well past
+    // ten minutes. A status request with no answer is sent again, since the
+    // export runs on without the connection, and Abort or closing the grid
+    // ends the loop while the server stays out of reach.
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
@@ -9506,7 +9610,16 @@ async function exportCurrentViewToZip(options = {}) {
         exportProgress.visible = false;
         return;
       }
-      const statusBody = await getExportStatus(taskId);
+      let statusBody;
+      try {
+        statusBody = await getExportStatus(taskId);
+      } catch (err) {
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
+        console.warn("[EXPORT] No answer to the status poll; retrying.", err);
+        exportProgress.message = "Reconnecting to the server…";
+        await sleep(1000);
+        continue;
+      }
       const status = statusBody?.status;
       exportProgress.status = status || "in_progress";
       exportProgress.processed = statusBody?.processed || 0;
@@ -9580,6 +9693,7 @@ async function exportCurrentViewToFolder(options = {}) {
   const bboxMode = options.bboxMode || "none";
   const keepGenerationData = options.keepGenerationData === true;
   const params = exportPictureParams();
+  if (params === null) return;
   const extraParams = new URLSearchParams();
   extraParams.append("destination", destination);
   if (exportType) {
@@ -9636,7 +9750,16 @@ async function exportCurrentViewToFolder(options = {}) {
         exportProgress.visible = false;
         return;
       }
-      const statusBody = await getExportStatus(taskId);
+      let statusBody;
+      try {
+        statusBody = await getExportStatus(taskId);
+      } catch (err) {
+        if (!noServerAnswer(err) || gridUnmounted) throw err;
+        console.warn("[EXPORT] No answer to the status poll; retrying.", err);
+        exportProgress.message = "Reconnecting to the server…";
+        await sleep(1000);
+        continue;
+      }
       const status = statusBody?.status;
       exportProgress.status = status || "in_progress";
       exportProgress.processed = statusBody?.processed || 0;
