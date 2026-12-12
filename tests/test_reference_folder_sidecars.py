@@ -2004,6 +2004,39 @@ def test_a_copy_to_another_drive_stays_when_the_source_goes(
     assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
 
 
+def test_a_copy_to_another_drive_keeps_a_file_saved_at_the_source_name(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves a new file at the picture's name once the move
+    has copied the picture to another drive. The new file stays, and the copy
+    is the moved picture."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+
+    def save_at_the_source_name_after_its_bytes(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        _save_by_rename(src)
+        return copied
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_at_the_source_name_after_its_bytes)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": b"another file"},
+        {"cat.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
 @pytest.mark.skipif(
     os.name != "nt" or sys.version_info < (3, 12),
     reason="named streams are an NTFS feature that copy2 keeps from Python 3.12",

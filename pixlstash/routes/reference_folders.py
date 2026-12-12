@@ -22,7 +22,12 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.reference_folder import ReferenceFolder, ReferenceFolderStatus
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.model_mover import discard_partial, publish_no_clobber
+from pixlstash.services.model_mover import (
+    discard_partial,
+    file_signature,
+    publish_no_clobber,
+    unlink_source,
+)
 from pixlstash.services.set_lock_service import (
     enforce_pictures_not_locked,
     locked_picture_ids,
@@ -467,8 +472,9 @@ def create_router(server) -> APIRouter:
         Across devices the file is copied, or a symlink made again, at an
         unused name beside *destination* and published from there. That name
         leaves out the picture's, so a long one still fits. The source goes
-        last, once the copy holds the name, and a source that cannot be
-        removed takes its copy away again. A source removed once the copy has
+        last, once the copy holds the name, and only while it is still the
+        file that was copied; one that cannot be removed takes its copy away
+        again. A source removed, or replaced by another file, once the copy has
         opened it counts as moved: the copy has all its bytes.
 
         Raises:
@@ -486,6 +492,7 @@ def create_router(server) -> APIRouter:
                 destination,
                 exc,
             )
+        copied = file_signature(source)
         staged = os.path.join(
             os.path.dirname(destination),
             f".pixlstash-{uuid.uuid4().hex}.part",
@@ -500,8 +507,8 @@ def create_router(server) -> APIRouter:
             else:
                 # copy2's two steps apart: a source removed once the copy has
                 # opened it is found gone only by copystat, and its copied
-                # bytes are then the only ones left. The unlink below reports
-                # it.
+                # bytes are then the only ones left. The source's removal
+                # below reports it.
                 shutil.copyfile(source, staged, follow_symlinks=False)
                 try:
                     shutil.copystat(source, staged, follow_symlinks=False)
@@ -511,27 +518,27 @@ def create_router(server) -> APIRouter:
         except Exception:
             discard_partial(staged)
             raise
-        try:
-            os.unlink(source)
-        except FileNotFoundError:
-            # Another program removed the source during the copy, so the copy
-            # is the only one left.
+        if unlink_source(source, copied):
+            return
+        if file_signature(source) != copied:
+            # Another program removed or replaced the source during the copy,
+            # so the copy is the only one left of the picture.
             logger.warning(
-                "%s was gone once it was copied to %s; the copy stays.",
+                "%s was gone or replaced once it was copied to %s; the copy stays.",
                 source,
                 destination,
             )
-        except OSError:
-            try:
-                os.remove(destination)
-            except OSError as exc:
-                logger.warning(
-                    "Could not remove %s after a failed move of %s onto it: %s",
-                    destination,
-                    source,
-                    exc,
-                )
-            raise
+            return
+        try:
+            os.remove(destination)
+        except OSError as exc:
+            logger.warning(
+                "Could not remove %s after a failed move of %s onto it: %s",
+                destination,
+                source,
+                exc,
+            )
+        raise OSError(f"Could not remove {source} once it was copied.")
 
     def _move_to_free_name(
         source_path: str,
