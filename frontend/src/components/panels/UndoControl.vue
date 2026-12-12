@@ -35,6 +35,7 @@ import {
   summarizeOperation,
   useOperationStore,
 } from "../../stores/useOperationStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import {
   isApplePlatform,
   redoKeyHint,
@@ -42,6 +43,7 @@ import {
 } from "../../utils/shortcutHints";
 
 const store = useOperationStore();
+const userPrefs = useUserPrefsStore();
 
 const menuOpen = ref(false);
 /**
@@ -172,7 +174,7 @@ function rowLabel(op) {
 }
 
 function rowTime(op) {
-  return formatOperationTime(op?.created_at);
+  return formatOperationTime(op?.created_at, userPrefs.dateFormat);
 }
 
 function onUndo() {
