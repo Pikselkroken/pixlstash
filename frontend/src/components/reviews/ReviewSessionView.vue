@@ -274,6 +274,8 @@ import {
 } from "../../stores/useReviewSessionsStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { formatUserClock } from "../../utils/utils";
 import {
   LOCKED_UNDO_CHIP_LABEL,
   blockedDecisionMessage,
@@ -296,6 +298,7 @@ const props = defineProps({
 
 const store = useReviewSessionsStore();
 const lockedSetsStore = useLockedSetsStore();
+const userPrefs = useUserPrefsStore();
 // "Nothing to undo" is reported on the notice surface rather than the card's
 // live region: the region is assertive and cleared on every card change, and
 // this message has to be visible to a sighted user who pressed a shortcut.
@@ -501,10 +504,7 @@ function formatWhen(iso) {
   if (Number.isNaN(d.getTime())) return String(iso);
   const today = new Date();
   if (d.toDateString() === today.toDateString()) {
-    return `today ${d.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    })}`;
+    return `today ${formatUserClock(d, userPrefs.dateFormat)}`;
   }
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }

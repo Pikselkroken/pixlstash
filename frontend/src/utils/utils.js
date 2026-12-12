@@ -40,6 +40,7 @@ const LOCALE_DATETIME_OPTIONS = {
   hour: '2-digit',
   minute: '2-digit'
 };
+const LOCALE_TIME_OPTIONS = {hour: '2-digit', minute: '2-digit'};
 
 // An `Intl.DateTimeFormat` costs far more to CONSTRUCT than to run, and
 // `toLocaleString` builds one per call - `locale` is the DEFAULT format, so a
@@ -55,40 +56,58 @@ function intlFormat(date, options) {
   return formatter.format(date);
 }
 
+/**
+ * The time of day alone, in the clock the user's date format names.
+ *
+ * Only `us` and `british` ask for AM/PM, and `locale` follows the browser.
+ * Every other format is a 24-hour clock. Takes a `Date`, so each caller keeps
+ * its own parsing of the timestamp it was handed.
+ *
+ * @param {Date} date
+ * @param {string} format - the user's `dateFormat` preference.
+ * @returns {string} e.g. `14:02`, `02:02 PM`, or `""` for an invalid date.
+ */
+export function formatUserClock(date, format) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  const {hour, minute} = formatDateParts(date);
+  switch (format) {
+    case 'us':
+    case 'british': {
+      const h = date.getHours();
+      const h12 = String(h % 12 || 12).padStart(2, '0');
+      return `${h12}:${minute} ${h >= 12 ? 'PM' : 'AM'}`;
+    }
+    case 'locale':
+      return intlFormat(date, LOCALE_TIME_OPTIONS);
+    default:
+      return `${hour}:${minute}`;
+  }
+}
+
 export function formatUserDate(dateStr, format) {
   if (!dateStr) return '';
   const d = parseUserDate(dateStr);
   if (!d) return dateStr;
-  const {year, month, day, hour, minute} = formatDateParts(d);
-  // Helper for AM/PM time
-  function ampmTime(date) {
-    let h = date.getHours();
-    const m = date.getMinutes();
-    const ampm = h >= 12 ? 'PM' : 'AM';
-    h = h % 12;
-    if (h === 0) h = 12;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} ${
-        ampm}`;
-  }
-  const time24 = `${hour}:${minute}`;
+  const {year, month, day} = formatDateParts(d);
+  const time = formatUserClock(d, format);
   switch (format) {
     case 'us':
-      return `${month}/${day}/${year} ${ampmTime(d)}`;
+      return `${month}/${day}/${year} ${time}`;
     case 'british':
-      return `${day}/${month}/${year} ${ampmTime(d)}`;
+      return `${day}/${month}/${year} ${time}`;
     case 'eu':
-      return `${day}/${month}/${year} ${time24}`;
+      return `${day}/${month}/${year} ${time}`;
     case 'ymd-slash':
-      return `${year}/${month}/${day} ${time24}`;
+      return `${year}/${month}/${day} ${time}`;
     case 'ymd-dot':
-      return `${year}.${month}.${day} ${time24}`;
+      return `${year}.${month}.${day} ${time}`;
     case 'ymd-jp':
-      return `${year}年${month}月${day}日 ${time24}`;
+      return `${year}年${month}月${day}日 ${time}`;
     case 'locale':
       return intlFormat(d, LOCALE_DATETIME_OPTIONS);
     case 'iso':
     default:
-      return `${year}-${month}-${day} ${time24}`;
+      return `${year}-${month}-${day} ${time}`;
   }
 }
 
