@@ -684,6 +684,50 @@ class TestFailingToSwitch:
             else:
                 service.start()
 
+    def test_a_check_that_fails_after_the_drain_reopens_the_library(
+        self, server, second_library, monkeypatch
+    ):
+        """Admission is closed by then. A hub error in the check must still
+        reopen it, or every request gets 503 and every later switch is refused
+        as not ready."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        hub = server.vault.hub
+        original = server.library_registry.active_library()
+        switching_thread = None
+
+        def fail_after_the_drain(read):
+            def wrapped(sql, params=()):
+                if (
+                    switching_thread == threading.get_ident()
+                    and "FROM training_run" in sql
+                ):
+                    raise sqlite3.OperationalError("disk I/O error")
+                return read(sql, params)
+
+            return wrapped
+
+        def drain(timeout=30.0):
+            nonlocal switching_thread
+            real_begin_switch(timeout=timeout)
+            switching_thread = threading.get_ident()
+
+        for name in ("fetchall", "fetchone"):
+            monkeypatch.setattr(hub, name, fail_after_the_drain(getattr(hub, name)))
+        monkeypatch.setattr(coordinator, "begin_switch", drain)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+                server.library_switch.switch_to(second_library.uuid)
+            assert coordinator.state is SwitchState.READY
+            lease = coordinator.acquire_read()
+            assert lease is not None
+            coordinator.release_read(lease)
+            assert server.library_registry.active_library().uuid == original.uuid
+        finally:
+            monkeypatch.undo()
+            if coordinator.state is SwitchState.SWITCHING:
+                coordinator.restore_ready()
+
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch
     ):

@@ -290,14 +290,13 @@ class LibrarySwitchService:
                 if busy:
                     raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
-            # Asked again now that admission is closed: a request the drain
-            # waited for may have queued a LoRA run, and none can be queued
-            # from here on.
-            busy = self._what_is_holding_the_library()
-            if busy:
-                self._server.library_coordinator.restore_ready()
-                raise _busy_error(busy)
             try:
+                # Asked again now that admission is closed: a request the drain
+                # waited for may have queued a LoRA run, and none can be queued
+                # from here on.
+                busy = self._what_is_holding_the_library()
+                if busy:
+                    raise _busy_error(busy)
                 return self._swap(target)
             except Exception:
                 if self._server.library_coordinator.state is SwitchState.SWITCHING:
