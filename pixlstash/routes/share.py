@@ -69,7 +69,7 @@ def create_router(server) -> APIRouter:
 
         pic_id = matched_token.resource_id
         pic = share_service.get_shared_picture(server.vault, pic_id)
-        if not pic:
+        if not pic or not pic.file_path:
             return _not_found
         fmt_lower = (
             pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
