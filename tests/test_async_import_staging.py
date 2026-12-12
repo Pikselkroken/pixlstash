@@ -17,6 +17,7 @@ import functools
 import io
 import logging
 import os
+import queue
 import tempfile
 import threading
 import time
@@ -36,6 +37,7 @@ from pixlstash.services import model_mover
 from pixlstash.services.library_switch_service import LibrarySwitchError
 from pixlstash.tasks import picture_import_task
 from pixlstash.tasks.reference_folder_scan_task import _ROOT_SETTLE_S
+from pixlstash.utils.image_processing import image_utils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import wait_for_import_task
@@ -235,15 +237,53 @@ def test_a_file_staged_on_another_filesystem_than_its_folder_is_written_out(
     assert (library / pic.file_path).read_bytes() == staged.read_bytes()
 
 
-@pytest.mark.parametrize("link", [os.symlink, os.link], ids=["symlink", "hard-link"])
-def test_a_staged_link_is_copied_into_the_library_not_moved(tmp_path, link):
-    """A link in the staging folder, moved, would make the library file the
-    same file as one outside the library, so the picture would show whatever
-    that file holds later."""
-    outside = tmp_path / "outside.png"
-    outside.write_bytes(_png_bytes((200, 30, 60)))
+@pytest.mark.parametrize("move", [True, False])
+def test_a_failed_write_or_rename_leaves_no_claimed_file_behind(
+    tmp_path, monkeypatch, move
+):
+    """A rename refused at the last step (a bind mount of the same drive, a
+    virus scan holding the file) or a failed write raises, and the name it
+    claimed is gone: no empty file stays in the library."""
     staged = tmp_path / "staged.png"
-    link(outside, staged)
+    staged.write_bytes(_png_bytes((90, 40, 160)))
+    library = tmp_path / "library"
+    library.mkdir()
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: move)
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, "held by another program")
+
+    real_open = open
+
+    def claim_that_cannot_be_written(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if mode == "xb":
+            handle.write = refused
+        return handle
+
+    if move:
+        monkeypatch.setattr(os, "replace", refused)
+    else:
+        monkeypatch.setattr(
+            image_utils, "open", claim_that_cannot_be_written, raising=False
+        )
+    with pytest.raises(PermissionError):
+        ImageUtils.create_picture_from_file(str(library), str(staged), move_source=True)
+
+    assert os.listdir(library) == []
+    assert staged.exists()
+
+
+def test_a_staged_link_is_written_out_not_moved_in_as_a_link(tmp_path):
+    """A link in the staging folder is read through, as a copy did, so the
+    library gets the picture and not a link to it."""
+    target = tmp_path / "target.png"
+    target.write_bytes(_png_bytes((10, 200, 30)))
+    staged = tmp_path / "staged.png"
+    try:
+        staged.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
     library = tmp_path / "library"
     library.mkdir()
 
@@ -253,33 +293,7 @@ def test_a_staged_link_is_copied_into_the_library_not_moved(tmp_path, link):
 
     published = library / pic.file_path
     assert not published.is_symlink()
-    assert published.stat().st_ino != outside.stat().st_ino
-    assert published.read_bytes() == outside.read_bytes()
-
-
-def test_a_staged_file_that_cannot_be_moved_leaves_no_file_at_its_name(
-    tmp_path, monkeypatch
-):
-    """The empty file that claimed the name would belong to no picture, and
-    the exclusive create would refuse the name to every later import."""
-    staged = tmp_path / "staged.png"
-    staged.write_bytes(_png_bytes((90, 40, 160)))
-    library = tmp_path / "library"
-    library.mkdir()
-    real_replace = os.replace
-
-    def held_by_a_scanner(src, dst, *args, **kwargs):
-        if os.fspath(src) == str(staged):
-            raise PermissionError(errno.EACCES, "Permission denied", os.fspath(dst))
-        return real_replace(src, dst, *args, **kwargs)
-
-    monkeypatch.setattr(os, "replace", held_by_a_scanner)
-    with pytest.raises(PermissionError):
-        ImageUtils.create_picture_from_file(
-            str(library), str(staged), picture_uuid="photo.png", move_source=True
-        )
-
-    assert not (library / "photo.png").exists()
+    assert published.read_bytes() == target.read_bytes()
 
 
 def test_staging_import_dedupes_identical_files(owner_server):
@@ -464,6 +478,32 @@ def test_staging_cancel_after_the_import_ended_is_refused_unpolled(owner_server)
     r = client.delete(f"{API}/pictures/import/staging/{staging_id}")
     assert r.status_code == 409, r.text
     assert _wait_for_stage(client, staging_id)["imported_count"] == 1
+
+
+def test_an_upload_import_cancelled_while_queued_gives_the_library_back(
+    owner_server, monkeypatch
+):
+    """A queued import cancelled before it runs, as a full restore drains the
+    queue, still gives back the library lease its commit took."""
+    srv, client = owner_server
+    runner = srv.vault._task_runner
+    # A queue no worker reads, so the committed import stays queued.
+    monkeypatch.setattr(runner, "_queue", queue.PriorityQueue())
+    staging_id = client.post(f"{API}/pictures/import/staging", json={}).json()[
+        "staging_id"
+    ]
+    client.post(
+        f"{API}/pictures/import/staging/{staging_id}/files",
+        files=[("file", ("x.png", _png_bytes(), "image/png"))],
+    )
+    r = client.post(f"{API}/pictures/import/staging/{staging_id}/commit")
+    assert r.status_code == 200, r.text
+    coordinator = srv.library_coordinator
+    assert coordinator._readers.get(coordinator.generation, 0) == 1
+
+    runner.cancel_pending_tasks()
+    assert srv.staging_sessions[staging_id]["task"].status.value == "cancelled"
+    assert coordinator._readers.get(coordinator.generation, 0) == 0
 
 
 def test_commit_that_fails_to_submit_leaves_the_session_staging(

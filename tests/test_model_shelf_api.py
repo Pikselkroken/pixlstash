@@ -9449,6 +9449,56 @@ def test_the_picker_lists_a_directory_symlink_that_leaves_the_tree(
     assert [entry["name"] for entry in into.json()["entries"]] == ["VAE"]
 
 
+def test_the_picker_can_reach_every_drive_and_stops_at_a_drives_top(
+    shelf_env, tmp_path
+):
+    """#3665: on Windows the picker could not leave the drive it opened on.
+
+    The up row looped from ``C:\\`` back to ``C:\\`` (the dirname of a drive's
+    top is itself) and nothing listed the other drives. Now a drive's top has no
+    parent, and ``/filesystem/places`` lists the drives for the picker's rail.
+    """
+    folder = os.path.realpath(tmp_path)
+    drive = os.path.realpath(os.path.splitdrive(folder)[0] + os.sep)
+
+    top = shelf_env.owner.get(f"{API}/filesystem/browse", params={"path": drive})
+    assert top.status_code == 200, top.text
+    assert top.json()["parent"] is None
+
+    inside = shelf_env.owner.get(f"{API}/filesystem/browse", params={"path": folder})
+    assert inside.status_code == 200, inside.text
+    assert inside.json()["parent"] == os.path.dirname(folder)
+
+    r = shelf_env.owner.get(f"{API}/filesystem/places")
+    assert r.status_code == 200, r.text
+    drives = {item["path"]: item for item in r.json()["drives"]}
+    assert drive in drives, f"{drive} missing from {sorted(drives)}"
+    assert drives[drive]["ready"] is True
+    home = os.path.realpath(os.path.expanduser("~"))
+    places = {item["kind"]: item["path"] for item in r.json()["places"]}
+    assert places.get("home") == home
+
+    # A configured root is the top: no parent above it, and the rail offers
+    # nothing the picker would then refuse to open.
+    config = shelf_env.server._server_config
+    saved = config.get("filesystem_roots")
+    config["filesystem_roots"] = [folder]
+    try:
+        at_root = shelf_env.owner.get(
+            f"{API}/filesystem/browse", params={"path": folder}
+        )
+        assert at_root.status_code == 200, at_root.text
+        assert at_root.json()["parent"] is None
+        confined = shelf_env.owner.get(f"{API}/filesystem/places")
+        assert confined.status_code == 200, confined.text
+        assert drive not in {item["path"] for item in confined.json()["drives"]}
+    finally:
+        if saved is None:
+            config.pop("filesystem_roots", None)
+        else:
+            config["filesystem_roots"] = saved
+
+
 def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(
     shelf_env, loose_file, monkeypatch
 ):

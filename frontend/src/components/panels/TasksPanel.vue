@@ -1510,10 +1510,9 @@ async function landed(offer, note, saved, savedAs = "") {
   await nextTick();
   doneLine.value?.focus?.();
   // No line to say it on: the tab was closed while the save was out. What was
-  // not kept is said this once and shows nowhere else, so a notice carries
-  // it, and stays until it is dismissed.
+  // not kept is said this once and shows nowhere else, so a notice carries it.
   if (!doneLine.value && doneLost.value) {
-    useNoticeStore().warning(`${note} ${doneLost.value}`, { timeout: 0 });
+    useNoticeStore().warning(`${note} ${doneLost.value}`);
   }
 }
 

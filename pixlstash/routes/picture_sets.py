@@ -1520,7 +1520,9 @@ def create_router(server) -> APIRouter:
         # query. The set is the path's and ``character_id`` is the likeness
         # sort's subject, so the listing skips them. Collapsed, it picks each
         # stack's leader as the grid does, inside ``project_id``; that filter
-        # alone is applied above, so a read with nothing else skips the listing.
+        # alone is applied above, so a read with nothing else skips the listing,
+        # and so does one whose other keys filter nothing (a cache-buster): the
+        # key check names those, and refuses with 400 a key the listing refuses.
         not_filters = {
             "info",
             "sort",
@@ -1534,20 +1536,23 @@ def create_router(server) -> APIRouter:
             "base_set_id",
             "character_id",
         }
-        if request.query_params.keys() - not_filters - {"project_id"}:
+        listing_args = dict(
+            server=server,
+            request=request,
+            sort=None,
+            descending=descending,
+            offset=0,
+            limit=sys.maxsize,
+            metadata_fields=["id"],
+            exclude_query_params=not_filters,
+            stack_leaders_only=deduplicate_stacks,
+        )
+        filter_keys = request.query_params.keys() - not_filters - {"project_id"}
+        if filter_keys and filter_keys - select_pictures_for_listing(
+            **listing_args, check_only=True
+        ):
             listed_ids = set(
-                select_pictures_for_listing(
-                    server=server,
-                    request=request,
-                    sort=None,
-                    descending=descending,
-                    offset=0,
-                    limit=sys.maxsize,
-                    metadata_fields=["id"],
-                    return_ids_only=True,
-                    exclude_query_params=not_filters,
-                    stack_leaders_only=deduplicate_stacks,
-                )
+                select_pictures_for_listing(**listing_args, return_ids_only=True)
             )
             picture_ids = [pid for pid in picture_ids if pid in listed_ids]
 

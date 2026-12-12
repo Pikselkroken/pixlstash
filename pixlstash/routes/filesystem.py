@@ -1,5 +1,6 @@
 """Filesystem browsing API - server-side directory picker for native installs."""
 
+import ctypes
 import os
 import re
 from typing import Optional
@@ -39,6 +40,25 @@ class FilesystemBrowseResponse(BaseModel):
     entries: list[FilesystemEntry]
 
 
+class FilesystemPlace(BaseModel):
+    name: str
+    path: str
+    # drive, usb, network or disc for a drive; home, pictures or downloads for
+    # a place. The picker draws its icon from it.
+    kind: str
+    # False for a drive that cannot be opened now, such as an empty DVD drive or
+    # a card reader with no card. The picker lists it dimmed.
+    ready: bool = True
+    # A Windows drive's letter, such as "D:", shown beside its name. The path
+    # cannot carry it: a mapped or subst drive's path is where it points.
+    letter: str = ""
+
+
+class FilesystemPlacesResponse(BaseModel):
+    drives: list[FilesystemPlace]
+    places: list[FilesystemPlace]
+
+
 class FilesystemCreateFolderRequest(BaseModel):
     path: str
 
@@ -46,6 +66,114 @@ class FilesystemCreateFolderRequest(BaseModel):
 class FilesystemCreateFolderResponse(BaseModel):
     status: str
     path: str
+
+
+# GetDriveTypeW's answers that get their own icon. Anything else is a disk.
+_WINDOWS_DRIVE_KINDS = {2: "usb", 4: "network", 5: "disc"}
+_WINDOWS_DRIVE_NAMES = {
+    "drive": "Local disk",
+    "usb": "Removable disk",
+    "network": "Network drive",
+    "disc": "DVD drive",
+}
+_SEM_FAILCRITICALERRORS = 1
+
+# Where a disk the owner added is mounted: udisks under /media/<user> and
+# /run/media/<user>, by hand under /mnt, and macOS under /Volumes.
+_MOUNT_BASES = ("/media", "/run/media", "/mnt", "/Volumes")
+_REMOVABLE_MOUNT_BASES = ("/media", "/run/media")
+
+
+def _windows_drives() -> list[FilesystemPlace]:
+    """Every drive letter, with its volume name and whether it can be opened."""
+    kernel32 = ctypes.windll.kernel32
+    # An empty removable drive must not raise an "insert a disk" box on the
+    # server's desktop while it is asked for its volume name.
+    old_mode = ctypes.c_uint()
+    kernel32.SetThreadErrorMode(_SEM_FAILCRITICALERRORS, ctypes.byref(old_mode))
+    try:
+        drives = []
+        mask = kernel32.GetLogicalDrives()
+        for index in range(26):
+            if not (mask >> index) & 1:
+                continue
+            root = f"{chr(ord('A') + index)}:\\"
+            kind = _WINDOWS_DRIVE_KINDS.get(kernel32.GetDriveTypeW(root), "drive")
+            label = ctypes.create_unicode_buffer(261)
+            # ponytail: a disconnected network drive (or, on POSIX, a dead
+            # NFS mount) can hold this request for seconds; ask per drive in
+            # threads with a timeout if that shows up.
+            ready = bool(
+                kernel32.GetVolumeInformationW(
+                    root, label, len(label), None, None, None, None, 0
+                )
+            )
+            drives.append(
+                FilesystemPlace(
+                    name=label.value or _WINDOWS_DRIVE_NAMES[kind],
+                    letter=root[:2],
+                    path=root,
+                    kind=kind,
+                    ready=ready,
+                )
+            )
+        return drives
+    finally:
+        kernel32.SetThreadErrorMode(old_mode.value, None)
+
+
+def _mounts_below(base: str, depth: int) -> list[str]:
+    """Mount points in ``base``, looking ``depth`` levels down."""
+    try:
+        children = sorted(os.scandir(base), key=lambda e: e.name.lower())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        logger.warning("Cannot list %s for mounted disks: %s", base, exc)
+        return []
+    found = []
+    for child in children:
+        try:
+            is_dir = child.is_dir(follow_symlinks=False)
+        except OSError as exc:
+            logger.warning("Cannot read %s for mounted disks: %s", child.path, exc)
+            continue
+        if not is_dir:
+            continue
+        if os.path.ismount(child.path):
+            found.append(child.path)
+        elif depth > 1:
+            found.extend(_mounts_below(child.path, depth - 1))
+    return found
+
+
+def _posix_drives() -> list[FilesystemPlace]:
+    """The root, then every disk mounted where desktops mount them."""
+    drives = [FilesystemPlace(name="File system", path="/", kind="drive")]
+    for base in _MOUNT_BASES:
+        kind = "usb" if base in _REMOVABLE_MOUNT_BASES else "drive"
+        for mount in _mounts_below(base, depth=2):
+            drives.append(
+                FilesystemPlace(name=os.path.basename(mount), path=mount, kind=kind)
+            )
+    return drives
+
+
+def _places() -> list[FilesystemPlace]:
+    """Home, Pictures and Downloads, where they exist."""
+    home = os.path.expanduser("~")
+    # ponytail: the plain folder names only; a Pictures folder moved by
+    # OneDrive or renamed by a localized XDG setup is not followed.
+    candidates = (
+        ("Home", home, "home"),
+        ("Pictures", os.path.join(home, "Pictures"), "pictures"),
+        ("Downloads", os.path.join(home, "Downloads"), "downloads"),
+    )
+    return [
+        FilesystemPlace(name=name, path=os.path.realpath(path), kind=kind)
+        for name, path, kind in candidates
+        if os.path.isdir(path)
+    ]
 
 
 def create_router(server) -> APIRouter:
@@ -211,15 +339,55 @@ def create_router(server) -> APIRouter:
         # holds only directories, which is every listing but the picker's.
         entries.sort(key=lambda item: (not item.is_dir, item.name.lower()))
 
-        parent = (
-            str(os.path.dirname(safe_browse_path)) if safe_browse_path != "/" else None
-        )
+        # None at the top of a drive (`/`, `C:\`, a UNC share), whose dirname
+        # is itself, and at a configured root, whose parent cannot be browsed.
+        # The picker shows its up row only when there is somewhere to go.
+        parent = os.path.dirname(safe_browse_path)
+        if parent == safe_browse_path:
+            parent = None
+        else:
+            try:
+                _resolve_safe_directory_path(parent)
+            except HTTPException:
+                parent = None
 
         return FilesystemBrowseResponse(
             path=safe_browse_path,
             parent=parent,
             image_count=image_count,
             entries=entries,
+        )
+
+    @router.get(
+        "/filesystem/places",
+        summary="List drives and places for the folder picker",
+        description=(
+            "Returns the server's drives (drive letters on Windows; the root "
+            "and mounted disks elsewhere) and its Home, Pictures and Downloads "
+            "folders, leaving out any the picker could not browse. Available "
+            "in native (non-Docker) installs only."
+        ),
+        response_model=FilesystemPlacesResponse,
+    )
+    def list_filesystem_places(request: Request):
+        _require_owner_filesystem_request(request)
+
+        def browsable(items: list[FilesystemPlace]) -> list[FilesystemPlace]:
+            # Each path as browse will report it, so the picker can tell which
+            # item the open folder is in: a mapped drive resolves to its share.
+            # Items the picker could not open (blocklist, roots) are left out.
+            kept = []
+            for item in items:
+                try:
+                    item.path = _resolve_safe_directory_path(item.path)
+                except HTTPException:
+                    continue
+                kept.append(item)
+            return kept
+
+        drives = _windows_drives() if os.name == "nt" else _posix_drives()
+        return FilesystemPlacesResponse(
+            drives=browsable(drives), places=browsable(_places())
         )
 
     @router.post(

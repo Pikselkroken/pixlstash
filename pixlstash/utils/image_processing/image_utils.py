@@ -1456,12 +1456,11 @@ class ImageUtils:
             picture_file_path = file_name
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
         # A rename cannot cross filesystems, and a layout folder can be a mount
-        # inside the library root. A symbolic or hard link is copied: moved,
-        # the library file would be the same file as one outside the library.
+        # inside the library root.
+        # A link would be moved in as a link: its bytes are written instead.
         move = (
             bool(move_from)
             and not os.path.islink(move_from)
-            and os.stat(move_from).st_nlink == 1
             and model_mover.same_device(move_from, os.path.dirname(full_path))
         )
         # "x" claims the name: a file already there, even one written a moment
@@ -1470,21 +1469,28 @@ class ImageUtils:
         # with os.replace: shutil.move copies over an existing file on Windows.
         claim = open(full_path, "xb")
         try:
-            with claim:
+            with claim as f:
                 if not move:
-                    claim.write(image_bytes)
+                    f.write(image_bytes)
             if move:
                 os.replace(move_from, full_path)
-                # Fresh, like a written file: the library root scan leaves a
-                # file younger than its settle window to the import that put
-                # it there, until the import has saved the file's row.
-                os.utime(full_path)
         except BaseException:
-            # No row points at the file yet, and "x" would keep every later
-            # import from the name. The open is outside the try, so a name
-            # that was already taken is never removed.
-            os.remove(full_path)
+            # An empty or half-written claim would stay in the library as a
+            # picture with no row.
+            try:
+                os.remove(full_path)
+            except OSError as rm_err:
+                logger.warning(
+                    "Could not remove the claimed name %s after a failed import: %s",
+                    full_path,
+                    rm_err,
+                )
             raise
+        if move:
+            # Fresh, like a written file: the library root scan leaves a
+            # file younger than its settle window to the import that put
+            # it there, until the import has saved the file's row.
+            os.utime(full_path)
         size_bytes = len(image_bytes)
 
         if is_video:

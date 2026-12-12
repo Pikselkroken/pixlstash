@@ -345,17 +345,11 @@ describe('applyStackBadgeTint', () => {
     expect(applyStackBadgeTint('hsl(220 60% 48%)')).toBe('hsl(220 70% 72%)')
   })
 
-  it('gives one stack one tint regardless of where its cover lands', () => {
-    // getStackColor swings lightness and saturation on grid parity. As a field
-    // that is invisible; as a glyph it would be the identity channel changing
-    // for a reason the user cannot act on.
-    const tints = [
-      getStackColor(0, 0, 0),
-      getStackColor(0, 1, 0),
-      getStackColor(0, 0, 1),
-      getStackColor(0, 1, 1),
-    ].map(applyStackBadgeTint)
-    expect(new Set(tints).size).toBe(1)
+  it('gives one stack one colour wherever it lands in the grid (#3670)', () => {
+    // The old row/column swing lifted lightness to 70% on every other row,
+    // which turned the teal stack near-white.
+    expect(getStackColor(4)).toBe('hsl(183 60% 48%)')
+    expect(getStackColor(4, 1, 1)).toBe(getStackColor(4))
   })
 
   it('accepts the comma and deg spellings a server colour may arrive in', () => {
