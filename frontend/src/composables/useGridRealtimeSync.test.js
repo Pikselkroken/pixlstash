@@ -9,6 +9,7 @@ function makeHarness(overrides = {}) {
     insertGridImagesById: vi.fn(),
     refreshGridImage: vi.fn(),
     refreshStackFacets: vi.fn(),
+    refreshSetIds: vi.fn(),
     applyRotatedCards: vi.fn(),
     refreshSmartScoreForImage: vi.fn(),
     removeImagesById: vi.fn(),
@@ -603,6 +604,24 @@ describe("useGridRealtimeSync: stack-facet updates (stack_count)", () => {
     // vanish; only the covers are `updated`.
     expect(res.reason).toBe("foreign-ui-removed");
     expect(h.grid.refreshStackFacets).not.toHaveBeenCalled();
+  });
+});
+
+describe("useGridRealtimeSync: set-membership updates (set_ids)", () => {
+  // This window's own undo, and a change made in another window.
+  it.each([MY_ID, OTHER_ID])("re-reads the set tabs (origin %s)", (origin) => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: origin,
+      picture_ids: [3, 4],
+      change_kind: "updated",
+      fields: ["set_ids"],
+    });
+    expect(res).toEqual({ action: "targeted", reason: "set-facet-refresh" });
+    expect(h.grid.refreshSetIds).toHaveBeenCalledWith([3, 4]);
+    expect(h.grid.refreshGridImage).not.toHaveBeenCalled();
   });
 });
 
