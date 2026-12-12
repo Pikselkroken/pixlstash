@@ -35,6 +35,7 @@ from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     MAX_BLEMISHES,
@@ -160,6 +161,8 @@ class PersonChoice(BaseModel):
     layers: dict[str, LayerDraft] = Field(default_factory=dict)
     # Layers switched off for this preview (the eye in the layer row): not drawn, whatever their strength.
     hidden: list[str] = Field(default_factory=list)
+    # Draw the layers already on the picture again. Without it they are left out, as Apply leaves them out.
+    reapply: bool = False
 
 
 class PreviewBody(BaseModel):
@@ -242,6 +245,11 @@ class FaceMapOut(_Answer):
     bbox: Optional[list[float]] = None
     to_picture: list[dict[str, Any]]
     to_map: list[dict[str, Any]]
+
+
+class OriginalOut(_Answer):
+    original_id: Optional[int] = None
+    format: Optional[str] = None
 
 
 def _answers(model, code=200) -> dict:
@@ -801,6 +809,7 @@ def create_router(server) -> APIRouter:
                     for lid, draft in choice.layers.items()
                 },
                 "hidden": choice.hidden,
+                "reapply": choice.reapply,
             }
             # A blemish count is placed as a save would place it: away from the person's moles.
             if key in people and any(
@@ -811,7 +820,7 @@ def create_router(server) -> APIRouter:
                     lambda session, cid=int(key): S.person_moles(session, cid),
                 )
         try:
-            out, drawn, messages = S.draw_people(bgr, people, spec)
+            out, drawn, messages, _layer_ids = S.draw_people(bgr, people, spec)
         except ValueError as exc:
             raise _unprocessable(exc) from exc
         ok, jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 92])
@@ -825,6 +834,13 @@ def create_router(server) -> APIRouter:
             headers={
                 "X-Skin-Detail-Drawn": str(drawn),
                 "X-Skin-Detail-Skipped": str(len(messages)),
+                # The named people's layers already on the picture, drawn only with reapply.
+                "X-Skin-Detail-Applied": ",".join(
+                    str(lid)
+                    for key in spec
+                    if key in people
+                    for lid in people[key]["applied"]
+                ),
             },
         )
 
@@ -874,5 +890,18 @@ def create_router(server) -> APIRouter:
             "to_picture": to_picture,
             "to_map": to_map,
         }
+
+    @router.get(
+        "/pictures/{picture_id}/skin-detail/original",
+        summary="The picture a skin-detail result was drawn on",
+        responses=_answers(OriginalOut),
+    )
+    def original(request: Request, picture_id: int):
+        answer = S.original_view(server, picture_id)
+        # A scoped token sees the original only when that picture is in its scope too.
+        narrow_cross_object_ids(server, request, [answer], {"original_id": "picture"})
+        if answer["original_id"] is None:
+            answer["format"] = None
+        return answer
 
     return router

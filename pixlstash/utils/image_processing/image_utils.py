@@ -586,6 +586,7 @@ class ImageUtils:
         image_root: Optional[str],
         file_path: Optional[str],
         keep: Optional[Callable[[str], bool]] = None,
+        sibling: bool = True,
     ) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
@@ -595,15 +596,23 @@ class ImageUtils:
         indexed before #1164 does not leave its bitmap behind in the owner's
         folder. A render, or the legacy thumbnail beside a library picture,
         stays when *keep* answers ``True`` for its stored path: the owner may
-        have renamed a picture to that name. Failures are logged, not raised:
-        the picture is already gone and a stray bitmap is the lesser problem.
+        have renamed a picture to that name.
+
+        With *sibling* ``False`` the legacy ``<stem>_thumb.webp`` beside a
+        library picture stays. A scan passes that: it only knows the picture's
+        file has gone, and a file at that name in the owner's folder may be
+        another tool's. Delete forever removes it, because the owner asked for
+        the picture to go. Failures are logged, not raised: the picture is
+        already gone and a stray bitmap is the lesser problem.
         """
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
         legacy = ImageUtils.legacy_thumbnail_paths(image_root, file_path)
-        if legacy and keep is not None and not os.path.isabs(file_path):
+        if legacy and not os.path.isabs(file_path):
             stem, _ = os.path.splitext(file_path)
-            if keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}"):
+            if not sibling or (
+                keep is not None and keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}")
+            ):
                 legacy = []
         candidates += legacy
         candidates += [
@@ -1292,8 +1301,14 @@ class ImageUtils:
         return f"{version}-{digest}"
 
     @staticmethod
-    def calculate_hash_from_bytes(image_bytes: bytes) -> str:
-        """Compute a content hash for raw image bytes."""
+    def calculate_hash_from_bytes(
+        image_bytes: bytes, source_label: Optional[str] = None
+    ) -> str:
+        """Compute a content hash for raw image bytes.
+
+        *source_label* names the file in the debug log line, as
+        :meth:`calculate_hash_from_file` does.
+        """
         file_size = len(image_bytes)
 
         def _read_chunk(offset, size):
@@ -1302,6 +1317,7 @@ class ImageUtils:
         return ImageUtils._calculate_sha256_digest(
             file_size=file_size,
             read_chunk=_read_chunk,
+            source_label=source_label,
         )
 
     @staticmethod

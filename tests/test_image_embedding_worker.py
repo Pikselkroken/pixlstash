@@ -475,6 +475,33 @@ def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
     assert not path.exists()
 
 
+def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
+    monkeypatch, tmp_path
+):
+    """Wrong if a write that fails, as on a full disk, keeps the cut-off file."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    real_replace = os.replace
+
+    def full_disk(src, dst, *args, **kwargs):
+        if str(src).endswith(".partial"):
+            raise OSError(28, "No space left on device")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", full_disk)
+    with serve_bytes(b"\0" * 64) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert ImageEmbeddingTask._aesthetic_model is None
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
     monkeypatch, tmp_path
 ):

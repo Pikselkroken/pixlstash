@@ -1293,3 +1293,13 @@ def test_a_picture_is_held_by_its_library_folder_as_the_purge_judges_it(tmp_path
     drive.mkdir()
     (drive / "c.jpg").write_bytes(b"c")
     assert not registry.is_suppressed(2)
+
+
+def test_a_video_gone_from_disk_is_not_warned_about(tmp_path, caplog):
+    """A missing file is routine; only a file that is not a regular one warns."""
+    path = str(tmp_path / "gone.mp4")
+    with caplog.at_level(logging.DEBUG):
+        cap = VideoUtils.open_capture(path)
+    assert not cap.isOpened()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], caplog.text
+    assert any(path in r.getMessage() for r in caplog.records), caplog.text

@@ -125,7 +125,22 @@
               <v-icon size="18" class="skin-detail__glyph" aria-hidden="true">{{
                 kindIcon(layer.kind)
               }}</v-icon>
-              <span class="skin-detail__name">{{ layer.name }}</span>
+              <span class="skin-detail__label">
+                <span class="skin-detail__name">{{ layer.name }}</span>
+                <!-- Takes back the last saved visibility change of this layer. -->
+                <button
+                  v-if="undoable[layer.id]"
+                  type="button"
+                  class="skin-detail__edit"
+                  :aria-label="`Undo ${layer.name} visibility, back to ${fmt(undoable[layer.id].before)}`"
+                  :data-testid="`skin-detail-undo-${layer.id}`"
+                  @click="undoStrength(undoable[layer.id])"
+                >
+                  <v-icon size="16" aria-hidden="true">mdi-undo-variant</v-icon>
+                  Undo
+                  <Tooltip :text="`Back to ${fmt(undoable[layer.id].before)}`" activator="parent" :describe="false" />
+                </button>
+              </span>
               <span v-if="otherSetsOf(layer).length" class="skin-detail__shared">
                 <v-icon size="14" aria-hidden="true">mdi-link-variant</v-icon>
                 also in {{ otherSetsOf(layer).length }} {{ otherSetsOf(layer).length === 1 ? "set" : "sets" }}
@@ -214,6 +229,7 @@
                   :disabled="isHidden(layer)"
                   :data-testid="`skin-detail-strength-${layer.id}`"
                   @input="setDraft(layer.id, Number($event.target.value))"
+                  @change="commitStrength(layer, Number($event.target.value))"
                 />
                 <output>{{ fmt(drafts[layer.id] ?? layer.strength) }}</output>
               </label>
@@ -224,7 +240,7 @@
               :layer="editor.layer"
               :kind="editor.layer.kind"
               :character-id="person.id"
-              :picture-id="picture?.id ?? null"
+              :picture-id="work?.id ?? null"
               :picture-src="pictureSrc"
               :set-name="selectedSet.name"
               :other-sets="otherSetsOf(editor.layer)"
@@ -242,23 +258,27 @@
           {{ selectedSet.name }} has no layers yet. Use Add layer at the top to add one.
         </p>
 
-        <div v-if="changed" class="skin-detail__changed" role="status">
-          <span>Changed for this run.</span>
-          <button type="button" class="skin-detail__action" data-testid="skin-detail-save-set" @click="saveDraftsToSet">
-            Save to {{ selectedSet.name }}
-          </button>
-        </div>
-
         <p v-if="previewing" class="skin-detail__preview" role="status" data-testid="skin-detail-preview-label">
           Previewing {{ selectedSet.name }} · not applied
         </p>
+
+        <!-- Layers this picture already has: Apply leaves them out unless the user asks again. -->
+        <template v-if="alreadyOn.length">
+          <p class="skin-detail__note" data-testid="skin-detail-already-on">
+            {{ alreadyOnText }}
+          </p>
+          <label class="skin-detail__check">
+            <input v-model="reapply" type="checkbox" data-testid="skin-detail-reapply" />
+            Draw {{ alreadyOn.length === 1 ? "it" : "them" }} again
+          </label>
+        </template>
 
         <AppButton
           variant="primary"
           size="sm"
           block
           icon-left="auto-fix"
-          :disabled="!members.length"
+          :disabled="!members.length || (!toDraw.length && people.length < 2)"
           data-testid="skin-detail-apply"
           @click="apply"
         >
@@ -308,11 +328,11 @@ import { getCharacterName } from "../../api/characters.js";
 import {
   copySkinLayer,
   getSkinDetail,
+  getSkinDetailOriginal,
   previewSkinDetail,
 } from "../../api/skinDetail.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import {
-  changedLayerIds,
   deletePlan,
   kindIcon,
   layersOfSet,
@@ -359,8 +379,11 @@ const otherSetLayers = computed(() =>
   ),
 );
 const unsetLayers = computed(() => skin.layers.value.filter((l) => !l.set_ids.length));
+/** The picture the section draws on: the original when the open picture is a skin-detail result, so a change
+ * is drawn on the original and not over the old marks. Null until it is known. */
+const work = ref(null);
 const pictureSrc = computed(() =>
-  props.picture?.id ? pictureMediaUrl(props.picture.id, props.picture.format || "jpg") : "",
+  work.value?.id ? pictureMediaUrl(work.value.id, work.value.format || "jpg") : "",
 );
 const saving = ref(false);
 const root = ref(null);
@@ -371,16 +394,39 @@ const layerDraft = ref(null);
 const setDialog = ref({ open: false, mode: "new", set: null, copy: false });
 const deleteDialog = ref({ open: false, set: null, plan: { surviving: [], onlyHere: [] } });
 
-/** Strength drafts for the selected set, changed for this run only. */
+/** Strengths the slider shows ahead of the set: while it is dragged, and until its save lands. */
 const drafts = ref({});
-const changed = computed(
-  () => !!selectedSet.value && changedLayerIds(strengthsOf(selectedSet.value), drafts.value).length > 0,
-);
+/** The last saved strength change per layer of the selected set, for its row's Undo: layerId -> save. */
+const undoable = ref({});
 const previewing = ref(false);
 /** A preview is asked for and has not landed yet. */
 const previewBusy = ref(false);
 /** Layers switched off for this run with the eye: left out of the preview and Apply, strengths kept. */
 const hidden = ref([]);
+/** The layer ids already on this picture, as the last preview reported them. */
+const applied = ref([]);
+/** The user asked to draw the layers already on the picture again. */
+const reapply = ref(false);
+const alreadyOn = computed(() => members.value.filter((l) => applied.value.includes(l.id)));
+const alreadyOnText = computed(() => {
+  const names = alreadyOn.value.map((l) => l.name);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  if (reapply.value) return `${list} ${names.length > 1 ? "are" : "is"} already on this picture. Apply draws ${names.length > 1 ? "them" : "it"} again.`;
+  return `${list} ${names.length > 1 ? "are" : "is"} already on this picture, so Apply leaves ${names.length > 1 ? "them" : "it"} out.`;
+});
+/** The layers Apply would draw for the person in view. With nothing left, Apply is off unless
+ * another person on the picture may still be drawn. */
+const toDraw = computed(() =>
+  members.value.filter((l) => !isHidden(l) && (reapply.value || !applied.value.includes(l.id))),
+);
+// Drawing again is asked for one picture, person and set at a time.
+watch(
+  () => [props.picture?.id, personId.value, selectedSetId.value],
+  () => {
+    reapply.value = false;
+    applied.value = [];
+  },
+);
 
 function rangeOf(kind) {
   return strengthRange(skin.limits.value, kind) ?? { min: 0, max: 1, default: 1 };
@@ -410,16 +456,19 @@ let peopleSeq = 0;
 
 async function loadPeople() {
   const seq = (peopleSeq += 1);
-  const id = props.picture?.id;
+  const shown = props.picture;
   people.value = [];
   personId.value = null;
-  if (!id) {
+  work.value = null;
+  if (!shown?.id) {
     peopleLoading.value = false;
     return;
   }
   peopleLoading.value = true;
   try {
-    const faces = await listPictureFaces(id);
+    const origin = await getSkinDetailOriginal(shown.id);
+    const target = origin?.original_id ? { id: origin.original_id, format: origin.format } : shown;
+    const faces = await listPictureFaces(target.id);
     const list = Array.isArray(faces) ? faces : (faces?.faces ?? []);
     const ids = [...new Set(list.map((f) => f.character_id).filter((c) => c != null))];
     const named = await Promise.all(
@@ -434,6 +483,7 @@ async function loadPeople() {
       }),
     );
     if (seq !== peopleSeq) return;
+    work.value = target;
     people.value = named;
     personId.value = named[0]?.id ?? null;
   } catch (e) {
@@ -460,6 +510,8 @@ watch(
 );
 
 watch(personId, () => {
+  flushStrengths();
+  undoable.value = {};
   selectedSetId.value = null;
   drafts.value = {};
   hidden.value = [];
@@ -468,6 +520,8 @@ watch(personId, () => {
 });
 
 watch(selectedSetId, () => {
+  flushStrengths();
+  undoable.value = {};
   drafts.value = {};
   hidden.value = [];
   editor.value = null;
@@ -504,6 +558,7 @@ async function buildPeople() {
   const off = members.value.filter((l) => isHidden(l)).map((l) => String(l.id));
   const mine = out[String(person.value?.id)];
   if (mine && off.length) mine.hidden = off;
+  if (mine && reapply.value) mine.reapply = true;
   return out;
 }
 
@@ -530,12 +585,12 @@ function clearPreview() {
 async function refreshPreview() {
   const seq = (previewSeq += 1);
   const { signal } = (previewAbort = new AbortController());
-  if (!props.picture?.id || !selectedSet.value || !members.value.length) {
+  if (!work.value?.id || !selectedSet.value || !members.value.length) {
     clearPreview();
     return;
   }
   // Read now: the answer is labelled with what was asked, not with what is chosen when it lands.
-  const pictureId = props.picture.id;
+  const pictureId = work.value.id;
   const label = selectedSet.value.name;
   const draft = layerDraft.value;
   try {
@@ -547,6 +602,7 @@ async function refreshPreview() {
     if (seq !== previewSeq) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = URL.createObjectURL(answer.blob);
+    applied.value = answer.applied ?? [];
     previewing.value = true;
     emit("preview", { url: previewUrl, label });
   } catch (e) {
@@ -571,6 +627,7 @@ watch(
     JSON.stringify(drafts.value),
     JSON.stringify(layerDraft.value),
     JSON.stringify(hidden.value),
+    reapply.value,
     skin.layers.value,
   ],
   () => {
@@ -586,7 +643,7 @@ watch(
 );
 
 async function apply() {
-  if (!props.picture?.id || !members.value.length) return;
+  if (!work.value?.id || !members.value.length) return;
   let people;
   try {
     people = await buildPeople();
@@ -599,7 +656,10 @@ async function apply() {
   }
   emit("run-plugin", {
     pluginName: "skin_detail",
-    pictureIds: [props.picture.id],
+    // Drawn on the original; the result opens beside the picture on screen, which it replaces when that was a
+    // result too.
+    pictureIds: [work.value.id],
+    shownId: props.picture.id,
     parameters: { people: JSON.stringify(people) },
     stack: true,
     compare: true,
@@ -607,6 +667,7 @@ async function apply() {
 }
 
 onUnmounted(() => {
+  flushStrengths();
   clearTimeout(previewTimer);
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
@@ -617,22 +678,112 @@ onUnmounted(() => {
 
 // ---- strengths -------------------------------------------------------------
 
-async function saveDraftsToSet() {
+// A strength is saved when the slider is let go. Keyboard steps each fire a change, so a burst on one
+// layer is saved once, STRENGTH_SAVE_MS after the last step, and its row's Undo goes back to before the burst.
+const STRENGTH_SAVE_MS = 500;
+/** Strengths let go of and not saved yet: layerId -> {setId, layerId, name, value, before, timer}. */
+const pendingStrengths = new Map();
+/** Saves queued or in flight and not landed yet: layerId -> the save. A drag made meanwhile starts from its value. */
+const queuedStrengths = new Map();
+// Every save runs after the one before it lands. A membership save sends the whole set, read when it
+// runs, so two saves in flight cannot each put back the strength the other changed.
+let saveChain = Promise.resolve();
+
+function queueSave(job) {
+  const next = saveChain.then(job);
+  saveChain = next.catch((e) => console.error("A skin detail save failed unexpectedly", e));
+  return next;
+}
+
+function commitStrength(layer, value) {
   const set = selectedSet.value;
   if (!set) return;
-  const ok = await runSave(() =>
-    skin.saveSet(set.id, {
-      layers: members.value.map((l) => ({
-        layer_id: l.id,
-        strength: drafts.value[l.id] ?? l.strength,
+  const queued = queuedStrengths.get(layer.id);
+  const pending = pendingStrengths.get(layer.id) ?? {
+    setId: set.id,
+    layerId: layer.id,
+    name: layer.name,
+    before: queued?.setId === set.id ? queued.value : layer.strength,
+  };
+  clearTimeout(pending.timer);
+  pending.value = value;
+  pending.timer = setTimeout(() => saveStrength(pending), STRENGTH_SAVE_MS);
+  pendingStrengths.set(layer.id, pending);
+}
+
+/** Saves every strength still waiting, now: before the set or person changes, or the section goes. */
+function flushStrengths() {
+  for (const pending of [...pendingStrengths.values()]) saveStrength(pending);
+}
+
+/** The slider shows the set's strength again, unless it has been moved since. */
+function dropDraft(setId, layerId) {
+  if (selectedSetId.value !== setId || pendingStrengths.has(layerId)) return;
+  const { [layerId]: _saved, ...rest } = drafts.value;
+  drafts.value = rest;
+}
+
+/** Saves one layer's strength in its set and offers Undo; answers whether it was saved. `before` null
+ * is the Undo itself, which also replaces a change to that layer still waiting to be saved. */
+function saveStrength({ setId, layerId, name, value, before }) {
+  clearTimeout(pendingStrengths.get(layerId)?.timer);
+  pendingStrengths.delete(layerId);
+  const queued = { setId, value };
+  queuedStrengths.set(layerId, queued);
+  return queueSave(async () => {
+    try {
+      return await writeStrength({ setId, layerId, name, value, before });
+    } finally {
+      if (queuedStrengths.get(layerId) === queued) queuedStrengths.delete(layerId);
+    }
+  });
+}
+
+/** The save itself, run in its turn on the queue. */
+async function writeStrength({ setId, layerId, name, value, before }) {
+  const set = skin.sets.value.find((s) => s.id === setId);
+  if (!set?.layers.some((m) => m.layer_id === layerId)) {
+    console.warn(
+      `Skin detail: not saving ${name} (layer ${layerId}) at ${value}: it is no longer in set ${setId}.`,
+    );
+    dropDraft(setId, layerId);
+    return false;
+  }
+  const ok = await attemptSave(() =>
+    skin.saveSet(setId, {
+      layers: set.layers.map((m) => ({
+        layer_id: m.layer_id,
+        strength: m.layer_id === layerId ? value : m.strength,
       })),
     }),
   );
-  if (ok) drafts.value = {};
+  // Saved, or not and the error says so: either way the slider shows what the set holds.
+  dropDraft(setId, layerId);
+  if (!ok || before == null || before === value) return ok;
+  // The row's Undo is the only one: no notice for a save that worked.
+  if (selectedSetId.value === setId) {
+    undoable.value = { ...undoable.value, [layerId]: { setId, layerId, name, value, before } };
+  }
+  return true;
 }
 
-/** Saves a membership change, keeping the user's message on failure. */
-async function runSave(run) {
+/** Puts a layer back to its strength before `saved`, from the Undo on its row. */
+async function undoStrength(saved) {
+  const ok = await saveStrength({ ...saved, value: saved.before, before: null });
+  // A failed Undo keeps its button to try again (the error notice says why), and a newer save's Undo stays.
+  if (!ok || undoable.value[saved.layerId] !== saved) return;
+  const { [saved.layerId]: _done, ...rest } = undoable.value;
+  undoable.value = rest;
+  // The row's Undo button goes with it: the layer's slider takes the focus.
+  nextTick(() => root.value?.querySelector(`[data-testid="skin-detail-strength-${saved.layerId}"]`)?.focus());
+}
+
+/** Saves a change after any save still out, keeping the user's message on failure. */
+function runSave(run) {
+  return queueSave(() => attemptSave(run));
+}
+
+async function attemptSave(run) {
   saving.value = true;
   try {
     await run();
@@ -935,6 +1086,21 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   opacity: var(--opacity-text-secondary);
 }
 
+.skin-detail__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.skin-detail__check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+}
+
 .skin-detail__sr {
   position: absolute;
   width: 1px;
@@ -973,8 +1139,16 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   opacity: var(--opacity-text-secondary);
 }
 
-.skin-detail__name {
+/* The name, then the row's Undo right after it; the rest of the line sits at the end. */
+.skin-detail__label {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.skin-detail__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1065,14 +1239,6 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   background: transparent;
   color: inherit;
   cursor: pointer;
-}
-
-.skin-detail__changed {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-xs);
 }
 
 /* The heading row: the label, then Add layer at its end. */
