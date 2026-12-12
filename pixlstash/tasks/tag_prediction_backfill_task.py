@@ -170,6 +170,8 @@ class TagPredictionBackfillTask(BaseTask):
                     held.add(pic.id)
                 else:
                     logger.debug("%s does not decode for the tagger: %s", path, exc)
+        for pid in label_scores_by_pic_id.keys() | never_scored:
+            self._db.unprocessable_images.read_succeeded(pid)
         given_up = self._count_tagger_failures(never_scored, label_scores_by_pic_id)
         if given_up:
             logger.error(

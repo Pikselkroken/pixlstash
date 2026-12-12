@@ -580,6 +580,50 @@ def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
         assert (rows, held) == ([], {busy})
 
 
+def test_failed_reads_with_a_good_read_between_them_do_not_hold_the_picture(
+    tmp_path, monkeypatch
+):
+    """A network mount that fails now and then fails a few reads of the same
+    picture over a long session. Only failures with no good read between them
+    hold it."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "flaky.png")
+    real_open = Image.open
+    reads_fail = True
+
+    def open_flaky(fp, *args, **kwargs):
+        if reads_fail:
+            raise OSError(errno.EIO, "Input/output error", str(fp))
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", open_flaky)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        flaky = _add_picture(session, "flaky.png", tags=["dog"])
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_all(items, **kwargs):
+            keys = [key for key, _ in items]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=answer_all
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db = _Db()
+        limit = UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT
+        for fail in [True, False] + [True] * (limit - 1):
+            reads_fail = fail
+            pictures = [session.get(Picture, flaky)]
+            TagPredictionBackfillTask(db, workflow, pictures).run()
+
+        assert db.unprocessable_images.active_suppressed_ids() == set()
+
+
 def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_path):
     """A picture deleted, held or retagged after a failure is not handed out
     again, so its count would stay until a restart. A counting pass keeps
