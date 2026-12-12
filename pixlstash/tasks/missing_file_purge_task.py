@@ -123,9 +123,10 @@ class MissingFilePurgeTask(BaseTask):
                 logger.warning(
                     "MissingFilePurgeTask: SKIPPING picture %s - its "
                     "location is unreachable (the library folder holding %s, "
-                    "or a link target's folder, is missing or empty; unplugged "
-                    "drive or network share?). Not purging, because the file "
-                    "may still exist.",
+                    "or a link target's folder, is missing or empty, or a "
+                    "folder on its path cannot be read; unplugged drive, "
+                    "network share or permissions?). Not purging, because the "
+                    "file may still exist.",
                     pic.id,
                     resolved,
                 )
@@ -151,6 +152,36 @@ class MissingFilePurgeTask(BaseTask):
                 repaired,
             )
 
+        # The purge rests on the file being absent and its location reachable,
+        # and either can change after the looks above: a file put back at its
+        # path leaves the row unchanged, and a folder unplugged since the
+        # location check makes every file in it read as deleted. Both are
+        # looked at again just before the write is queued. Here rather than
+        # inside the write: a stat on a hung share would hold up every write.
+        still_missing = []
+        unplugged = 0
+        for pic in missing:
+            resolved = resolved_paths[pic.id]
+            if os.path.isfile(resolved):
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - its file is "
+                    "back at %s.",
+                    pic.id,
+                    pic.file_path,
+                )
+                continue
+            if file_location_is_unreachable(resolved, roots, mounts):
+                unplugged += 1
+                continue
+            still_missing.append(pic)
+        missing = still_missing
+        if unplugged:
+            logger.warning(
+                "MissingFilePurgeTask: %s picture(s) in this batch became "
+                "unreachable before the purge and were left untouched.",
+                unplugged,
+            )
+
         if not missing:
             return {"purged": 0, "repaired": repaired, "deferred": deferred}
 
@@ -160,7 +191,7 @@ class MissingFilePurgeTask(BaseTask):
             len(self._pictures),
         )
 
-        purged_ids = self._db.run_task(self._purge_pictures, missing, image_root)
+        purged_ids = self._db.run_task(self._purge_pictures, missing)
         if self._revoke_removed is not None:
             self._revoke_removed("picture", purged_ids)
         for picture_id in purged_ids:
@@ -359,19 +390,14 @@ class MissingFilePurgeTask(BaseTask):
         return repaired
 
     @staticmethod
-    def _purge_pictures(
-        session: Session, pictures: list, image_root: str | None
-    ) -> list[int]:
+    def _purge_pictures(session: Session, pictures: list) -> list[int]:
         """Delete picture rows and log them to deleted_file_log.
 
         *pictures* are the rows as the batch read them, before this write was
         queued. A row another writer has since repointed, such as the
         move-pictures route, may name a live file now, so it is neither deleted
         nor logged: the ledger entry would bar its old path from being imported
-        again. A row whose file is back at its path, resolved against
-        *image_root* as :meth:`_run_task` resolved it, is kept too, because the
-        purge rested on that file being absent. The next pass judges both as
-        they are.
+        again. The next pass judges it as it is.
 
         Returns:
             The ids of the rows deleted.
@@ -398,16 +424,6 @@ class MissingFilePurgeTask(BaseTask):
                     pic.id,
                     pic.file_path,
                     db_pic.file_path,
-                )
-                continue
-            if os.path.isfile(
-                ImageUtils.resolve_picture_path(image_root, pic.file_path)
-            ):
-                logger.info(
-                    "MissingFilePurgeTask: not purging picture %s - its file is "
-                    "back at %s.",
-                    pic.id,
-                    pic.file_path,
                 )
                 continue
             # Log the deletion only if not already recorded. The path is stored

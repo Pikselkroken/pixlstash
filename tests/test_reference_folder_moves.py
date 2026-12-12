@@ -13,6 +13,7 @@ work onto another picture's file.
 
 import os
 import tempfile
+import threading
 import time
 
 import pytest
@@ -33,6 +34,7 @@ from pixlstash.db_models import (
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services import move_reconciliation_service
 from pixlstash.utils.image_processing.image_utils import (
     ORIENTED_CACHE_SUFFIX,
@@ -274,8 +276,8 @@ class _WriteBetween:
     and only then queue the write that acts on the judgement. Whatever the
     library commits in between, such as the move-pictures route, lands on a
     row that has already been judged. Handed to the task as its database, this
-    makes that window deterministic: when the task submits the writer callback
-    named ``callback_name``, ``before`` runs first.
+    makes that window deterministic: when the task submits the database
+    callback named ``callback_name``, a write or a read, ``before`` runs first.
     """
 
     def __init__(self, db, callback_name, before):
@@ -287,11 +289,18 @@ class _WriteBetween:
     def __getattr__(self, name):
         return getattr(self._db, name)
 
-    def run_task(self, func, *args, **kwargs):
+    def _run_before(self, func):
         if not self.fired and getattr(func, "__name__", None) == self._callback_name:
             self.fired = True
             self._before()
+
+    def run_task(self, func, *args, **kwargs):
+        self._run_before(func)
         return self._db.run_task(func, *args, **kwargs)
+
+    def run_immediate_read_task(self, func, *args, **kwargs):
+        self._run_before(func)
+        return self._db.run_immediate_read_task(func, *args, **kwargs)
 
 
 def test_moved_file_keeps_its_picture(server, tmp_path):
@@ -420,11 +429,13 @@ def test_a_removal_overtaken_by_a_move_keeps_the_picture(server, tmp_path):
 
 
 def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
-    """A row whose file is back at its path by the time of the delete is kept.
+    """A row whose file is back at its path by the time the delete is queued
+    is kept.
 
     The removal rests on the file being absent. A file put back at the same
     path leaves the row exactly as the scan read it, so only a fresh look at
-    the disk shows the decision no longer holds.
+    the disk shows the decision no longer holds. The file comes back while the
+    scan reads the move journal, after the walk and before that look.
     """
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -441,7 +452,7 @@ def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
     os.makedirs(os.path.dirname(parked))
     os.rename(original, parked)
     database = _WriteBetween(
-        server.vault.db, "delete_removed", lambda: os.rename(parked, original)
+        server.vault.db, "_load_move_journal", lambda: os.rename(parked, original)
     )
     result = _run_scan(server, folder_id, folder_dir, database=database)
 
@@ -459,6 +470,49 @@ def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
     rescan = _run_scan(server, folder_id, folder_dir)
     assert rescan["new_count"] == 0, rescan
     assert rescan["removed_count"] == 0, rescan
+
+
+def test_a_removal_is_not_made_in_a_folder_that_dropped_after_the_walk(
+    server, tmp_path
+):
+    """A share that drops after the walk keeps the rows of the files it did
+    not list.
+
+    A share can list a folder short without an error, so a file on it is
+    missing from the walk. When the share then drops before the delete, the
+    fresh look at the path finds nothing either; only the folder being
+    unreachable shows that the absence says nothing about the file.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, folder_dir) if p.file_path == original
+    )
+
+    # Out of the folder for the walk: the listing that came back short.
+    parked = str(tmp_path / "parked" / "mira_042.png")
+    os.makedirs(os.path.dirname(parked))
+    os.rename(original, parked)
+    away = str(tmp_path / "away")
+
+    def share_drops():
+        os.rename(parked, original)
+        os.rename(folder_dir, away)
+
+    database = _WriteBetween(server.vault.db, "_load_move_journal", share_drops)
+    try:
+        result = _run_scan(server, folder_id, folder_dir, database=database)
+    finally:
+        os.rename(away, folder_dir)
+
+    assert database.fired, "the share must drop inside the window under test"
+    assert result["removed_count"] == 0, result
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)), (
+        "a row in a folder that dropped before the delete must be kept"
+    )
 
 
 def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
@@ -1565,11 +1619,12 @@ def test_the_purge_sweep_keeps_a_picture_moved_after_it_looked(server, tmp_path)
 
 
 def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
-    """A file back at its path by the time of the purge keeps its row.
+    """A file back at its path by the time the purge is queued keeps its row.
 
     The row is untouched, so only a fresh look at the disk shows the purge no
     longer holds. Purging anyway would also write a ``file_removed=True``
-    ledger row that keeps the live file out of the library for good.
+    ledger row that keeps the live file out of the library for good. The file
+    comes back while the sweep reads the move journal, after its first look.
     """
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -1588,7 +1643,7 @@ def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
     os.makedirs(os.path.dirname(parked))
     os.rename(original, parked)
     database = _WriteBetween(
-        server.vault.db, "_purge_pictures", lambda: os.rename(parked, original)
+        server.vault.db, "_load_move_journal", lambda: os.rename(parked, original)
     )
     result = _purge_with(server, database, snapshot)
 
@@ -1605,3 +1660,202 @@ def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
     assert _ledger_rows(server, original) == [], (
         "a purge that did not happen must not bar the path from import"
     )
+
+
+def test_the_purge_sweep_keeps_the_rows_of_a_folder_that_dropped_before_its_write(
+    server, tmp_path, monkeypatch
+):
+    """A share that drops after the location check keeps its rows.
+
+    The sweep looks at the file, then at its folder, then queues the purge. A
+    share that is away for the first look, answers the location check and
+    drops again makes every file on it read as deleted. Purging would also
+    write a ``file_removed=True`` ledger row that keeps the file out of the
+    library once the share is back.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == on_share]
+
+    away = str(tmp_path / "away")
+    os.rename(folder_dir, away)
+    answers = []
+
+    def share_answers_once(file_path, roots, mount_points=()):
+        if answers:
+            return file_location_is_unreachable(file_path, roots, mount_points)
+        os.rename(away, folder_dir)
+        try:
+            answers.append(file_location_is_unreachable(file_path, roots, mount_points))
+        finally:
+            os.rename(folder_dir, away)
+        return answers[0]
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.missing_file_purge_task.file_location_is_unreachable",
+        share_answers_once,
+    )
+    try:
+        result = _purge_with(server, server.vault.db, [pic])
+    finally:
+        os.rename(away, folder_dir)
+
+    assert answers == [False], "the share must answer the location check"
+    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)), (
+        "a row in a folder that dropped before the purge must be kept"
+    )
+    assert _ledger_rows(server, on_share) == [], (
+        "a purge that did not happen must not bar the path from import"
+    )
+
+
+def _looked_from(monkeypatch, check, path):
+    """Record the thread each ``os.path.<check>`` call on *path* runs on."""
+    threads = []
+    real = getattr(os.path, check)
+
+    def recording(candidate):
+        if candidate == path:
+            threads.append(threading.current_thread())
+        return real(candidate)
+
+    monkeypatch.setattr(os.path, check, recording)
+    return threads
+
+
+def test_the_scan_looks_at_the_disk_before_its_write_not_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A stat inside the write would hold up every write while a share hangs."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    os.remove(gone)
+    writer = server.vault.db.run_task(lambda _session: threading.current_thread())
+
+    looked_from = _looked_from(monkeypatch, "lexists", gone)
+    assert _run_scan(server, folder_id, folder_dir)["removed_count"] == 1
+
+    assert looked_from, "no look at the path was recorded"
+    assert writer not in looked_from, "the scan looked at the disk inside its write"
+
+
+def test_the_scan_asks_about_each_folder_once_before_its_write(
+    server, tmp_path, monkeypatch
+):
+    """On a share each location check lists the folder over the network."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = [
+        _make_image(os.path.join(folder_dir, f"gone_{n}.png"), (10 * n, 20, 30))
+        for n in range(1, 4)
+    ]
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    for path in gone:
+        os.remove(path)
+    asked = []
+
+    def recording(file_path, roots, mount_points=()):
+        asked.append(file_path)
+        return file_location_is_unreachable(file_path, roots, mount_points)
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.file_location_is_unreachable",
+        recording,
+    )
+    assert _run_scan(server, folder_id, folder_dir)["removed_count"] == 3
+
+    assert len(asked) == 1, asked
+
+
+def test_the_scan_asks_about_a_folder_after_its_last_look_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A folder's location check comes after the last look at a file in it.
+
+    A share lists a folder short, so two files on it are missing from the
+    walk: one was deleted meanwhile, the other is still there. A share that
+    drops after answering for the deleted file makes a later look at the
+    other find nothing, and the earlier answer says nothing about that look.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = [
+        _make_image(os.path.join(folder_dir, f"mira_{n}.png"), (10 * n, 20, 30))
+        for n in (1, 2)
+    ]
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+
+    # Out of the folder for the walk: the listing that came back short.
+    os.makedirs(tmp_path / "parked")
+    parked = {
+        path: str(tmp_path / "parked" / os.path.basename(path)) for path in on_share
+    }
+    for path, aside in parked.items():
+        os.rename(path, aside)
+    deleted = []
+    real_lexists = os.path.lexists
+
+    def first_look_finds_it_deleted(path):
+        # The scan looks at the files in a set's order, so whichever it looks
+        # at first is the deleted one; the other is back on the share by then.
+        if path in parked and not deleted:
+            deleted.append(path)
+            [other] = set(parked) - {path}
+            os.rename(parked[other], other)
+        return real_lexists(path)
+
+    away = str(tmp_path / "away")
+    answers = []
+
+    def share_drops_after_answering(file_path, roots, mount_points=()):
+        answers.append(file_location_is_unreachable(file_path, roots, mount_points))
+        if len(answers) == 1:
+            os.rename(folder_dir, away)
+        return answers[-1]
+
+    monkeypatch.setattr(os.path, "lexists", first_look_finds_it_deleted)
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.file_location_is_unreachable",
+        share_drops_after_answering,
+    )
+    try:
+        _run_scan(server, folder_id, folder_dir)
+    finally:
+        os.rename(away, folder_dir)
+
+    assert answers == [False], "the share must answer the location check"
+    [back] = set(parked) - set(deleted)
+    assert sorted(
+        os.path.basename(p.file_path) for p in _pictures(server, folder_dir)
+    ) == sorted(["kept.png", os.path.basename(back)]), (
+        "a file still on the share must keep its row"
+    )
+
+
+def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A stat inside the write would hold up every write while a share hangs."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    os.remove(gone)
+    writer = server.vault.db.run_task(lambda _session: threading.current_thread())
+
+    looked_from = _looked_from(monkeypatch, "isfile", gone)
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+
+    assert looked_from, "no look at the path was recorded"
+    assert writer not in looked_from, "the sweep looked at the disk inside its write"

@@ -427,10 +427,12 @@ number as its stack badge.
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
 - **`set_ids` rides the same `fields=grid` projection (#3320)** and is also
-  listing-only. The SPA keeps it current from its own membership calls
+  listing-only. The SPA patches it at once from its own membership calls
   (`onSetMembershipChange`), not from the per-card metadata refresh. A
-  resource-scoped token reads it as `null`. An undo of a membership change does
-  not update it until the next fetch.
+  resource-scoped token reads it as `null`. Every membership change (the set
+  routes, a set's deletion, a smart set's refresh, an applied move, and the
+  undo and redo of any of them) also sends an `updated` event of its own with
+  `fields: ["set_ids"]`, naming the pictures whose sets changed; see §8.2.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved
@@ -2116,8 +2118,8 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 - `groups`: position order. `tag_count` counts every tag filed in the group, library or not.
 - `tags`: **only** tags some picture carries (sentinels excluded), name → group id. A
   filed tag no picture carries is not here; read it from the listing.
-- `ungrouped_count`: library tags with no filing. `all_count`: distinct known tags,
-  filed or in the library.
+- `ungrouped_count`: tags some picture outside the Scrapheap carries, with no filing.
+  `all_count`: distinct known tags, filed or in the library.
 
 **The listing** (`GET /tag_groups/tags`):
 
@@ -2125,8 +2127,9 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 {"total": 114066, "tags": [{"tag": "arisel uwu", "count": 18, "group_id": 3}]}
 ```
 
-- `group=<id>`: every tag filed there; `count` is the library's pictures carrying the
-  tag (0 when none). `group=none`: library tags with no filing (`group_id` null).
+- `group=<id>`: every tag filed there; `count` is the pictures outside the Scrapheap
+  carrying the tag (0 when none). `group=none`: library tags with no filing
+  (`group_id` null).
   `group=all`: the union, with `group_id` null for an unfiled tag.
 - `q`: case-insensitive substring (max 200 characters). `total` counts every match,
   not the page. `sort=pictures`: count descending, then name; `sort=name`: name ascending.
@@ -2535,7 +2538,7 @@ The backend's [EventType](../pixlstash/event_types.py) enum names are **not** se
 | `source` | `"ui"` \| `"external"` | Coarse origin class. `"ui"` = an attributable owner action through the SPA; `"external"` = work that originated outside the UI (watch/reference folders, external API writes, background ML finishers, externally-run ComfyUI). Defaults to `"external"`. |
 | `origin_client_id` | `string` \| `null` | The `X-Client-Id` of the originating tab, or `null` for background/external work. **The primary signal** — a tab recognises the echo of its own change by matching this against its own id. |
 | `picture_ids` | `number[]` | Affected picture ids. |
-| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Four values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3) and `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call). See §8.2. |
+| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Five values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3), `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call) and `set_ids` (the sets the picture is in, a listing value re-read the same way). See §8.2. |
 | `change_kind` | `"added"` \| `"updated"` \| `"removed"` \| `"restored"` (optional) | Set at the emit site where cheap (`removed` on deletes is free; `added` is implicit for `picture_imported`). **Omitted entirely when unset** — the SPA infers `added` for `picture_imported` and falls back to `updated` otherwise. `"restored"` is a scrapheap comeback (undo of a move, or `POST /pictures/scrapheap/restore`): the card returns, but the picture is **not** new to the vault, so the sidebar must not raise its NEW marker for it. The value set is a closed allowlist on **both** ends — `WsBroadcasterMixin.CHANGE_KINDS` and `resolveChangeKind` — and each silently degrades an unknown kind (the backend drops the field, the SPA falls back to `updated`), so the two move together or not at all. |
 
 Per-type payload specifics (all carry the envelope fields above):
@@ -2593,8 +2596,8 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
 4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.
 
-Two field classes are decided **before** the origin dispatch, because for both
-of them the origin makes no difference to what has to happen:
+Three field classes are decided **before** the origin dispatch, because for
+all of them the origin makes no difference to what has to happen:
 
 - **Card-content fields** (`detections`, `faces`, `pixels`) → never a pill and never a
   reshuffle. `detections` and `faces` take a targeted per-card `refreshGridImage`; `pixels`
@@ -2627,8 +2630,12 @@ of them the origin makes no difference to what has to happen:
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must
   not happen while a ghost window is open.
+- **Set facets** (`set_ids`) → **one batched** `refreshSetIds(ids)` read
+  (`POST /picture_sets/membership`) that rewrites the named cards' set tabs,
+  for every origin, so this tab's own undo lands too. Only the tabs change, so
+  it is not deferred under an open lightbox.
 
-Both require **every** named field to be in the class. Mixed fields fall through
+All three require **every** named field to be in the class. Mixed fields fall through
 to the ordinary dispatch, so a cover that also gained a score still gets the
 sort treatment its own (separate) announcement carries.
 

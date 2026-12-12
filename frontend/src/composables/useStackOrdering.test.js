@@ -101,38 +101,53 @@ describe("useStackOrdering: the order an open stack offers", () => {
 
 // The lightbox's filmstrip draws an open stack in stack order, cover first,
 // whatever the grid is sorted by; the grid has to lay it out the same way.
-describe("useStackOrdering: the mark round an open stack (#3670)", () => {
+describe("useStackOrdering: the mat round an open stack", () => {
   const run = [member(1, 0, { stackIndex: 4 }), member(2, 1), member(3, 2)];
-  const other = { id: 9, stack_id: 8 };
+  const loose = { id: 9 };
+  const closed = { id: 10, stack_id: 8 };
 
-  it("draws the outline's sides only where the run starts and ends", () => {
+  it("closes the mat only where the run starts and ends", () => {
     const stack = makeStack(run);
-    const sides = (img, prev, next) =>
-      stack.getStackRunMark(img, prev, next).class;
-    expect(sides(run[0], other, run[1])).toEqual({
-      "stack-run-mark--start": true,
-      "stack-run-mark--end": false,
-    });
-    expect(sides(run[1], run[0], run[2])).toEqual({
-      "stack-run-mark--start": false,
-      "stack-run-mark--end": false,
-    });
-    expect(sides(run[2], run[1], undefined)).toEqual({
-      "stack-run-mark--start": false,
-      "stack-run-mark--end": true,
-    });
+    const ends = (img, prev, next) => {
+      const cls = stack.getStackRunMark(img, prev, next).class;
+      return [cls["stack-run-mark--start"], cls["stack-run-mark--end"]];
+    };
+    expect(ends(run[0], loose, run[1])).toEqual([true, false]);
+    expect(ends(run[1], run[0], run[2])).toEqual([false, false]);
+    expect(ends(run[2], run[1], undefined)).toEqual([false, true]);
+  });
+
+  it("shares a seam only with a member of another open stack", () => {
+    // Beside a loose picture, a closed stack or its own stack the member takes
+    // the whole seam; beside another open stack, half, so neither covers the
+    // other.
+    const stack = makeStack(run);
+    const shares = (img, prev, next) => {
+      const cls = stack.getStackRunMark(img, prev, next).class;
+      return [
+        cls["stack-run-mark--share-start"],
+        cls["stack-run-mark--share-end"],
+      ];
+    };
+    expect(shares(run[0], loose, run[1])).toEqual([false, false]);
+    expect(shares(run[1], run[0], run[2])).toEqual([false, false]);
+    expect(shares(run[2], run[1], closed)).toEqual([false, false]);
+    stack.expandedStackIds.value = new Set(["7", "8"]);
+    expect(shares(run[2], run[1], closed)).toEqual([false, true]);
+    expect(shares(run[0], closed, run[1])).toEqual([true, false]);
   });
 
   it("passes the stack's hue only, so no row can change its lightness", () => {
     const stack = makeStack(run);
-    expect(stack.getStackRunMark(run[0], other, run[1]).style).toEqual({
+    expect(stack.getStackRunMark(run[0], loose, run[1]).style).toEqual({
       "--stack-hue": 183,
     });
+    expect(stack.getStackMatHue(run[0])).toBe(183);
   });
 
   it("draws nothing for a closed stack or a colour it cannot read", () => {
     const stack = makeStack(run);
-    expect(stack.getStackRunMark(other, null, null)).toBeNull();
+    expect(stack.getStackRunMark(closed, null, null)).toBeNull();
     const odd = member(4, 3, { stackColor: "#3b82f6" });
     expect(stack.getStackRunMark(odd, run[2], null)).toBeNull();
   });

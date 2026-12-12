@@ -85,6 +85,11 @@ const CARD_CONTENT_FIELDS = new Set([
 // its own grid after the write, so only the other tabs re-read theirs.
 const STACK_FACET_FIELDS = new Set(["stack_count", "stack_id"]);
 
+// `set_ids` is the other listing-only card value: the sets a card draws as
+// tabs. It changes nothing the grid sorts or filters on in its own event, so
+// it gets one batched re-read for every origin, the own tab's undo included.
+const SET_FACET_FIELDS = new Set(["set_ids"]);
+
 function isStackUpdatedSortValue(value) {
   return String(value || "").toUpperCase() === "STACK_UPDATED_AT";
 }
@@ -140,7 +145,7 @@ function createSyncScheduler() {
 /**
  * @param {Object} deps
  * @param {() => string|null} deps.getMyClientId   Active tab's client id.
- * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, applyRotatedCards, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
+ * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
@@ -768,6 +773,18 @@ export function useGridRealtimeSync(deps) {
       }
       grid.refreshStackFacets?.(pictureIds);
       return { action: TARGETED, reason: "stack-facet-refresh" };
+    }
+
+    // Set-membership-only update: only the cards' tabs change, which an open
+    // lightbox's frozen filmstrip does not draw, so nothing is deferred.
+    if (
+      changeKind === "updated" &&
+      fields.length &&
+      fields.every((field) => SET_FACET_FIELDS.has(field)) &&
+      pictureIds.length
+    ) {
+      void grid.refreshSetIds?.(pictureIds);
+      return { action: TARGETED, reason: "set-facet-refresh" };
     }
 
     if (originClientId && myClientId && originClientId === myClientId) {

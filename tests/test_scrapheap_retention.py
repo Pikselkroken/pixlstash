@@ -2440,6 +2440,117 @@ def test_the_purge_reaps_a_file_deleted_on_a_present_mount(
     assert _get_picture(server, away_id) is None
 
 
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+@pytest.mark.parametrize(
+    "locked_folder, mode",
+    [("", 0o444), ("locked", 0o444), ("locked", 0o000)],
+    ids=["library-folder-read-only", "subfolder-read-only", "subfolder-no-access"],
+)
+def test_a_folder_that_cannot_be_entered_keeps_its_pictures(
+    server, tmp_path, locked_folder, mode
+):
+    """A folder without execute permission hides its files from
+    ``os.path.isfile``, yet with read permission it still lists their names,
+    and a subfolder's library folder lists the subfolder. Neither the purge nor
+    the start-up cleanup may read its picture as deleted."""
+    refs = tmp_path / "refs"
+    locked = refs / locked_folder
+    locked.mkdir(parents=True)
+    picture_id, path = _make_reference_picture(
+        server, str(refs), os.path.join(locked_folder, "a.png"), allow_delete=True
+    )
+
+    os.chmod(locked, mode)
+    try:
+        assert _purge(server, picture_id)["purged"] == 0
+        server._cleanup_missing_pictures()
+    finally:
+        os.chmod(locked, 0o755)
+    assert _get_picture(server, picture_id) is not None
+    assert _ledger_flags_for(server, path) == []
+
+
+def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
+    """The other direction: a subfolder that was really removed, below a
+    library folder that still lists a file, is not an unreadable folder, so
+    its picture is purged and recorded as removed."""
+    other = tmp_path / "other"
+    (other / "gone").mkdir(parents=True)
+    (other / "notes.txt").write_text("kept")
+    gone_id, gone = _make_reference_picture(
+        server, str(other), os.path.join("gone", "b.png"), allow_delete=True
+    )
+
+    shutil.rmtree(other / "gone")
+    assert _purge(server, gone_id)["purged"] == 1
+    assert _ledger_flags_for(server, gone) == [True]
+
+
+@pytest.mark.parametrize("broken", ["link-loop", "name-too-long"])
+def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, broken):
+    """A subfolder that became a link to itself, or a stored name too long for
+    the file system, cannot hold the file, so the picture is purged as a
+    deleted one, not kept as one in a folder that cannot be read."""
+    refs = tmp_path / "refs"
+    (refs / "sub").mkdir(parents=True)
+    picture_id, path = _make_reference_picture(
+        server, str(refs), os.path.join("sub", "a.png"), allow_delete=True
+    )
+    if broken == "link-loop":
+        shutil.rmtree(refs / "sub")
+        os.symlink("sub", refs / "sub")
+    else:
+        path = os.path.join(str(refs), "x" * 300, "a.png")
+
+        def _repoint(session: Session):
+            pic = session.get(Picture, picture_id)
+            pic.file_path = path
+            session.add(pic)
+            session.commit()
+
+        server.vault.db.run_task(_repoint)
+
+    assert _purge(server, picture_id)["purged"] == 1
+    assert _ledger_flags_for(server, path) == [True]
+
+
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+def test_a_folder_that_cannot_be_entered_is_named_as_a_cause(server, tmp_path, caplog):
+    """The purge and Delete forever, keeping a picture in a folder that cannot
+    be entered, name a folder that cannot be read among the causes, not only
+    an unplugged drive or a network share."""
+    client = _client(server)
+    locked = tmp_path / "refs" / "locked"
+    locked.mkdir(parents=True)
+    picture_id, _ = _make_reference_picture(
+        server, str(locked.parent), os.path.join("locked", "a.png"), allow_delete=True
+    )
+    assert client.delete(f"/pictures/{picture_id}").status_code == 200
+
+    os.chmod(locked, 0o000)
+    try:
+        assert _purge(server, picture_id)["purged"] == 0
+        _delete_forever(client, False)
+    finally:
+        os.chmod(locked, 0o755)
+
+    causes = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(
+            ("MissingFilePurgeTask: SKIPPING", "Delete-forever: cannot reach")
+        )
+    ]
+    assert len(causes) == 2
+    assert all("cannot be read" in cause for cause in causes), causes
+
+
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     server, tmp_path, monkeypatch
 ):

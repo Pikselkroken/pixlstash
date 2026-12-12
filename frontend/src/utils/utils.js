@@ -177,6 +177,60 @@ export function getStackHue(color) {
   return Number.isFinite(hue) ? hue : null;
 }
 
+const STACK_EDGE_SOLID = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+/**
+ * The parts of span `own` that none of `spans` covers.
+ *
+ * @param {[number, number]} own
+ * @param {Array<[number, number]>} spans
+ * @returns {Array<[number, number]>} in order along the row.
+ */
+export function spanGaps(own, spans) {
+  const gaps = []
+  let x = own[0]
+  const sorted = [...spans].sort((p, q) => p[0] - q[0])
+  for (const [a, b] of sorted) {
+    if (b <= x) continue
+    if (a >= own[1]) break
+    if (a > x) gaps.push([x, a])
+    x = b
+  }
+  if (x < own[1]) gaps.push([x, own[1]])
+  return gaps
+}
+
+/**
+ * A CSS background image that paints `--stack-mat` over the parts of span
+ * `own` that `spans` cover, and nothing elsewhere: one top or bottom edge of
+ * an open-stack member, drawn only where it faces what `spans` names.
+ *
+ * Spans are along the row, in any one unit: pixels in the justified grid,
+ * columns in the square grid (where the answer is always all or nothing).
+ *
+ * @param {[number, number]} own - the member's span.
+ * @param {Array<[number, number]>} spans
+ * @returns {string} solid, `none`, or a stripe, its stops in px from the
+ *   member's left.
+ */
+export function stackEdgeStripe(own, spans) {
+  const parts = spans
+    .map(([a, b]) => [Math.max(a, own[0]) - own[0], Math.min(b, own[1]) - own[0]])
+    .filter(([a, b]) => b > a)
+    .sort((p, q) => p[0] - q[0])
+  if (!parts.length) return 'none'
+  const width = own[1] - own[0]
+  if (parts.length === 1 && parts[0][0] <= 0 && parts[0][1] >= width) {
+    return STACK_EDGE_SOLID
+  }
+  const stops = parts.flatMap(([a, b]) => [
+    `transparent ${a}px`,
+    `var(--stack-mat) ${a}px ${b}px`,
+    `transparent ${b}px`,
+  ])
+  return `linear-gradient(to right, ${stops.join(', ')})`
+}
+
 /**
  * Renormalise a stack colour for the badge glyph, or null if it is not an
  * `hsl()` colour.

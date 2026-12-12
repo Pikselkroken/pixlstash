@@ -59,6 +59,7 @@ from pixlstash.services.model_mover import (
     file_digest,
     file_signature,
     publish_no_clobber,
+    require_as_planned,
     require_space,
     same_device,
     unlink_source,
@@ -394,6 +395,15 @@ def _copy_in(
         # Our own copy, proven free above: it goes, and the download stays.
         discard_partial(target)
         return outcome, None
+    try:
+        # The row names the copy by path: the default folder swapped for a link
+        # to Downloads since the publication has the row naming the download.
+        require_as_planned(os.path.dirname(target))
+    except OSError as exc:
+        logger.error(
+            "Copied %s to %s, but kept the download: %s", source_path, target, exc
+        )
+        return outcome, model_id
     # The copy is of the bytes read; a download that grew while they were read
     # (a resumed `curl -C`) has more than that, so it is kept, not unlinked.
     if not unlink_source(source_path, before):

@@ -7,9 +7,13 @@ import { effectScope, ref } from "vue";
 
 vi.mock("../api/pictureSets.js", () => ({
   bulkAddPicturesToSet: vi.fn(async () => ({ added: 1 })),
+  getPictureSetMembership: vi.fn(async () => ({})),
 }));
 
-import { bulkAddPicturesToSet } from "../api/pictureSets.js";
+import {
+  bulkAddPicturesToSet,
+  getPictureSetMembership,
+} from "../api/pictureSets.js";
 import { useEntityListsStore } from "../stores/useEntityListsStore";
 import {
   endSetDrag,
@@ -31,7 +35,7 @@ function dataTransfer() {
   };
 }
 
-function setup({ selected = [] } = {}) {
+function setup({ selected = [], pending = ref(null) } = {}) {
   setActivePinia(createPinia());
   const entityLists = useEntityListsStore();
   entityLists.$patch((state) => {
@@ -50,6 +54,7 @@ function setup({ selected = [] } = {}) {
     useGridSetTabs({
       allGridImages: images,
       lastFetchedGridImages: images,
+      pendingGridImages: pending,
       selectedImageIds: ref(selected),
       viewedSetIds: ref([]),
       isReadOnly: ref(false),
@@ -123,6 +128,60 @@ describe("useGridSetTabs", () => {
     expect(api.cardSetTabs(images.value[1]).map((s) => s.id)).toEqual([2]);
     notifySetMembershipChange(1, [10], false);
     expect(images.value[0].set_ids).toEqual([2]);
+    scope.stop();
+  });
+
+  it("re-reads the set_ids of the cards an event names", async () => {
+    // 10 left set 1 (an undo); 11 joined 2 and 3; 99 is a stack mate off
+    // screen; 12 is not named, so it keeps its tabs.
+    getPictureSetMembership.mockResolvedValueOnce({ 2: [11, 99], 3: [11] });
+    const { api, images, scope } = setup();
+    images.value[2].set_ids = [1];
+    await api.refreshSetIds([10, 11]);
+    expect(getPictureSetMembership).toHaveBeenCalledWith([10, 11], {
+      includeDeleted: true,
+    });
+    expect(images.value.map((img) => img.set_ids)).toEqual([[], [2, 3], [1]]);
+    scope.stop();
+  });
+
+  it("keeps the newer read when an older one answers after it", async () => {
+    // An undo's read (10 back in set 1) is still out when the redo's read
+    // (10 out of every set) answers.
+    let answerUndo;
+    getPictureSetMembership
+      .mockReturnValueOnce(new Promise((resolve) => (answerUndo = resolve)))
+      .mockResolvedValueOnce({});
+    const { api, images, scope } = setup();
+    const undo = api.refreshSetIds([10]);
+    await api.refreshSetIds([10]);
+    answerUndo({ 1: [10] });
+    await undo;
+    expect(images.value[0].set_ids).toEqual([]);
+    scope.stop();
+  });
+
+  it("writes the card that replaced the one it read", async () => {
+    let answer;
+    getPictureSetMembership.mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve)),
+    );
+    const { api, images, scope } = setup();
+    const read = api.refreshSetIds([11]);
+    // A card refresh swaps in new row objects while the read is out.
+    images.value = images.value.map((img) => ({ ...img }));
+    answer({ 2: [11] });
+    await read;
+    expect(images.value[1].set_ids).toEqual([2]);
+    scope.stop();
+  });
+
+  it("writes the list parked for the lightbox's close", async () => {
+    getPictureSetMembership.mockResolvedValueOnce({ 2: [11] });
+    const pending = ref([{ id: 11, set_ids: [] }]);
+    const { api, scope } = setup({ pending });
+    await api.refreshSetIds([11]);
+    expect(pending.value[0].set_ids).toEqual([2]);
     scope.stop();
   });
 });

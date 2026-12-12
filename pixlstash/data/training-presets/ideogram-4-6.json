@@ -1,0 +1,178 @@
+{
+  "id": "ideogram-4-6",
+  "version": 1,
+  "min_ai_toolkit": "0.14.2",
+  "label": "Ideogram 4.6",
+  "requires_arch": "ideogram4",
+  "template": "zimage-turbo-lora",
+  "divisibility": 16,
+  "captions": "description",
+  "locked": {
+    "model.arch": "ideogram4.6",
+    "model.name_or_path": "ideogram-ai/Ideogram-4.6-dev-Comfy",
+    "model.assistant_lora_path": "ostris/ideogram_4_training_adapter/ideogram46_training_adapter_v1.safetensors",
+    "datasets[*].cache_latents_to_disk": true,
+    "network.network_kwargs.ignore_if_contains": [],
+    "train.noise_scheduler": "flowmatch",
+    "sample.sampler": "flowmatch"
+  },
+  "defaults": {
+    "datasets[*].resolution": [512, 768, 1024],
+    "train.timestep_type": "linear",
+    "train.optimizer": "adamw8bit",
+    "train.batch_size": 1,
+    "save.save_every": 250,
+    "sample.sample_every": 250
+  },
+  "inference_target": "dev",
+  "preview": {
+    "dev": {
+      "sample.sample_steps": 12,
+      "sample.guidance_scale": 1,
+      "sample.width": 1024,
+      "sample.height": 1024
+    }
+  },
+  "subject": {
+    "person": {
+      "datasets[*].caption_dropout_rate": 0.05,
+      "train.content_or_style": "balanced"
+    },
+    "style": {
+      "datasets[*].caption_dropout_rate": 0.1,
+      "train.content_or_style": "style"
+    },
+    "thing": {
+      "datasets[*].caption_dropout_rate": 0.05,
+      "train.content_or_style": "balanced"
+    }
+  },
+  "effort": {
+    "gentle": {
+      "steps_per_picture": 50,
+      "min_steps": 500,
+      "max_steps": 1200,
+      "train.lr": 0.0001,
+      "network.linear": 16
+    },
+    "standard": {
+      "steps_per_picture": 75,
+      "min_steps": 750,
+      "max_steps": 2000,
+      "train.lr": 0.0001,
+      "network.linear": 32
+    },
+    "strong": {
+      "steps_per_picture": 100,
+      "min_steps": 1000,
+      "max_steps": 2500,
+      "train.lr": 0.0001,
+      "network.linear": 32
+    }
+  },
+  "fit": {
+    "auto": ["q8", "q8_cached", "q8_low_vram", "q8_offload"],
+    "save_memory": ["q8_offload"],
+    "best_quality": ["q8", "q8_cached", "q8_low_vram"]
+  },
+  "hardware_profiles": {
+    "q8": {
+      "label": "8-bit model · text encoder on the GPU",
+      "vram_mb": 29600,
+      "ram_mb": 33000,
+      "max_bucket": 1024,
+      "max_rank": 32,
+      "max_batch": 1,
+      "evidence": "derived",
+      "settings": {
+        "model.quantize": true,
+        "model.quantize_te": true,
+        "model.low_vram": false,
+        "model.layer_offloading": false,
+        "model.layer_offloading_transformer_percent": 1.0,
+        "model.layer_offloading_text_encoder_percent": 1.0,
+        "train.cache_text_embeddings": false,
+        "model.qtype": "convrot8",
+        "model.qtype_te": "convrot8"
+      }
+    },
+    "q8_cached": {
+      "label": "8-bit model · captions encoded once",
+      "vram_mb": 25200,
+      "ram_mb": 33000,
+      "max_bucket": 1024,
+      "max_rank": 32,
+      "max_batch": 1,
+      "evidence": "derived",
+      "settings": {
+        "model.quantize": true,
+        "model.quantize_te": true,
+        "model.low_vram": false,
+        "model.layer_offloading": false,
+        "model.layer_offloading_transformer_percent": 1.0,
+        "model.layer_offloading_text_encoder_percent": 1.0,
+        "train.cache_text_embeddings": true,
+        "model.qtype": "convrot8",
+        "model.qtype_te": "convrot8"
+      }
+    },
+    "q8_low_vram": {
+      "label": "8-bit model · loaded one part at a time",
+      "vram_mb": 18500,
+      "ram_mb": 33000,
+      "max_bucket": 1024,
+      "max_rank": 32,
+      "max_batch": 1,
+      "evidence": "derived",
+      "settings": {
+        "model.quantize": true,
+        "model.quantize_te": true,
+        "model.low_vram": true,
+        "model.layer_offloading": false,
+        "model.layer_offloading_transformer_percent": 1.0,
+        "model.layer_offloading_text_encoder_percent": 1.0,
+        "train.cache_text_embeddings": true,
+        "model.qtype": "convrot8",
+        "model.qtype_te": "convrot8"
+      }
+    },
+    "q8_offload": {
+      "label": "8-bit model · 60% of layers in RAM",
+      "vram_mb": 11600,
+      "ram_mb": 33000,
+      "max_bucket": 1024,
+      "max_rank": 32,
+      "max_batch": 1,
+      "evidence": "derived",
+      "settings": {
+        "model.quantize": true,
+        "model.quantize_te": true,
+        "model.low_vram": true,
+        "model.layer_offloading": true,
+        "model.layer_offloading_transformer_percent": 0.6,
+        "model.layer_offloading_text_encoder_percent": 0.6,
+        "train.cache_text_embeddings": true,
+        "model.qtype": "convrot8",
+        "model.qtype_te": "convrot8"
+      }
+    }
+  },
+  "sources": {
+    "locked": "ai-toolkit extensions_built_in/diffusion_models/ui.tsx (ideogram4.6) and ideogram4/ideogram46.py: arch ideogram4.6, the ostris ideogram46_training_adapter_v1 assistant LoRA (live on the transformer while training, off while sampling, never merged), flowmatch scheduler and sampler, no LoRA exclusions. name_or_path is ideogram-ai/Ideogram-4.6-dev-Comfy, not the UI's diffusers repo: with convrot8 ai-toolkit (src/checkpoints46.py) then loads Ideogram's own int8 convrot transformer (9.6 GB) and Qwen3-VL-8B text encoder files as they are, the same files ComfyUI runs, where the diffusers repo would download the bf16 weights and quantise them. Ideogram gates its weights on Hugging Face: the owner accepts the licence there and sets a Hugging Face token. The first run downloads about 19 GB (both int8 files and the VAE). Latents are cached, as for every recipe",
+    "requires_arch": "the Ideogram 4.6 class ships inside ai-toolkit's ideogram4 folder, which Ideogram 4 also uses, so the folder alone would offer the recipe to a checkout without 4.6. A version number cannot tell every tree apart: 0.13.44 and 0.14.0 checkouts exist with and without Ideogram 4.6 and its Comfy-file loading (f6c2370 reports 0.14.0), and 0.14.1 covers trees before and after 636907d, which picks the local int8 convrot files and never dequantises them. min_ai_toolkit 0.14.2 (5124595) is the first version whose every tree holds all of it",
+    "divisibility": "ideogram4.py get_bucket_divisibility: 8 for the VAE x 2 for the patch size",
+    "defaults": "ai-toolkit UI defaults for ideogram4.6 (timestep linear); adamw8bit, batch 1 and the save and sample intervals as every recipe",
+    "preview.dev": "the ui.tsx entry: Ideogram 4.6 dev is a CFG-free 12-step distill, so 12 steps at guidance 1; 1024 x 1024 is ai-toolkit's defaultIdeogramSamplesConfig. Ideogram's own LoRA recipe also compares 48 steps at CFG 3 for LoRAs trained with its 10% caption dropout; previews keep the distill's 12 steps, the way the model is run in PixlStash's workflow",
+    "captions": "descriptive sentences, never tags. Ideogram's training README recommends its structured JSON captions, which PixlStash's captioner does not write; OmniChar's Ideogram 4.6 guide trains on plain sentences or JSON alike, and PixlStash's Ideogram 4.6 workflow prompts in prose (as written, or through Ideogram's magic prompt, which expands prose). PixlStash writes no control images, so the run trains text to image; ai-toolkit's 4.6 class edits only when a dataset has them",
+    "subject": "heuristic, as for Z-Image Turbo (caption dropout 0.05; content_or_style per jobs/process/BaseSDTrainProcess.py), except style at 0.1, the caption dropout of Ideogram's own whole-image restyle recipe (ideogram-oss/ideogram4.6 examples/lora_training README); Ideogram said in its r/StableDiffusion AMA that dropout with CFG at inference gives the best results",
+    "effort": "reported: a 10-photo character run in r/StableDiffusion (OmniChar, bf16, rank 32 at 1024, lr 1e-4) had the likeness at step 500 and started repeating the training outfits after 1000, and OmniChar's guide and SimpleTuner's starter both use rank 32 at lr 1e-4 (rank 16 on small cards). So standard gives 10 pictures 750 steps, gentle 500 and strong 1000, saving every 250 steps to compare. Ideogram's own recipe (rank 256, lr 1e-5, batch 48) is for whole-image restyles, a different regime",
+    "fit": "convrot8 for both models, ai-toolkit's UI default and the format the int8 files hold; any other qtype would download the bf16 files and quantise them. No full-precision profile: the 19 GB bf16 transformer would be a second large download for a model released and run in int8",
+    "hardware_profiles": "derived from the weights and ideogram46.py's load order, never run here: the 9.6 GB int8 transformer (about 9.5B parameters), the Qwen3-VL-8B int8 text encoder (about 9.4 GB with its bf16 embedding), the 0.3 GB FLUX.2 VAE, about 0.3 GB for ostris's training adapter, about 1.2 GB of LoRA, gradients and 8-bit Adam at rank 32, about 3.5 GB of activations at 1024 and about 1 GB to encode a picture's latents; each vram_mb calibrated as MOSS-Image Base's: the derived peak plus 0.6 GB of CUDA context, x1.08 and x1.1. A cross-check, not a measurement of these setups: OmniChar's reported int8, rank 16 peaks with block swapping are 11.0 GB at 704 and 4.7 GB at 1024 with more blocks in RAM. The probe replaces these seeds with the owner's own measurement",
+    "hardware_profiles.q8.vram_mb": "derived: both int8 models resident with VAE, LoRA state and activations, 24.3 GB before calibration",
+    "hardware_profiles.q8_cached.vram_mb": "derived: both int8 models on the GPU while captions and latents are encoded, 20.6 GB before calibration; ai-toolkit unloads the text encoder afterwards, so training's 14.9 GB is lower",
+    "hardware_profiles.q8_low_vram.vram_mb": "derived: low_vram keeps each model in RAM until it is needed; training sets the peak, 14.9 GB before calibration, above the text encoder's 10.7 GB",
+    "hardware_profiles.q8_offload.vram_mb": "derived: 60% of both models' layers in RAM, as measured worthwhile on Krea 2's transformer; training with 40% of the transformer on the GPU, 9.2 GB before calibration",
+    "hardware_profiles.*.max_rank, max_batch": "the rank and batch size the figures were derived at",
+    "hardware_profiles.*.ram_mb": "derived: both int8 files, 19 GB, in RAM while they load or are parked, with about 4 GB for the trainer itself, x1.3 for what Krea 2's RAM derivation missed against its measurement, and x1.1 margin. Nothing is quantised from bf16, so no larger copy is read"
+  }
+}

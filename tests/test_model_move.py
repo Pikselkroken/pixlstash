@@ -1284,6 +1284,51 @@ def test_a_failed_repoint_does_not_discard_the_file_through_a_swapped_folder(
     assert "leads elsewhere" in report.outcomes[0].detail
 
 
+def test_the_source_is_kept_when_the_copys_folder_is_swapped_after_the_repoint(
+    two_folders, cross_device, hub, monkeypatch
+):
+    """The source goes after the row names the copy. A folder on the way to the
+    copy swapped for a link to the source's folder by then leaves the row naming
+    the source, so removing it would leave the row naming nothing."""
+    repoint = ModelMover._repoint
+
+    def repoint_then_a_swap(self, *args, **kwargs):
+        repoint(self, *args, **kwargs)
+        _swap_for_a_link(two_folders["destination_dir"], two_folders["source_dir"])
+
+    monkeypatch.setattr(ModelMover, "_repoint", repoint_then_a_swap)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.exists(two_folders["source_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert_no_dangling_rows(hub)
+
+
+def test_a_destination_reached_through_a_link_still_has_the_source_removed(
+    two_folders, cross_device, hub
+):
+    """A registered folder that is itself a link was resolved when planned, so
+    the copy's folder still leads where the plan found it."""
+    destination_dir = two_folders["destination_dir"]
+    _swap_for_a_link(destination_dir, f"{destination_dir}.real")
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert not os.path.exists(two_folders["source_path"])
+
+
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
 def test_a_duplicate_fold_during_the_move_does_not_fail_it(
     two_folders, hub, monkeypatch, force_copy
@@ -2183,6 +2228,7 @@ def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
     assert (copy / "portraits" / "unsorted").is_dir()
     assert outcome.status == STATUS_MOVED
     assert "leads elsewhere" in outcome.detail
+    assert "emptied folders were left" in outcome.detail
 
 
 def test_a_destination_swapped_for_a_link_to_the_source_is_not_compared_with_it(

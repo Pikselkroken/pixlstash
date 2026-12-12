@@ -97,14 +97,23 @@ def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path, caplog):
     fresh = scratch / f"{RESTORE_SCRATCH_PREFIX}restore2"
     stranger = scratch / "kept-by-hand"
     owners = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}kept-by-hand"
+    longer = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}capture1-mine"
     elsewhere = tmp_path / "elsewhere"
-    for folder in (old_capture, old_restore, fresh, stranger, owners, elsewhere):
+    for folder in (
+        old_capture,
+        old_restore,
+        fresh,
+        stranger,
+        owners,
+        longer,
+        elsewhere,
+    ):
         folder.mkdir(parents=True)
         (folder / "snapshot.sqlite").write_bytes(b"test-scratch")
     link = scratch / f"{SNAPSHOT_SCRATCH_PREFIX}symlink1"
     link.symlink_to(elsewhere, target_is_directory=True)
     past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
-    for folder in (old_capture, old_restore, stranger, owners, elsewhere):
+    for folder in (old_capture, old_restore, stranger, owners, longer, elsewhere):
         os.utime(folder, (past, past))
 
     with caplog.at_level(
@@ -120,7 +129,48 @@ def test_sweep_removes_only_old_scratch_named_by_its_writers(tmp_path, caplog):
     assert (fresh / "snapshot.sqlite").exists()
     assert (stranger / "snapshot.sqlite").exists()
     assert (owners / "snapshot.sqlite").exists()
+    assert (longer / "snapshot.sqlite").exists()
     assert link.is_symlink() and (elsewhere / "snapshot.sqlite").exists()
+
+
+@pytest.mark.parametrize("linked", ["snapshots", "snapshots/.tmp"])
+def test_sweep_refuses_a_scratch_folder_linked_outside_the_library(
+    tmp_path, caplog, linked
+):
+    library = tmp_path / "library"
+    outside = tmp_path / "outside"
+    link = library / linked
+    scratch = library / "snapshots" / ".tmp"
+    found = outside / scratch.relative_to(link) / f"{SNAPSHOT_SCRATCH_PREFIX}capture1"
+    found.mkdir(parents=True)
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    os.utime(found, (past, past))
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside, target_is_directory=True)
+
+    with caplog.at_level(
+        logging.WARNING, logger="pixlstash.utils.snapshot_compression"
+    ):
+        sweep_snapshot_scratch(str(library))
+
+    assert found.exists()
+    assert "outside the library" in caplog.text
+
+
+def test_sweep_follows_links_that_stay_inside_the_library(tmp_path):
+    library = tmp_path / "library"
+    kept_elsewhere = library / "kept-elsewhere"
+    old = kept_elsewhere / ".tmp" / f"{SNAPSHOT_SCRATCH_PREFIX}capture1"
+    old.mkdir(parents=True)
+    past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+    os.utime(old, (past, past))
+    (library / "snapshots").symlink_to(kept_elsewhere, target_is_directory=True)
+    library_link = tmp_path / "library-link"
+    library_link.symlink_to(library, target_is_directory=True)
+
+    sweep_snapshot_scratch(str(library_link))
+
+    assert not old.exists()
 
 
 def test_sweep_goes_on_past_an_entry_whose_type_cannot_be_read(tmp_path, monkeypatch):

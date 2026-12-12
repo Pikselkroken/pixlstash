@@ -1303,7 +1303,10 @@ made. A move (`assign`) and an import both write False.
   `read_map_in_session`: groups with `tag_count`, the filings of library tags, and
   `ungrouped_count` and `all_count`. `list_tags_in_session` serves the listing.
   Its `none` and `all` modes count library pictures per tag; a group id counts only
-  that group's tags, so the cost follows the group, not the vocabulary.
+  that group's tags, so the cost follows the group, not the vocabulary. The listing
+  and `ungrouped_count` read `tag_picture_counts`, the one count of pictures per tag
+  outside the Scrapheap; `GET /tags` reads it too, narrowed to a share token's
+  pictures.
 - **Undo.** Every write goes through `_write_members`, which sets a whole batch of
   filings in chunks (one DELETE, one UPDATE per (group, provenance) pair, one
   executemany INSERT) rather than a statement per tag. `assign` writes only the tags whose group changes (a tag already in the
@@ -1552,7 +1555,7 @@ The device calls made outside a lease are counted in flight with `cuda_checkpoin
 
 ### Multi-frame sampling: videos and animated GIFs
 
-A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` whose Pillow `is_animated` is true) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, tile `i` being frame `round(i * (total - 1) / 10)`, and returns `[]` (logged, naming the frame) if any one of them cannot be read or the clip reports one frame or none, because a strip with a tile missing would put every later tile at the wrong time. Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
+A video is sampled across frames at every per-picture stage: `IMAGE_EMBEDDING` averages the CLIP embedding and aesthetic score over 3 evenly spaced frames (`VideoUtils.extract_representative_video_frames`) and keeps frame 0's dHash; `FACE_EXTRACTION` and `FACE_MODEL_REFRESH` detect on frame 0 plus every `frame_count // 3`-th frame; the Florence-2 captioner (`DescriptionWorkflow` and the plugin) tries up to 3 frames for a non-empty caption; the taggers read frame 0 through the cv2 sampler. A clip whose container reports no frame count (a WebM or MKV that a browser's recorder saved without its duration) is sampled at frame 0 alone at each of these stages. **An animated GIF takes the same path** (#1487), through `VideoUtils.is_animated_gif` (a `.gif` whose Pillow `is_animated` is true) or `is_multiframe_file` (video or animated GIF), and cv2 reads and seeks a GIF like a clip. It is consulted **only at those sampling sites**: `.gif` stays in `SUPPORTED_IMAGE_EXTS`, not `VIDEO_EXTENSIONS`, so thumbnails, export, `picture.is_video` and the player still treat it as a picture, and a one-frame GIF is a still everywhere. `.gif` is an image extension, so in the face tasks the multi-frame test has to run before the image-extension branch. The perceptual hash stays frame 0's, as a video's does, so tier-2 near-duplicates still compare first frames; the averaged embedding is what changes likeness. Faces found on a later frame have boxes measured on that frame, so every site that crops a face from the decoded first frame (face export, the tagger's quality crop, the character thumbnail) takes `frame_index == 0` faces only. **The lightbox storyboard** (#2147) is the one sampling site that refuses a partial result: `VideoUtils.extract_storyboard_frames` reads `STORYBOARD_FRAMES` (11) frames, tile `i` being frame `round(i * (total - 1) / 10)`, and returns `[]` (logged, naming the frame) if any one of them cannot be read or the clip reports one frame or none, because a strip with a tile missing would put every later tile at the wrong time. Migration `0123` NULLs `image_embedding`, `perceptual_hash`, `aesthetic_score` and `size_bin_index` on every `.gif`, so existing GIFs re-embed and their likeness pairs are rebuilt; their `Face` rows are kept, because deleting them would drop character assignments, so an existing GIF gains later-frame faces only on a manual re-scan or a face-model-pack refresh.
 
 ---
 
@@ -6324,7 +6327,7 @@ The common cause is `Picture.metadata_fields()` = every scalar column minus the 
 
 **Why the clean routes are clean is not one reason, and the difference matters for the fix.** `Picture.grid_fields()` omits `project_id`, so `fields=grid` never selects it. But `GET /pictures?fields=full` and `GET /pictures/stream` *do* select `metadata_fields()`, `project_id` included — they are clean because they declare `response_model=list[GridPicture]` / `StreamPicturesResponse` (`routes/pictures/_listing.py`), and FastAPI validates every row against that model and drops keys it does not declare (`GridPicture` sets no `extra="allow"`; verified by round-tripping a row carrying `project_id` through the model, which comes back without it). The projection and the response model are two independent filters, and only the second one is enforced on the `fields=full` path. Any change that widens `GridPicture`, or drops the `response_model=` on those routes, re-opens them without touching a single query.
 
-**`set_ids` on grid rows is withheld whole, not narrowed (#3320).** `GridPicture.set_ids` lists the sets a picture is in, so the grid can draw a tab per set. `attach_picture_set_ids` in `filter_helpers.py` fills it for `fields=grid` on `GET /pictures`, `GET /pictures/stream` and `GET /stacks/{stack_id}/pictures`, in one query per page. A resource-scoped token never gets the ids (the field reads `null`, or is absent on the stack route): the picture's other sets are outside its grant. The tabs go stale after an undo until the next fetch, because the undo's own-origin echo is suppressed and the per-card metadata refresh does not carry `set_ids`.
+**`set_ids` on grid rows is withheld whole, not narrowed (#3320).** `GridPicture.set_ids` lists the sets a picture is in, so the grid can draw a tab per set. `attach_picture_set_ids` in `filter_helpers.py` fills it for `fields=grid` on `GET /pictures`, `GET /pictures/stream` and `GET /stacks/{stack_id}/pictures`, in one query per page. A resource-scoped token never gets the ids (the field reads `null`, or is absent on the stack route): the picture's other sets are outside its grant. Every change to a picture's sets also sends a `pictures_changed` event with `fields: ["set_ids"]` naming the pictures whose sets changed (the set routes, a set's deletion, `refresh_smart_sets`, `POST /moves/apply`, and `operation_log_service._emit` for an undo or redo), and the grid re-reads those cards' sets.
 
 **The fix is `narrow_picture_project_ids(server, request, rows)`** in [`filter_helpers.py`](../pixlstash/utils/service/filter_helpers.py): the picture-row twin of `narrow_project_fields`, minus the `project_ids` list a picture payload does not carry. It re-derives the scalar from the picture's *narrowed* `PictureProjectMember` membership (batched, one query per request via `picture_project_ids_map`) instead of letting the model's own column reach the wire. Owners and unscoped tokens return on the first line, so their payload and their query count are both unchanged; only a scoped token pays for the extra read.
 
@@ -6429,12 +6432,12 @@ Four rules sit beside the registry and the gate. Each is a property of a token o
 - **Similarity uploads are capped on their size, their count and their decoded pixels.** `SEARCH_UPLOAD_MAX_FILES` and `SEARCH_UPLOAD_MAX_BYTES` bound the file count and each file's bytes; `SEARCH_UPLOAD_MAX_PIXELS` bounds one image's decoded pixels and `SEARCH_UPLOAD_MAX_TOTAL_PIXELS` the request's total (`routes/_helpers.py`). The pixel count is read from the image header by `open_search_image` before anything is decoded, because a small PNG can inflate to gigabytes, and detection holds every decoded image for the whole request. Those caps apply to `POST /pictures/face-search`, `POST /pictures/likeness-search` and `POST /characters/likeness-search`, the three READ-reachable routes that hold uploads in memory. `SearchUploadLengthMiddleware` refuses a POST to them with no `Content-Length` (411), or with one above the file count times the per-file cap plus framing allowance (413), before Starlette parses the multipart body. There is deliberately no global body cap: imports stream large files, so the bound lives on these three routes. Detection is batched across the request's images, so the cap is a budget rather than a per-file stream.
 - **The request edge.** Password login is counted per source address. `AuthService.login` keeps failures and lockouts in `_login_failures`, keyed by the real client address (`_login_source`). A failure is counted under the lock from the stored value, so concurrent failures from one source each add one, and five lock that address for 60 seconds. When the lockout ends the address gets one more check: a success clears its count, a failure arms another 60 seconds, so one source is held to one attempt a minute. The table is capped at `_MAX_LOGIN_SOURCES`, oldest first. A process-wide floor sits beside it: `_LOGIN_FLOOR_FAILURES` (30) failures from any sources within `_LOGIN_FLOOR_WINDOW_SECONDS` (600) pause password login for every source for `_LOGIN_FLOOR_PAUSE_SECONDS` (60). It is counted under the same lock. One source cannot reach it alone: its lockout holds it to about fifteen failures in ten minutes. The floor is the one place a LAN client can hold the owner's password login closed, for the pause; the owner accepts that trade. With the floor, rotated sources can still sustain about 30 password guesses a minute process-wide (30 failures, then the 60-second pause); that is the floor's design ceiling. Each source also has at most `_LOGIN_SOURCE_FAILURES` password checks in flight plus recorded failures, so a burst from one source cannot overshoot its lockout. The rate limiter (`utils/rate_limiter.py`) buckets by source address, with password login (any path ending `/login`) in a bucket of its own, so public-asset and share traffic cannot spend the owner's login allowance. Its bucket table is capped at `_MAX_TRACKED_BUCKETS` with least-recently-used eviction. Uvicorn rewrites a client address from `X-Forwarded-For` only for the peers in `forwarded_allow_ips`, which `auth.uvicorn_forwarded_allow_ips` builds from `trusted_proxies` with both loopback peers kept (`127.0.0.1`, as uvicorn's default has it, and `::1`, so a same-machine proxy over IPv6 does not make every client read as local), so the transport and `get_real_client_ip` trust the same hops. Locality is still decided by address: a request from the loopback peer, or from a private address, counts as local. A session cookie is marked `Secure` whenever the login was answered over TLS, whatever `cookie_secure` says. The remote listener logs a warning when it is enabled over plain HTTP.
 - **Accepted residuals (owner decision, no code change).** Each is stated here so a future reader does not mistake it for an oversight.
-  - *Character sources and filters* (`source_character_id`, `reference_character_id`, `character_id` and `exclude_character_id` on face search, and `reference_character_id` on `GET /pictures/{id}/character_likeness`): a picture, set or project share link can rank or filter in-grant pictures against a character outside its grant.
+  - *Character sources and filters* (`source_character_id`, `reference_character_id`, `character_id` and `exclude_character_id` on face search): a picture, set or project share link can rank or filter in-grant pictures against a character outside its grant.
   - *Forwarded-header trust and LAN-is-local*: a request from the loopback peer, or from a private address, counts as local, and uvicorn still honours `X-Forwarded-For` from loopback. A forwarding tunnel can therefore make a remote client local.
   - *Plain-HTTP remote listener*: the password and session cookie cross the LAN in cleartext when the remote listener runs without `require_ssl`. It is warned at start-up, not refused.
   - *Unauthenticated traffic*: no global ceiling. Public and share traffic is limited per source address only.
   - *Import decompression* (DC-3): `_ZipReadBudget` counts the decompressed bytes actually read, against the existing ceilings (20 GB per member, 50 GB per archive), which are unchanged. Each member is still read whole into memory, so one member can take up to its ceiling in RAM.
-- **Character sources (decided: kept as documented share-link behaviour).** A picture, set or project share link can still name any character as a similarity source (`source_character_id`, `reference_character_id` on the character-likeness sort, and `reference_character_id` on `GET /pictures/{id}/character_likeness`). The results are limited to the token's grant, but the scores for in-grant candidates are a similarity to an identity the token cannot otherwise see. The existence question is already uniform: a character that does not exist and one with no reference face both answer 422. What remains is the similarity itself. The same decision covers the `exclude_character_id` and `character_id` filters on face search, which subtract or select by an out-of-grant character's pictures. The owner chose to keep it; refusing it would break the share-link character tests in `tests/test_likeness_and_face_search.py` and `tests/test_read_token_security.py`.
+- **Character sources (decided: kept as documented share-link behaviour).** A picture, set or project share link can still name any character as a similarity source (`source_character_id` and `reference_character_id` on the character-likeness sort). The results are limited to the token's grant, but the scores for in-grant candidates are a similarity to an identity the token cannot otherwise see. The existence question is already uniform: a character that does not exist and one with no reference face both answer 422. What remains is the similarity itself. The same decision covers the `exclude_character_id` and `character_id` filters on face search, which subtract or select by an out-of-grant character's pictures. The owner chose to keep it; refusing it would break the share-link character tests in `tests/test_likeness_and_face_search.py` and `tests/test_read_token_security.py`. The single-picture score is the exception: `GET /pictures/{id}/character_likeness` returns one number for one character and no pictures, so the gate refuses (403) a resource-scoped token's `reference_character_id` outside `fetch_scope_allowed_character_ids`, and its `character_id` filter likewise, since naming a person there says whether the picture has a face named as them. The route names both parameters in `RoutePolicy.character_query_params`, which `AuthzGate._enforce_policy` checks after the similarity sources; a non-numeric id and one that names no character get the same 403, while the filter keywords `ALL` and `UNASSIGNED` (and an empty value) pass. Under `UNASSIGNED` the route counts only the faces named as the token's people and the memberships of its sets, the `AssignmentScope` rule of the No character and In no set views.
 
 ---
 
@@ -6746,12 +6749,18 @@ and updates `file_path` on the existing row instead.
   scan overlapping the move engine's rename-then-repoint window repoints the row
   instead of destroying it.
   Both deleters decide from rows read before their write is queued, so each
-  re-checks a row on the writer before deleting it: `delete_removed` and
-  `MissingFilePurgeTask._purge_pictures` keep a row whose `file_path` changed
-  since the read (the move-pictures route moves the file first and repoints the
-  row after) or whose file is back at the path that was read. The next pass
-  judges the row as it is then. The purge also writes no `DeletedFileLog` entry
-  for a row it kept.
+  checks a row again before deleting it. Just before the write is queued, on
+  the task's own thread, each keeps a row whose file is back at the path that
+  was read, or whose location `file_location_is_unreachable` now finds
+  unreachable (a folder or share that dropped after the walk or after the
+  purge's first location check); the filesystem is never touched inside the
+  write, where a stat on a hung share would hold up every other write. The
+  scan passes its own folder as the only root, with the mount points it
+  recorded and found. On the writer, `delete_removed`
+  and `MissingFilePurgeTask._purge_pictures` keep a row whose `file_path`
+  changed since the read (the move-pictures route moves the file first and
+  repoints the row after). The next pass judges the row as it is then. The
+  purge also writes no `DeletedFileLog` entry for a row it kept.
   `MissingFilePurgeFinder` leaves the root's rows to the scan entirely: it takes
   `is_ready=ReferenceFolderScanFinder.root_scan_complete` so it queues nothing
   before the first root scan, and its sweep then skips `reference_folder_id IS
@@ -13078,12 +13087,12 @@ A run's parameters come from a versioned recipe and this machine's memory, never
 from the owner reading an ai-toolkit config. A recipe is a JSON file in
 `pixlstash/data/training-presets/`, loaded and schema-checked by
 `pixlstash/training/presets.py` (`validate_preset`; a broken file fails at load
-and in `tests/training/test_presets.py`). Eight ship (#2121, #2179, #2180):
+and in `tests/training/test_presets.py`). Nine ship (#2121, #2179, #2180):
 Z-Image Turbo (`DEFAULT_PRESET`), Krea 2 Raw, FLUX.2 Klein 9B Base, Chroma1
-Base, MOSS-Image Base, MiniMax H3 in two modes, image and motion, and MiniMax H3
-Image (`minimax-h3-image-model`, below).
+Base, MOSS-Image Base, MiniMax H3 in two modes, image and motion, MiniMax H3
+Image (`minimax-h3-image-model`, below) and Ideogram 4.6 (`ideogram-4-6`, below).
 `list_presets` puts the default first, because the Train dialog preselects the
-first recipe the checkout can run. All eight render over the same passthrough
+first recipe the checkout can run. All nine render over the same passthrough
 template. Every recipe locks `datasets[*].cache_latents_to_disk`: Krea
 2's VAE, encoding every step, measured 5 GB above training, and Z-Image Turbo's
 12 GB profiles are figures for cached text and latents (#2295). Krea 2's 8-bit
@@ -13215,6 +13224,21 @@ profile seats it on a 32 GB card, so a pinned 2048 is refused (`NoProfileFits`,
 measured stills at 1024, an upper bound and not a measurement of this checkpoint.
 The Train dialog lists every recipe and filters none by base model, so no dialog
 change was needed for the recipe to be offered.
+
+**Ideogram 4.6 (`ideogram-4-6`).** Arch `ideogram4.6`, with ostris's training
+adapter v1 live while training and off while previews are drawn (12 steps at
+guidance 1, the distill's own). Its class shares ai-toolkit's `ideogram4`
+folder with Ideogram 4, so `min_ai_toolkit` is 0.14.2, the first version
+whose every tree holds it and its int8 Comfy-file loading. `model.name_or_path` is
+`ideogram-ai/Ideogram-4.6-dev-Comfy`, and both models train in `convrot8`, so
+ai-toolkit loads Ideogram's own int8 files as they are, the files ComfyUI runs;
+that is why `model.qtype_te` accepts `convrot8`. The weights are gated on
+Hugging Face, so the run needs the owner's token and accepted licence. Its
+captions are descriptions: PixlStash does not write the structured JSON
+captions Ideogram recommends. Text to image only. Its steps follow a reported
+character run (likeness at step 500, overfitting after 1000 on ten pictures).
+Its profiles are `derived` from the weights, not measured. Its arch folds to
+Ideogram 4, the label its checkpoint files already read as.
 
 **A recipe's base model must fold.** A trained LoRA's shelf row stores the
 base model its header names (`ss_base_model_version`, which ai-toolkit fills

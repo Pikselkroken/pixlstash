@@ -42,6 +42,16 @@ describe("LightboxFilmstrip picks", () => {
     expect(strip.emitted("select")).toEqual([[0]]);
   });
 
+  it("asks for the run up to a thumb on a Shift-click", async () => {
+    const strip = mountStrip();
+    await strip.findAll(".filmstrip-thumb")[2].trigger("click", {
+      shiftKey: true,
+    });
+    expect(strip.emitted("pick-range")[0][0].id).toBe(3);
+    expect(strip.emitted("pick")).toBeUndefined();
+    expect(strip.emitted("select")).toBeUndefined();
+  });
+
   it("hands a right-click on a thumb to the lightbox's menu", async () => {
     const strip = mountStrip();
     await strip.findAll(".filmstrip-thumb")[1].trigger("contextmenu");
