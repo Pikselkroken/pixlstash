@@ -909,7 +909,7 @@ export const useOperationStore = defineStore("operation", () => {
    *   423 - a locked picture set froze one of the targets. A state, not a
    *         failure: the user has to unlock the set, and the server's detail
    *         names it.
-   *   else - a real error, which stays until dismissed.
+   *   else - a real error, on the error level's longest window.
    */
   function reportFailure(action, error) {
     const detail = error?.response?.data?.detail;
@@ -1090,7 +1090,6 @@ export const useOperationStore = defineStore("operation", () => {
         useNoticeStore().push({
           level: "info",
           text: `Undoing ${steps} steps…`,
-          timeout: 0,
           key: progressKey,
         });
       } catch (e) {

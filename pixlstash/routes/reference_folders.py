@@ -1551,7 +1551,7 @@ def create_router(server) -> APIRouter:
                             pic.tags_file,
                         )
                         mtime = (
-                            write_sidecar(target, ", ".join(tags))
+                            write_sidecar(target, ", ".join(tags), root)
                             if target is not None
                             else None
                         )
@@ -1570,7 +1570,7 @@ def create_router(server) -> APIRouter:
                             pic.description_file,
                         )
                         mtime = (
-                            write_sidecar(target, description)
+                            write_sidecar(target, description, root)
                             if target is not None
                             else None
                         )

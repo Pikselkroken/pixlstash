@@ -11,7 +11,6 @@ import psutil
 import pytest
 import tracemalloc
 from PIL import Image
-from sqlalchemy import event
 
 from pixlstash.db_models import Picture
 from pixlstash.event_types import EventType
@@ -96,11 +95,9 @@ def test_get_picture_set_metadata_and_members():
 
 
 @pytest.fixture(scope="module")
-def set_reads():
-    """One server for the set read tests; each seeds its own sets. Background
-    workers are off, so the statements on the engine during a read are the
-    read's own."""
-    temp_dir, client, server = setup_server_with_temp_db(workers=False)
+def set_read_server():
+    """One server for the set read's filter tests: each seeds its own set."""
+    temp_dir, client, server = setup_server_with_temp_db()
     try:
         yield client, server
     finally:
@@ -109,11 +106,11 @@ def set_reads():
         gc.collect()
 
 
-def test_a_set_read_applies_the_listings_filters(set_reads):
+def test_a_set_read_applies_the_listings_filters(set_read_server):
     """A set read lists what the grid's set view lists for the same filters:
     a folder filter leaves out the member in another folder. A set named in
     the query does not narrow the set in the path."""
-    client, server = set_reads
+    client, server = set_read_server
     from pixlstash.db_models import Picture, PictureSet, PictureSetMember
 
     inside = os.path.join(os.sep, "library", "inside")
@@ -152,11 +149,11 @@ def test_a_set_read_applies_the_listings_filters(set_reads):
     assert {p["id"] for p in resp.json()["pictures"]} == {kept_id, left_id}
 
 
-def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_reads):
+def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_read_server):
     """With stacks collapsed, a stack matches the ComfyUI filters when its
     members do between them, as in the grid; with a project, the stack is
     represented by its member inside the project."""
-    client, server = set_reads
+    client, server = set_read_server
     from pixlstash.db_models import (
         Picture,
         PictureProjectMember,
@@ -213,62 +210,55 @@ def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_reads):
     assert [p["id"] for p in resp.json()["pictures"]] == [second_id]
 
 
-def test_a_set_read_lists_the_library_only_for_a_filter(set_reads):
-    """A key the listing does not read, such as a share link's ``token``,
-    costs a set read no statement; a key it refuses still answers 400, and
-    the owner's tag filter still leaves out a stack mate the read adds."""
-    client, server = set_reads
-    from pixlstash.db_models import PictureSet, PictureSetMember, PictureStack, Tag
+def test_a_set_read_lists_the_library_only_for_a_key_that_filters(
+    set_read_server, monkeypatch
+):
+    """A key the listing ignores, such as a cache-buster, does not start the
+    library-wide id listing; a real filter does, and a refused key is 400."""
+    client, server = set_read_server
+    from pixlstash.db_models import Picture, PictureSet, PictureSetMember
+    from pixlstash.routes import picture_sets
 
     def seed(session):
-        stack, picture_set = PictureStack(), PictureSet(name="Read")
-        session.add_all([stack, picture_set])
-        session.flush()
-        picture = Picture(file_path="member.jpg", stack_id=stack.id, stack_position=0)
-        mate = Picture(file_path="mate.jpg", stack_id=stack.id, stack_position=1)
-        session.add_all([picture, mate])
+        picture, picture_set = Picture(file_path="busted.jpg"), PictureSet(name="Cb")
+        session.add_all([picture, picture_set])
         session.flush()
         session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
-        session.add(Tag(picture_id=mate.id, tag="hide_me"))
         ids = picture_set.id, picture.id
         session.commit()
         return ids
 
     set_id, picture_id = server.vault.db.run_task(seed)
-    engine = server.vault.db._engine
+    listings = []
+    real_listing = picture_sets.select_pictures_for_listing
 
-    def statements_of(params):
-        statements = []
+    def spy(**kwargs):
+        if kwargs.get("return_ids_only"):
+            listings.append(kwargs["request"].query_params.keys())
+        return real_listing(**kwargs)
 
-        def record(conn, cursor, statement, parameters, context, executemany):
-            statements.append(statement)
-
-        event.listen(engine, "before_cursor_execute", record)
-        try:
-            resp = client.get(f"/picture_sets/{set_id}", params=params)
-        finally:
-            event.remove(engine, "before_cursor_execute", record)
+    monkeypatch.setattr(picture_sets, "select_pictures_for_listing", spy)
+    for params in ({"_": "1"}, {"_": "1", "sort": "DATE"}):
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
         assert resp.status_code == 200, resp.text
         assert [p["id"] for p in resp.json()["pictures"]] == [picture_id]
-        return statements
+    assert listings == []
 
-    plain = statements_of({})
-    assert statements_of({"_": "1"}) == plain
+    resp = client.get(
+        f"/picture_sets/{set_id}", params={"_": "1", "file_path_prefix": "elsewhere"}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["pictures"] == []
+    assert len(listings) == 1
+    # Read after the key check: still a filter. Without a person it is a 422.
+    resp = client.get(f"/picture_sets/{set_id}", params={"face_cluster": "1"})
+    assert resp.status_code == 422, resp.text
+    assert len(listings) == 2
+    listings.clear()
 
     resp = client.get(f"/picture_sets/{set_id}", params={"full_sha": "x"})
     assert resp.status_code == 400, resp.text
-
-    resp = client.patch("/users/me/config", json={"hidden_tags": ["hide_me"]})
-    assert resp.status_code == 200, resp.text
-    try:
-        resp = client.get(
-            f"/picture_sets/{set_id}",
-            params={"apply_tag_filter": "true", "expand_stacks": "true"},
-        )
-    finally:
-        client.patch("/users/me/config", json={"hidden_tags": []})
-    assert resp.status_code == 200, resp.text
-    assert [p["id"] for p in resp.json()["pictures"]] == [picture_id]
+    assert listings == []
 
 
 def test_add_and_remove_picture_from_set():

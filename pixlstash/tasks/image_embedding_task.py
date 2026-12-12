@@ -149,6 +149,12 @@ class ImageEmbeddingTask(BaseTask):
                             full_path, count=3
                         )
                     ]
+                    if not images:
+                        # OpenCV answers a video it cannot open with no frames,
+                        # not an error. Raised here, it is judged below like a
+                        # load that raises, by the read error if there is one.
+                        ImageUtils.require_readable(full_path)
+                        raise ValueError("no frames could be read")
                 else:
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
