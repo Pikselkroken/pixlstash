@@ -1232,7 +1232,7 @@ class ReferenceFolderScanTask(BaseTask):
             target = writeback_path(file_path, sidecar_type, suffix, None)
             if target is None:
                 return
-            new_mtime = write_sidecar(target, export_content)
+            new_mtime = write_sidecar(target, export_content, self._resolved_path)
             if new_mtime is not None:
                 update[path_key] = target
                 update[mtime_key] = new_mtime

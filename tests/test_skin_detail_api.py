@@ -24,8 +24,14 @@ from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail.layers import default_rule
-from tests.test_skin_detail import _freckle_maps, _landmarks, _picture
-from tests.utils import API_PREFIX, bearer_client, mint_read_token
+from tests.utils import (
+    API_PREFIX,
+    bearer_client,
+    mint_read_token,
+    seeded_freckle_maps,
+    synthetic_face_landmarks,
+    synthetic_face_picture,
+)
 
 BOX = [60.0, 40.0, 360.0, 380.0]
 
@@ -33,7 +39,7 @@ BOX = [60.0, 40.0, 360.0, 380.0]
 def _fakes():
     """Fake functions standing in for the map maker and the blemish placement, keyed by (module, name)."""
 
-    lab, ext = _freckle_maps()
+    lab, ext = seeded_freckle_maps()
 
     def freckle_maps(seed):
         fields = dict(
@@ -66,7 +72,9 @@ def _fakes():
 @pytest.fixture(scope="module")
 def env():
     mp = pytest.MonkeyPatch()
-    mp.setattr(S, "face_landmarks", lambda bgr, face_id, bbox: _landmarks())
+    mp.setattr(
+        S, "face_landmarks", lambda bgr, face_id, bbox: synthetic_face_landmarks()
+    )
     for (module, name), fake in _fakes().items():
         mp.setattr(module, name, fake)
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -83,8 +91,10 @@ def env():
             assert resp.status_code == 200, resp.text
 
             image_root = server.vault.image_root
-            fitted = G.fit_face(_landmarks().lm68, _landmarks().lm106, None)
-            img = _picture(fitted)
+            fitted = G.fit_face(
+                synthetic_face_landmarks().lm68, synthetic_face_landmarks().lm106, None
+            )
+            img = synthetic_face_picture(fitted)
             rel = os.path.join("skin_test", "picture.png")
             os.makedirs(os.path.dirname(os.path.join(image_root, rel)), exist_ok=True)
             cv2.imwrite(os.path.join(image_root, rel), img)

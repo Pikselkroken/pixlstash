@@ -47,7 +47,7 @@
 // user's `1`-`9` and `X` choices.
 
 import { defineStore } from "pinia";
-import { ref, computed, onScopeDispose } from "vue";
+import { ref, computed, onScopeDispose, watch } from "vue";
 import {
   getPolicy,
   listGroups,
@@ -412,6 +412,9 @@ export const useDedupStore = defineStore("dedup", () => {
   // Each scope's own tier split, keyed like `scopeCounts`.
   const scopeByTier = ref({});
   const scopeCountsInFlight = new Map();
+  // Bumped each time the cache is dropped, so a read asked for before the
+  // drop cannot refill it with what it counted.
+  let scopeCountsEpoch = 0;
   // Concurrent mounts/router syncs for the same destination share the whole
   // open operation. Without this, both could observe the same completed scan
   // and enqueue two fresh passes before either response reached the store.
@@ -1065,6 +1068,7 @@ export const useDedupStore = defineStore("dedup", () => {
    */
   async function readCounts(extraScopes) {
     const writeSeq = countsWriteSeq;
+    const scopeEpoch = scopeCountsEpoch;
     // A scoped queue always asks for its own scope too: its Auto-stack figure
     // and tier menu come from that row.
     const asked = isScoped.value
@@ -1090,7 +1094,8 @@ export const useDedupStore = defineStore("dedup", () => {
       }
       byTier.value = data?.by_tier ?? {};
       scan.value = normalizeScan(data?.scan);
-      for (const row of data?.scopes ?? []) {
+      const rows = scopeEpoch === scopeCountsEpoch ? (data?.scopes ?? []) : [];
+      for (const row of rows) {
         const key = row.key ?? scopeKey(row.scope_type, row.scope_id);
         scopeCounts.value = {
           ...scopeCounts.value,
@@ -1121,7 +1126,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number|string} id
    * @param {Object} [options]
    * @param {boolean} [options.force=false] - bypass the cache.
-   * @returns {Promise<number|null>} the count, or null when it could not be read.
+   * @returns {Promise<number|null>} the count, or null when it could not be
+   *   read or the cache was dropped while it was on the wire.
    */
   async function fetchScopeCount(type, id, { force = false } = {}) {
     const key = scopeKey(type, id);
@@ -1129,24 +1135,47 @@ export const useDedupStore = defineStore("dedup", () => {
       return scopeCounts.value[key];
     }
     if (scopeCountsInFlight.has(key)) return scopeCountsInFlight.get(key);
+    const epoch = scopeCountsEpoch;
     const request = refreshCounts([{ scopeType: type, scopeId: id }])
       .then((data) => {
-        if (!data) return null;
+        if (!data || epoch !== scopeCountsEpoch) return null;
         const value = scopeCounts.value[key];
         return value === undefined ? 0 : value;
       })
       .finally(() => {
-        scopeCountsInFlight.delete(key);
+        if (scopeCountsInFlight.get(key) === request) {
+          scopeCountsInFlight.delete(key);
+        }
       });
     scopeCountsInFlight.set(key, request);
     return request;
   }
 
-  /** Drop the cached per-scope counts after anything that could move them. */
+  /**
+   * Drop the cached per-scope counts after anything that could move them.
+   * A read already on the wire is let go: the next caller starts its own.
+   */
   function invalidateScopeCounts() {
+    scopeCountsEpoch += 1;
+    scopeCountsInFlight.clear();
     scopeCounts.value = {};
     scopeByTier.value = {};
   }
+
+  // The server counts every scope under the queue's tier gate and threshold,
+  // and at its served default while no threshold is sent.
+  watch(
+    policyArgs,
+    (args, before) => {
+      const served = Number(policyDefaults.value?.threshold);
+      const moved =
+        args.nearEnabled !== before.nearEnabled ||
+        args.embeddingEnabled !== before.embeddingEnabled ||
+        (args.threshold ?? served) !== (before.threshold ?? served);
+      if (moved) invalidateScopeCounts();
+    },
+    { flush: "sync" },
+  );
 
   /**
    * Tick the badge down ahead of the server (a verdict, a removed picture).
@@ -1612,10 +1641,15 @@ export const useDedupStore = defineStore("dedup", () => {
   function loadMore(options = {}) {
     if (!hasMore.value || loading.value) return Promise.resolve();
     if (pageInFlight) return pageInFlight;
-    pageInFlight = fetchNextPage(options).finally(() => {
+    // `reset()` can hand the slot to a newer request while this one is on the
+    // wire; only the request that holds the slot may free it.
+    const request = fetchNextPage(options).finally(() => {
+      if (pageInFlight !== request) return;
       pageInFlight = null;
+      loadingMore.value = false;
     });
-    return pageInFlight;
+    pageInFlight = request;
+    return request;
   }
 
   /** The page request itself. Never called directly - go through `loadMore`. */
@@ -1666,8 +1700,6 @@ export const useDedupStore = defineStore("dedup", () => {
       }
     } catch (err) {
       console.warn("[dedup] failed to page the duplicate queue", err);
-    } finally {
-      loadingMore.value = false;
     }
   }
 
@@ -1688,10 +1720,11 @@ export const useDedupStore = defineStore("dedup", () => {
   function loadPrevious(options = {}) {
     if (windowStart.value <= 0 || loading.value) return Promise.resolve();
     if (prevInFlight) return prevInFlight;
-    prevInFlight = fetchPreviousPage(options).finally(() => {
-      prevInFlight = null;
+    const request = fetchPreviousPage(options).finally(() => {
+      if (prevInFlight === request) prevInFlight = null;
     });
-    return prevInFlight;
+    prevInFlight = request;
+    return request;
   }
 
   /** The upward page itself. Never called directly - go through loadPrevious. */

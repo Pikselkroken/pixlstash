@@ -33,6 +33,7 @@ import {
   workflowFilterParams,
   colourFilterParams,
   dateFilterParams,
+  faceClusterFilterParams,
 } from "../stores/useFilterStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -296,10 +297,9 @@ export function useGridFetch(
   // The Likeness filter's cluster: only in one person's view, which is the
   // only view whose clusters it numbers.
   function _appendFaceClusterParams(params) {
-    const pick = filterStore.faceClusterFilter;
-    if (!pick) return;
-    params.set("face_cluster", String(pick.cluster));
-    params.set("face_cluster_threshold", String(pick.threshold));
+    faceClusterFilterParams(filterStore).forEach(([name, value]) =>
+      params.set(name, value),
+    );
   }
 
   function _appendSelectionParams(
@@ -983,7 +983,11 @@ export function useGridFetch(
         // Unlike the id-list/search modes below, streaming writes allGridImages
         // through its own return paths and never reaches the shared lightboxOpen
         // guard. Defer the whole reconcile to lightbox close instead.
-        if (lightboxOpen.value) {
+        // Only a reload is deferred: the grid's first load has no sequence to
+        // protect, and a lightbox opened from the URL (a reload, the detached
+        // window) needs it for its filmstrip. The detached window's lightbox
+        // never closes, so a deferred first load would never arrive (#3713).
+        if (lightboxOpen.value && hasLoadedOnce.value) {
           pendingLightboxGridRefresh.value = true;
           // We started the sort progress bar above but are deferring this fetch
           // to lightbox-close, so it will never reach the completion below.
@@ -1621,6 +1625,8 @@ export function useGridFetch(
       syncExpandAllStacksFromFetchedImages();
       images = collapseStackImages(images);
       const shouldHighlight = highlightNextFetch.value && hasLoadedOnce.value;
+      // Read before this load counts as loaded: see the streaming branch.
+      const parkForLightbox = lightboxOpen.value && hasLoadedOnce.value;
       const nextIdSet = new Set(
         Array.isArray(images)
           ? images
@@ -1659,7 +1665,7 @@ export function useGridFetch(
           scrollWrapper.value.scrollTop,
         );
       }
-      if (lightboxOpen.value) {
+      if (parkForLightbox) {
         // Don't replace allGridImages while the lightbox is open - the filmstrip
         // and prev/next navigation read from it directly. Store the fetched
         // result and apply it once the lightbox closes.

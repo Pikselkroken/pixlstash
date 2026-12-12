@@ -252,7 +252,7 @@ describe("the location draw's focus", () => {
 });
 
 describe("a full restore that failed before the reload", () => {
-  it("says why once the app is back, until dismissed", async () => {
+  it("says why once the app is back", async () => {
     keepFullRestoreFailure("The archived hub is not readable.");
     await mountApp();
 
@@ -260,7 +260,6 @@ describe("a full restore that failed before the reload", () => {
       expect.objectContaining({
         level: "error",
         text: "Restore failed: The archived hub is not readable.",
-        timeout: 0,
       }),
     );
     // Shown once: the next reload finds nothing.

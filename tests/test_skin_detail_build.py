@@ -25,7 +25,7 @@ from pixlstash.skin_detail.apply import (
     save_maps,
 )
 from pixlstash.skin_detail.layers import BLEMISH_KINDS, MAX_BLEMISHES
-from tests.test_skin_detail import _landmarks, _picture
+from tests.utils import synthetic_face_landmarks, synthetic_face_picture
 
 # Landmarks the blemishes must keep clear of.
 FEATURE_VERTICES = (33, 133, 263, 362, 159, 386, 61, 291, 13, 14, 98, 327)
@@ -43,8 +43,8 @@ PAD = (
 @pytest.fixture(scope="module")
 def scene():
     """The synthetic posed face and its picture, and a freckle map made for seed 5."""
-    lm0 = _landmarks()
-    img0 = _picture(G.fit_face(lm0.lm68, lm0.lm106))
+    lm0 = synthetic_face_landmarks()
+    img0 = synthetic_face_picture(G.fit_face(lm0.lm68, lm0.lm106))
     img = np.pad(img0, ((PAD, PAD), (PAD, PAD), (0, 0)), mode="edge")
     lm = FaceLandmarks(
         lm68=lm0.lm68 + [PAD, PAD, 0], lm106=lm0.lm106 + [PAD, PAD], ref="synthetic"

@@ -61,7 +61,7 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable.
 
-**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected and removes through `bulk_remove` at any size.
+**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `POST /pictures/tags/bulk_add` takes the same body and answers the same shape for the pictures that lacked the tag; it drops each one's pending-retag sentinel, records a human POS where the tag is in the tagger's label space, and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected removes through `bulk_remove` and adds through `bulk_add` (one request per tag) at any size.
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
@@ -439,6 +439,14 @@ number as its stack badge.
   `fields: ["stack_count"]` announcement. That rule is general, not
   keep-cover-only's: any lifecycle move changes the live count of every stack it
   touched.
+- **The stacks routes announce membership** (#3681): `POST /stacks` (create,
+  append, merge), `POST /stacks/{id}/members` and `DELETE /stacks/{id}/members`
+  (remove, dissolve) emit `CHANGED_PICTURES` with
+  `fields: ["stack_count", "stack_id"]`, `change_kind: "updated"` and the
+  request's origin envelope. The ids are every row of the affected stack,
+  Scrapheap members included: for a create, the resulting stack; for a removal,
+  the stack as it was before the change. `stack_id` tells the SPA that cards must
+  fold or appear, which a badge patch cannot do (§8.2).
 
 **The frontend consumer (shipped).** `api/stacks.js` owns both URLs
 (`previewKeepCoverOnly` / `keepCoverOnly`); the copy and the two selection
@@ -2611,6 +2619,10 @@ of them the origin makes no difference to what has to happen:
   repair a stack badge. Uniform across origins for the same reason `restored`
   is: the acting tab has no optimistic local copy of a server-computed count,
   and an undo (Ctrl+Z, the toolbar, the lightbox) has no local grid op at all.
+  With `stack_id` in the list the membership moved: the acting tab still takes
+  the badge patch (it refetches after its own write), even under the
+  stack-time sort, another UI tab reloads (deferred under the lightbox), and an
+  external change raises the "View changed externally" pill.
 
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must

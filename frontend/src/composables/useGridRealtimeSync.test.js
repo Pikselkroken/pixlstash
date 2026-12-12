@@ -606,6 +606,80 @@ describe("useGridRealtimeSync: stack-facet updates (stack_count)", () => {
   });
 });
 
+// A stack made, merged or unstacked by the stacks routes. Cards have to fold
+// away or appear, which a badge patch cannot do, so another tab re-reads its
+// grid. The acting tab already refetches after its own write, so its echo
+// stays a badge patch: a second reload there is what used to blank the grid.
+describe("useGridRealtimeSync: stack membership changes (stack_id)", () => {
+  const membership = (extra) => ({
+    type: "pictures_changed",
+    picture_ids: [1, 2, 3],
+    change_kind: "updated",
+    fields: ["stack_count", "stack_id"],
+    ...extra,
+  });
+
+  it("another tab re-reads its grid", () => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: OTHER_ID }),
+    );
+    expect(res.action).toBe("reload");
+    expect(res.reason).toBe("foreign-ui-stack-membership");
+    expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(h.grid.refreshStackFacets).not.toHaveBeenCalled();
+  });
+
+  it("the acting tab does not reload: it patches badges only", () => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: MY_ID }),
+    );
+    expect(res.reason).toBe("stack-facet-refresh");
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.grid.refreshStackFacets).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  it("the acting tab does not reload under the stack-time sort either", () => {
+    const h = makeHarness({ selectedSort: "STACK_UPDATED_AT" });
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: MY_ID }),
+    );
+    expect(res.reason).toBe("stack-facet-refresh");
+    expect(h.reload).not.toHaveBeenCalled();
+  });
+
+  it("another tab reloads under the stack-time sort", () => {
+    const h = makeHarness({ selectedSort: "STACK_UPDATED_AT" });
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: OTHER_ID }),
+    );
+    expect(res.action).toBe("reload");
+    expect(h.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a change from outside the UI raises the pill, never a reload", () => {
+    const h = makeHarness();
+    const res = h.sync.handleMessage(
+      membership({ source: "external", origin_client_id: null }),
+    );
+    expect(res.action).toBe("pill");
+    expect(res.reason).toBe("external-stack-membership");
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.wsStore.addSortChangedExternalIds).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  it("another tab defers under an open lightbox", () => {
+    const h = makeHarness({ lightboxOpen: true });
+    const res = h.sync.handleMessage(
+      membership({ source: "ui", origin_client_id: OTHER_ID }),
+    );
+    expect(res.action).toBe("deferred");
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.grid.markLightboxDeferredRefresh).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("useGridRealtimeSync - pills deferred while the lightbox is open", () => {
   it("external sort-affecting update defers to lightbox close, raises no pill", () => {
     const h = makeHarness({ selectedSort: "SMART_SCORE", lightboxOpen: true });

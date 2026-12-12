@@ -48,7 +48,7 @@ from pixlstash.tasks.scrapheap_retention_purge_finder import (
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import MIGRATIONS_DIR, run_alembic, wipe_tables
+from tests.utils import MIGRATIONS_DIR, run_alembic, sqlite_variable_limit, wipe_tables
 
 # The SPA catch-all answers unmatched GETs with 200, so a wrong URL can make a
 # positive assertion vacuous. See tests/authz_guard.py.
@@ -320,7 +320,7 @@ def test_restore_brings_back_more_pictures_than_sqlite_binds(server):
 
     ids = server.vault.db.run_task(_insert)
     client = _client(server)
-    with _sqlite_variable_limit(server):
+    with sqlite_variable_limit(server):
         resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ids})
     assert resp.status_code == 200, resp.text
     assert resp.json()["restored_count"] == 1000
@@ -2674,24 +2674,6 @@ def test_startup_cleanup_warns_of_nothing_when_every_missing_row_is_locked(
     assert _get_picture(server, frozen_id) is not None
 
 
-@contextlib.contextmanager
-def _sqlite_variable_limit(server, limit: int = 999):
-    """Pin every vault connection's bound-variable limit to *limit* (999 is
-    SQLite's default before 3.32), so a thousand ids are past it."""
-    engine = server.vault.db._engine
-
-    def _set_limit(dbapi_conn, _record):
-        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
-
-    event.listen(engine, "connect", _set_limit)
-    engine.dispose()
-    try:
-        yield
-    finally:
-        event.remove(engine, "connect", _set_limit)
-        engine.dispose()
-
-
 def test_startup_cleanup_removes_more_stale_records_than_sqlite_binds(server):
     """``--cleanup-missing-pictures`` removes every stale record when there are
     more of them than one SQLite statement can bind."""
@@ -2705,7 +2687,7 @@ def test_startup_cleanup_removes_more_stale_records_than_sqlite_binds(server):
 
     server.vault.db.run_task(_insert)
 
-    with _sqlite_variable_limit(server):
+    with sqlite_variable_limit(server):
         server._cleanup_missing_pictures()
 
     remaining = server.vault.db.run_immediate_read_task(

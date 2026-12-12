@@ -78,7 +78,12 @@ const CARD_CONTENT_FIELDS = new Set([
 // every origin. The one exception is STACK_UPDATED_AT: the membership edit that
 // produced this event also advanced the stack timestamp, so that active sort
 // requires a grid reorder rather than a badge-only refresh.
-const STACK_FACET_FIELDS = new Set(["stack_count"]);
+//
+// `stack_id` rides with it when the membership itself moved: pictures were
+// stacked, merged or unstacked by the stacks routes. A badge patch cannot show
+// that, because cards have to fold away or appear. The acting tab refetches
+// its own grid after the write, so only the other tabs re-read theirs.
+const STACK_FACET_FIELDS = new Set(["stack_count", "stack_id"]);
 
 function isStackUpdatedSortValue(value) {
   return String(value || "").toUpperCase() === "STACK_UPDATED_AT";
@@ -725,12 +730,33 @@ export function useGridRealtimeSync(deps) {
       fieldsAreStackFacetsOnly(fields) &&
       pictureIds.length
     ) {
+      const ownOrigin =
+        originClientId && myClientId && originClientId === myClientId;
+      const membershipMoved = fields.includes("stack_id");
       // Membership edits advance PictureStack.updated_at. Under the special
       // stack-time sort that changes the order of the whole deck list, so a
       // badge-only refresh would leave the rows in the old order. Re-read the
-      // collapsed grid (or defer it under the frozen lightbox) instead.
-      if (isStackUpdatedSortValue(getSelectedSort())) {
+      // collapsed grid (or defer it under the frozen lightbox) instead. Not
+      // for the acting tab's own membership edit: it refetches after the
+      // write, in the new order, and a second reload would race that refetch.
+      if (
+        isStackUpdatedSortValue(getSelectedSort()) &&
+        !(membershipMoved && ownOrigin)
+      ) {
         return reloadOrDefer("stack-time-sort-changed");
+      }
+      if (membershipMoved && !ownOrigin) {
+        if (source === "ui") return reloadOrDefer("foreign-ui-stack-membership");
+        // From outside the UI: never reshuffle under the user, as for any
+        // other external change that moves cards.
+        if (deferWhileLightboxOpen()) {
+          return {
+            action: TARGETED,
+            reason: "external-stack-membership-lightbox-deferred",
+          };
+        }
+        enqueueSortPill(pictureIds);
+        return { action: PILL, reason: "external-stack-membership" };
       }
       if (deferWhileLightboxOpen()) {
         // §9.1: nothing mutates the grid under the frozen filmstrip.

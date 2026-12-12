@@ -72,6 +72,8 @@ class PictureStatsParams:
     penalised_tag_set: set[str] | None
     penalised_cooc_both: bool
     scoped_picture_ids: list[int] | None = None
+    # The Likeness filter's face cluster of the one person; None without one.
+    face_cluster_ids: set[int] | None = None
     # What the unassigned rule may count for a scoped token; None for the owner.
     assignment_scope: AssignmentScope | None = None
     favourite_only: bool = False
@@ -154,6 +156,10 @@ def _build_filtered_picture_subquery(
             stack_scope = Picture.id.in_(
                 scope_id_subquery(session, params.scoped_picture_ids)
             )
+
+    # Like the grid, the cluster narrows the pictures but not the stack scope.
+    if params.face_cluster_ids is not None:
+        pic_q = pic_q.where(Picture.id.in_(params.face_cluster_ids))
 
     if params.set_filter_ids:
         candidate_ids = fetch_set_candidate_ids(

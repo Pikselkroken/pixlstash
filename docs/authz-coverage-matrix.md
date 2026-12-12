@@ -137,6 +137,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
 | GET | `/api/v1/filesystem/browse` | local_owner_only |  | §16.3 host FS browse; owner + loopback/LAN/Tailscale, or remote owner iff `allow_remote_host_ops=true` (§16.3.1) |
+| GET | `/api/v1/filesystem/places` | local_owner_only |  | §16.3 host FS read: the host's drives, mounted disks and Home/Pictures/Downloads for the folder picker, each filtered through `validate_reference_folder_path` and `filesystem_roots`; takes no path; owner + loopback/LAN/Tailscale, or remote owner iff `allow_remote_host_ops=true` (§16.3.1) |
 | POST | `/api/v1/filesystem/folders` | local_owner_only |  | §16.3 host FS mkdir; owner + loopback/LAN/Tailscale, or remote owner iff `allow_remote_host_ops=true` (§16.3.1) |
 
 ### folder_structure.py (§16.3, v1.11 Phase 2)
@@ -250,6 +251,7 @@ Rationale column is empty where it equals the policy-meaning table above (e.g. `
 
 | Method | Effective path | Policy | id_param / body_ids | Rationale (current enforcement) |
 |---|---|---|---|---|
+| POST | `/api/v1/pictures/tags/bulk_add` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/tags/bulk_fetch` | scoped_list |  |  |
 | POST | `/api/v1/pictures/tags/bulk_remove` | picture_scoped | body=picture_ids |  |
 | POST | `/api/v1/pictures/tags/summary` | scoped_list |  |  |
