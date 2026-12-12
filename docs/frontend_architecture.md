@@ -4389,8 +4389,9 @@ transport** (transform offsets via the composable, or a scroll container via
 **Surface wheel dispatch (Lightbox, #2138).** The core only zooms; what a
 wheel event *means* is the surface's decision, made before it calls
 `wheelZoom`. `Lightbox.onCanvasWheel`: Ctrl/Meta+wheel always zooms (a
-trackpad pinch arrives as Ctrl+wheel), Shift+wheel always browses, the paint
-tools always zoom, and a plain wheel follows `userPrefsStore.viewerWheelAction`
+trackpad pinch arrives as Ctrl+wheel), Shift+wheel or Alt+wheel always
+browses, the paint tools always zoom, and a plain wheel follows
+`userPrefsStore.viewerWheelAction`
 (`"zoom"` default, `"browse"`). A browse step sums `normalizeWheelDelta` of
 `deltaY || deltaX` (Chromium sends Shift+wheel as horizontal `deltaX`) and
 steps one picture per 100 px (a line- or page-mode event, Firefox's wheel,

@@ -4395,10 +4395,11 @@ function handleMediaDragStart(event) {
 }
 
 /** The canvas wheel. Ctrl/Meta+wheel always zooms (a trackpad pinch arrives
- * as Ctrl+wheel), Shift+wheel always browses, painting always zooms, and the
- * plain wheel follows the user's "Mouse wheel in the viewer" setting. Zoom is
- * the shared continuous cursor-anchored model: exponential in the normalized
- * delta, the point under the pointer stays put, wheel-out clamps at fit. */
+ * as Ctrl+wheel), Shift+wheel or Alt+wheel always browses, painting always
+ * zooms, and the plain wheel follows the user's "Mouse wheel in the viewer"
+ * setting. Zoom is the shared continuous cursor-anchored model: exponential in
+ * the normalized delta, the point under the pointer stays put, wheel-out
+ * clamps at fit. */
 function onCanvasWheel(event) {
   if (!open.value) return;
   handleUserActivity();
@@ -4406,6 +4407,7 @@ function onCanvasWheel(event) {
     !event.ctrlKey &&
     !event.metaKey &&
     (event.shiftKey ||
+      event.altKey ||
       (!paintActive.value && userPrefsStore.viewerWheelAction === "browse"));
   if (browse) {
     wheelBrowse(event);
