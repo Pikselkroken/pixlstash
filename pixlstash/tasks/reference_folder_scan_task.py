@@ -26,6 +26,7 @@ from pixlstash.db_models.tag import (
     description_caption_content,
     is_tag_sentinel,
 )
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
@@ -843,8 +844,56 @@ class ReferenceFolderScanTask(BaseTask):
                     len(settling),
                 )
                 still_missing = []
-            # Each id carries the stored path the removal was decided on.
-            removals = [(pic.id, pic.file_path) for pic in still_missing]
+            # Each id carries the stored path the removal was decided on. The
+            # removal rests on the file being absent from a folder that could
+            # be read, and either can change after the walk: a file put back
+            # at the same path leaves the row unchanged, and a share that
+            # listed a folder short and then dropped makes every file in it
+            # read as deleted. Both are looked at again just before the write
+            # is queued. Here rather than inside the write: a stat on a hung
+            # share would hold up every write.
+            mounts = tuple(
+                os.path.normpath(os.path.join(resolved, relative))
+                for relative in recorded_mounts | found_mounts
+            )
+            removals: list[tuple[int, str]] = []
+            unplugged = 0
+            # A path that is gone, link included, is judged by its folder
+            # alone, so each folder is asked about once: on a share every ask
+            # lists the folder over the network. The ask comes after the last
+            # look in its folder, since a share that drops after the answer
+            # makes every later look in it find nothing.
+            vanished_by_folder: dict[str, list[tuple[Picture, str]]] = {}
+            for pic in still_missing:
+                on_disk = self._on_disk(pic.file_path)
+                # lexists, because the walk lists symlinked files, dangling
+                # ones included.
+                if os.path.lexists(on_disk):
+                    logger.info(
+                        "Reference folder %s: not deleting picture %d - its "
+                        "file is back at %s.",
+                        self._folder_path,
+                        pic.id,
+                        pic.file_path,
+                    )
+                    continue
+                vanished_by_folder.setdefault(os.path.dirname(on_disk), []).append(
+                    (pic, on_disk)
+                )
+            for vanished in vanished_by_folder.values():
+                _, on_disk = vanished[-1]
+                if file_location_is_unreachable(on_disk, (resolved,), mounts):
+                    unplugged += len(vanished)
+                    continue
+                removals.extend((pic.id, pic.file_path) for pic, _ in vanished)
+            if unplugged:
+                logger.warning(
+                    "Reference folder %s: %d vanished picture(s) became "
+                    "unreachable after the scan listed the folder; keeping "
+                    "their records.",
+                    self._folder_path,
+                    unplugged,
+                )
 
             def delete_removed(
                 session: Session, decisions: list[tuple[int, str]]
@@ -853,10 +902,8 @@ class ReferenceFolderScanTask(BaseTask):
                 # another writer has since repointed, such as the move-pictures
                 # route, may now name a live file, and deleting it by id would
                 # take its tags, score and sets with it. Only a row still at the
-                # path the scan read is deleted. The decision also rested on the
-                # file being absent, and a file put back at the same path leaves
-                # the row unchanged, so the path is looked at again. The next
-                # scan judges what is kept.
+                # path the scan read is deleted. The next scan judges what is
+                # kept.
                 ids = [pic_id for pic_id, _ in decisions]
                 locked = locked_picture_ids(session, ids)
                 if locked:
@@ -882,17 +929,6 @@ class ReferenceFolderScanTask(BaseTask):
                             pic_id,
                             seen_path,
                             pic.file_path,
-                        )
-                        continue
-                    # lexists, because the walk lists symlinked files, dangling
-                    # ones included.
-                    if os.path.lexists(self._on_disk(seen_path)):
-                        logger.info(
-                            "Reference folder %s: not deleting picture %d - its "
-                            "file is back at %s.",
-                            self._folder_path,
-                            pic_id,
-                            seen_path,
                         )
                         continue
                     session.delete(pic)
