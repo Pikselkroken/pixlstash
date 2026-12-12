@@ -2,4 +2,5 @@
   file, for example one it had no permission to read, was picked up again on
   every pass and never tagged. It is now left alone until the file changes or
   the server restarts, as the other background steps already did; a read that
-  fails because the server ran out of open files is tried a few more times first.
+  fails because the server ran out of open files or memory, or because a network
+  drive failed for a moment, is tried a few more times first.

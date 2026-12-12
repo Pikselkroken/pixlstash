@@ -160,11 +160,10 @@ class ImageEmbeddingTask(BaseTask):
                     require_regular_file(full_path)
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
-                # A file the machine cannot open just now is left out of the
-                # batch, so nothing is written or marked and it is read again
-                # later, a few times at most. Anything else is held as
-                # undecodable, MemoryError included: a picture too large to
-                # decode fails every time.
+                # A file the machine cannot read just now, MemoryError
+                # included, is left out of the batch, so nothing is written or
+                # marked and it is read again later, a few times at most.
+                # Anything else is held as undecodable.
                 registry = self._db.unprocessable_images
                 if registry.retry_after_read_error(pid, file_path, exc):
                     return []

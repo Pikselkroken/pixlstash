@@ -32,10 +32,22 @@ from pixlstash.utils.path_utils import require_regular_file
 logger = get_logger(__name__)
 
 # Read failures that can clear without the file changing, so the picture is
-# retried rather than held. Windows refuses a file another program has open
-# with EACCES, and tells it apart only by winerror 32 (a sharing violation).
+# retried rather than held: the machine short of file handles or memory, or a
+# network mount or device failing for a moment (EIO, ESTALE, ETIMEDOUT, EBUSY).
+# Windows refuses a file another program has open with EACCES, and tells it
+# apart only by winerror 32 (a sharing violation).
 _TRANSIENT_READ_ERRNOS = frozenset(
-    {errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN, errno.EINTR}
+    {
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.ENOMEM,
+        errno.EAGAIN,
+        errno.EINTR,
+        errno.EIO,
+        errno.ESTALE,
+        errno.ETIMEDOUT,
+        errno.EBUSY,
+    }
 )
 _ERROR_SHARING_VIOLATION = 32
 
@@ -69,9 +81,10 @@ def _location_is_unreachable(
 
 
 def read_error_is_transient(exc: BaseException) -> bool:
-    """True when *exc* is one of the read failures above."""
+    """True when *exc* is one of the read failures above, or a MemoryError."""
     return (
-        getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
+        isinstance(exc, MemoryError)
+        or getattr(exc, "errno", None) in _TRANSIENT_READ_ERRNOS
         or getattr(exc, "winerror", None) == _ERROR_SHARING_VIOLATION
     )
 

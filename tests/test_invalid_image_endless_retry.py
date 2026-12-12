@@ -65,7 +65,10 @@ from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
+from pixlstash.utils.unprocessable_image_registry import (
+    UnprocessableImageRegistry,
+    read_error_is_transient,
+)
 from pixlstash.vault import Vault
 from tests.utils import named_pipe
 
@@ -932,6 +935,57 @@ def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monke
             _read(fail=True)
 
         assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def _sharing_violation() -> PermissionError:
+    """What Windows raises opening a file another program keeps open."""
+    exc = PermissionError(errno.EACCES, "The file is being used by another process")
+    exc.winerror = 32
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), True),
+        (OSError(errno.ENFILE, "Too many open files in system"), True),
+        (OSError(errno.ENOMEM, "Cannot allocate memory"), True),
+        (OSError(errno.EAGAIN, "Resource temporarily unavailable"), True),
+        (OSError(errno.EINTR, "Interrupted system call"), True),
+        (_sharing_violation(), True),
+        (OSError(errno.EIO, "Input/output error"), True),
+        (OSError(errno.ESTALE, "Stale file handle"), True),
+        (OSError(errno.ETIMEDOUT, "Connection timed out"), True),
+        (OSError(errno.EBUSY, "Device or resource busy"), True),
+        (MemoryError(), True),
+        (OSError("image file is truncated"), False),
+        (OSError(errno.ENOENT, "No such file or directory"), False),
+        (OSError(errno.EACCES, "Permission denied"), False),
+    ],
+    ids=[
+        "EMFILE",
+        "ENFILE",
+        "ENOMEM",
+        "EAGAIN",
+        "EINTR",
+        "sharing-violation",
+        "EIO",
+        "ESTALE",
+        "ETIMEDOUT",
+        "EBUSY",
+        "MemoryError",
+        "decode-error",
+        "ENOENT",
+        "EACCES",
+    ],
+)
+def test_a_read_error_is_transient_only_when_the_machine_or_mount_failed(
+    error, transient
+):
+    """A flaky network mount, a busy file or memory pressure can clear without
+    the file changing, so the picture is read again, a few times at most. A
+    decode error carries no errno, and a missing or refused file stays so."""
+    assert read_error_is_transient(error) is transient
 
 
 def test_the_failed_read_counts_keep_to_the_registry_cap():
