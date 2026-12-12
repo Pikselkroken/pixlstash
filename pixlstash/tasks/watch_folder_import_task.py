@@ -352,11 +352,10 @@ class WatchFolderImportTask(BaseTask):
                 continue
             with source:
                 try:
-                    pixel_sha = ImageUtils.calculate_hash_from_file(source, file_path)
+                    image_bytes = source.read()
+                    pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
                     # The sampled hash leaves most of a large file unread, so a
                     # file is a copy of another only when their full hashes agree.
-                    source.seek(0)
-                    image_bytes = source.read()
                     size_bytes = len(image_bytes)
                     full_sha = ImageUtils.calculate_full_hash_from_bytes(image_bytes)
                 except Exception as exc:

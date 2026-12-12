@@ -1,5 +1,6 @@
 import builtins
 import errno
+import io
 import logging
 import os
 import shutil
@@ -366,7 +367,7 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
     could never become a candidate again. The fix has the task report the failed
     path back to the finder, which forgets it and re-discovers it on the next
     scan. We simulate the transient failure by making
-    ``ImageUtils.calculate_hash_from_file`` raise once for the target file,
+    ``ImageUtils.calculate_hash_from_bytes`` raise once for the target file,
     then succeed, and assert the file is eventually imported.
     """
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -397,27 +398,19 @@ def test_watch_folder_retries_after_transient_hash_failure(monkeypatch):
         old_ts = time.time() - (7 * 24 * 60 * 60)
         os.utime(target_dst, (old_ts, old_ts))
 
-        # realpath on both sides: the scan walks the folder's resolved path,
-        # and on Windows the temp directory's short name resolves to its
-        # long one.
-        target_normcase = os.path.normcase(os.path.realpath(target_dst))
-        real_calculate_hash = ImageUtils.calculate_hash_from_file
+        target_bytes = Path(target_dst).read_bytes()
+        real_calculate_hash = ImageUtils.calculate_hash_from_bytes
         failed_once = {"done": False}
 
-        def flaky_calculate_hash(handle, file_path):
-            if (
-                not failed_once["done"]
-                and os.path.normcase(os.path.realpath(file_path)) == target_normcase
-            ):
+        def flaky_calculate_hash(image_bytes):
+            if not failed_once["done"] and image_bytes == target_bytes:
                 failed_once["done"] = True
-                raise PermissionError(
-                    f"[Errno 13] Permission denied (simulated): {file_path}"
-                )
-            return real_calculate_hash(handle, file_path)
+                raise PermissionError("[Errno 13] Permission denied (simulated)")
+            return real_calculate_hash(image_bytes)
 
         monkeypatch.setattr(
             ImageUtils,
-            "calculate_hash_from_file",
+            "calculate_hash_from_bytes",
             staticmethod(flaky_calculate_hash),
         )
 
@@ -763,15 +756,15 @@ def test_files_a_stopped_import_did_not_reach_are_offered_again(tmp_path, monkey
         monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
         finder._find_task_from_db(rows)
         task = finder._find_task_from_db(rows)
-        real_calculate_hash = ImageUtils.calculate_hash_from_file
+        real_calculate_hash = ImageUtils.calculate_hash_from_bytes
 
-        def hash_then_stop(handle, file_path):
+        def hash_then_stop(image_bytes):
             task.on_cancel()
-            return real_calculate_hash(handle, file_path)
+            return real_calculate_hash(image_bytes)
 
         # The stop lands while the first file is read, so it is imported.
         monkeypatch.setattr(
-            ImageUtils, "calculate_hash_from_file", staticmethod(hash_then_stop)
+            ImageUtils, "calculate_hash_from_bytes", staticmethod(hash_then_stop)
         )
         task.run()
         unreached = task.candidate_paths[1:]
@@ -1104,6 +1097,51 @@ def test_two_new_files_that_share_a_sampled_hash_add_two_pictures(
         "first.png",
         "second.png",
     ]
+
+
+def test_a_file_edited_while_it_is_imported_is_stored_under_the_hash_of_its_copy(
+    tmp_path, monkeypatch
+):
+    """The picture hash, the full hash and the library copy are taken from one
+    read of the file. Wrong if an edit made while the file is imported leaves
+    the new picture under a hash its copy does not have, so a later scan of
+    the kept file adds it a second time."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(0, 200, 200)).save(watch / "first.png")
+    padded = bytearray((watch / "first.png").read_bytes())
+    padded.extend(bytes(256 * 1024 - len(padded)))
+    (watch / "first.png").write_bytes(padded)
+    real_open_within = watch_folder_import_task.open_within
+
+    class EditedAfterFirstRead(io.BufferedReader):
+        edited = False
+
+        def read(self, size=-1):
+            data = super().read(size)
+            if not self.edited:
+                self.edited = True
+                with open(watch / "first.png", "r+b") as handle:
+                    # Byte 4096 lies in the first sampled chunk.
+                    handle.seek(4096)
+                    handle.write(b"\x01")
+            return data
+
+    def open_then_edit(file_path, folder):
+        return EditedAfterFirstRead(real_open_within(file_path, folder).detach())
+
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(watch_folder_import_task, "open_within", open_then_edit)
+        finder._find_task_from_db(rows)
+        finder._find_task_from_db(rows).run()
+        [picture] = db.run_task(lambda session: Picture.find(session))
+        copy_path = ImageUtils.resolve_picture_path(db.image_root, picture.file_path)
+
+        assert picture.pixel_sha == ImageUtils.calculate_hash_from_file_path(copy_path)
 
 
 def test_a_new_file_that_shares_a_sampled_hash_with_a_library_picture_is_added(
