@@ -20,6 +20,7 @@ from pixlstash.utils.accelerator import (
 )
 from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.service.caption_utils import sanitise_tag
+from pixlstash.utils.vram_utils import is_vram_oom
 
 logger = get_logger(__name__)
 
@@ -120,6 +121,9 @@ class JoyCaptionService:
 
         Returns:
             Generated text string, or None on failure.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, rather than returning None.
         """
         if self._model is None or self._processor is None:
             logger.error("JoyCaption model not loaded - call ensure_ready() first")
@@ -197,6 +201,10 @@ class JoyCaptionService:
             text = self._processor.decode(new_ids, skip_special_tokens=True)
             return text.strip() or None
         except Exception as exc:
+            if is_vram_oom(exc):
+                # A full card says nothing about the picture; None would be
+                # saved as its result.
+                raise
             logger.error("JoyCaption inference error: %s", exc)
             logger.error(traceback.format_exc())
             return None
@@ -222,6 +230,9 @@ class JoyCaptionService:
         Returns:
             List of generated strings (same length as *images*); ``None`` for
             any image that failed.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, rather than returning None.
         """
         if not images:
             return []
@@ -306,6 +317,8 @@ class JoyCaptionService:
                 results.append(decoded.strip() or None)
             return results
         except Exception as exc:
+            if is_vram_oom(exc):
+                raise
             logger.error("JoyCaption batch inference error: %s", exc)
             logger.error(traceback.format_exc())
             return [None] * len(images)
@@ -896,6 +909,9 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         Returns:
             ``{path: list[TagResult]}`` - empty list on per-image failure.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, rather than empty lists.
         """
         tag_prompt = str(parameters.get("tag_prompt", _DEFAULT_TAG_PROMPT))
         tag_batch_size = max(1, int(parameters.get("tag_batch_size", 4)))
@@ -974,6 +990,9 @@ class JoyCaptionPlugin(TaggerPlugin):
 
         Returns:
             ``{path: caption_str}`` - value is ``None`` on failure.
+
+        Raises:
+            Exception: An out-of-GPU-memory error, which the task retries.
         """
         desc_prompt = str(
             parameters.get("description_prompt", _DEFAULT_DESCRIPTION_PROMPT)
@@ -1005,6 +1024,8 @@ class JoyCaptionPlugin(TaggerPlugin):
                 )
                 results[path_str] = caption
             except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
                 logger.warning(
                     "[JoyCaption] Description failed for %s: %s", path_str, exc
                 )

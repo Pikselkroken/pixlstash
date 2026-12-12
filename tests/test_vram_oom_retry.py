@@ -27,6 +27,7 @@ from pixlstash.resources import ledger as ledger_module
 from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
+from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
 from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -412,6 +413,49 @@ def test_a_wd14_picture_that_runs_out_of_gpu_memory_on_its_own_is_raised():
     with pytest.raises(OrtRuntimeException) as raised:
         service.tag_images(list(images), preloaded_map=images)
     assert is_vram_oom(raised.value)
+
+
+class _ChatProcessor:
+    """Just enough of the LLaVA processor for JoyCaption to reach generate()."""
+
+    tokenizer = SimpleNamespace(padding_side="right")
+
+    def apply_chat_template(self, messages, **kwargs):
+        return "prompt"
+
+    def __call__(self, **kwargs):
+        return {}
+
+
+def _joycaption_on_a_full_card(tmp_path):
+    """A JoyCaption whose generate() fails as a full card does, and a picture."""
+
+    def generate(**kwargs):
+        raise _FakeOom()
+
+    picture = tmp_path / "picture.png"
+    Image.new("RGB", (8, 8)).save(picture)
+    plugin = JoyCaptionPlugin()
+    plugin.setup(device="cpu")
+    plugin.service._model = SimpleNamespace(generate=generate)
+    plugin.service._processor = _ChatProcessor()
+    return plugin, str(picture)
+
+
+def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_is_raised(tmp_path):
+    """As no tags it would clear the pictures' retag sentinel; raised, they keep it."""
+    plugin, picture = _joycaption_on_a_full_card(tmp_path)
+
+    with pytest.raises(_FakeOom):
+        plugin.tag_images([picture], {})
+
+
+def test_a_joycaption_description_that_runs_out_of_gpu_memory_is_raised(tmp_path):
+    """Raised, for the task runner to retry: as None it is saved as a blank."""
+    plugin, picture = _joycaption_on_a_full_card(tmp_path)
+
+    with pytest.raises(_FakeOom):
+        plugin.generate_descriptions([picture], {})
 
 
 def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():
