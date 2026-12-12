@@ -91,6 +91,7 @@ _LOOPBACK_ROUTE_KEYS = {
     ("POST", "/api/v1/model-folders/{folder_id}/open"),
     ("POST", "/api/v1/server-config/open"),
     ("POST", "/api/v1/pictures/export/folder"),
+    ("POST", "/api/v1/pictures/export/folder/selection"),
     ("POST", "/api/v1/pictures/share-copies"),
     ("GET", "/api/v1/open-with"),
     ("POST", "/api/v1/open-with"),
@@ -591,6 +592,8 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     drives, mounted disks and home folders for the folder picker's rail, a
     smaller answer than ``GET /filesystem/browse`` gives about the same places.
     It takes no path and spawns nothing.
+    96 = 76 + 20 with ``POST /pictures/export/folder/selection`` (#3496):
+    ``export/folder`` with the selection's ids in the body.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -604,7 +607,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
         if rp.policy is AccessPolicy.LOCAL_OWNER_ONLY
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
-    assert len(loopback) == 19, sorted(loopback)
+    assert len(loopback) == 20, sorted(loopback)
     assert len(local) == 76, sorted(local)
 
 
@@ -1371,6 +1374,28 @@ def test_export_folder_loopback_owner_only_public_403():
             assert _is_loopback_403(r), (
                 f"public owner must be 403'd on the red line; got {r.status_code}: {r.text}"
             )
+
+
+def test_export_folder_selection_is_loopback_only_even_with_the_flag_on():
+    """#3496: the selection form of export/folder is on its tier. A loopback
+    owner passes the gate to the handler's 404 on a destination that does not
+    exist; RFC1918, Tailscale and public stay 403 with the flag on."""
+    path = f"{API}/pictures/export/folder/selection"
+    params = {"destination": "/nonexistent-291-export-destination"}
+    body = {"picture_ids": [999999]}
+    with _owner_env() as env:
+        server, owner = env["server"], env["owner"]
+        with authz_enforcing(server):
+            r = owner.post(path, params=params, json=body)
+            assert r.status_code == 404, r.text
+            assert r.json()["detail"] == "Destination folder not found."
+        with authz_enforcing(server), remote_host_ops(server, True):
+            for ip in (LAN_IPV4, "100.64.0.5", "8.8.8.8"):
+                r = owner.post(path, params=params, json=body, headers=_xff(ip))
+                assert _is_loopback_403(r), (
+                    f"{ip} must be 403'd on the selection folder export; "
+                    f"got {r.status_code}: {r.text}"
+                )
 
 
 _SHARE_COPIES = f"{API}/pictures/share-copies"  # #2417

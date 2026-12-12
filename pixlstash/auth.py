@@ -208,6 +208,9 @@ def comfyui_scope_admits(method: str, path: str) -> bool:
 READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/v1/pictures/thumbnails",
+        # The GET export with its ids in the body; the export scope-filters
+        # them.
+        "/api/v1/pictures/export",
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
