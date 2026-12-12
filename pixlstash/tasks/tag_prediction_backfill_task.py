@@ -240,13 +240,17 @@ class TagPredictionBackfillTask(BaseTask):
         """Count a failure for each of *never_scored*; return those at the limit.
 
         A failed inference stops the tagger for the rest of the batch, so a
-        pass that scored nothing and left several pictures unanswered tells
-        nothing about any one of them, and counts nothing. Any other pass
-        keeps a count only for *never_scored*, so a picture scored now, returned
-        here, or not handed out this time (deleted, held or retagged) leaves it.
+        pass that scored nothing cannot tell which of several unanswered
+        pictures is at fault. It counts only the lowest id, which the finder
+        hands out first again: a fault in the tagger gives one picture, not
+        the batch, the zero rows per TAGGER_FAILURE_LIMIT backfills, and a run
+        of pictures the tagger can never prepare still leaves the head of the
+        queue. Each pass keeps a count only for the pictures it counts, so a
+        picture scored now, returned here, or not handed out this time
+        (deleted, held or retagged) leaves it.
         """
-        if not scored and len(never_scored) > 1:
-            return set()
+        if not scored and never_scored:
+            never_scored = {min(never_scored)}
         failures = {pid: self._tagger_failures.get(pid, 0) + 1 for pid in never_scored}
         self._tagger_failures.clear()
         self._tagger_failures.update(

@@ -500,12 +500,13 @@ def test_a_picture_the_tagger_always_fails_on_gets_zero_rows_after_the_limit(
         assert (sorted(rows), finder.find_task()) == (sorted(expected), None)
 
 
-def test_a_tagger_that_answers_none_of_several_pictures_gives_none_of_them_zero_rows(
+def test_a_tagger_that_answers_none_of_several_pictures_gives_only_the_first_zero_rows(
     tmp_path,
 ):
     """A failed inference stops the tagger for the rest of the batch, so a
-    pass that answers none of several pictures says nothing about any one of
-    them: however often it happens, they get no rows and stay due."""
+    pass that answers none of several pictures counts only the first: a fault
+    in the tagger zeroes one picture, not the batch, and pictures the tagger
+    can never prepare still leave the head of the queue."""
     names = ("a.png", "b.png")
     for name in names:
         Image.new("RGB", (8, 8)).save(tmp_path / name)
@@ -534,9 +535,11 @@ def test_a_tagger_that_answers_none_of_several_pictures_gives_none_of_them_zero_
             with contextlib.suppress(RuntimeError):
                 task.run()
 
-        rows = session.exec(select(TagPrediction)).all()
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
         due = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
-        assert (rows, [p.id for p in due]) == ([], ids)
+        assert (rows, [p.id for p in due]) == ([(ids[0], 0.0)], ids[1:])
 
 
 def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
