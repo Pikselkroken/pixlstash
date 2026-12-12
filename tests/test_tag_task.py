@@ -148,9 +148,12 @@ class _RecordingRegistry:
     def __init__(self):
         self.marked = []
 
-    def mark_unprocessable(self, picture_id, file_path, *, reason=""):
+    def mark_unprocessable(self, picture_id, file_path, *, reason="", error=None):
         self.marked.append((picture_id, file_path, reason))
         return True
+
+    def mark_unreachable(self, picture_id, file_path, *, reason=""):
+        return False
 
 
 def _task_for(db):
@@ -167,22 +170,24 @@ def test_a_corrupt_file_is_marked_unprocessable(tmp_path):
     task = _task_for(_FakeDb(str(tmp_path), registry))
     pic = Picture(id=1, file_path=str(bad))
 
-    file_path, img, undecodable = task._load_pic(pic)
+    file_path, img, read_error = task._load_pic(pic)
 
     assert img is None
-    assert undecodable is True, "a readable but undecodable file must be markable"
-    task._mark_unprocessable(pic, file_path)
+    assert read_error is None
+    task._mark_unprocessable(pic, file_path, read_error)
     assert registry.marked == [
         (1, str(bad), "tag source could not be decoded"),
     ]
 
 
-def test_a_transient_load_error_is_never_marked(tmp_path, monkeypatch):
+def test_a_transient_load_error_is_handed_back_without_the_fallback(
+    tmp_path, monkeypatch
+):
     """The negative direction, and the one that matters.
 
     A mark suppresses the picture for EVERY batch finder until the file changes,
-    so an EMFILE while the preload pool holds handles must not disable a good
-    picture for the rest of the server session.
+    so an EMFILE while the preload pool holds handles goes to the registry,
+    which reads a good picture again rather than marking it at once.
     """
     import errno
 
@@ -202,10 +207,10 @@ def test_a_transient_load_error_is_never_marked(tmp_path, monkeypatch):
     )
     task = _task_for(_FakeDb(str(tmp_path), _RecordingRegistry()))
 
-    _file_path, img, undecodable = task._load_pic(Picture(id=2, file_path=str(good)))
+    _file_path, img, read_error = task._load_pic(Picture(id=2, file_path=str(good)))
 
     assert img is None
-    assert undecodable is False, "EMFILE is the machine failing, not the file"
+    assert read_error.errno == errno.EMFILE
 
 
 def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
@@ -226,29 +231,42 @@ def test_a_mislabelled_video_is_loaded_not_suppressed(tmp_path, monkeypatch):
     registry = _RecordingRegistry()
     task = _task_for(_FakeDb(str(tmp_path), registry))
 
-    _file_path, img, undecodable = task._load_pic(Picture(id=3, file_path=str(lying)))
+    _file_path, img, read_error = task._load_pic(Picture(id=3, file_path=str(lying)))
 
     assert img is not None, "the shared loader decoded it, so tagging must use it"
     assert img.size == (4, 4)
-    assert undecodable is False
+    assert read_error is None
     assert registry.marked == []
 
 
-def test_transient_error_classifier():
-    """`OSError.errno` is the discriminator; PIL's decode failures carry none."""
+def test_a_read_that_keeps_failing_for_now_is_held_at_the_registry_limit(
+    tmp_path, monkeypatch
+):
+    """A file another program keeps open fails the same way on every read."""
     import errno
 
     from PIL import Image as PILImage
 
-    from pixlstash.tasks.tag_task import _is_transient_load_error
+    from pixlstash.utils.unprocessable_image_registry import (
+        UnprocessableImageRegistry,
+    )
 
-    assert _is_transient_load_error(OSError(errno.EMFILE, "Too many open files"))
-    assert _is_transient_load_error(OSError(errno.EIO, "I/O error"))
-    assert _is_transient_load_error(MemoryError())
-    # PIL raises both of these with errno unset: the file, not the machine.
-    assert not _is_transient_load_error(PILImage.UnidentifiedImageError("nope"))
-    assert not _is_transient_load_error(OSError("image file is truncated"))
-    assert not _is_transient_load_error(PILImage.DecompressionBombError("huge"))
+    good = tmp_path / "good.png"
+    PILImage.new("RGB", (8, 8), "red").save(good)
+
+    def _emfile(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(PILImage, "open", _emfile)
+    registry = UnprocessableImageRegistry()
+    task = _task_for(_FakeDb(str(tmp_path), registry))
+    pic = Picture(id=5, file_path=str(good))
+
+    for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+        assert not registry.is_suppressed(5)
+        assert task._build_quality_crop(pic, [], 64, {}) is None
+
+    assert registry.is_suppressed(5)
 
 
 # --- The per-picture crop guard (PR #750 review blocker B2) ------------------
@@ -549,7 +567,7 @@ def test_a_rotated_photo_is_loaded_the_way_its_faces_were_measured(tmp_path):
     path = _rotated_jpeg(tmp_path, "phone.jpg")
     task = _task_for(_FakeDb(str(tmp_path)))
 
-    _file_path, img, _undecodable = task._load_pic(Picture(id=1, file_path=str(path)))
+    _file_path, img, _read_error = task._load_pic(Picture(id=1, file_path=str(path)))
 
     assert img is not None
     assert img.size == (2592, 4608), (

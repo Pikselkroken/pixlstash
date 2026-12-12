@@ -1,0 +1,5 @@
+- Fixed: a picture that tagging could not read for a reason other than a broken
+  file, for example one it had no permission to read, was picked up again on
+  every pass and never tagged. It is now left alone until the file changes or
+  the server restarts, as the other background steps already did; a read that
+  fails because the server ran out of open files is tried a few more times first.
