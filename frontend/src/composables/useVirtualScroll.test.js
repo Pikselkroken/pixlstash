@@ -112,6 +112,37 @@ describe("useVirtualScroll justified layout", () => {
     expect(autoEnd).not.toBe(squareEnd);
   });
 
+  it("moves the visible range while a scroll is still going", async () => {
+    // A wheel or trackpad scroll fires an event every frame for as long as it
+    // lasts, with no quiet gap until it stops.
+    const { vs, aspectRatios, onVisibleRangeChange, scrollWrapper } =
+      makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 2000 }, () => 1.5);
+    await nextTick();
+    const startBefore = vs.visibleStart.value;
+    onVisibleRangeChange.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      for (let frame = 1; frame <= 20; frame++) {
+        scrollWrapper.value.scrollTop = frame * 100;
+        vs.onGridScroll();
+        vi.advanceTimersByTime(16);
+      }
+      expect(onVisibleRangeChange).toHaveBeenCalled();
+      expect(vs.visibleStart.value).toBeGreaterThan(startBefore);
+
+      // Once it stops, the range is the one for where it stopped.
+      vi.advanceTimersByTime(100);
+      const settled = [vs.visibleStart.value, vs.visibleEnd.value];
+      vs.recalculateVisibleRange();
+      expect(settled).toEqual([vs.visibleStart.value, vs.visibleEnd.value]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("packs full rows inside the edge gutter on both sides", async () => {
     const { vs, aspectRatios } = makeHarness();
     vs.updateRowHeightFromGrid();

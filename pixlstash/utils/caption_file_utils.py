@@ -18,6 +18,7 @@ import io
 import os
 import re
 import tempfile
+import threading
 from collections import Counter
 from collections.abc import Collection
 
@@ -164,10 +165,15 @@ def classify_sidecar(path: str, folder: str, *, resolved: bool = False) -> str |
     return sniffed and sniffed[0]
 
 
-# The refusal last logged for each caption path. A scan asks about the same
-# file on every pass, so a refusal is logged once, and again after the path has
-# read in bounds.
+# Why each caption path was last refused. A scan asks about the same file on
+# every pass, so a refusal is logged once, and again after the path has read in
+# bounds or is refused for another reason. The reason leaves out the folder, so
+# two callers spelling the same folder differently do not log it again. A path
+# deleted while refused is never read again to drop its entry, so the map is
+# cleared when it grows past the cap; that costs one more log line per path.
+_REFUSED_CAPTIONS_CAP = 10_000
 _refused_captions: dict[str, str] = {}
+_refused_captions_lock = threading.Lock()
 
 
 def _bound(folder: str, resolved: bool) -> str:
@@ -199,19 +205,25 @@ def _out_of_bounds(path: str, folder: str, *, resolved: bool = False) -> bool:
         else:
             target = resolve_path_within(folder, path)
     except ValueError:
+        reason = "outside"
         refusal = f"it leads outside the folder {folder}"
     else:
-        refusal = (
+        reason = refusal = (
             None
             if validate_reference_folder_path(folder)
             else validate_reference_folder_path(target)
         )
-    if not refusal:
-        _refused_captions.pop(path, None)
-    elif _refused_captions.get(path) != refusal:
-        _refused_captions[path] = refusal
-        logger.warning("Not reading caption file %s: %s", path, refusal)
-    return bool(refusal)
+    with _refused_captions_lock:
+        if not refusal:
+            _refused_captions.pop(path, None)
+            return False
+        if _refused_captions.get(path) == reason:
+            return True
+        if len(_refused_captions) >= _REFUSED_CAPTIONS_CAP:
+            _refused_captions.clear()
+        _refused_captions[path] = reason
+    logger.warning("Not reading caption file %s: %s", path, refusal)
+    return True
 
 
 #: How much of a caption file the sniff reads. A caption is a line or a

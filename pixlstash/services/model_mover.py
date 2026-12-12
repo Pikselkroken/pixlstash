@@ -1560,7 +1560,10 @@ class ModelMover:
             # Nothing has been unlinked yet - that is the whole point of the
             # ordering - so the undo is to drop the copy. The source file is
             # still where it was, unregistered, exactly as forgetting its folder
-            # left every other file in it.
+            # left every other file in it. The copy is dropped by name, so a
+            # folder on the way to it swapped for a link to the source's folder
+            # since the publication would drop the source.
+            require_as_planned(os.path.dirname(move.destination_path))
             logger.error(
                 "The location row for (folder %s, %r) vanished between the plan "
                 "and the commit; discarding the copy at %s and failing this "
@@ -1575,6 +1578,7 @@ class ModelMover:
         except sqlite3.IntegrityError:
             # See ``_rename``. Here the undo is simply to drop the copy we just
             # made: the source has not been touched and its row still names it.
+            require_as_planned(os.path.dirname(move.destination_path))
             logger.error(
                 "The destination key (folder %s, %r) was registered between the "
                 "check and the commit; discarding the copy at %s and failing "

@@ -525,6 +525,9 @@ def _copy(
     try:
         _repoint(hub, plan)
     except (sqlite3.Error, RepointLost):
+        # The copy is removed by name: a folder on the way to it swapped for a
+        # link to the source since the publication would remove the source.
+        require_as_planned(plan.destination_path)
         logger.error(
             "Could not repoint the rows under %s; removing the copy at %s. The "
             "source is untouched.",
@@ -564,6 +567,9 @@ def _copy(
     # Exactly the files just compared, never ``rmtree``: a file written after
     # the comparison is in no copy, so it and the directories holding it stay.
     try:
+        # The copy was listed by name too: a folder on the way to it swapped for
+        # a link to the source compares the source with itself.
+        require_as_planned(plan.destination_path)
         for relpath in source_files:
             full = os.path.join(plan.source_path, relpath)
             # Again, after the repoint and for each file: a folder on the way,
@@ -593,6 +599,15 @@ def _copy(
             # The walk listed it a moment ago; a folder on the way may be a link
             # to the copy since then.
             require_as_planned(root)
+        except OSError as exc:
+            logger.error(
+                "Moved %s to %s, but left the original's emptied folders in place: %s",
+                plan.source_path,
+                plan.destination_path,
+                exc,
+            )
+            return f"Moved, but the original could not be removed: {exc}"
+        try:
             os.rmdir(root)
         except OSError as exc:
             logger.debug("Left %s in place: %s", root, exc)

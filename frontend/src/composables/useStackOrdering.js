@@ -1169,7 +1169,9 @@ export function useStackOrdering(
    */
   function refetchAfterStackWrite() {
     preserveScrollOnNextFetch.value = true;
-    debouncedFetchAllGridImages({ force: true });
+    // Passed as well: the flag alone is cleared by a live update that lands
+    // in the debounce window, and the refetch then blanks the grid (#3417).
+    debouncedFetchAllGridImages({ force: true, preserveScroll: true });
   }
 
   function getLikenessGroupId(img) {

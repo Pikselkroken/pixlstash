@@ -309,6 +309,34 @@ describe("the base-model completion list", () => {
     expect(wrapper.emitted("cancel")).toBeUndefined();
   });
 
+  it("keeps an input method's Tab and Escape from the host with no menu open", async () => {
+    // A menu around the field closes on a Tab with nothing after it, and a
+    // window Escape closes the dialog; the composition owns both keys.
+    const wrapper = make({
+      props: { modelValue: "", "onUpdate:modelValue": () => {} },
+      attachTo: document.body,
+    });
+    const input = wrapper.find("input");
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    try {
+      for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+        await input.trigger("keydown", { key: "Tab", ...init });
+        await input.trigger("keydown", { key: "Escape", ...init });
+      }
+      expect(reached).not.toHaveBeenCalled();
+      expect(wrapper.emitted("cancel")).toBeUndefined();
+
+      // A plain Escape still reaches the host, and a plain Tab still leaves.
+      await input.trigger("keydown", { key: "Escape" });
+      await input.trigger("keydown", { key: "Tab" });
+      expect(reached).toHaveBeenCalledTimes(2);
+      expect(wrapper.emitted("cancel")).toHaveLength(1);
+    } finally {
+      window.removeEventListener("keydown", reached);
+    }
+  });
+
   it("gives the first Escape to the menu and the second to the caller", async () => {
     // Otherwise one Escape aimed at a dropdown throws the whole edit away.
     const wrapper = await field();

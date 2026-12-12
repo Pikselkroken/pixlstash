@@ -19,10 +19,12 @@ import threading
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlmodel import func, select
 
 import pixlstash.routes.pictures._anomaly as anomaly_module
 from pixlstash.server import Server
+from pixlstash.services import picture_service
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.utils import quiesce_background_work, upload_pictures_and_wait
 
@@ -43,6 +45,7 @@ class _FakeTaggerService:
     def __init__(self, loaded=True):
         self.loaded = loaded
         self.threads = {}
+        self.sizes = []
 
     def is_loaded(self):
         return self.loaded
@@ -56,6 +59,7 @@ class _FakeTaggerService:
 
     def localize_anomaly(self, pil_image, label):
         self.threads["localize"] = threading.current_thread().name
+        self.sizes.append(pil_image.size)
         return {
             "boxes": [[0.1, 0.2, 0.3, 0.4], [0.6, 0.5, 0.2, 0.25]],
             "diffuse": False,
@@ -125,6 +129,11 @@ def _setup_server_with_pictures():
     anomaly_module._anomaly_region_cache.clear()
 
     return temp_dir, server, client, picture_ids
+
+
+def _cached_regions():
+    """The (picture, tag, tagger version) of each cached region."""
+    return {key[:3] for key in anomaly_module._anomaly_region_cache}
 
 
 def _assign_face_to_character(server, picture_id, character_id):
@@ -288,7 +297,7 @@ def test_anomaly_region_cache_hit_is_scope_gated():
         )
         assert r.status_code == 200, r.text
         # Confirm the entry is actually cached (version() == 1 from the fake).
-        assert (target, "malformed hand", 1) in anomaly_module._anomaly_region_cache
+        assert (target, "malformed hand", 1) in _cached_regions()
 
         # 2) A READ token scoped to a set that contains only `other` (NOT
         #    `target`) requests the same cached (picture, tag).
@@ -436,6 +445,43 @@ def test_anomaly_region_model_work_runs_on_the_gpu_worker():
         threads = engine.pixlstash_tagger_service.threads
         assert threads.get("load") == "vault-task-runner-gpu", threads
         assert threads.get("localize") == "vault-task-runner-gpu", threads
+    finally:
+        server.__exit__(None, None, None)
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_anomaly_region_is_found_on_the_picture_as_shown():
+    """The review card lays the region over the picture as shown, so a turned
+    picture is localised turned, and a region found before a rotate is not
+    served after it."""
+    temp_dir, server, client, picture_ids = _setup_server_with_pictures()
+    try:
+        target = picture_ids[0]
+        path = server.vault.library_picture_path(
+            picture_service.fetch_picture_file_path(server.vault.db, target)
+        )
+        with Image.open(path) as stored:
+            width, height = stored.size
+        assert width != height
+
+        def _localise():
+            r = client.get(
+                f"{API}/pictures/{target}/anomaly_region",
+                params={"tag": "malformed hand"},
+            )
+            assert r.status_code == 200, r.text
+
+        _localise()
+        r = client.post(
+            f"{API}/pictures/rotate",
+            json={"picture_ids": [target], "direction": "cw"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["rotated_picture_ids"] == [target], r.json()
+        _localise()
+        sizes = server.vault._engine.pixlstash_tagger_service.sizes
+        assert sizes == [(width, height), (height, width)]
     finally:
         server.__exit__(None, None, None)
         temp_dir.cleanup()

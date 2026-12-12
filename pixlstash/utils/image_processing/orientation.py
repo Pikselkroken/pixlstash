@@ -73,6 +73,7 @@ import piexif
 from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -185,6 +186,7 @@ def read_orientation(file_path: str) -> int:
     :data:`ORIENTATION_NORMAL`, which is what the decoders assume anyway.
     """
     try:
+        require_regular_file(file_path)
         with Image.open(file_path) as img:
             value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
@@ -254,10 +256,20 @@ def exif_transposed(img: Image.Image) -> Image.Image:
     """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
     without its EXIF block when that does not parse, as for an image without
     one. A block that parses but does not write back gives a turned copy whose
-    block holds no tags. Pillow raises on the first ``getexif()`` of an image
-    only, so call this before anything else reads the EXIF of *img*."""
+    block holds no tags."""
     try:
         exif = img.getexif()
+        # Pillow parses the block once per image and answers every later
+        # getexif() from that parse, so only the first read raises, and its
+        # JPEG reader may have made that read on open. A fresh parse of the
+        # bytes getexif() reads raises whatever read them first.
+        raw = img.info.get("exif")
+        if raw is None and "Raw profile type exif" in img.info:
+            raw = bytes.fromhex(
+                "".join(img.info["Raw profile type exif"].split("\n")[3:])
+            )
+        if raw is not None:
+            Image.Exif().load(raw)
     except EXIF_PARSE_ERRORS as exc:
         _warn_exif_does_not_parse(img, exc)
         copy = img.copy()

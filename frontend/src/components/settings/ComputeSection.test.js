@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
@@ -47,6 +48,7 @@ vi.mock("../../api/config", () => ({
 }));
 
 import { apiClient } from "../../utils/apiClient";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import ComputeSection from "./ComputeSection.vue";
 
 function installDesktop(accelState) {
@@ -518,6 +520,31 @@ describe("Which GPU PixlStash uses", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // With the pane gone, its own error line is drawn nowhere.
+  it("says so in a notice when that save fails after Settings has closed", async () => {
+    setActivePinia(createPinia());
+    const notices = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    compute.patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await nextTick();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(notices.notices.map(({ level, text }) => ({ level, text }))).toEqual([
+      { level: "error", text: "Could not save the VRAM limit." },
+    ]);
+    expect(warn).toHaveBeenCalledWith("Could not save the VRAM limit.", expect.any(Error));
+    warn.mockRestore();
   });
 });
 

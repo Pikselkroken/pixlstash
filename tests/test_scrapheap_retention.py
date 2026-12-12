@@ -16,8 +16,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -50,14 +48,11 @@ from pixlstash.tasks.scrapheap_retention_purge_finder import (
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import wipe_tables
+from tests.utils import MIGRATIONS_DIR, run_alembic, wipe_tables
 
 # The SPA catch-all answers unmatched GETs with 200, so a wrong URL can make a
 # positive assertion vacuous. See tests/authz_guard.py.
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
-
-_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_MIGRATIONS_DIR = os.path.join(_PROJECT_ROOT, "pixlstash")
 
 # Auto-purge SHIPS OFF (``scrapheap_service.DEFAULT_RETENTION_DAYS is None``):
 # nothing is destroyed on a timer the user never chose. So the baseline install
@@ -346,17 +341,6 @@ def test_restore_rejects_a_non_integer_picture_id(server):
 # ── Migration backfill ────────────────────────────────────────────────────────
 
 
-def _run_alembic(args, db_url):
-    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
-        cwd=_MIGRATIONS_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-
 def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
     """0079 gives every pre-existing scrapheap row a FULL window from upgrade.
 
@@ -368,7 +352,7 @@ def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        up = _run_alembic(["upgrade", "head"], db_url)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, f"{up.stdout}\n{up.stderr}"
 
         # Rewind to 0078: drop deleted_at so the DB looks like a real v1.7 install.
@@ -389,7 +373,7 @@ def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
             assert "deleted_at" not in cols
 
         before = datetime.now(timezone.utc).replace(microsecond=0)
-        up = _run_alembic(["upgrade", "head"], db_url)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, f"{up.stdout}\n{up.stderr}"
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:

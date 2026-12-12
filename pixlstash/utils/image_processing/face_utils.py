@@ -1,6 +1,5 @@
 """Face cropping, detection helpers, and face-weighted thumbnail generation."""
 
-import cv2
 from typing import List, Optional
 
 from PIL import Image
@@ -193,52 +192,6 @@ class FaceUtils:
         top = int(top)
         side = int(side)
         return img[top : top + side, left : left + side]
-
-    @staticmethod
-    def crop_face_bbox_exact(file_path, bbox):
-        """
-        Load an image or video file and return a crop exactly matching the face bbox
-        as a PIL Image.
-
-        Args:
-            file_path: Path to image or video file.
-            bbox: [x1, y1, x2, y2]
-
-        Returns:
-            Cropped PIL Image, or None on error.
-        """
-        x1, y1, x2, y2 = [int(round(v)) for v in bbox]
-        img = None
-
-        try:
-            img = Image.open(file_path)
-        except Image.DecompressionBombError as exc:
-            logger.warning("Not cropping a face from %s: %s", file_path, exc)
-            return None
-        except Exception:
-            logger.error(f"Failed to open image for cropping: {file_path}")
-            img = None
-
-        if img is None:
-            try:
-                cap = VideoUtils.open_capture(file_path)
-                ret, frame = cap.read()
-                cap.release()
-                if ret and frame is not None:
-                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    img = Image.fromarray(frame_rgb)
-            except Exception:
-                img = None
-
-        if img is None:
-            return None
-
-        w, h = img.size
-        x1c = max(0, min(w, x1))
-        x2c = max(0, min(w, x2))
-        y1c = max(0, min(h, y1))
-        y2c = max(0, min(h, y2))
-        return img.crop((x1c, y1c, x2c, y2c))
 
 
 def expand_bbox_to_square(

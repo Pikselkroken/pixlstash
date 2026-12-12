@@ -898,9 +898,10 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
 def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
     server, tmp_path
 ):
-    """A video row stored with no format is served by its file's extension
-    until the quality task fills one in (the review cards ask for it so), and
-    is held to it: the same clip asked for as a PNG is not."""
+    """A video row stored with no format is served by its file's extension,
+    to its owner and through a share link, until the quality task fills one
+    in (the review cards ask for it so), and is held to it: the same clip
+    asked for as a PNG is not."""
     folder = tmp_path / "refs"
     folder.mkdir()
     clip = folder / "clip.mp4"
@@ -920,17 +921,34 @@ def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
 
         served = owner.get(f"/pictures/{pic_id}.mp4")
         as_png = owner.get(f"/pictures/{pic_id}.png")
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=pic_id,
+            watermark=False,
+        )
     finally:
         owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        shared = visitor.get(f"http://testserver/share/{link}.mp4")
+        shared_as_png = visitor.get(f"http://testserver/share/{link}.png")
+    finally:
+        visitor.close()
 
     assert (served.status_code, served.content) == (200, clip.read_bytes())
     assert as_png.status_code == 400
+    assert (shared.status_code, shared.content) == (200, clip.read_bytes())
+    assert shared_as_png.status_code == 404
 
 
 def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
     """The original is sent with the type its format maps to, and a format
     the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed."""
+    guessed from the path; neither may be sniffed, and a share link serves the
+    unnamed one unsniffed too."""
     folder = tmp_path / "refs"
     folder.mkdir()
     tif = folder / "scan.tif"
@@ -949,14 +967,28 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
 
         served_tif = owner.get(f"/pictures/{tif_id}.tif")
         served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=unknown_id,
+            watermark=False,
+        )
     finally:
         owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        shared_unknown = visitor.get(f"http://testserver/share/{link}.xyz")
+    finally:
+        visitor.close()
 
     assert served_tif.status_code == 200
     assert served_tif.headers["content-type"] == "image/tiff"
     assert served_unknown.status_code == 200
     assert served_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown):
+    assert shared_unknown.status_code == 200
+    for served in (served_tif, served_unknown, shared_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
 
 
