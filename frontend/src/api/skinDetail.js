@@ -178,3 +178,16 @@ export async function faceMapForPicture(pictureId, body, { signal } = {}) {
     ),
   );
 }
+
+/**
+ * The picture a skin-detail result was drawn on. The Skin detail section works
+ * on it, so a change is drawn on the original rather than over the old marks.
+ * @param {number|string} pictureId
+ * @returns {Promise<{original_id: number|null, format: string|null}>} both
+ *   null for a picture that is not a result (or whose original the token cannot see).
+ */
+export async function getSkinDetailOriginal(pictureId) {
+  return unwrap(
+    apiClient.get(`/pictures/${encodeURIComponent(pictureId)}/skin-detail/original`),
+  );
+}

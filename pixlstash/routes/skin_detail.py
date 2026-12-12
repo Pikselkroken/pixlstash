@@ -35,6 +35,7 @@ from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     MAX_BLEMISHES,
@@ -244,6 +245,11 @@ class FaceMapOut(_Answer):
     bbox: Optional[list[float]] = None
     to_picture: list[dict[str, Any]]
     to_map: list[dict[str, Any]]
+
+
+class OriginalOut(_Answer):
+    original_id: Optional[int] = None
+    format: Optional[str] = None
 
 
 def _answers(model, code=200) -> dict:
@@ -884,5 +890,18 @@ def create_router(server) -> APIRouter:
             "to_picture": to_picture,
             "to_map": to_map,
         }
+
+    @router.get(
+        "/pictures/{picture_id}/skin-detail/original",
+        summary="The picture a skin-detail result was drawn on",
+        responses=_answers(OriginalOut),
+    )
+    def original(request: Request, picture_id: int):
+        answer = S.original_view(server, picture_id)
+        # A scoped token sees the original only when that picture is in its scope too.
+        narrow_cross_object_ids(server, request, [answer], {"original_id": "picture"})
+        if answer["original_id"] is None:
+            answer["format"] = None
+        return answer
 
     return router

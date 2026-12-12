@@ -17,7 +17,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from pixlstash.db_models import Character, Face, Picture
+from pixlstash.db_models import Character, Face, Picture, PictureSetMember
+from pixlstash.db_models.skin_detail_render import SkinDetailRender
 from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.service import import_derived_outputs
 from pixlstash.server import Server
@@ -866,11 +867,13 @@ def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):
     assert layer["id"] in _applied(env, out)
     assert layer["id"] not in _applied(env, env.picture)
 
-    # The output's own face, as face extraction would find it.
+    # The output's own face, as face extraction would find it. It is made a picture with the record that is not a
+    # result (as a filtered copy of a result is): a run on a result draws on its original instead.
     def add_face(session):
         session.add(
             Face(picture_id=out, face_index=0, character_id=env.Alder, bbox=BOX)
         )
+        session.delete(session.get(SkinDetailRender, out))
         session.commit()
 
     env.server.vault.db.run_task(add_face)
@@ -962,3 +965,136 @@ def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
     assert layer["id"] in _applied(env, out)
     assert fresh not in (out, env.picture)
     assert _applied(env, fresh) == []
+
+
+def _apply(env, picture_id, people):
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [picture_id],
+            "parameters": {"people": json.dumps(people)},
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _deleted(env, picture_id):
+    return env.server.vault.db.run_task(
+        lambda session: session.get(Picture, picture_id).deleted
+    )
+
+
+@pytest.fixture(scope="module")
+def renders(env):
+    """An original with a two-layer set applied once (``first``), then applied again from that result with one
+    layer hidden (``second``)."""
+    moles = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Redrawn")
+    other = _make_moles(env, env.Alder, env.picture, points=((180, 230),))
+    r = env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={
+            "layers": [
+                {"layer_id": moles["id"], "strength": 0.5},
+                {"layer_id": other["id"], "strength": 0.5},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    both = {str(env.Alder): {"set_id": mine["id"]}}
+    hidden = {str(env.Alder): {"set_id": mine["id"], "hidden": [str(other["id"])]}}
+    first_run = _apply(env, env.picture, both)
+    [first] = first_run["created_picture_ids"]
+    second_run = _apply(env, first, hidden)
+    return SimpleNamespace(
+        first=first,
+        first_run=first_run,
+        second_run=second_run,
+        hidden=hidden,
+    )
+
+
+def test_applying_from_a_result_draws_on_the_original_and_replaces_the_result(
+    env, renders
+):
+    run = renders.second_run
+    assert run["picture_ids"] == [env.picture]
+    [second] = run["created_picture_ids"]
+    assert run["replaced_picture_ids"] == [renders.first]
+    assert _deleted(env, renders.first)
+    assert not _deleted(env, second)
+    assert not _deleted(env, env.picture)
+    # Drawn on the original: the same choice applied to the original gives the same pixels, so the same picture.
+    again = _apply(env, env.picture, renders.hidden)
+    assert again["created_picture_ids"] == []
+    assert again["output_picture_ids"] == [second]
+    assert again["replaced_picture_ids"] == []
+    assert not _deleted(env, second)
+
+
+def test_a_result_names_its_original_and_the_original_names_none(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    r = env.client.get(f"{API_PREFIX}/pictures/{second}/skin-detail/original")
+    assert r.status_code == 200, r.text
+    assert r.json()["original_id"] == env.picture
+    assert r.json()["format"]
+    r = env.client.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/original")
+    assert r.json() == {"original_id": None, "format": None}
+
+
+def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    set_id = env.client.post(
+        f"{API_PREFIX}/picture_sets", json={"name": "Result only"}
+    ).json()["picture_set"]["id"]
+
+    # The set holds the result alone, as after it was taken out of its stack (adding a picture adds its stack).
+    def hold_result(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=second))
+        session.commit()
+
+    env.server.vault.db.run_task(hold_result)
+    url = f"{API_PREFIX}/pictures/{second}/skin-detail/original"
+
+    def as_token():
+        token = mint_read_token(
+            env.client, "result link", resource_type="picture_set", resource_id=set_id
+        )
+        return bearer_client(env.server, token).get(url)
+
+    r = as_token()
+    assert r.status_code == 200, r.text
+    assert r.json() == {"original_id": None, "format": None}
+    r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
+    assert r.status_code == 200, r.text
+    r = as_token()
+    assert r.status_code == 200, r.text
+    assert r.json()["original_id"] == env.picture
+
+
+def test_a_result_and_its_original_applied_together_make_one_result(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    redrawn = next(
+        s
+        for s in env.client.get(_url(env.Alder)).json()["sets"]
+        if s["name"] == "Redrawn"
+    )
+    layer_id = redrawn["layers"][0]["layer_id"]
+    # A strength not drawn before, so the run makes a new picture; both entries draw on the original.
+    choice = dict(renders.hidden[str(env.Alder)], strengths={str(layer_id): 0.6})
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [second, env.picture],
+            "parameters": {"people": json.dumps({str(env.Alder): choice})},
+        },
+    )
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert run["picture_ids"] == [env.picture, env.picture]
+    [made] = run["created_picture_ids"]
+    assert run["output_picture_ids"] == [made, made]
+    assert run["replaced_picture_ids"] == [second]
+    assert not _deleted(env, made)
+    assert _deleted(env, second)

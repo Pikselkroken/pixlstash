@@ -879,6 +879,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/pictures/{id}/text                                                    | pictures        | Get the text read out of a picture                            |
 | POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                 |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
@@ -2003,6 +2004,22 @@ combined, 0 pixels different.
   the picture. `_stack` leaves those out, for the plugin and the preview alike, unless the person's choice has
   `reapply: true`. A run that leaves every layer out returns the picture unchanged, so no new picture is made.
   The preview answers `X-Skin-Detail-Applied`, the named people's applied layer ids, comma-separated.
+- **A run draws on the original and replaces its earlier result** (`skin_detail_render`, migration 0167, PK
+  `picture_id`, `original_id` indexed, both foreign keys to `picture` with CASCADE and the 0155 triggers;
+  `db_models/skin_detail_render.py`). `POST /pictures/plugins/skin_detail` swaps each picture id for its original
+  (`originals_of`: the picture a result was drawn on, unless that picture is in the Scrapheap) before the scope
+  guard, so the guard checks the picture that is read. After the run, `take_over_renders` records each new output
+  against its original and returns the original's other results that are not in the Scrapheap, and the route moves
+  them there with `scrapheap_pictures` (one undoable move, locked sets skipped) and answers them as
+  `replaced_picture_ids`. Nothing is replaced when the run left the original unchanged, or when its output is an
+  existing picture that is not one of that original's results; a scoped token's run keeps an earlier result outside
+  its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
+  instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
+  the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
+  (picture-scoped) answers `{original_id, format}`, both null for a picture that is not a result; the id goes
+  through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
+  original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
+  in the Scrapheap.
 
 ---
 

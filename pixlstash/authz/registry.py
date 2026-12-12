@@ -2641,6 +2641,11 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _PIC,
         id_param="picture_id",
     ),
+    # Returns the original's id only when that picture is in the token's scope too.
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/original"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
 }
 
 

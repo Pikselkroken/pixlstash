@@ -43,6 +43,7 @@ from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
+from pixlstash.services import skin_detail_service
 from pixlstash.services.model_shelf_service import recipe_asset_index
 from pixlstash.services.workflow_hash import normalized_filename
 from pixlstash.utils.service.picture_stats import (
@@ -66,6 +67,7 @@ from pixlstash.utils.query.predicate_filter import (
     numeric_id,
 )
 
+from ._crud import scrapheap_pictures
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -316,6 +318,12 @@ def register_routes(router, server):
                 status_code=400, detail="picture_ids must contain integers"
             )
 
+        # Skin detail always draws on the original: a result picked here stands
+        # for the picture it was drawn from. Swapped before the scope guard, so
+        # the guard checks the picture that is read.
+        if name == skin_detail_service.PLUGIN_NAME:
+            picture_ids = skin_detail_service.originals_of(server, picture_ids)
+
         # Scope guard (BOLA): a write-capable resource-scoped token may only run
         # plugins on pictures within its granted resource. None == owner /
         # unscoped == no filter. This is all-or-nothing (403 if *any* requested
@@ -352,7 +360,7 @@ def register_routes(router, server):
             captions = [str(c or "") for c in raw_captions]
 
         try:
-            return await plugin_service.run_plugin_on_pictures(
+            result = await plugin_service.run_plugin_on_pictures(
                 server,
                 name,
                 picture_ids,
@@ -365,6 +373,26 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail=str(exc))
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
+        if name == skin_detail_service.PLUGIN_NAME:
+            # One result per original: the new one replaces the earlier ones,
+            # which go to the Scrapheap (one undoable move).
+            replaced = skin_detail_service.take_over_renders(
+                server,
+                picture_ids,
+                result.get("output_picture_ids") or [],
+                result.get("created_picture_ids") or [],
+                allowed=scope_allowed,
+            )
+            moved, kept = (
+                scrapheap_pictures(server, request, replaced) if replaced else ([], [])
+            )
+            if kept:
+                logger.info(
+                    "Skin detail: earlier results %s are in a locked set and stay",
+                    kept,
+                )
+            result["replaced_picture_ids"] = moved
+        return result
 
     @router.get(
         "/pictures/comfyui_models",
