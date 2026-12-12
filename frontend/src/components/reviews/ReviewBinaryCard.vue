@@ -61,14 +61,18 @@
           <template #activator="{ props: tipProps }">
             <img
               class="rs-bin-img"
-              :src="imgSrc(item.picture_id, item.picture_ext)"
+              :src="
+                fellBack.has(item.picture_id)
+                  ? thumbSrc(item.picture_id)
+                  : imgSrc(item.picture_id, item.picture_ext)
+              "
               :alt="`picture ${item.picture_id}`"
               v-bind="
                 withRef(tipProps, (el) => (imgRef = el))
               "
               @click="openZoom(item.picture_id, item.picture_ext)"
               @load="onImgLoad"
-              @error="onImgError($event, item.picture_id)"
+              @error="fellBack.add(item.picture_id)"
             />
           </template>
         </Tooltip>
@@ -190,7 +194,8 @@
 // region overlay shows where the model saw the tag (Grad-CAM), toggled with H
 // and persisted (same preference key as the old overlay).
 import { withRef } from "../../utils/withRef.js";
-import { computed, inject, onUnmounted, ref, watch } from "vue";
+import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
+import { getThumbnails } from "../../api/pictures";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import {
   useLockedSetsStore,
@@ -271,22 +276,46 @@ const taggerText = computed(() => {
     : `tagger: ${100 - pct}% sure it isn’t`;
 });
 
+// Thumbnail URLs come from the batch thumbnail read, whose `?v=` cache-buster
+// changes when a thumbnail is made again or its picture turned, so the browser
+// fetches the new bitmap instead of showing its cached one. A thumbnail has no
+// src until the read lands; an id it has no URL for (a per-picture read error,
+// or the whole batch failing) keeps the plain one.
+const thumbs = ref(null);
+let thumbsRead = 0;
+watch(
+  () =>
+    [props.item.picture_id, ...neighbors.value.map((n) => n.picture_id)].join(
+      ",",
+    ),
+  async (key) => {
+    const read = ++thumbsRead;
+    thumbs.value = null;
+    const ids = key.split(",").map(Number);
+    const answer = await getThumbnails(ids).catch((e) => {
+      console.warn("Couldn't read the review thumbnails", ids, e);
+      return {};
+    });
+    if (read === thumbsRead) thumbs.value = answer;
+  },
+  { immediate: true },
+);
+
+// Pictures whose full-size image failed to load (e.g. an unusual extension);
+// each shows its thumbnail instead.
+const fellBack = reactive(new Set());
+
 function imgSrc(id, ext) {
   if (!backendUrl || id == null) return "";
   if (ext) return `${backendUrl}/pictures/${id}.${ext}`;
-  return `${backendUrl}/pictures/thumbnails/${id}.webp`;
+  return thumbSrc(id);
 }
 
 function thumbSrc(id) {
-  return backendUrl ? `${backendUrl}/pictures/thumbnails/${id}.webp` : "";
-}
-
-function onImgError(event, id) {
-  // Full-res failed (e.g. unusual extension) - fall back to the thumbnail once.
-  const el = event?.target;
-  if (!el || el.dataset.fellBack) return;
-  el.dataset.fellBack = "1";
-  el.src = thumbSrc(id);
+  if (!backendUrl || !thumbs.value) return "";
+  const url =
+    thumbs.value[String(id)]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`;
+  return `${backendUrl}${url}`;
 }
 
 function openZoom(id, ext, box = null) {

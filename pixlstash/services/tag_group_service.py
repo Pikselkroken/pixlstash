@@ -29,7 +29,7 @@ from typing import Any, Optional
 from sqlalchemy import delete, desc, func, null, union_all, update
 from sqlmodel import Session, select
 
-from pixlstash.db_models import TagGroup, TagGroupMember
+from pixlstash.db_models import Picture, TagGroup, TagGroupMember
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.operation import TARGET_TAG_GROUP
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag, is_tag_sentinel
@@ -98,9 +98,10 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
     """The map as the browser reads it, not the whole vocabulary.
 
     The vocabulary can run to hundreds of thousands of names, so only the filings
-    of tags a picture carries travel here (``tags``). ``ungrouped_count`` counts
-    the library's tags with no filing; ``all_count`` the distinct known tags, filed
-    or in the library. ``tag_count`` on each group counts every tag filed there.
+    of tags a picture carries travel here (``tags``), in the Scrapheap or not, as
+    the rail groups a binned picture's tags too. ``ungrouped_count`` counts the
+    tags pictures outside the Scrapheap carry with no filing; ``all_count`` adds
+    the filed tags. ``tag_count`` on each group counts every tag filed there.
     :func:`list_tags_in_session` pages through the rest.
     """
     groups = session.exec(
@@ -118,12 +119,11 @@ def read_map_in_session(session: Session) -> dict[str, Any]:
             TagGroupMember.tag.in_(_library_tags_stmt())
         )
     ).all()
-    library_total = int(
+    ungrouped = int(
         session.exec(
-            select(func.count()).select_from(_library_tags_stmt().subquery())
+            select(func.count()).select_from(tag_picture_counts(unfiled_only=True))
         ).one()
     )
-    ungrouped = library_total - len(library_filings)
     return {
         "groups": [
             {
@@ -145,14 +145,23 @@ def list_tag_groups(db) -> dict[str, Any]:
     return db.run_immediate_read_task(read_map_in_session)
 
 
-def _picture_counts(*, within=None, unfiled_only: bool = False):
-    """A subquery of (tag, pictures) for library tags, optionally narrowed.
+def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None):
+    """A subquery of (tag, pictures): the one count ``GET /tags`` and the board read.
 
     *within* limits it to the tags of a select; *unfiled_only* to tags no
-    member row names. Pending-retag sentinels never count.
+    member row names; *pictures* to the pictures a select of ids names.
+    Pending-retag sentinels and pictures in the Scrapheap never count, and a
+    tag only binned pictures carry is left out.
     """
+    # A list of ids, not a join: joined, SQLite starts from the pictures even
+    # when *within* names a few tags, and probes every picture for each of them.
+    # *pictures* narrows the list itself, so a small scope drives the read.
+    counted = select(Picture.id).where(Picture.deleted.is_(False))
+    if pictures is not None:
+        counted = counted.where(Picture.id.in_(pictures))
     stmt = select(Tag.tag.label("tag"), func.count().label("pictures")).where(
-        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True)
+        Tag.picture_id.in_(counted),
+        ~Tag.tag.startswith(TAG_PENDING_SENTINEL, autoescape=True),
     )
     if within is not None:
         stmt = stmt.where(Tag.tag.in_(within))
@@ -184,8 +193,8 @@ def list_tags_in_session(
 
     Returns:
         ``{"total": matches, "tags": [{"tag", "count", "group_id"}, ...]}``, where
-        ``count`` is the pictures in the library carrying the tag (0 when none) and
-        ``group_id`` is ``None`` for an unfiled tag.
+        ``count`` is the pictures outside the Scrapheap carrying the tag (0 when
+        none) and ``group_id`` is ``None`` for an unfiled tag.
 
     Raises:
         TagGroupError: 400 for a malformed group; 404 for an unknown group id.
@@ -201,9 +210,9 @@ def list_tags_in_session(
     branches = []
     if group != "none":
         if group_id is None:
-            counts = _picture_counts()
+            counts = tag_picture_counts()
         else:
-            counts = _picture_counts(
+            counts = tag_picture_counts(
                 within=select(TagGroupMember.tag).where(
                     TagGroupMember.group_id == group_id
                 )
@@ -221,7 +230,7 @@ def list_tags_in_session(
             filed = filed.where(TagGroupMember.group_id == group_id)
         branches.append(filed)
     if group in ("all", "none"):
-        unfiled = _picture_counts(unfiled_only=True)
+        unfiled = tag_picture_counts(unfiled_only=True)
         branches.append(
             select(
                 unfiled.c.tag.label("tag"),

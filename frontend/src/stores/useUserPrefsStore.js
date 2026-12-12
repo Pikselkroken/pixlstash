@@ -168,6 +168,16 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     }
   }
 
+  // The Smart score pane's reads and saves of the user config, one at a time
+  // and in order. Settings unmounts the pane after it closes, so the chain is
+  // kept here: a save still running then finishes before the next open reads.
+  let smartScoreTurns = Promise.resolve();
+
+  function inSmartScoreTurn(step) {
+    smartScoreTurns = smartScoreTurns.then(step);
+    return smartScoreTurns;
+  }
+
   // Guarded setters. Each of these preferences drives a watcher (persisting to
   // the server, and for a few of them repainting the grid), so writing an
   // invalid value or rewriting the same one is not free - it costs a PATCH and
@@ -239,6 +249,7 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     embedWatermark,
     hidePurgeSnapshotWarning,
     setHidePurgeSnapshotWarning,
+    inSmartScoreTurn,
     keepWorkflowOnExport,
     saveKeepWorkflowOnExport,
     telemetrySendInstallId,

@@ -100,6 +100,7 @@ const MAX_QUEUED_STEPS = 5;
  */
 const OP_ICONS = {
   "pictures.tags.add": "mdi-tag-plus-outline",
+  "pictures.tags.bulk_add": "mdi-tag-plus-outline",
   "pictures.tags.remove": "mdi-tag-minus-outline",
   "pictures.tags.remove_all": "mdi-tag-off-outline",
   "pictures.tags.bulk_remove": "mdi-tag-off-outline",
@@ -909,7 +910,7 @@ export const useOperationStore = defineStore("operation", () => {
    *   423 - a locked picture set froze one of the targets. A state, not a
    *         failure: the user has to unlock the set, and the server's detail
    *         names it.
-   *   else - a real error, which stays until dismissed.
+   *   else - a real error, on the error level's longest window.
    */
   function reportFailure(action, error) {
     const detail = error?.response?.data?.detail;
@@ -1090,7 +1091,6 @@ export const useOperationStore = defineStore("operation", () => {
         useNoticeStore().push({
           level: "info",
           text: `Undoing ${steps} steps…`,
-          timeout: 0,
           key: progressKey,
         });
       } catch (e) {

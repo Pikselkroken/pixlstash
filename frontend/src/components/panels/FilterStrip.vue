@@ -80,6 +80,7 @@ import { useFilterCounts } from "../../composables/useFilterCounts";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { filterChips } from "../../utils/filterChips";
+import { UNKNOWN_FIGURE } from "../../utils/keepCoverOnly";
 import Tooltip from "../widgets/Tooltip.vue";
 
 const props = defineProps({
@@ -120,7 +121,10 @@ const total = computed(() => (chips.value.length ? count("") : undefined));
 
 const ofLabel = computed(() => {
   if (props.ofLabel != null) return props.ofLabel;
-  const n = Number(gridStore.matchCount || 0).toLocaleString();
+  const n =
+    gridStore.matchCount == null
+      ? UNKNOWN_FIGURE
+      : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 

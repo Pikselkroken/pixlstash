@@ -89,7 +89,7 @@
               class="filmstrip-badge filmstrip-badge--pick"
               aria-hidden="true"
             >
-              {{ pickLetter(item) }}
+              {{ pickNumber(item) }}
             </div>
             <div
               v-if="item.stackBadgeVisible && item.thumbSrc && item.isStackLead"
@@ -157,7 +157,8 @@ const props = defineProps({
   widths: { type: Array, default: () => [] },
   hidden: { type: Boolean, default: false },
   readOnly: { type: Boolean, default: false },
-  // Ids Ctrl/Cmd-clicked for Compare, in the order picked.
+  // Ids Ctrl/Cmd- or Shift-clicked, in the order picked: what the right-click
+  // menu acts on when it is opened on one of them.
   pickedIds: { type: Array, default: () => [] },
 });
 
@@ -168,6 +169,7 @@ const emit = defineEmits([
   "visible-range",
   "stack-move",
   "pick",
+  "pick-range",
   "context-menu",
 ]);
 
@@ -175,15 +177,17 @@ function isPicked(item) {
   return item.id != null && props.pickedIds.includes(String(item.id));
 }
 
-// A and B: which side of the comparison each pick lands on.
-function pickLetter(item) {
+// 1, 2, 3…: the order the picks were made in.
+function pickNumber(item) {
   const at = props.pickedIds.indexOf(String(item.id));
-  return at === -1 ? "" : String.fromCharCode(65 + at);
+  return at === -1 ? "" : String(at + 1);
 }
 
-// Ctrl or Cmd picks a thumb for Compare; a plain click goes to it.
+// Ctrl or Cmd picks a thumb, Shift picks the run up to it; a plain click goes
+// to it.
 function onThumbClick(item, event) {
-  if (event.ctrlKey || event.metaKey) emit("pick", item);
+  if (event.shiftKey) emit("pick-range", item);
+  else if (event.ctrlKey || event.metaKey) emit("pick", item);
   else emit("select", item.index);
 }
 

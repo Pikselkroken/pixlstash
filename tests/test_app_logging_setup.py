@@ -173,3 +173,24 @@ def test_uvicorns_errors_reach_the_log_file_and_its_access_log_does_not(
     shown = console.out + console.err
     assert shown.count("Exception in ASGI application") == 1
     assert "/api/v1/pictures" in shown
+
+
+def test_a_token_in_a_logged_traceback_is_redacted(tmp_path, root_logging, capsys):
+    """The traceback under "Exception in ASGI application" goes through the
+    same token redaction as the message, in the file and on the console; the
+    rest of the traceback is kept."""
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": "info", "log_file": str(log_file)})
+    uvicorn.Config(_no_app, log_config=uvicorn_log_config)
+    try:
+        raise RuntimeError("GET /x?share_token=ok&token=test-secret-token failed")
+    except RuntimeError:
+        logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+    for handler in root_logging.handlers:
+        handler.flush()
+
+    console = capsys.readouterr()
+    for text in (log_file.read_text(encoding="utf-8"), console.out + console.err):
+        assert "test-secret-token" not in text
+        assert "Traceback (most recent call last):" in text
+        assert "RuntimeError: GET /x?share_token=ok&token=<redacted> failed" in text

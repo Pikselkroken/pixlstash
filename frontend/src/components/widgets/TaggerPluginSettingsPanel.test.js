@@ -254,6 +254,24 @@ describe("TaggerPluginSettingsPanel: saves as you go", () => {
     expect(saved()).toEqual([{ threshold_offset: 0.2, whole_face_crop: false }]);
   });
 
+  // With the panel gone, its own error line is drawn nowhere.
+  it("says so in a notice when that save fails after Settings has closed", async () => {
+    notice.error.mockReset();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mountPanel({ threshold_offset: 0 }, OFFSET_PLUGIN);
+    form(wrapper).vm.$emit("update:modelValue", {
+      threshold_offset: 0.2,
+      whole_face_crop: false,
+    });
+    wrapper.unmount();
+    await flushPromises();
+
+    expect(notice.error).toHaveBeenCalledWith("Could not save the tagger settings.");
+    expect(warn).toHaveBeenCalledWith("Could not save the tagger settings.", expect.any(Error));
+    warn.mockRestore();
+  });
+
   // The save echoes back through `settings`; that must not overwrite what was
   // typed while the save was in flight.
   it("keeps an edit typed while the previous save was in flight", async () => {

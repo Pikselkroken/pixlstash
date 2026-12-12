@@ -50,12 +50,14 @@ from pixlstash.utils.service.filter_helpers import (
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    redact_generation_fields,
 )
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
     numeric_id,
@@ -671,8 +673,10 @@ def select_pictures_for_listing(
 ):
     """List pictures for a request.
 
-    With `check_only`, it returns None right after the key check, which
-    raises 400 for a key that may not reach ``Picture.find``.
+    With `check_only`, it returns right after the key check, which raises 400
+    for a key that may not reach ``Picture.find``. It returns the request's keys
+    that filter nothing, which ``Picture.find`` ignores (a cache-buster, a typo),
+    so a caller can tell whether the request filters at all.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
@@ -713,6 +717,8 @@ def select_pictures_for_listing(
             if "smart_score" in d:
                 d["smartScore"] = d["smart_score"]
             result.append(d)
+        # A share link that removes metadata gets no generation data (#3143).
+        redact_generation_fields(request, result)
         return result
 
     def parse_request_params():
@@ -722,9 +728,6 @@ def select_pictures_for_listing(
             format = request.query_params.getlist("format")
             query_params = dict(request.query_params)
             query_params.pop("format", None)
-            if exclude_query_params:
-                for key in exclude_query_params:
-                    query_params.pop(key, None)
             picture_ids = request.query_params.getlist("id")
             if picture_ids:
                 query_params["id"] = picture_ids
@@ -778,6 +781,10 @@ def select_pictures_for_listing(
             )
             if impossible_sources_param:
                 query_params["impossible_sources"] = impossible_sources_param
+            # After the ``getlist`` reads, which put a repeated parameter back.
+            if exclude_query_params:
+                for key in exclude_query_params:
+                    query_params.pop(key, None)
         return format, query_params
 
     def _character_id(value):
@@ -807,8 +814,8 @@ def select_pictures_for_listing(
     # that is not a column without a word.
     inbox_period = query_params.pop("inbox", None)
     imported_since = inbox_cutoff(inbox_period)
+    character_id = inbox_character_id(inbox_period, character_id)
     if inbox_period is not None:
-        character_id = "UNASSIGNED"
         unassigned_by = None
     _character_ids_raw = query_params.pop("character_ids", None)
     character_id_list: list[int] = []
@@ -836,10 +843,21 @@ def select_pictures_for_listing(
     set_mode_raw = query_params.pop("set_mode", "union")
     base_set_id_raw = query_params.pop("base_set_id", None)
     reference_character_id = query_params.pop("reference_character_id", None)
+    # The routes' typed int accepts text such as "1.0", which int() refuses.
     min_score_raw = query_params.pop("min_score", None)
-    min_score = int(min_score_raw) if min_score_raw is not None else None
+    try:
+        min_score = int(min_score_raw) if min_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid min_score: must be an integer"
+        ) from exc
     max_score_raw = query_params.pop("max_score", None)
-    max_score = int(max_score_raw) if max_score_raw is not None else None
+    try:
+        max_score = int(max_score_raw) if max_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid max_score: must be an integer"
+        ) from exc
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.
@@ -881,6 +899,12 @@ def select_pictures_for_listing(
     query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
     # The routes parse it as the boolean they declare and pass it in.
     query_params.pop("only_deleted", None)
+    # Read from the request by ``_get_hidden_tags_from_request``.
+    query_params.pop("apply_tag_filter", None)
+    # Read further down, once the scopes have settled the person; popped here so
+    # the key check sees them as read.
+    face_cluster_raw = query_params.pop("face_cluster", None)
+    face_cluster_threshold_raw = query_params.pop("face_cluster_threshold", None)
     # What is left reaches ``Picture.find``. Only the filters it is meant to get
     # pass: any other column would let a request filter its rows on a value
     # they do not show (``full_sha``, ``ocr_text``, the stored stack fields a
@@ -888,6 +912,7 @@ def select_pictures_for_listing(
     # typo for ``tag``) makes SQLAlchemy raise, a 500 (#3034), and one of
     # ``find``'s own arguments would set it from the URL. Keys ``find`` ignores
     # stay ignored.
+    ignored_keys = set()
     for key in query_params:
         allowed = key in _URL_FILTER_KEYS or (
             key in _PARSED_FILTER_KEYS and key not in request.query_params
@@ -898,8 +923,10 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail=f"Cannot filter pictures by '{key}'{hint}",
             )
+        if not allowed:
+            ignored_keys.add(key)
     if check_only:
-        return None
+        return frozenset(ignored_keys)
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
@@ -948,8 +975,8 @@ def select_pictures_for_listing(
         server,
         request,
         character_id,
-        query_params.pop("face_cluster", None),
-        query_params.pop("face_cluster_threshold", None),
+        face_cluster_raw,
+        face_cluster_threshold_raw,
     )
     if face_cluster_ids is not None:
         existing_ids = query_params.get("id")

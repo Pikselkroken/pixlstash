@@ -139,32 +139,97 @@ export function getStackThreshold(value) {
   return Math.max(0.5, Math.min(0.99999, parsed));
 }
 
-export function getStackColor(stackIndex, row = 0, col = 0) {
+export function getStackColor(stackIndex) {
   // 8 hues evenly spread across the 60°–360° usable range (avoiding the
   // 0°–60° orange accent band), ordered for maximum step-to-step contrast.
+  // One lightness for every stack (#3670): the old row/column swing turned a
+  // teal stack near-white on every other row.
   const HUES = [220, 145, 295, 70, 183, 333, 108, 258];
   const hue = HUES[((stackIndex % 8) + 8) % 8];
-  const LIGHTNESS_STEPS = [48, 70];
-  const SATURATION_STEPS = [60, 80];
-  const lightness = LIGHTNESS_STEPS[row % 2];
-  const saturation = SATURATION_STEPS[col % 2];
-  return `hsl(${hue} ${saturation}% ${lightness}%)`;
+  return `hsl(${hue} 60% 48%)`;
 }
 
 // The stack colour, renormalised for use as a 14px glyph on the stack badge.
 //
-// `getStackColor` is tuned for FIELDS (the expanded card wash, the band), where
-// a dark, saturated value reads well and the row/col parity swing is invisible.
-// As a glyph on a scrimmed chip it fails twice: `hsl(H 60% 48%)` measures 1.04:1
-// against the badge's backing over a bright photo (the 3:1 non-text floor is
-// WCAG 1.4.11), and the same stack would change tint depending on where its
-// cover happened to land in the grid.
+// `getStackColor` is tuned for FIELDS (the lightbox filmstrip wash), where a
+// dark, saturated value reads well. As a glyph on a scrimmed chip it fails:
+// `hsl(H 60% 48%)` measures 1.04:1 against the badge's backing over a bright
+// photo (the 3:1 non-text floor is WCAG 1.4.11).
 //
 // So the hue is kept and everything else is discarded. 72% lightness is the
 // point at which the darkest hue in the palette (258) clears 3:1 on
 // `--scrim-photo-strong`; the badge pairs the two and neither works alone.
 const STACK_BADGE_TINT_SATURATION = 70;
 const STACK_BADGE_TINT_LIGHTNESS = 72;
+
+/**
+ * The hue of an `hsl()` stack colour, or null if it is not one.
+ *
+ * Every grid stack mark is drawn from the hue alone, at a lightness the theme
+ * sets, so a server-supplied `stackColor` in another format draws no mark
+ * rather than an unverified colour.
+ */
+export function getStackHue(color) {
+  if (!color || typeof color !== 'string') return null;
+  const match = /^hsla?\(\s*([\d.]+)(?:deg)?\s*[,\s]/i.exec(color.trim());
+  if (!match) return null;
+  const hue = Number(match[1]);
+  return Number.isFinite(hue) ? hue : null;
+}
+
+const STACK_EDGE_SOLID = 'linear-gradient(var(--stack-mat), var(--stack-mat))'
+
+/**
+ * The parts of span `own` that none of `spans` covers.
+ *
+ * @param {[number, number]} own
+ * @param {Array<[number, number]>} spans
+ * @returns {Array<[number, number]>} in order along the row.
+ */
+export function spanGaps(own, spans) {
+  const gaps = []
+  let x = own[0]
+  const sorted = [...spans].sort((p, q) => p[0] - q[0])
+  for (const [a, b] of sorted) {
+    if (b <= x) continue
+    if (a >= own[1]) break
+    if (a > x) gaps.push([x, a])
+    x = b
+  }
+  if (x < own[1]) gaps.push([x, own[1]])
+  return gaps
+}
+
+/**
+ * A CSS background image that paints `--stack-mat` over the parts of span
+ * `own` that `spans` cover, and nothing elsewhere: one top or bottom edge of
+ * an open-stack member, drawn only where it faces what `spans` names.
+ *
+ * Spans are along the row, in any one unit: pixels in the justified grid,
+ * columns in the square grid (where the answer is always all or nothing).
+ *
+ * @param {[number, number]} own - the member's span.
+ * @param {Array<[number, number]>} spans
+ * @returns {string} solid, `none`, or a stripe, its stops in px from the
+ *   member's left.
+ */
+export function stackEdgeStripe(own, spans) {
+  const parts = spans
+    .map(([a, b]) => [Math.max(a, own[0]) - own[0], Math.min(b, own[1]) - own[0]])
+    .filter(([a, b]) => b > a)
+    .sort((p, q) => p[0] - q[0])
+  if (!parts.length) return 'none'
+  const width = own[1] - own[0]
+  if (parts.length === 1 && parts[0][0] <= 0 && parts[0][1] >= width) {
+    return STACK_EDGE_SOLID
+  }
+  const stops = parts.flatMap(([a, b]) => [
+    `transparent ${a}px`,
+    `var(--stack-mat) ${a}px ${b}px`,
+    `transparent ${b}px`,
+  ])
+  return `linear-gradient(to right, ${stops.join(', ')})`
+}
 
 /**
  * Renormalise a stack colour for the badge glyph, or null if it is not an
@@ -176,11 +241,8 @@ const STACK_BADGE_TINT_LIGHTNESS = 72;
  * unverified colour onto a photo.
  */
 export function applyStackBadgeTint(color) {
-  if (!color || typeof color !== 'string') return null;
-  const match = /^hsla?\(\s*([\d.]+)(?:deg)?\s*[,\s]/i.exec(color.trim());
-  if (!match) return null;
-  const hue = Number(match[1]);
-  if (!Number.isFinite(hue)) return null;
+  const hue = getStackHue(color);
+  if (hue === null) return null;
   return `hsl(${hue} ${STACK_BADGE_TINT_SATURATION}% ${STACK_BADGE_TINT_LIGHTNESS}%)`;
 }
 

@@ -45,23 +45,32 @@ def _redact_query_token(match: re.Match) -> str:
     return f"{match[1]}{match[2]}=<redacted>"
 
 
+def _redact(text: str) -> str:
+    return _QUERY_PAIR.sub(_redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", text))
+
+
 class RedactTokenFilter(logging_.Filter):
-    """Blank share tokens in uvicorn's request log lines.
+    """Blank share tokens in uvicorn's request log lines and tracebacks.
 
     Share tokens travel in the URL (``?token=``, because image URLs and
     WebSockets cannot set a header, and ``/share/<token>.<ext>`` links), and
     uvicorn's access and WebSocket lines print the full path with its query
-    string, so without this every share token lands in the log.
+    string, so without this every share token lands in the log. A logged
+    exception's text can quote a URL too, so its traceback is redacted as well.
     """
 
     def filter(self, record: logging_.LogRecord) -> bool:
         msg = record.getMessage()
-        redacted = _QUERY_PAIR.sub(
-            _redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", msg)
-        )
+        redacted = _redact(msg)
         if redacted != msg:
             record.msg = redacted
             record.args = ()
+        if record.exc_info:
+            # Formatter.format writes a non-empty exc_text as it is instead of
+            # formatting exc_info, so every handler writes this redacted copy.
+            record.exc_text = _redact(
+                logging_.Formatter().formatException(record.exc_info)
+            )
         return True
 
 

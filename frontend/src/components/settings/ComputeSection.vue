@@ -20,6 +20,7 @@ import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
 import { errorDetail } from "../../utils/apiError";
 import { isImeKey } from "../../utils/keyboard";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -434,6 +435,7 @@ const maxVramGbHydrating = ref(false);
 const maxVramGbAutoSaveReady = ref(false);
 let maxVramGbSaveTimer = null;
 let maxVramGbSavedTimer = null;
+let unmounted = false;
 
 function deriveMaxVramSliderMax(totalVramGb) {
   const total = Number(totalVramGb);
@@ -511,7 +513,10 @@ async function saveMaxVramGb() {
     maxVramGbValue.value = nextValue;
     maxVramGbSuccess.value = "Saved.";
   } catch (e) {
+    console.warn("Could not save the VRAM limit.", e);
     maxVramGbError.value = errorDetail(e) || "Failed to update VRAM budget.";
+    // A save that fails after Settings has closed has no pane left to show it.
+    if (unmounted) useNoticeStore().error("Could not save the VRAM limit.");
   } finally {
     maxVramGbLoading.value = false;
     if (maxVramGbSuccess.value) {
@@ -593,6 +598,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (stopProgress) stopProgress();
   if (portCheckTimer) clearTimeout(portCheckTimer);
   // Closing Settings unmounts the pane: a VRAM limit still inside its

@@ -63,6 +63,8 @@ const tokenResourceId = ref(null);
 const tokenExpiresAt = ref(null);
 const tokenIncludeAttachments = ref(false);
 const tokenWatermark = ref(false);
+// A new read-only share removes metadata unless unticked (#3143).
+const tokenStripMetadata = ref(true);
 const shareResourceOptions = ref([]);
 const shareResourceLoading = ref(false);
 const shareLinkCopied = ref(false);
@@ -88,6 +90,7 @@ function resetForm() {
   tokenExpiresAt.value = null;
   tokenIncludeAttachments.value = false;
   tokenWatermark.value = false;
+  tokenStripMetadata.value = true;
   shareResourceOptions.value = [];
   shareLinkCopied.value = false;
 }
@@ -232,6 +235,7 @@ async function createUserToken() {
           ? tokenIncludeAttachments.value
           : false,
       watermark: tokenWatermark.value,
+      strip_metadata: tokenScope.value === "READ" && tokenStripMetadata.value,
     });
     newlyCreatedToken.value = created?.token || "";
     tokenDialogOpen.value = Boolean(newlyCreatedToken.value);
@@ -252,17 +256,18 @@ watch(tokenScope, (scope) => {
 
 const watermarkUpdating = reactive(new Set());
 
-async function updateTokenWatermark(token, value) {
+// One of a token's switches: `watermark` or `strip_metadata`.
+async function updateTokenSetting(token, key, value) {
   if (watermarkUpdating.has(token.id)) return;
 
-  const previousValue = token.watermark;
-  token.watermark = value;
+  const previousValue = token[key];
+  token[key] = value;
   watermarkUpdating.add(token.id);
   try {
-    await patchToken(token.id, { watermark: value });
+    await patchToken(token.id, { [key]: value });
   } catch (e) {
     tokensError.value = errorDetail(e) || "Failed to update token.";
-    token.watermark = previousValue;
+    token[key] = previousValue;
   } finally {
     watermarkUpdating.delete(token.id);
   }
@@ -488,6 +493,7 @@ watch(
                 Every library
               </th>
               <th class="account-token-th-wm">Mark</th>
+              <th class="account-token-th-wm">Strip</th>
               <th class="account-token-th-actions"></th>
             </tr>
           </thead>
@@ -526,6 +532,14 @@ watch(
                     >ComfyUI nodes</template
                   >
                   <template v-else>Read-only</template>
+                </span>
+                <!-- A link made before #3143, or one the owner unticked:
+                     its pictures carry their GPS and generation data. -->
+                <span
+                  v-if="token.scope === 'READ' && !token.strip_metadata"
+                  class="account-token-pill account-token-pill--full"
+                >
+                  Sends full metadata
                 </span>
               </td>
               <td class="account-token-sub">
@@ -576,7 +590,31 @@ watch(
                     watermarkUpdating.has(token.id) ||
                     token.scope !== 'READ'
                   "
-                  @update:model-value="updateTokenWatermark(token, $event)"
+                  @update:model-value="
+                    updateTokenSetting(token, 'watermark', $event)
+                  "
+                />
+              </td>
+              <td class="account-token-wm">
+                <Tooltip
+                  text="Remove location and generation data"
+                  activator="parent"
+                />
+                <v-switch
+                  :model-value="token.strip_metadata"
+                  color="primary"
+                  density="compact"
+                  hide-details
+                  class="account-token-wm-switch"
+                  :aria-label="`${token.description || 'Token'} removes location and generation data`"
+                  :disabled="
+                    tokensLoading ||
+                    watermarkUpdating.has(token.id) ||
+                    token.scope !== 'READ'
+                  "
+                  @update:model-value="
+                    updateTokenSetting(token, 'strip_metadata', $event)
+                  "
                 />
               </td>
               <td class="account-token-actions">
@@ -687,6 +725,15 @@ watch(
         density="compact"
         hide-details
         label="Apply watermark"
+        :disabled="tokensLoading"
+      />
+      <v-switch
+        v-if="tokenScope === 'READ'"
+        v-model="tokenStripMetadata"
+        color="primary"
+        density="compact"
+        hide-details
+        label="Remove location and generation data"
         :disabled="tokensLoading"
       />
       <div v-if="tokensError" class="account-error">{{ tokensError }}</div>
@@ -934,6 +981,11 @@ watch(
 
 .account-token-pill--read {
   color: rgb(var(--v-theme-surface-info));
+}
+
+.account-token-pill--full {
+  margin-left: var(--space-2);
+  color: rgb(var(--v-theme-surface-warning));
 }
 
 .account-token-sub {

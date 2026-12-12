@@ -396,6 +396,24 @@ def _lock_picture(server, picture_id, name="frozen"):
     server.vault.db.run_task(_lock)
 
 
+def _split_batch(server, operation_id, batch_id):
+    """Move a recorded operation into ``batch_id`` after the fact.
+
+    The recorder refuses to add to a batch another change is newer than, but a
+    History written earlier can still hold such a split batch.
+    """
+
+    def _join(session):
+        session.exec(
+            update(Operation)
+            .where(Operation.id == operation_id)
+            .values(batch_id=batch_id)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_join)
+
+
 def _purge_forever(client, ids):
     """Permanently destroy scrapheap rows through the real preview->confirm flow."""
     preview = client.post(f"{API}/pictures/scrapheap/delete-preview", json={"ids": ids})
@@ -789,6 +807,37 @@ def test_set_membership_is_recorded_and_undone(client, server):
     assert server.vault.db.run_task(members) == []
     assert client.post(f"{API}/operations/redo").status_code == 200
     assert server.vault.db.run_task(members) == [picture_id]
+
+
+def test_set_membership_undo_and_redo_announce_set_ids(monkeypatch, client, server):
+    """The add, its undo and its redo each name the picture's ``set_ids``.
+
+    A card's set tabs read that listing-only value, which the per-card metadata
+    refresh does not carry, and the grid suppresses its own window's blanket echo.
+    """
+    picture_id = _upload(client)
+    created = client.post(f"{API}/picture_sets", json={"name": "tabs"})
+    set_id = created.json()["picture_set"]["id"]
+    announced: list[tuple] = []
+    real_notify = server.vault.notify
+
+    def _capture(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+            announced.append((data["picture_ids"], data["origin_client_id"]))
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", _capture)
+    seen = {}
+    for path in (
+        f"{API}/picture_sets/{set_id}/members/{picture_id}",
+        f"{API}/operations/undo",
+        f"{API}/operations/redo",
+    ):
+        announced.clear()
+        resp = client.post(path, headers={"X-Client-Id": "tab-1"})
+        assert resp.status_code == 200, resp.text
+        seen[path] = list(announced)
+    assert seen == {path: [([picture_id], "tab-1")] for path in seen}
 
 
 def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
@@ -1195,15 +1244,16 @@ def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
         op_type="test.unrelated",
         picture_ids=[unrelated],
     )
-    operation_log_service.run_recorded_metadata_task(
+    _, last = operation_log_service.run_recorded_metadata_task(
         server.vault,
         add_tag,
         second,
         "batched",
         op_type="test.batch",
         picture_ids=[second],
-        batch_id=batch_id,
     )
+
+    _split_batch(server, last["id"], batch_id)
 
     response = client.post(f"{API}/operations/batches/{batch_id}/undo")
 
@@ -1213,6 +1263,31 @@ def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
     assert _tags(server, second) == ["batched"]
     assert _tags(server, unrelated) == ["newer"]
     assert all(op["status"] == "applied" for op in _operations(server)[:3])
+
+
+def test_a_gesture_cannot_join_its_batch_once_another_change_is_newer(client, server):
+    """A request cannot add to a batch that another change has landed on.
+
+    A gesture sent as several requests shares one batch id. Undo takes a batch
+    only while it is whole at the top of History, so adding to it after another
+    change would leave neither the batch nor that change undoable. The request is
+    refused before it writes, and both stay one undo step each.
+    """
+    first, second, other = [_upload(client) for _ in range(3)]
+    headers = {"X-Operation-Batch-Id": "cli-gesture-buried1"}
+    client.post(f"{API}/pictures/{first}/tags", json={"tag": "a"}, headers=headers)
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "newer"})
+
+    response = client.post(
+        f"{API}/pictures/{second}/tags", json={"tag": "a"}, headers=headers
+    )
+
+    assert response.status_code == 409, response.text
+    assert _tags(server, second) == []
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, other) == []
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _tags(server, first) == []
 
 
 @pytest.mark.parametrize("address", ["operation", "batch"])
@@ -1361,7 +1436,8 @@ def test_stale_batch_check_builds_only_the_newest_blocking_operation(client, ser
     oldest_member = record("batched-a", "test.batch", batch_id)
     record("unrelated-older", "test.unrelated")
     newest_blocker = record("unrelated-newer", "test.unrelated")
-    newest_member = record("batched-b", "test.batch", batch_id)
+    newest_member = record("batched-b", "test.batch")
+    _split_batch(server, newest_member, batch_id)
 
     with _hydrated_operation_ids() as loaded:
         response = client.post(f"{API}/operations/batches/{batch_id}/undo")
@@ -2617,6 +2693,49 @@ def test_bulk_tag_remove_is_one_undo_step_over_the_whole_selection(client, serve
     refused = client.post(
         f"{API}/pictures/tags/bulk_remove",
         json={"picture_ids": carrying, "tag": "__tag"},
+    )
+    assert refused.status_code == 400, refused.text
+
+
+def test_bulk_tag_add_is_one_undo_step_over_the_whole_selection(client, server):
+    """Adding a tag to a selection is one request and one Ctrl+Z.
+
+    Only pictures lacking the tag change; a locked one is skipped and listed;
+    one undo takes the tag off every picture that gained it.
+    """
+    lacking = [_upload(client), _upload(client)]
+    carrier = _upload(client)
+    frozen = _upload(client)
+    client.post(f"{API}/pictures/{carrier}/tags", json={"tag": "output"})
+    _lock_picture(server, frozen, name="frozen-bulk-add")
+
+    resp = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": [*lacking, carrier, frozen], "tag": "output"},
+        headers={"X-Operation-Batch-Id": "cli-bulk-add-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["count"] == 2
+    assert body["picture_ids"] == sorted(lacking)
+    assert body["skipped_locked"] == [frozen]
+    for pid in [*lacking, carrier]:
+        assert _tags(server, pid) == ["output"]
+    assert _tags(server, frozen) == []
+
+    recorded = _operations(server, op_type="pictures.tags.bulk_add")
+    assert len(recorded) == 1
+    assert recorded[0]["batch_id"] == "cli-bulk-add-1"
+    assert recorded[0]["summary"] == "Added tag 'output' to 2 pictures"
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    for pid in lacking:
+        assert _tags(server, pid) == []
+    assert _tags(server, carrier) == ["output"]
+
+    refused = client.post(
+        f"{API}/pictures/tags/bulk_add",
+        json={"picture_ids": lacking, "tag": "__tag"},
     )
     assert refused.status_code == 400, refused.text
 

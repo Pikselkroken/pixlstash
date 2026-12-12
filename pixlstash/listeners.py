@@ -24,6 +24,11 @@ logger = get_logger(__name__)
 # the shell on macOS and Linux.
 DESKTOP_SHELL_FD_ENV = "PIXLSTASH_DESKTOP_SHELL_FD"
 
+# How long a stopping server waits for open requests before it cancels them,
+# so that the lifespan shutdown that closes the vault still runs inside the ten
+# seconds ``docker stop`` allows before it sends SIGKILL.
+GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
+
 
 def _stop_when_the_shell_is_gone(fd, loop, stop):
     """Read *fd* until the shell's end closes, then run *stop* on *loop*.
@@ -144,6 +149,7 @@ class ListenersMixin:
                 log_config=uvicorn_log_config,
                 proxy_headers=True,
                 forwarded_allow_ips=forwarded_allow_ips,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
         ]
         banner = [("Window", f"http://{loop_host}:{loop_port}")]
@@ -174,6 +180,7 @@ class ListenersMixin:
                 lifespan="off",
                 proxy_headers=True,
                 forwarded_allow_ips=forwarded_allow_ips,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
             scheme = "http"
             if self._server_config.get("require_ssl", False):

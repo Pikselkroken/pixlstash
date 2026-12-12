@@ -136,6 +136,8 @@ const HF_CACHE = folder({
   file_count: 26,
 });
 
+const REFUSAL = "Path is in a restricted system directory: /run";
+
 const WATCHED = folder({
   id: 7,
   path: "/home/me/Downloads",
@@ -192,6 +194,16 @@ describe("the list", () => {
     // One action slot on every row, kept even where there is no verb.
     for (const row of rows) expect(row.findAll("button")).toHaveLength(1);
     expect(rows[1].find("button").classes()).toContain("mf-hidden");
+  });
+
+  it("says a folder the path rules refuse is not scanned, and why", async () => {
+    const wrapper = await open([
+      folder({ refused: REFUSAL }),
+      folder({ id: 3, path: "/home/me/checkpoints" }),
+    ]);
+    const rows = wrapper.findAll(".mf-list .mf-row");
+    expect(rows[0].find(".mf-refused").text()).toBe(`Not scanned. ${REFUSAL}`);
+    expect(rows[1].find(".mf-refused").exists()).toBe(false);
   });
 
   it("omits the size at zero rather than claiming 0 B", async () => {
@@ -503,6 +515,17 @@ describe("the default folder", () => {
     const change = byText(wrapper, "Change");
     expect(change.attributes("aria-disabled")).toBe("true");
     expect(change.attributes("aria-describedby")).toBe("mf-remote-note");
+  });
+
+  it("says once why the scan refuses it, though it takes downloads too", async () => {
+    const wrapper = await open([
+      { ...CHOSEN, is_download_target: true, refused: REFUSAL },
+      STORE,
+    ]);
+    expect(wrapper.find(`${DEFAULT_CARD} .mf-refused`).text()).toBe(
+      `Not scanned. ${REFUSAL}`,
+    );
+    expect(wrapper.find(`${DOWNLOAD_CARD} .mf-refused`).exists()).toBe(false);
   });
 
   it("says why it cannot change while no other folder could be the default", async () => {

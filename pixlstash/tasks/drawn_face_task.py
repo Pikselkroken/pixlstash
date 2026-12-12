@@ -104,6 +104,7 @@ class DrawnFaceTask(BaseTask):
                     pic,
                     path,
                     f"failed detection at {w}x{h} ({type(exc).__name__}: {exc})",
+                    error=exc,
                 )
                 continue
             candidates = []
@@ -142,7 +143,7 @@ class DrawnFaceTask(BaseTask):
         )
         return {"changed_count": len(gained), "picture_ids": gained}
 
-    def _mark_unreadable(self, pic, path: str, why: str) -> None:
+    def _mark_unreadable(self, pic, path: str, why: str, *, error=None) -> None:
         """Skip the picture until its file changes, and say why.
 
         A file whose folder is gone or empty is held until the folder is back.
@@ -151,7 +152,7 @@ class DrawnFaceTask(BaseTask):
         reason = f"{why} in the drawn-face pass"
         if registry is not None:
             if not registry.mark_unreachable(pic.id, path):
-                registry.mark_unprocessable(pic.id, path, reason=reason)
+                registry.mark_unprocessable(pic.id, path, reason=reason, error=error)
             return
         logger.warning(
             "DrawnFaceTask: picture %s (%s) %s; it will be tried again",

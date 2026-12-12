@@ -61,6 +61,63 @@ function hangAfter(sent, total = 100) {
   });
 }
 
+/** A refusal the server answered, as axios rejects with it. */
+function answered(status, data) {
+  const err = new Error(`Request failed with status code ${status}`);
+  err.response = { status, data };
+  return err;
+}
+
+/** Every batch goes out whole and the server keeps it. */
+function stagedWhole() {
+  api.stageFiles.mockImplementation(({ onUploadProgress }) => {
+    onUploadProgress({ loaded: 100, total: 100 });
+    return Promise.resolve({ staged: 1, received: [], skipped: [] });
+  });
+}
+
+/** A request that got no answer: the connection dropped. */
+function unanswered() {
+  const err = new Error("Network Error");
+  err.code = "ERR_NETWORK";
+  return err;
+}
+
+function status(stage, extra = {}) {
+  return {
+    stage,
+    total: 1,
+    processed: 0,
+    outcomes: [],
+    raw: { stage },
+    ...extra,
+  };
+}
+
+/**
+ * A 200 with no stage, such as a proxy's portal page, as fetchStagingStatus
+ * reads it: "staging", with the page as `raw`.
+ */
+function noStage() {
+  return status("staging", { raw: "<html>Sign in</html>" });
+}
+
+/**
+ * Each status poll gets the next answer, and the last one from then on. An
+ * Error is thrown; a function is called for the answer.
+ */
+function pollAnswers(...answers) {
+  api.fetchStagingStatus.mockImplementation(async () => {
+    const next = answers.length > 1 ? answers.shift() : answers[0];
+    if (next instanceof Error) throw next;
+    return typeof next === "function" ? next() : next;
+  });
+}
+
+function importRow() {
+  return Object.values(useTasksStore().importRuns)[0];
+}
+
 async function startImport() {
   wrapper = mount(ImageImporter);
   const file = new File([new Uint8Array(100)], "big.zip");
@@ -139,6 +196,49 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("ends on a refused batch with the server's reason", async () => {
+    api.stageFiles.mockImplementation(({ onUploadProgress }) => {
+      onUploadProgress({ loaded: 100, total: 100 });
+      return Promise.reject(
+        answered(413, {
+          detail: "Zip 'big.zip' contains too many files (max 50,000).",
+        }),
+      );
+    });
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Zip 'big.zip' contains too many files (max 50,000).",
+    );
+  });
+
+  it("does not send a refused batch again, even before its last byte", async () => {
+    // A proxy in front refuses the body before it has all been sent.
+    api.stageFiles.mockRejectedValue(
+      answered(413, "<html>413 Request Entity Too Large</html>"),
+    );
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([408, 429])(
+    "sends a batch again after a %i, which asks for a later try",
+    async (code) => {
+      stagedWhole();
+      api.stageFiles.mockRejectedValueOnce(
+        answered(code, { detail: "Later." }),
+      );
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.stageFiles).toHaveBeenCalledTimes(2);
+      expect(wrapper.emitted("import-error")).toBeUndefined();
+    },
+  );
+
   it("restarts the deadline for the server once the body is sent", async () => {
     // A slow upload: the last byte goes out at 55 s of a 60 s deadline.
     api.stageFiles.mockImplementation(({ onUploadProgress, signal }) => {
@@ -200,6 +300,281 @@ describe("ImageImporter staging", () => {
     await vi.advanceTimersByTimeAsync(950_000);
     expect(wrapper.emitted("import-error")).toBeUndefined();
     expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
+  });
+
+  it.each([
+    ["no answer", unanswered],
+    ["a gateway timeout", () => answered(504, "<html>504</html>")],
+  ])(
+    "follows an import whose commit got %s instead of cancelling it",
+    async (_, lost) => {
+      stagedWhole();
+      api.commitStaging.mockRejectedValue(lost());
+      pollAnswers(
+        status("importing"),
+        status("completed", { importedCount: 1 }),
+      );
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(api.cancelStaging).not.toHaveBeenCalled();
+      expect(wrapper.emitted("import-error")).toBeUndefined();
+      expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(
+        1,
+      );
+    },
+  );
+
+  it("discards the session when a commit with no answer never started", async () => {
+    stagedWhole();
+    api.commitStaging.mockRejectedValue(unanswered());
+    pollAnswers(status("staging"));
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.cancelStaging).toHaveBeenCalledWith(
+      expect.objectContaining({ stagingId: "s1" }),
+    );
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Network Error",
+    );
+  });
+
+  it("ends as cancelled when Cancel came during a commit with no answer that never started", async () => {
+    stagedWhole();
+    let loseCommit;
+    api.commitStaging.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          loseCommit = () => reject(unanswered());
+        }),
+    );
+    pollAnswers(status("staging"));
+    await startImport();
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    loseCommit();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledWith(
+      expect.objectContaining({ stagingId: "s1" }),
+    );
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-cancelled")).toHaveLength(1);
+  });
+
+  it("ends as cancelled when Cancel discarded the session of a lost commit that never started", async () => {
+    stagedWhole();
+    api.commitStaging.mockRejectedValue(unanswered());
+    // The stop discards the session, and the server then no longer knows it.
+    pollAnswers(
+      unanswered(),
+      answered(404, { detail: "Staging session not found" }),
+    );
+    await startImport();
+    await vi.advanceTimersByTimeAsync(500);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-cancelled")).toHaveLength(1);
+  });
+
+  it("does not discard an answered commit's session on a reply with no stage", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    pollAnswers(
+      status("importing"),
+      noStage(),
+      status("completed", { importedCount: 1 }),
+    );
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.cancelStaging).not.toHaveBeenCalled();
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
+  });
+
+  it.each([
+    ["after", [status("importing"), noStage()]],
+    ["before", [noStage(), status("importing")]],
+  ])(
+    "does not discard a lost commit's session on a reply with no stage %s one that reads importing",
+    async (_, polls) => {
+      stagedWhole();
+      api.commitStaging.mockRejectedValue(answered(504, "<html>504</html>"));
+      pollAnswers(...polls, status("completed", { importedCount: 1 }));
+      await startImport();
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(api.cancelStaging).not.toHaveBeenCalled();
+      expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(
+        1,
+      );
+    },
+  );
+
+  it("keeps following an import through a dropped connection", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    pollAnswers(
+      status("importing"),
+      unanswered(),
+      status("completed", { importedCount: 1 }),
+    );
+    await startImport();
+
+    // The first poll answers at once, the second, a second later, does not.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(importRow().message).toBe("Reconnecting to the server…");
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(wrapper.emitted("import-error")).toBeUndefined();
+    expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
+  });
+
+  it("ends the import when the server answers the status poll with an error", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    pollAnswers(answered(500, "Internal Server Error"));
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(api.fetchStagingStatus).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Request failed with status code 500",
+    );
+  });
+
+  it("sends a stop the server missed once it answers again", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    // The first stop is sent while the connection is down.
+    let stops = 0;
+    api.cancelStaging.mockImplementation(async () => {
+      if (++stops === 1) throw unanswered();
+      return {};
+    });
+    const stopped = () => stops > 1;
+    pollAnswers(status("importing"), unanswered(), () =>
+      status(stopped() ? "completed" : "importing", {
+        importedCount: 1,
+        cancelledCount: stopped() ? 1 : null,
+      }),
+    );
+    await startImport();
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    // Cancel while the server cannot be reached: the stop is lost.
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledTimes(2);
+    expect(wrapper.emitted("import-finished")?.[0]?.[0].importedCount).toBe(1);
+    expect(importRow().message).toMatch(/^Stopped\. /);
+  });
+
+  it("sends a stop refused while a lost commit was still checking once it hands off", async () => {
+    stagedWhole();
+    api.commitStaging.mockRejectedValue(unanswered());
+    let stops = 0;
+    api.cancelStaging.mockImplementation(async () => {
+      if (++stops === 1) throw answered(409, { detail: "stage=committing" });
+      return {};
+    });
+    const stopped = () => stops > 1;
+    pollAnswers(status("committing"), () =>
+      status(stopped() ? "completed" : "importing", {
+        importedCount: 1,
+        cancelledCount: stopped() ? 1 : null,
+      }),
+    );
+    await startImport();
+    await vi.advanceTimersByTimeAsync(500);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).toHaveBeenCalledTimes(2);
+    expect(importRow().message).toMatch(/^Stopped\. /);
+  });
+
+  it("does not let a late lost stop from one import stop the next", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    // The first import's stop gets no answer until the next import is running.
+    let loseFirstStop;
+    api.cancelStaging.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          loseFirstStop = () => reject(unanswered());
+        }),
+    );
+    pollAnswers(
+      status("importing"),
+      status("completed", { importedCount: 1 }),
+      status("importing"),
+    );
+    await startImport();
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(wrapper.emitted("import-finished")).toHaveLength(1);
+
+    api.openStagingSession.mockResolvedValue({ stagingId: "s2" });
+    wrapper.vm.startImport([new File([new Uint8Array(100)], "next.zip")]);
+    await vi.advanceTimersByTimeAsync(0);
+    loseFirstStop();
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(api.cancelStaging).not.toHaveBeenCalledWith(
+      expect.objectContaining({ stagingId: "s2" }),
+    );
+  });
+
+  it("ends a cancelled import whose server never answers again", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    api.cancelStaging.mockRejectedValue(unanswered());
+    pollAnswers(unanswered());
+    await startImport();
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(wrapper.emitted("import-error")).toHaveLength(1);
+
+    // The importer takes the next drop.
+    wrapper.vm.startImport([new File([new Uint8Array(100)], "next.zip")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.openStagingSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the Tasks row's Cancel once the grid has closed", async () => {
+    stagedWhole();
+    api.commitStaging.mockResolvedValue({ taskId: "t1", stagedCount: 1 });
+    api.cancelStaging.mockRejectedValue(unanswered());
+    pollAnswers(unanswered());
+    await startImport();
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    // Leaving for another view unmounts the grid and its importer.
+    wrapper.unmount();
+    wrapper = null;
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(api.cancelStaging).toHaveBeenCalled();
+    expect(importRow().status).toBe("failed");
   });
 
   it("does not count a batch waiting for a connection as stalled", async () => {
