@@ -1,0 +1,1 @@
+Which way of showing three or more pictures of the same subject at once lets a person see how they differ at the same spot, and pick one, about as directly as PixlStash's two-picture slider does for a pair?

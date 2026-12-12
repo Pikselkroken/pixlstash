@@ -1,0 +1,10 @@
+{
+  "id": "6-blink-through-all-the-picked-pictures-in",
+  "number": 6,
+  "title": "Blink through all the picked pictures in the lightbox at a shared zoom",
+  "body": "The duplicates dialog already flips through N pictures at a kept zoom and pan, so a difference shows up as movement. This idea brings that same blink into the lightbox's Compare as a mode for three or more filmstrip picks, with the number keys jumping straight to a picture. It might help because it reuses a mode that is already built and liked, and because flicking between pictures in the same place is how people spot small changes. Judge it by the number of key presses needed to see every pair of pictures at one spot, and by whether it can share the slider's zoom and pan code; it counts as positive if it covers 3 to 9 pictures with no layout change and needs no more than one key press per picture.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.460Z",
+  "reopenings": []
+}

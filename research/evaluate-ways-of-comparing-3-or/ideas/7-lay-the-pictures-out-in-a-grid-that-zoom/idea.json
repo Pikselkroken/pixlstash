@@ -1,0 +1,10 @@
+{
+  "id": "7-lay-the-pictures-out-in-a-grid-that-zoom",
+  "number": 7,
+  "title": "Lay the pictures out in a grid that zooms and pans together",
+  "body": "Show the picked pictures side by side in a grid, two by two for four, and make any zoom or pan in one tile happen in all of them, so all tiles always show the same part of the picture. This is the usual way photo culling software compares many shots. It might help because the person sees every picture at once and never has to remember one while looking at another. Its weakness is that the same spot sits a whole tile apart, so the eye has to travel. Measure that distance and the share of the screen each picture gets at 3, 4 and 6 pictures, and compare with the overlay-style ideas; it counts if it beats them on picture size without making the eye travel more than one tile.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.460Z",
+  "reopenings": []
+}

@@ -1,0 +1,12 @@
+{
+  "idea": "1-compare-a-duplicate-group-by-blinking-th",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "inconclusive",
+  "finding": "It is the app's only N-picture compare and is in daily use, but nobody has measured how well it works against other ways of comparing, and it is tied to duplicate groups.",
+  "wouldSettle": "A test of it against the question; this was reconstructed, not run.",
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

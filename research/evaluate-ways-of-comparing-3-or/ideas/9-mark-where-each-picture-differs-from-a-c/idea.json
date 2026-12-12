@@ -1,0 +1,10 @@
+{
+  "id": "9-mark-where-each-picture-differs-from-a-c",
+  "number": 9,
+  "title": "Mark where each picture differs from a chosen reference",
+  "body": "The person chooses one picture as the reference, and each other picture gets a faint overlay showing where it differs from that reference, computed from the pixels after the pictures are lined up. It is not a way of laying pictures out but an aid that could sit on top of any of the other ideas. It might help because with several near-identical takes the hard part is finding where they differ at all. Judge it by whether planted small differences show up in the marked areas while unchanged areas stay clean, on pictures that differ slightly in framing; it counts if most planted changes are marked and noise from small shifts does not cover the picture.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.460Z",
+  "reopenings": []
+}

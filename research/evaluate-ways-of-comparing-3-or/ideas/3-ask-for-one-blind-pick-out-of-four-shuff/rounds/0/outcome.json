@@ -1,0 +1,12 @@
+{
+  "idea": "3-ask-for-one-blind-pick-out-of-four-shuff",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "inconclusive",
+  "finding": "The pick named a winner, but the report notes that a single pick among four says nothing about which picture came second, so a four-way pick loses ranking information.",
+  "wouldSettle": "A test of it against the question; this was reconstructed, not run.",
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

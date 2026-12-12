@@ -1,0 +1,10 @@
+{
+  "id": "5-show-whichever-picture-the-pointer-is-cl",
+  "number": 5,
+  "title": "Show whichever picture the pointer is closest to, with the others as tiles around it",
+  "body": "Each picture is given a home point on the screen, for example the corners of a square for four pictures. The whole screen shows one shared view, and every spot on it is drawn from the picture whose home point is nearest, so the screen is divided into regions that slide as the pointer moves the home points. It is a smoother cousin of the pie slices: instead of fixed straight cuts, the boundaries follow the pointer. It might help if straight wedges get too thin at five or six pictures. Judge it with the same counts as the pie-slice idea, mainly how thin the narrowest region gets at six pictures, and count it as better if no region drops below about a fifth of the screen width while every pair still shares a boundary.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.460Z",
+  "reopenings": []
+}

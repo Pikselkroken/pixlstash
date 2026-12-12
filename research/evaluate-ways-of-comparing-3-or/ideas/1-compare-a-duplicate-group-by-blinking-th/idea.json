@@ -1,0 +1,10 @@
+{
+  "id": "1-compare-a-duplicate-group-by-blinking-th",
+  "number": 1,
+  "title": "Compare a duplicate group by blinking through its pictures at a shared zoom",
+  "body": "The Duplicates screen's Compare dialog shows every picture of a duplicate group or stack. Its blink zoom fills the screen with one picture and flips to the next with the arrow keys or 1-9, keeping the zoom and pan, so differences show up as movement. It shipped in July 2026 for deciding which duplicate to keep.",
+  "origin": "history",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.459Z",
+  "reopenings": []
+}

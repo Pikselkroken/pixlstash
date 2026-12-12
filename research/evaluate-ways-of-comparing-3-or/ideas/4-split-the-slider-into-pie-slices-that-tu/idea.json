@@ -1,0 +1,10 @@
+{
+  "id": "4-split-the-slider-into-pie-slices-that-tu",
+  "number": 4,
+  "title": "Split the slider into pie slices that turn around a point the pointer moves",
+  "body": "Today's slider cuts picture A against picture B with one vertical line. With three or more pictures, the screen could be cut into wedges, like slices of a pie, that all meet at one centre point; each wedge shows a different picture, and moving the pointer moves the centre. For example, with three pictures the centre sits on an eye and the three slices meet there, so all three versions of that eye touch. It might help because the slider works by putting two pictures' versions of the same spot right next to each other, and a shared centre does that for every picture at once instead of only two. To tell whether it worked, measure on a fixed set of 3-, 4- and 6-picture groups how far apart on screen the same spot of each pair appears around the centre, and whether a small planted difference near the centre falls on a slice boundary; it counts if every pair touches at the centre for up to four pictures and the slices stay wide enough to read.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.460Z",
+  "reopenings": []
+}

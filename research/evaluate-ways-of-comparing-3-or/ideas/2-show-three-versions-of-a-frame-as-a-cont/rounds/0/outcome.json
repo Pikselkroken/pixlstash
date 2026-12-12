@@ -1,0 +1,12 @@
+{
+  "idea": "2-show-three-versions-of-a-frame-as-a-cont",
+  "round": 0,
+  "questionRev": 1,
+  "verdict": "inconclusive",
+  "finding": "It worked as a picking tool for another question, but the page itself was never compared with any other way of showing three pictures.",
+  "wouldSettle": "A test of it against the question; this was reconstructed, not run.",
+  "evidence": [],
+  "followUps": [],
+  "status": "superseded",
+  "concludedAt": null
+}

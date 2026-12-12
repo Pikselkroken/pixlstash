@@ -1,0 +1,10 @@
+{
+  "id": "8-compare-many-pictures-two-at-a-time-with",
+  "number": 8,
+  "title": "Compare many pictures two at a time with the existing slider, winner stays on",
+  "body": "Instead of a new view, reuse the two-picture slider: show the first two pictures, the person keeps one, and the next picture comes in against the kept one, until one is left. Six pictures take five comparisons. It might help because the slider is already built and trusted, and each step is an easy two-way choice. It might also give a full ranking, which the four-way pick in an earlier attempt could not. Judge it by the number of steps to a winner and whether the order the pictures come in changes the winner, checked with a scripted chooser that follows a fixed score; it counts if the steps stay at one fewer than the number of pictures and the result does not depend on the order.",
+  "origin": "assistant",
+  "parent": null,
+  "createdAt": "2026-12-12T12:03:59.460Z",
+  "reopenings": []
+}
