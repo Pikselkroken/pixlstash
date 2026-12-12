@@ -1033,31 +1033,35 @@ def test_a_destination_created_at_publication_time_is_refused_not_clobbered(
 def test_a_publication_that_cannot_drop_its_source_leaves_the_name_free(
     two_folders, monkeypatch, force_copy
 ):
-    """The half-state the old single ``os.rename`` could not produce.
+    """The half-state a single ``os.rename`` could not produce.
 
-    Publication is a claim and then a drop, and on Windows the drop is what
-    fails: a file another process holds open cannot be unlinked, and that is
-    exactly what ComfyUI does with a loaded model. Leaving the claim behind would
-    put an unregistered copy at the destination *and* make that name refuse every
-    later move of the same model - a move that fails and then cannot be retried.
-    So the claim is removed and the failure reported.
+    On POSIX, publication is a claim and then a drop, and the drop can fail: a
+    folder refuses the deletion, as a read-only folder does. Leaving the claim
+    behind would put an unregistered copy at the destination *and* make that name
+    refuse every later move of the same model - a move that fails and then cannot
+    be retried. So the claim is removed and the failure reported. Windows
+    publishes with one ``os.rename``, which fails on a file another process holds
+    open, as ComfyUI holds a loaded model; there nothing is claimed, and the name
+    has to be free all the same.
     """
     if force_copy:
         monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
 
-    # Only the *drop* fails - the first unlink of the run. The rollback's own
-    # unlink has to work, which is the whole thing under test, and patching
-    # ``os.unlink`` wholesale would break it and pass for the wrong reason.
-    real_unlink = os.unlink
-    dropped = []
+    # Only the publication fails: the first rename of the run on Windows, the
+    # first unlink (the drop) elsewhere. The rollback's own unlink has to work,
+    # which is the whole thing under test, and patching ``os.unlink`` wholesale
+    # would break it and pass for the wrong reason.
+    refused = "rename" if os.name == "nt" else "unlink"
+    real_call = getattr(os, refused)
+    calls = []
 
-    def refuse_the_first_unlink(path):
-        dropped.append(path)
-        if len(dropped) == 1:
+    def refuse_the_first_call(path, *rest):
+        calls.append(path)
+        if len(calls) == 1:
             raise PermissionError(f"{path} is held open by another process")
-        real_unlink(path)
+        real_call(path, *rest)
 
-    monkeypatch.setattr(mover_module.os, "unlink", refuse_the_first_unlink)
+    monkeypatch.setattr(mover_module.os, refused, refuse_the_first_call)
     with open(two_folders["source_path"], "rb") as handle:
         source_bytes = handle.read()
 
