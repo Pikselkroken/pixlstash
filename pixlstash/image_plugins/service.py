@@ -23,6 +23,7 @@ from pixlstash.db_models import (
     description_caption_content,
     is_description_sentinel,
 )
+from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
@@ -648,12 +649,76 @@ def _set_source_picture_ids_on_new_outputs(
     server.vault.db.run_task(update)
 
 
+def _mark_skin_detail_applied(
+    server,
+    layers_by_picture: dict[int, set[int]],
+    copy_from: dict[int, int] | None = None,
+) -> None:
+    """Record skin-detail layers as drawn on pictures, adding to what each already has.
+
+    Args:
+        layers_by_picture: picture id -> layer ids now drawn on it.
+        copy_from: output picture id -> source picture id; the source's layers are on the output too.
+    """
+    copy_from = {
+        o: s
+        for o, s in (copy_from or {}).items()
+        if o is not None and s is not None and o != s
+    }
+    if not any(layers_by_picture.values()) and not copy_from:
+        return
+
+    def write(session: Session):
+        wanted = {pid: set(ids) for pid, ids in layers_by_picture.items()}
+        if copy_from:
+            rows = session.exec(
+                select(SkinDetailApplied).where(
+                    SkinDetailApplied.picture_id.in_(set(copy_from.values()))
+                )
+            ).all()
+            by_source: dict[int, set[int]] = {}
+            for row in rows:
+                by_source.setdefault(row.picture_id, set()).add(row.layer_id)
+            for out_id, src_id in copy_from.items():
+                wanted.setdefault(out_id, set()).update(by_source.get(src_id, ()))
+        pairs = {(pid, lid) for pid, ids in wanted.items() for lid in ids}
+        if not pairs:
+            return
+        # A layer deleted since it was drawn has nothing left to leave out.
+        live = set(
+            session.exec(
+                select(SkinDetailLayer.id).where(
+                    SkinDetailLayer.id.in_({lid for _, lid in pairs})
+                )
+            ).all()
+        )
+        existing = {
+            (row.picture_id, row.layer_id)
+            for row in session.exec(
+                select(SkinDetailApplied).where(
+                    SkinDetailApplied.picture_id.in_({pid for pid, _ in pairs})
+                )
+            ).all()
+        }
+        new = sorted(p for p in pairs if p[1] in live and p not in existing)
+        if not new:
+            return
+        logger.info("Skin detail: recording %d drawn layer(s): %s", len(new), new)
+        session.add_all(
+            SkinDetailApplied(picture_id=pid, layer_id=lid) for pid, lid in new
+        )
+        session.commit()
+
+    server.vault.db.run_task(write)
+
+
 def import_derived_outputs(
     server,
     sources: list[Picture],
     output_entries: list[tuple[bytes, str]],
     *,
     stack: bool = True,
+    keep_skin_detail: bool = False,
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs as new pictures derived from ``sources``.
 
@@ -662,6 +727,9 @@ def import_derived_outputs(
     memberships are copied from the source, ``source_picture_id`` is set on new
     outputs, and with ``stack`` each output goes to the top of its source's
     stack. Shared by the image plugins and the Open-with edit copies.
+    With ``keep_skin_detail`` (a filter or an edit of the same pixels, not a
+    newly generated picture) each new output also gets its source's record of
+    skin-detail layers already drawn.
 
     Returns:
         ``(new_ids, duplicate_ids, ordered_output_ids)``.
@@ -716,6 +784,19 @@ def import_derived_outputs(
     _set_source_picture_ids_on_new_outputs(
         server, source_picture_ids, ordered_output_ids, new_ids
     )
+    if keep_skin_detail:
+        # The source's skin detail is in a filtered or edited copy's pixels too. Only new pictures:
+        # a duplicate hit is a picture that already has its own record.
+        new_id_set = set(new_ids)
+        _mark_skin_detail_applied(
+            server,
+            {},
+            {
+                out_id: src_id
+                for out_id, src_id in zip(ordered_output_ids, source_picture_ids)
+                if out_id in new_id_set
+            },
+        )
 
     # Physical stacking is optional. Associations above (set/project/source/face)
     # always run; only the stack placement below is gated. When stack is False,
@@ -832,6 +913,8 @@ def apply_plugin_to_pictures(
             error_reporter(payload)
 
     outputs: list[Any] = [None] * len(loaded)
+    # loaded index -> skin-detail layer ids the plugin drew on that picture (a context's ``drawn_layer_ids``).
+    drawn_layers: dict[int, set[int]] = {}
     image_indices: list[int] = []
     image_inputs: list[Image.Image] = []
 
@@ -867,6 +950,9 @@ def apply_plugin_to_pictures(
             captions=input_captions,
             **extra,
         )
+        for out_idx, context in enumerate(extra.get("picture_context") or []):
+            if context.get("drawn_layer_ids"):
+                drawn_layers[image_indices[out_idx]] = set(context["drawn_layer_ids"])
         if len(image_outputs) != len(image_inputs):
             raise ValueError(
                 f"Plugin '{plugin.name}' returned {len(image_outputs)} images for {len(image_inputs)} inputs"
@@ -904,12 +990,24 @@ def apply_plugin_to_pictures(
 
     new_ids, duplicate_ids, imported_ids = (
         import_derived_outputs(
-            server, [loaded[i][0] for i in changed], output_entries, stack=stack
+            server,
+            [loaded[i][0] for i in changed],
+            output_entries,
+            stack=stack,
+            keep_skin_detail=True,
         )
         if changed
         else ([], [], [])
     )
     imported = dict(zip(changed, imported_ids))
+    _mark_skin_detail_applied(
+        server,
+        {
+            imported[i]: ids
+            for i, ids in drawn_layers.items()
+            if imported.get(i) is not None
+        },
+    )
     ordered_output_ids = [
         imported[i] if i in imported else loaded[i][0].id for i in range(len(loaded))
     ]

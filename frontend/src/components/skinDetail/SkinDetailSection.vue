@@ -253,12 +253,23 @@
           Previewing {{ selectedSet.name }} · not applied
         </p>
 
+        <!-- Layers this picture already has: Apply leaves them out unless the user asks again. -->
+        <template v-if="alreadyOn.length">
+          <p class="skin-detail__note" data-testid="skin-detail-already-on">
+            {{ alreadyOnText }}
+          </p>
+          <label class="skin-detail__check">
+            <input v-model="reapply" type="checkbox" data-testid="skin-detail-reapply" />
+            Draw {{ alreadyOn.length === 1 ? "it" : "them" }} again
+          </label>
+        </template>
+
         <AppButton
           variant="primary"
           size="sm"
           block
           icon-left="auto-fix"
-          :disabled="!members.length"
+          :disabled="!members.length || (!toDraw.length && people.length < 2)"
           data-testid="skin-detail-apply"
           @click="apply"
         >
@@ -381,6 +392,30 @@ const previewing = ref(false);
 const previewBusy = ref(false);
 /** Layers switched off for this run with the eye: left out of the preview and Apply, strengths kept. */
 const hidden = ref([]);
+/** The layer ids already on this picture, as the last preview reported them. */
+const applied = ref([]);
+/** The user asked to draw the layers already on the picture again. */
+const reapply = ref(false);
+const alreadyOn = computed(() => members.value.filter((l) => applied.value.includes(l.id)));
+const alreadyOnText = computed(() => {
+  const names = alreadyOn.value.map((l) => l.name);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  if (reapply.value) return `${list} ${names.length > 1 ? "are" : "is"} already on this picture. Apply draws ${names.length > 1 ? "them" : "it"} again.`;
+  return `${list} ${names.length > 1 ? "are" : "is"} already on this picture, so Apply leaves ${names.length > 1 ? "them" : "it"} out.`;
+});
+/** The layers Apply would draw for the person in view. With nothing left, Apply is off unless
+ * another person on the picture may still be drawn. */
+const toDraw = computed(() =>
+  members.value.filter((l) => !isHidden(l) && (reapply.value || !applied.value.includes(l.id))),
+);
+// Drawing again is asked for one picture, person and set at a time.
+watch(
+  () => [props.picture?.id, personId.value, selectedSetId.value],
+  () => {
+    reapply.value = false;
+    applied.value = [];
+  },
+);
 
 function rangeOf(kind) {
   return strengthRange(skin.limits.value, kind) ?? { min: 0, max: 1, default: 1 };
@@ -504,6 +539,7 @@ async function buildPeople() {
   const off = members.value.filter((l) => isHidden(l)).map((l) => String(l.id));
   const mine = out[String(person.value?.id)];
   if (mine && off.length) mine.hidden = off;
+  if (mine && reapply.value) mine.reapply = true;
   return out;
 }
 
@@ -545,6 +581,7 @@ async function refreshPreview() {
     if (seq !== previewSeq) return;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = URL.createObjectURL(answer.blob);
+    applied.value = answer.applied ?? [];
     previewing.value = true;
     emit("preview", { url: previewUrl, label });
   } catch (e) {
@@ -569,6 +606,7 @@ watch(
     JSON.stringify(drafts.value),
     JSON.stringify(layerDraft.value),
     JSON.stringify(hidden.value),
+    reapply.value,
     skin.layers.value,
   ],
   () => {
@@ -928,6 +966,21 @@ defineExpose({ apply, chooseSet, buildPeople, drafts });
   line-height: var(--leading-snug);
   color: rgb(var(--v-theme-on-surface));
   opacity: var(--opacity-text-secondary);
+}
+
+.skin-detail__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.skin-detail__check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
 }
 
 .skin-detail__sr {

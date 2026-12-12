@@ -122,10 +122,12 @@ export async function deleteSkinLayer(characterId, layerId) {
  * a JPEG Blob at picture resolution, plus the counts the server reports in its
  * headers.
  * @param {number|string} pictureId
- * @param {Object<string, {set_id: number, strengths?: Object<string, number>, layers?: Object<string, Object>}>} people
+ * @param {Object<string, {set_id: number, strengths?: Object<string, number>, layers?: Object<string, Object>, reapply?: boolean}>} people
  *   `layers` holds one layer's unsaved settings, drawn as if saved: `{amount, nose, size, uneven, colour}`, `{moles}` or `{count}`.
+ *   A layer already on the picture is left out unless `reapply` is true.
  * @param {{signal?: AbortSignal}} [options]
- * @returns {Promise<{blob: Blob, drawn: number, skipped: number}>}
+ * @returns {Promise<{blob: Blob, drawn: number, skipped: number, applied: number[]}>} `applied` is the
+ *   named people's layer ids already on the picture.
  */
 export async function previewSkinDetail(pictureId, people, { signal } = {}) {
   let res;
@@ -152,6 +154,10 @@ export async function previewSkinDetail(pictureId, people, { signal } = {}) {
     blob: res.data,
     drawn: Number(headers["x-skin-detail-drawn"] ?? 0),
     skipped: Number(headers["x-skin-detail-skipped"] ?? 0),
+    applied: String(headers["x-skin-detail-applied"] ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map(Number),
   };
 }
 

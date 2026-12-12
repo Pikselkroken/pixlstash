@@ -25,6 +25,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.db_models.skin_detail import (
+    SkinDetailApplied,
     SkinDetailLayer,
     SkinDetailSet,
     SkinDetailSetLayer,
@@ -409,6 +410,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
     faces that cannot be measured are listed in ``unfitted`` instead), and every set in display order with each
     layer's dict, strength and map file. A person with no set gets no faces measured and ``sets: []``, so a request
     naming a set for them is refused rather than passed over. Map files are loaded only when a set is drawn.
+    ``applied`` lists the person's layers already drawn on this picture, which a run leaves out unless asked again.
     """
 
     def fetch(session: Session):
@@ -441,6 +443,13 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             c.id: c.name
             for c in session.exec(select(Character).where(Character.id.in_(cids))).all()
         }
+        applied = set(
+            session.exec(
+                select(SkinDetailApplied.layer_id).where(
+                    SkinDetailApplied.picture_id == picture_id
+                )
+            ).all()
+        )
         people: dict[str, Any] = {}
         for cid in cids:
             own_sets = [s for s in sets if s.character_id == cid]
@@ -450,6 +459,12 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
                 "faces": [(f.id, f.bbox) for f in faces if f.character_id == cid]
                 if own_sets
                 else [],
+                "applied": sorted(
+                    m.layer_id
+                    for rows in members.values()
+                    for m in rows
+                    if m.layer_id in applied and layers[m.layer_id].character_id == cid
+                ),
                 "sets": [
                     {
                         "set_id": s.id,
@@ -513,6 +528,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
             "faces": faces,
             "unfitted": unfitted,
             "sets": sets,
+            "applied": person["applied"],
         }
     return {"picture_id": picture_id, "people": people}
 
@@ -551,9 +567,10 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     return out
 
 
-def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
-    """The stack a person's choice draws: the named set (or the first set) at its saved strengths, with the
-    named overrides and any layer's unsaved settings (``_drafted``), leaving out the layers named in ``hidden``.
+def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry]]:
+    """The stack a person's choice draws, as (layer id, entry): the named set (or the first set) at its saved
+    strengths, with the named overrides and any layer's unsaved settings (``_drafted``), leaving out the layers
+    named in ``hidden`` and the layers already drawn on the picture (``applied``) unless ``reapply`` is true.
     ValueError when the choice names a set or a layer the person does not have."""
     sets = person["sets"]
     if choice is None:
@@ -577,6 +594,9 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
         raise ValueError(
             f"Layers {', '.join(unknown)} are not in set {chosen['set_id']}."
         )
+    # Drawn again only when the user asks: a second drawing doubles every mark.
+    if not (choice or {}).get("reapply"):
+        hidden |= {str(lid) for lid in person.get("applied") or ()}
     stack = []
     for key, lay in by_id.items():
         if key in hidden:
@@ -596,13 +616,18 @@ def _stack(person: dict, choice: Optional[dict]) -> list[A.StackEntry]:
         layer = lay["layer"]
         if key in drafts:
             layer = _drafted(layer, drafts[key], choice.get("avoid") or [])
-        stack.append(A.StackEntry(layer=layer, strength=strength, maps=maps))
+        stack.append(
+            (
+                int(lay["layer_id"]),
+                A.StackEntry(layer=layer, strength=strength, maps=maps),
+            )
+        )
     return stack
 
 
 def draw_people(
     img_bgr: np.ndarray, people: dict[str, Any], spec: Optional[dict] = None
-) -> tuple[np.ndarray, int, list[str]]:
+) -> tuple[np.ndarray, int, list[str], list[int]]:
     """The picture with each person's stack drawn on their faces.
 
     Args:
@@ -610,11 +635,13 @@ def draw_people(
         people: ``picture_context(...)["people"]``.
         spec: None draws each person's first set at its saved strengths. A dict maps a character id (a string)
             to ``{"set_id", "strengths": {layer_id: strength}, "layers": {layer_id: draft}, "hidden": [layer_id],
-            "avoid": [moles]}`` (``layers``, ``hidden`` and ``avoid`` optional, see ``_drafted``; a hidden layer is
-            not drawn), and draws only the people it names.
+            "avoid": [moles], "reapply": bool}`` (``layers``, ``hidden``, ``avoid`` and ``reapply`` optional, see
+            ``_drafted``; a hidden layer is not drawn, nor is a layer already on the picture unless ``reapply``),
+            and draws only the people it names.
 
     Returns:
-        (picture, faces drawn, plain-words messages for each face left as it was).
+        (picture, faces drawn, plain-words messages for each face left as it was, the layer ids drawn on at
+        least one face).
 
     Raises:
         ValueError: a set or layer that is not the person's, or a strength out of range.
@@ -622,6 +649,7 @@ def draw_people(
     out = img_bgr
     drawn = 0
     messages: list[str] = []
+    layer_ids: set[int] = set()
     if spec is None:
         chosen = {k: None for k in people}
     else:
@@ -633,13 +661,17 @@ def draw_people(
             messages.append(f"A face of {person['name']} was left as it was: {reason}")
         if not stack or not person["faces"]:
             continue
-        out, report = A.apply(out, person["faces"], stack, cache=DRAW_CACHE)
+        out, report = A.apply(
+            out, person["faces"], [entry for _, entry in stack], cache=DRAW_CACHE
+        )
         drawn += len(report.drawn)
+        if report.drawn:
+            layer_ids.update(lid for lid, _ in stack)
         for skipped in report.skipped:
             messages.append(
                 f"A face of {person['name']} was left as it was: {skipped['reason']}"
             )
-    return out, drawn, messages
+    return out, drawn, messages, sorted(layer_ids)
 
 
 def add_layer_row(

@@ -352,7 +352,11 @@ def _import_edit(server, session: dict, data: bytes, ext: str, name: str) -> lis
                 session.get("app"),
             )
         new_ids, _dupes, output_ids = import_derived_outputs(
-            server, [original], [(data, ext)], stack=not original.deleted
+            server,
+            [original],
+            [(data, ext)],
+            stack=not original.deleted,
+            keep_skin_detail=True,
         )
         touched = [picture_id, *output_ids]
     logger.info(

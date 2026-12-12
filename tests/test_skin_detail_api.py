@@ -18,7 +18,8 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from pixlstash.db_models import Character, Face, Picture
-from pixlstash.db_models.skin_detail import SkinDetailLayer
+from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
+from pixlstash.image_plugins.service import import_derived_outputs
 from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import build as B
@@ -828,3 +829,136 @@ def test_the_face_map_reaches_only_people_on_the_picture(env):
     assert r.status_code == 422, r.text
     assert "no face on this picture" in r.json()["detail"]
     assert "to_map" not in r.json()
+
+
+def _applied(env, picture_id):
+    def fetch(session):
+        return sorted(
+            session.exec(
+                select(SkinDetailApplied.layer_id).where(
+                    SkinDetailApplied.picture_id == picture_id
+                )
+            ).all()
+        )
+
+    return env.server.vault.db.run_task(fetch)
+
+
+def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Once")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    people = {str(env.Alder): {"set_id": mine["id"]}}
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [env.picture],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [out] = r.json()["output_picture_ids"]
+    assert out != env.picture
+    assert layer["id"] in _applied(env, out)
+    assert layer["id"] not in _applied(env, env.picture)
+
+    # The output's own face, as face extraction would find it.
+    def add_face(session):
+        session.add(
+            Face(picture_id=out, face_index=0, character_id=env.Alder, bbox=BOX)
+        )
+        session.commit()
+
+    env.server.vault.db.run_task(add_face)
+
+    def preview(choice):
+        return env.client.post(
+            f"{API_PREFIX}/pictures/{out}/skin-detail/preview",
+            json={"people": {str(env.Alder): choice}},
+        )
+
+    left_out = preview({"set_id": mine["id"]})
+    again = preview({"set_id": mine["id"], "reapply": True})
+    assert left_out.status_code == 200 and again.status_code == 200, again.text
+    assert left_out.headers["x-skin-detail-drawn"] == "0"
+    assert again.headers["x-skin-detail-drawn"] == "1"
+    assert str(layer["id"]) in left_out.headers["x-skin-detail-applied"].split(",")
+
+    # Run again without asking: nothing is drawn, so no new picture is made.
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [out],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["output_picture_ids"] == [out]
+    assert r.json()["created_picture_ids"] == []
+
+    # Asked to, it draws the layer a second time on a new picture, which keeps the record.
+    people[str(env.Alder)]["reapply"] = True
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [out],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [twice] = r.json()["output_picture_ids"]
+    assert twice != out
+    assert layer["id"] in _applied(env, twice)
+
+
+def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    _pic, bgr = S.picture_bgr(env.server, env.picture)
+
+    def mark(session):
+        session.add(SkinDetailApplied(picture_id=env.picture, layer_id=layer["id"]))
+        session.commit()
+        return session.get(Picture, env.picture)
+
+    source = env.server.vault.db.run_task(mark)
+    edited = bgr.copy()
+    edited[:8, :8] = 255 - edited[:8, :8]
+    ok, png = cv2.imencode(".png", edited)
+    assert ok
+    generated = edited.copy()
+    generated[-8:, -8:] = 255 - generated[-8:, -8:]
+    ok, generated_png = cv2.imencode(".png", generated)
+    assert ok
+    try:
+        # The third value is the output id for each source.
+        [out] = import_derived_outputs(
+            env.server,
+            [source],
+            [(png.tobytes(), ".png")],
+            stack=False,
+            keep_skin_detail=True,
+        )[2]
+        # A generated picture (a character sheet, a location shot) does not carry the marks.
+        [fresh] = import_derived_outputs(
+            env.server, [source], [(generated_png.tobytes(), ".png")], stack=False
+        )[2]
+    finally:
+        # The shared picture goes back to having no skin detail on it.
+        env.server.vault.db.run_task(
+            lambda session: (
+                session.delete(
+                    session.get(SkinDetailApplied, (env.picture, layer["id"]))
+                ),
+                session.commit(),
+            )
+        )
+    assert out != env.picture
+    assert layer["id"] in _applied(env, out)
+    assert fresh not in (out, env.picture)
+    assert _applied(env, fresh) == []
