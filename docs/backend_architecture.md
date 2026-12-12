@@ -13076,12 +13076,12 @@ A run's parameters come from a versioned recipe and this machine's memory, never
 from the owner reading an ai-toolkit config. A recipe is a JSON file in
 `pixlstash/data/training-presets/`, loaded and schema-checked by
 `pixlstash/training/presets.py` (`validate_preset`; a broken file fails at load
-and in `tests/training/test_presets.py`). Eight ship (#2121, #2179, #2180):
+and in `tests/training/test_presets.py`). Nine ship (#2121, #2179, #2180):
 Z-Image Turbo (`DEFAULT_PRESET`), Krea 2 Raw, FLUX.2 Klein 9B Base, Chroma1
-Base, MOSS-Image Base, MiniMax H3 in two modes, image and motion, and MiniMax H3
-Image (`minimax-h3-image-model`, below).
+Base, MOSS-Image Base, MiniMax H3 in two modes, image and motion, MiniMax H3
+Image (`minimax-h3-image-model`, below) and Ideogram 4.6 (`ideogram-4-6`, below).
 `list_presets` puts the default first, because the Train dialog preselects the
-first recipe the checkout can run. All eight render over the same passthrough
+first recipe the checkout can run. All nine render over the same passthrough
 template. Every recipe locks `datasets[*].cache_latents_to_disk`: Krea
 2's VAE, encoding every step, measured 5 GB above training, and Z-Image Turbo's
 12 GB profiles are figures for cached text and latents (#2295). Krea 2's 8-bit
@@ -13213,6 +13213,21 @@ profile seats it on a 32 GB card, so a pinned 2048 is refused (`NoProfileFits`,
 measured stills at 1024, an upper bound and not a measurement of this checkpoint.
 The Train dialog lists every recipe and filters none by base model, so no dialog
 change was needed for the recipe to be offered.
+
+**Ideogram 4.6 (`ideogram-4-6`).** Arch `ideogram4.6`, with ostris's training
+adapter v1 live while training and off while previews are drawn (12 steps at
+guidance 1, the distill's own). Its class shares ai-toolkit's `ideogram4`
+folder with Ideogram 4, so `min_ai_toolkit` is 0.14.2, the first version
+whose every tree holds it and its int8 Comfy-file loading. `model.name_or_path` is
+`ideogram-ai/Ideogram-4.6-dev-Comfy`, and both models train in `convrot8`, so
+ai-toolkit loads Ideogram's own int8 files as they are, the files ComfyUI runs;
+that is why `model.qtype_te` accepts `convrot8`. The weights are gated on
+Hugging Face, so the run needs the owner's token and accepted licence. Its
+captions are descriptions: PixlStash does not write the structured JSON
+captions Ideogram recommends. Text to image only. Its steps follow a reported
+character run (likeness at step 500, overfitting after 1000 on ten pictures).
+Its profiles are `derived` from the weights, not measured. Its arch folds to
+Ideogram 4, the label its checkpoint files already read as.
 
 **A recipe's base model must fold.** A trained LoRA's shelf row stores the
 base model its header names (`ss_base_model_version`, which ai-toolkit fills

@@ -1633,6 +1633,7 @@ def test_list_presets_offers_only_what_the_saved_checkout_can_run(tmp_path):
         assert others == {
             "chroma1-base": False,
             "flux2-klein-9b-base": False,
+            "ideogram-4-6": False,
             "krea2-raw": False,
             "minimax-h3-image": False,
             "minimax-h3-image-model": False,
@@ -1999,6 +2000,7 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
                 for pid, label in (
                     ("chroma1-base", "Chroma1 Base"),
                     ("flux2-klein-9b-base", "FLUX.2 Klein 9B Base"),
+                    ("ideogram-4-6", "Ideogram 4.6"),
                     ("krea2-raw", "Krea 2 Raw"),
                     ("minimax-h3-image", "MiniMax H3 · from stills"),
                     ("minimax-h3-image-model", "MiniMax H3 Image"),
