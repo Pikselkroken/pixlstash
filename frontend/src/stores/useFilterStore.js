@@ -220,3 +220,19 @@ export function dateFilterParams(store) {
   }
   return params;
 }
+
+/**
+ * The listing params the Likeness filter sends: `face_cluster` and
+ * `face_cluster_threshold` for the picked cluster, none without one.
+ *
+ * @param {{faceClusterFilter?: {cluster: number, threshold: number}}} store
+ * @returns {Array<[string, string]>}
+ */
+export function faceClusterFilterParams(store) {
+  const pick = store.faceClusterFilter;
+  if (!pick) return [];
+  return [
+    ["face_cluster", String(pick.cluster)],
+    ["face_cluster_threshold", String(pick.threshold)],
+  ];
+}

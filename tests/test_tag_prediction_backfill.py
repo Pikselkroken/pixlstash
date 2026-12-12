@@ -5,12 +5,15 @@ finder selects, the matching count, and that the task writes correct prediction
 rows while never touching the Tag table.
 """
 
+import contextlib
+import errno
 import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from sqlalchemy import event
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel, Session, create_engine, delete, select
@@ -20,8 +23,16 @@ from pixlstash.db_models import TAG_PENDING_SENTINEL
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import Tag
 from pixlstash.db_models.tag_prediction import TagPrediction
+from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks import missing_tag_prediction_finder
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
-from pixlstash.tasks.tag_prediction_backfill_task import TagPredictionBackfillTask
+from pixlstash.tasks.tag_prediction_backfill_task import (
+    TAGGER_FAILURE_LIMIT,
+    TagPredictionBackfillTask,
+)
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
@@ -181,6 +192,22 @@ class _FakeDB:
         return 0
 
 
+def _pixlstash_workflow(tagger):
+    """A real `TaggingWorkflow` around a stand-in PixlStash tagger service."""
+    inference = SimpleNamespace(
+        lifecycle=ModelLifecycleManager("cpu"),
+        wd14_service=None,
+        pixlstash_tagger_service=tagger,
+        pixlstash_tagger_version=lambda: 7,
+    )
+    return TaggingWorkflow(
+        engine=inference,
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+    )
+
+
 def test_backfill_pins_to_the_pixlstash_tagger_even_when_a_plugin_is_active(tmp_path):
     """The backfill exists to recover *PixlStash tagger* confidences.
 
@@ -247,10 +274,19 @@ def test_backfill_drops_pictures_retagged_since_it_read_them(tmp_path, scored):
 
 
 def test_backfill_holds_a_picture_on_an_unplugged_drive_rather_than_scoring_it_zero(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     """Zero-confidence rows would keep the picture out of the finder after the
-    drive is back, so it gets none and is held until its folder returns."""
+    drive is back, so it gets none and is held until its folder returns. Its
+    file is not opened while the drive is away."""
+    opened = []
+    real_open = Image.open
+
+    def recording_open(fp, *args, **kwargs):
+        opened.append(fp)
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", recording_open)
     engine = _make_engine(tmp_path)
     with Session(engine) as session:
         pic_id = _add_picture(session, "a.jpg", tags=["dog"])
@@ -267,6 +303,7 @@ def test_backfill_holds_a_picture_on_an_unplugged_drive_rather_than_scoring_it_z
 
         assert session.exec(select(TagPrediction)).all() == []
         assert db.unprocessable_images.active_suppressed_ids() == {pic_id}
+        assert opened == []
 
 
 def test_backfill_script_stops_when_only_held_pictures_are_left(tmp_path, monkeypatch):
@@ -336,3 +373,321 @@ def test_finder_captures_the_reset_generation_before_reading():
     task = finder.find_task()
 
     assert registry.reset_since([picture.id, 99], task._reset_generation) == {1}
+
+
+def test_a_tagger_that_cannot_load_fails_the_backfill_and_writes_nothing(tmp_path):
+    """A failed load is not a batch of undecodable files: zero-confidence rows
+    would keep every picture in it out of the finder for good."""
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        pic_id = _add_picture(session, "a.jpg", tags=["dog"])
+
+        class _Db(_FakeDB):
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: False, init_or_cpu_fallback=lambda: False
+        )
+        workflow = _pixlstash_workflow(tagger)
+        task = TagPredictionBackfillTask(
+            _Db(), workflow, [session.get(Picture, pic_id)]
+        )
+        with contextlib.suppress(RuntimeError):
+            task.run()
+
+        rows = session.exec(select(TagPrediction)).all()
+        assert (task.status, rows) == (TaskStatus.FAILED, [])
+
+
+def test_a_tagger_that_fails_partway_gives_zero_rows_only_to_a_file_that_will_not_decode(
+    tmp_path,
+):
+    """A picture the tagger was given and never answered was not scored: zero
+    rows would keep it out of the finder for good, so it gets none and the
+    task fails, which pauses the finder."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "scored.png")
+    Image.new("RGB", (8, 8)).save(tmp_path / "unanswered.png")
+    (tmp_path / "broken.png").write_bytes(b"not a picture")
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        names = ("scored.png", "unanswered.png", "broken.png")
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_the_first_only(items, **kwargs):
+            # As when inference fails on the batch after the first.
+            first = items[0][0]
+            return {first: ["dog"]}, {first: {"dog": 0.9}}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True,
+            _image_size_full=8,
+            tag_and_score_items=answer_the_first_only,
+        )
+        workflow = _pixlstash_workflow(tagger)
+        pictures = [session.get(Picture, ids[name]) for name in names]
+        task = TagPredictionBackfillTask(_Db(), workflow, pictures)
+        with contextlib.suppress(RuntimeError):
+            task.run()
+
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
+        assert (task.status, sorted(rows)) == (
+            TaskStatus.FAILED,
+            [(ids["scored.png"], 0.9), (ids["broken.png"], 0.0)],
+        )
+
+
+def test_a_file_that_cannot_be_opened_for_now_is_read_again_rather_than_scored_zero(
+    tmp_path, monkeypatch
+):
+    """Out of file handles, both the tagger's read and the decode check fail.
+    Zero rows would keep the picture out of the finder for good, so it gets
+    none and stays due, to be read again."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "scored.png")
+    Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
+    real_open = Image.open
+
+    def open_out_of_handles(fp, *args, **kwargs):
+        if str(fp).endswith("busy.png"):
+            raise OSError(errno.EMFILE, "Too many open files", str(fp))
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        names = ("scored.png", "busy.png")
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def answer_all(items, **kwargs):
+            keys = [key for key, _ in items]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=answer_all
+        )
+        pictures = [session.get(Picture, ids[name]) for name in names]
+        TagPredictionBackfillTask(_Db(), _pixlstash_workflow(tagger), pictures).run()
+
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
+        due = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
+        assert (rows, [p.id for p in due]) == (
+            [(ids["scored.png"], 0.9)],
+            [ids["busy.png"]],
+        )
+
+
+def test_a_picture_the_tagger_always_fails_on_gets_zero_rows_after_the_limit(
+    tmp_path, monkeypatch
+):
+    """The finder hands out pictures in id order, so one the tagger always
+    fails on would lead every batch for good. After the limit it gets zero
+    rows, as a file that does not decode does, and the backfill moves on."""
+    monkeypatch.setattr(missing_tag_prediction_finder, "RETRY_AFTER_FAILURE_S", 0.0)
+    names = ("bad.png", "a.png", "b.png", "c.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+            tag_resets = TagResetRegistry()
+
+            def run_immediate_read_task(self, fn, *args):
+                return fn(session, *args)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def fail_on_bad(items, **kwargs):
+            # As when the tagger cannot preprocess one picture.
+            keys = [key for key, _ in items if not key.endswith("bad.png")]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=fail_on_bad
+        )
+        workflow = _pixlstash_workflow(tagger)
+        workflow.suggested_task_size = lambda: 2
+        engine_state = SimpleNamespace(
+            tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+            tagging_workflow=workflow,
+        )
+        finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine_state)
+        for _ in range(TAGGER_FAILURE_LIMIT):
+            task = finder.find_task()
+            error = None
+            try:
+                task.run()
+            except RuntimeError as exc:
+                error = exc
+            finder.on_task_complete(task, error)
+
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
+        expected = [(ids["bad.png"], 0.0)] + [(ids[n], 0.9) for n in names[1:]]
+        assert (sorted(rows), finder.find_task()) == (sorted(expected), None)
+
+
+def test_a_tagger_that_answers_none_of_several_pictures_gives_only_the_first_zero_rows(
+    tmp_path,
+):
+    """A failed inference stops the tagger for the rest of the batch, so a
+    pass that answers none of several pictures counts only the first: a fault
+    in the tagger zeroes one picture, not the batch, and pictures the tagger
+    can never prepare still leave the head of the queue."""
+    names = ("a.png", "b.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        ids = [_add_picture(session, name, tags=["dog"]) for name in names]
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True,
+            _image_size_full=8,
+            tag_and_score_items=lambda items, **kwargs: ({}, {}),
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db, failures = _Db(), {}
+        for _ in range(TAGGER_FAILURE_LIMIT):
+            pictures = [session.get(Picture, pid) for pid in ids]
+            task = TagPredictionBackfillTask(
+                db, workflow, pictures, tagger_failures=failures
+            )
+            with contextlib.suppress(RuntimeError):
+                task.run()
+
+        rows = session.exec(
+            select(TagPrediction.picture_id, TagPrediction.confidence)
+        ).all()
+        due = MissingTagPredictionFinder._fetch_missing_predictions(session, 100)
+        assert (rows, [p.id for p in due]) == ([(ids[0], 0.0)], ids[1:])
+
+
+def test_a_file_that_stays_unreadable_is_held_rather_than_scored_zero(
+    tmp_path, monkeypatch
+):
+    """A file another program keeps open fails every read. Zero rows would
+    keep it out of the finder for good, so after the last read again it is
+    held until its file changes."""
+    Image.new("RGB", (8, 8)).save(tmp_path / "busy.png")
+
+    def open_out_of_handles(fp, *args, **kwargs):
+        raise OSError(errno.EMFILE, "Too many open files", str(fp))
+
+    monkeypatch.setattr(Image, "open", open_out_of_handles)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        busy = _add_picture(session, "busy.png", tags=["dog"])
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True,
+            _image_size_full=8,
+            tag_and_score_items=lambda items, **kwargs: ({}, {}),
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db = _Db()
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT):
+            pictures = [session.get(Picture, busy)]
+            TagPredictionBackfillTask(db, workflow, pictures).run()
+
+        rows = session.exec(select(TagPrediction)).all()
+        held = db.unprocessable_images.active_suppressed_ids()
+        assert (rows, held) == ([], {busy})
+
+
+def test_a_picture_that_is_not_handed_out_again_leaves_the_failure_count(tmp_path):
+    """A picture deleted, held or retagged after a failure is not handed out
+    again, so its count would stay until a restart. A counting pass keeps
+    only the pictures it failed on."""
+    names = ("a.png", "bad.png", "c.png")
+    for name in names:
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+    engine = _make_engine(tmp_path)
+    with Session(engine) as session:
+        ids = {name: _add_picture(session, name, tags=["dog"]) for name in names}
+
+        class _Db(_FakeDB):
+            image_root = str(tmp_path)
+
+            def run_task(self, func, *args, priority=None, **kwargs):
+                return func(session, *args)
+
+        def fail_on_bad(items, **kwargs):
+            keys = [key for key, _ in items if not key.endswith("bad.png")]
+            return {k: ["dog"] for k in keys}, {k: {"dog": 0.9} for k in keys}
+
+        tagger = SimpleNamespace(
+            is_loaded=lambda: True, _image_size_full=8, tag_and_score_items=fail_on_bad
+        )
+        workflow = _pixlstash_workflow(tagger)
+        db, failures = _Db(), {}
+        first = [session.get(Picture, ids[name]) for name in ("a.png", "bad.png")]
+        with contextlib.suppress(RuntimeError):
+            TagPredictionBackfillTask(
+                db, workflow, first, tagger_failures=failures
+            ).run()
+        counted = dict(failures)
+        # bad.png is deleted before the next pass, so only c.png is handed out.
+        then = [session.get(Picture, ids["c.png"])]
+        TagPredictionBackfillTask(db, workflow, then, tagger_failures=failures).run()
+
+        assert (counted, failures) == ({ids["bad.png"]: 1}, {})
+
+
+def test_a_failed_backfill_pauses_the_finder_but_a_stopped_one_does_not():
+    """Retrying a tagger that cannot load on every planner sweep would load it
+    over and over; a stop to make room on the GPU says nothing about it."""
+    picture = SimpleNamespace(id=1, file_path="a.jpg")
+
+    class _Db:
+        tag_resets = TagResetRegistry()
+
+        def run_immediate_read_task(self, fn, *args):
+            return [picture]
+
+    workflow = SimpleNamespace(
+        is_pixlstash_tagger_enabled=True, suggested_task_size=lambda: 8
+    )
+    engine = SimpleNamespace(
+        tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+        tagging_workflow=workflow,
+    )
+    finder = MissingTagPredictionFinder(_Db(), engine_getter=lambda: engine)
+
+    finder.on_task_complete(finder.find_task(), TaskCancelledError("preempted"))
+    task = finder.find_task()
+    assert task is not None
+    finder.on_task_complete(task, RuntimeError("the tagger could not be loaded"))
+    assert finder.find_task() is None

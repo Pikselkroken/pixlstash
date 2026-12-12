@@ -33,7 +33,9 @@ from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.services import operation_log_service
 from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 from pixlstash.services.bulk_tag_remove_service import (
+    add_tag_in_session,
     pictures_carrying,
+    pictures_lacking,
     remove_tag_in_session,
     summarise_tags,
 )
@@ -151,6 +153,30 @@ class BulkRemoveTagResponse(BaseModel):
     )
 
 
+class BulkAddTagRequest(BaseModel):
+    """Add one tag to every selected picture that lacks it."""
+
+    picture_ids: list[int] = Field(..., description="The selected picture ids.")
+    tag: str = Field(..., min_length=1, description="The exact tag to add.")
+
+
+class BulkAddTagResponse(BaseModel):
+    """Result of a bulk add."""
+
+    status: str
+    count: int = Field(..., description="Pictures that gained the tag.")
+    picture_ids: list[int] = Field(
+        default=[], description="The pictures that gained the tag."
+    )
+    skipped_locked: list[int] = Field(
+        default=[],
+        description=(
+            "Picture ids that lack the tag but sit in a locked set; "
+            "unlock the set to add it to them."
+        ),
+    )
+
+
 class TagSummaryRequest(BaseModel):
     """The pictures to count tags over."""
 
@@ -199,13 +225,13 @@ def _sync_sidecar(server, pic_id: int, edited_tags: list[str]) -> list[dict]:
 
 
 def _sync_sidecars(server, picture_ids: list[int], tag: str) -> None:
-    """Write the sidecar of each picture a bulk remove changed; log, never raise."""
+    """Write the sidecar of each picture a bulk add or remove changed; log, never raise."""
     for pid in picture_ids:
         try:
             _sync_sidecar(server, pid, [tag])
         except Exception as exc:
             logger.error(
-                "Sidecar sync after bulk remove of '%s' failed for picture %s: %s",
+                "Sidecar sync after a bulk change of '%s' failed for picture %s: %s",
                 tag,
                 pid,
                 exc,
@@ -594,6 +620,91 @@ def create_router(server) -> APIRouter:
             )
             # One writer task per picture: after the response, so a large
             # removal does not outlast the client's timeout after it committed.
+            background_tasks.add_task(_sync_sidecars, server, touched, tag)
+        return {
+            "status": "success",
+            "count": len(touched),
+            "picture_ids": touched,
+            "skipped_locked": skipped_locked,
+        }
+
+    @router.post(
+        "/pictures/tags/bulk_add",
+        summary="Add a tag to many pictures",
+        description=(
+            "Adds one tag to every listed picture that lacks it, as the "
+            "single-picture add does: the pending-retag sentinel goes, and a "
+            "human POS is recorded where the tag is in the tagger's label space. "
+            "One undo step. Pictures in a locked set are skipped and listed. No "
+            "cap on the number of ids."
+        ),
+        response_model=BulkAddTagResponse,
+    )
+    def bulk_add_tag(
+        request: Request,
+        payload: BulkAddTagRequest,
+        background_tasks: BackgroundTasks,
+    ):
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+        tag = payload.tag
+        # The pending-retag sentinel is bookkeeping, not a tag: adding it in
+        # bulk would queue every listed picture for a retag.
+        if is_tag_sentinel(tag):
+            raise HTTPException(status_code=400, detail="Not an addable tag")
+        picture_ids = sorted({int(p) for p in payload.picture_ids})
+        if not picture_ids:
+            return {"status": "success", "count": 0}
+
+        def summary(_before: dict, after: dict) -> Optional[str]:
+            n = len(after)
+            if not n:
+                return None
+            return f"Added tag '{tag}' to {n} picture{'' if n == 1 else 's'}"
+
+        def add(session: Session):
+            return add_tag_in_session(
+                session,
+                picture_ids,
+                tag,
+                registry=server.vault.interactive_rescore_registry,
+                origin_client_id=origin_client_id,
+            )
+
+        try:
+            (touched, skipped_locked), _ = (
+                operation_log_service.run_recorded_metadata_task(
+                    server.vault,
+                    add,
+                    op_type="pictures.tags.bulk_add",
+                    # Snapshot only the pictures that lack the tag, which are
+                    # the only ones the add can change.
+                    picture_ids=[],
+                    resolve_picture_ids=lambda session: pictures_lacking(
+                        session, picture_ids, tag
+                    ),
+                    summary=summary,
+                    **operation_log_service.request_context(request),
+                )
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Failed to add tag '%s' to %d pictures: %s",
+                tag,
+                len(picture_ids),
+                exc,
+            )
+            raise HTTPException(status_code=500, detail="Failed to add tag")
+        if touched:
+            server.vault.notify(
+                EventType.CHANGED_TAGS,
+                {
+                    "picture_ids": touched,
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
             background_tasks.add_task(_sync_sidecars, server, touched, tag)
         return {
             "status": "success",

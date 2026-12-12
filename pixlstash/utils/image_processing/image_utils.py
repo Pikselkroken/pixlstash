@@ -302,6 +302,7 @@ class ImageUtils:
         a file whose bytes cannot be read from one that reads but does not
         decode.
         """
+        require_regular_file(file_path)
         with open(file_path, "rb") as handle:
             handle.read(1)
 
@@ -581,19 +582,30 @@ class ImageUtils:
         return found
 
     @staticmethod
-    def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
+    def remove_thumbnail(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+    ) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
         Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
         renders the picture route cached beside a picture in the vault. Both
         the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
-        folder. Failures are logged, not raised: the picture is already gone
-        and a stray bitmap is the lesser problem.
+        folder. A render, or the legacy thumbnail beside a library picture,
+        stays when *keep* answers ``True`` for its stored path: the owner may
+        have renamed a picture to that name. Failures are logged, not raised:
+        the picture is already gone and a stray bitmap is the lesser problem.
         """
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
-        candidates += ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        legacy = ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        if legacy and keep is not None and not os.path.isabs(file_path):
+            stem, _ = os.path.splitext(file_path)
+            if keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}"):
+                legacy = []
+        candidates += legacy
         candidates += [
             ImageUtils.derived_media_path(image_root, file_path, kind)
             for kind in DERIVED_MEDIA_KINDS
@@ -606,7 +618,7 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
-        return removed + ImageUtils.remove_renders(image_root, file_path)
+        return removed + ImageUtils.remove_renders(image_root, file_path, keep)
 
     @staticmethod
     def remove_renders(
@@ -1454,18 +1466,36 @@ class ImageUtils:
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
         # A rename cannot cross filesystems, and a layout folder can be a mount
         # inside the library root.
-        move = bool(move_from) and model_mover.same_device(
-            move_from, os.path.dirname(full_path)
+        # A link would be moved in as a link: its bytes are written instead.
+        move = (
+            bool(move_from)
+            and not os.path.islink(move_from)
+            and model_mover.same_device(move_from, os.path.dirname(full_path))
         )
         # "x" claims the name: a file already there, even one written a moment
         # ago by an import given the same name, is neither overwritten nor
         # taken as this picture's. A moved file then replaces only the claim,
         # with os.replace: shutil.move copies over an existing file on Windows.
-        with open(full_path, "xb") as f:
-            if not move:
-                f.write(image_bytes)
+        claim = open(full_path, "xb")
+        try:
+            with claim as f:
+                if not move:
+                    f.write(image_bytes)
+            if move:
+                os.replace(move_from, full_path)
+        except BaseException:
+            # An empty or half-written claim would stay in the library as a
+            # picture with no row.
+            try:
+                os.remove(full_path)
+            except OSError as rm_err:
+                logger.warning(
+                    "Could not remove the claimed name %s after a failed import: %s",
+                    full_path,
+                    rm_err,
+                )
+            raise
         if move:
-            os.replace(move_from, full_path)
             # Fresh, like a written file: the library root scan leaves a
             # file younger than its settle window to the import that put
             # it there, until the import has saved the file's row.

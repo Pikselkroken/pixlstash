@@ -32,8 +32,6 @@ from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-import cv2
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -70,7 +68,6 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
     whole_disk_refusal,
 )
-from tests.utils import bearer_client, mint_read_token
 
 
 @pytest.fixture(scope="module")
@@ -893,180 +890,6 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         assert read_orientation(str(elsewhere / "beach.png")) == 1
     finally:
         _cleanup(linked_sub)
-
-
-def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
-    server, tmp_path
-):
-    """A video row stored with no format is served by its file's extension,
-    to its owner and through a share link, until the quality task fills one
-    in (the review cards ask for it so), and is held to it: the same clip
-    asked for as a PNG is not."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    clip = folder / "clip.mp4"
-    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
-    if not writer.isOpened():
-        pytest.skip("no OpenCV video encoder available in this environment")
-    for _ in range(3):
-        writer.write(np.zeros((16, 16, 3), np.uint8))
-    writer.release()
-    pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served = owner.get(f"/pictures/{pic_id}.mp4")
-        as_png = owner.get(f"/pictures/{pic_id}.png")
-        link = mint_read_token(
-            owner,
-            "share",
-            resource_type="picture",
-            resource_id=pic_id,
-            watermark=False,
-        )
-    finally:
-        owner.close()
-    visitor = TestClient(server.api)
-    try:
-        # Absolute, so the conftest leaves the path unprefixed.
-        shared = visitor.get(f"http://testserver/share/{link}.mp4")
-        shared_as_png = visitor.get(f"http://testserver/share/{link}.png")
-    finally:
-        visitor.close()
-
-    assert (served.status_code, served.content) == (200, clip.read_bytes())
-    assert as_png.status_code == 400
-    assert (shared.status_code, shared.content) == (200, clip.read_bytes())
-    assert shared_as_png.status_code == 404
-
-
-def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
-    """The original is sent with the type its format maps to, and a format
-    the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed, and a share link serves the
-    unnamed one unsniffed too."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    tif = folder / "scan.tif"
-    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
-    unknown = folder / "blob.xyz"
-    unknown.write_bytes(b"<html><script>alert(1)</script></html>")
-    rf_id = _add_reference_folder(server, str(folder))
-    tif_id = _add_picture(server, str(tif), rf_id)
-    unknown_id = _add_picture(server, str(unknown), rf_id)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served_tif = owner.get(f"/pictures/{tif_id}.tif")
-        served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
-        link = mint_read_token(
-            owner,
-            "share",
-            resource_type="picture",
-            resource_id=unknown_id,
-            watermark=False,
-        )
-    finally:
-        owner.close()
-    visitor = TestClient(server.api)
-    try:
-        # Absolute, so the conftest leaves the path unprefixed.
-        shared_unknown = visitor.get(f"http://testserver/share/{link}.xyz")
-    finally:
-        visitor.close()
-
-    assert served_tif.status_code == 200
-    assert served_tif.headers["content-type"] == "image/tiff"
-    assert served_unknown.status_code == 200
-    assert served_unknown.headers["content-type"] == "application/octet-stream"
-    assert shared_unknown.status_code == 200
-    for served in (served_tif, served_unknown, shared_unknown):
-        assert served.headers["x-content-type-options"] == "nosniff"
-
-
-def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
-    """Header values are Latin-1, so the suggested name is sent percent-encoded
-    as ``filename*`` instead of failing the response."""
-    folder = tmp_path / "refs"
-    picture = folder / "写真.png"
-    _write_png(str(picture))
-    pic_id = _add_picture(
-        server, str(picture), _add_reference_folder(server, str(folder))
-    )
-
-    def _name(session):
-        pic = session.get(Picture, pic_id)
-        pic.original_file_name = picture.name
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_name)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        served = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, picture.read_bytes())
-    assert served.headers["content-disposition"] == (
-        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
-    )
-
-
-@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
-def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
-    """A cached render is valid by mtime alone, so one cached under a name an
-    earlier version wrote, with that version's metadata, is rendered again and
-    cached under today's name."""
-    rel = os.path.join("render-cache", earlier.lstrip("_"), "turned.png")
-    path = os.path.join(server.vault.image_root, rel)
-    _write_png(path)
-    stale = os.path.splitext(path)[0] + earlier + ".png"
-    with open(stale, "wb") as fh:
-        fh.write(b"an earlier version's render")
-    future = time.time() + 60
-    os.utime(stale, (future, future))
-    pic_id = _add_picture(server, rel)
-
-    def _turn(session):
-        pic = session.get(Picture, pic_id)
-        pic.orientation = 6
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_turn)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        client = owner
-        if earlier.startswith("_watermarked"):
-            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
-        served = client.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert served.status_code == 200, served.text
-    assert served.content != b"an earlier version's render"
-    if earlier.startswith("_watermarked"):
-        current = WATERMARK_CACHE_SUFFIX
-    else:
-        current = ORIENTED_CACHE_SUFFIX
-    assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
 
 
 def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(

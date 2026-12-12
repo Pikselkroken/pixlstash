@@ -41,6 +41,28 @@ logger = get_logger(__name__)
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
 
 
+def tagger_items(
+    path: str, preloaded: Image.Image | None = None
+) -> list[tuple[str, Image.Image]]:
+    """The ``(key, image)`` items the PixlStash tagger scores for *path*.
+
+    A video or animated GIF gives its representative frame, keyed
+    ``<path>#frame<n>``, or nothing when no frame can be extracted. A still
+    gives the picture itself, keyed by *path*, and raises when it does not
+    decode. *preloaded* is used in place of reading the file.
+    """
+    if os.path.splitext(path)[1].lower() in _VIDEO_EXTS or VideoUtils.is_animated_gif(
+        path
+    ):
+        if preloaded is not None:
+            return [(f"{path}#frame0", preloaded)]
+        frames = VideoUtils.extract_representative_video_frames(path, count=1)
+        return [(f"{path}#frame{idx}", frame) for idx, frame in enumerate(frames)]
+    if preloaded is None:
+        preloaded = exif_transposed(Image.open(path)).convert("RGB")
+    return [(path, preloaded)]
+
+
 class TaggingWorkflow:
     """Runs WD14 and/or PixlStash-tagger inference against a batch of images.
 
@@ -426,6 +448,9 @@ class TaggingWorkflow:
         Args:
             engine_override: If given, pre-load this specific plugin instead
                 of the configured ``active_tag_plugin``.
+
+        Raises:
+            RuntimeError: The PixlStash tagger could not be loaded.
         """
         active = self.active_plugin_name(engine_override)
         if not active:
@@ -439,12 +464,13 @@ class TaggingWorkflow:
                 False,
             )
         elif active == "pixlstash_tagger":
-            self._engine.lifecycle.ensure_tagging_ready(
+            if not self._engine.lifecycle.ensure_tagging_ready(
                 self._engine.wd14_service,
                 self._engine.pixlstash_tagger_service,
                 False,
                 True,
-            )
+            ):
+                raise RuntimeError("The PixlStash tagger could not be loaded")
         else:
             from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
@@ -620,8 +646,6 @@ class TaggingWorkflow:
         out_raw_scores: dict | None = None,
     ) -> dict[str, list[str]]:
         """Run the custom tagger on full images and return per-image tag lists."""
-        from PIL import Image
-
         if not self._engine.pixlstash_tagger_service.is_loaded():
             logger.warning(
                 "PixlStash tagger not available; skipping PixlStash tagger tags."
@@ -635,26 +659,15 @@ class TaggingWorkflow:
                 logger.info("Tagging interrupted by stop event.")
                 break
             path = str(image_path)
-            ext = os.path.splitext(path)[1].lower()
-            if ext in _VIDEO_EXTS or VideoUtils.is_animated_gif(path):
-                if path in preloaded_map:
-                    items.append((f"{path}#frame0", preloaded_map[path]))
-                    continue
-                frames = VideoUtils.extract_representative_video_frames(path, count=1)
-                if not frames:
-                    logger.error("No frames extracted from video: %s", path)
-                    continue
-                for idx, frame in enumerate(frames):
-                    items.append((f"{path}#frame{idx}", frame))
-                continue
             try:
-                img = preloaded_map.get(path)
-                if img is None:
-                    img = exif_transposed(Image.open(path)).convert("RGB")
+                path_items = tagger_items(path, preloaded_map.get(path))
             except Exception as exc:
                 logger.error("Could not load image %s: %s", path, exc)
                 continue
-            items.append((path, img))
+            if not path_items:
+                logger.error("No frames extracted from video: %s", path)
+                continue
+            items.extend(path_items)
 
         if not items:
             return {}

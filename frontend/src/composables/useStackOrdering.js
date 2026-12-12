@@ -67,6 +67,7 @@ export function useStackOrdering(
     selectedImageIds,
     preserveScrollOnNextFetch,
     loadFoldsStacks,
+    imagesLoading = ref(false),
   },
   props,
   emit,
@@ -1190,16 +1191,28 @@ export function useStackOrdering(
   /**
    * Fold just-created stacks in the grid straight away.
    *
-   * The refetch that follows reads the whole list before it shows anything,
-   * which takes a while on a large library. Folding here means the person
-   * sees the stack at once, and the refetch only confirms it (#3337).
-   * ponytail: the card shown is the first member in grid order. Under a sort
-   * that puts the cover elsewhere, the refetch moves it.
+   * A refetch reads the whole list before it shows anything, which takes a
+   * while on a large library. Folding here means the person sees the stack at
+   * once (#3337), with the server's cover on it: `picture_ids` comes back in
+   * stack order and the fold shows position 0 (#3709).
+   *
+   * The fold is the whole answer when the grid already held every member and
+   * nothing else about the grid moved. Then a refetch would only re-read the
+   * same picture, so the caller skips it. Otherwise it still runs:
+   * - a member is not in the grid (a merged stack's hidden members, perhaps
+   *   its cover, or Scrapheap members that change the badge);
+   * - a member was already in a stack: an append or a merge, where an open
+   *   stack's member strip was read before the write;
+   * - a grid read is under way or the grid is still streaming in, so its rows
+   *   are from before the write and would undo the fold (#3417);
+   * - the sort is by stack time or likeness, which the write reorders.
    *
    * @param {Array<Object>} stacks - `POST /stacks` responses.
+   * @returns {Promise<boolean>} true when the grid now matches the server and
+   *   no refetch is needed.
    */
   async function foldNewStacksLocally(stacks) {
-    if (!loadFoldsStacks.value) return;
+    if (!loadFoldsStacks.value) return false;
     const placeById = new Map();
     for (const stack of stacks) {
       const memberIds = Array.isArray(stack?.picture_ids)
@@ -1214,13 +1227,18 @@ export function useStackOrdering(
         });
       });
     }
-    if (!placeById.size) return;
+    if (!placeById.size) return false;
+    let folded = 0;
+    let restacked = false;
     try {
       await keepViewAnchored(() => {
         lastFetchedGridImages.value = (lastFetchedGridImages.value || []).map(
           (img) => {
             const place = placeById.get(getPictureId(img?.id));
-            return place ? { ...img, ...place } : img;
+            if (!place) return img;
+            folded += 1;
+            if (getPictureStackId(img)) restacked = true;
+            return { ...img, ...place };
           },
         );
         rebuildGridImagesFromLastFetch();
@@ -1232,7 +1250,19 @@ export function useStackOrdering(
         stacks.map((stack) => stack?.id),
         e,
       );
+      return false;
     }
+    const streaming =
+      imagesLoading.value ||
+      (allGridImages.value || []).some((img) => img?.id == null);
+    const sort = String(sortStore.selectedSort || "").toUpperCase();
+    return (
+      folded === placeById.size &&
+      !restacked &&
+      !streaming &&
+      sort !== "STACK_UPDATED_AT" &&
+      sort !== LIKENESS_GROUPS_SORT_KEY
+    );
   }
 
   async function createStackFromSelection() {
@@ -1254,8 +1284,7 @@ export function useStackOrdering(
     try {
       const stack = await createStack(sortedIds);
       clearSelection();
-      await foldNewStacksLocally([stack]);
-      refetchAfterStackWrite();
+      if (!(await foldNewStacksLocally([stack]))) refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stack from selection:", e);
     }
@@ -1493,8 +1522,7 @@ export function useStackOrdering(
         );
       }
       clearSelection();
-      await foldNewStacksLocally(stacks);
-      refetchAfterStackWrite();
+      if (!(await foldNewStacksLocally(stacks))) refetchAfterStackWrite();
     } catch (e) {
       console.error("Failed to create stacks from groups:", e);
     }
