@@ -173,9 +173,9 @@ def tag_picture_counts(*, within=None, unfiled_only: bool = False, pictures=None
         return stmt.group_by(Tag.tag).subquery()
     # The whole library: count from the tag index alone and subtract the rows
     # on binned pictures, so only those pictures are looked up. Looking up the
-    # picture of every counted row instead made the board 3-20x slower on a
-    # large library (#3747). The binned rows are read unnarrowed: a tag outside
-    # *within* has no positive count and the HAVING drops it, while narrowed,
+    # picture of every counted row instead is several times slower on a large
+    # library. The binned rows are read unnarrowed: a tag outside *within*, or a
+    # sentinel, has no positive count and the HAVING drops it, while narrowed,
     # SQLite probes each binned picture for every tag *within* names.
     binned = (
         select(Tag.tag, -func.count())
