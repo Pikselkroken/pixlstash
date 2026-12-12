@@ -5123,6 +5123,10 @@ watch(
   },
   { immediate: true },
 );
+// Closed during a hold: the next open must not mount the outgoing URL.
+watch(open, (isOpen) => {
+  if (!isOpen) shownImageSrc.value = fullImageSrc.value;
+});
 
 /** The <img> only once it shows the open picture, never the outgoing one. */
 function openPictureImgEl() {
@@ -6822,7 +6826,10 @@ function preloadAdjacentImages() {
     probe.src = url;
     // Decoded ahead too, so stepping onto it swaps in at once (#3774).
     probe.decode?.().catch((err) => {
-      console.debug(`Could not decode neighbour ${url} ahead`, err);
+      console.warn(
+        `Could not decode neighbour ${url} ahead; it decodes when shown`,
+        err,
+      );
     });
     return [probe];
   });

@@ -632,7 +632,10 @@ export function preloadBitmap(url, waitMs) {
       const decoded =
         typeof probe.decode === "function"
           ? probe.decode().catch((err) => {
-              console.debug(`preloadBitmap: could not decode ${url}`, err);
+              console.warn(
+                `preloadBitmap: could not decode ${url} ahead; it decodes when shown`,
+                err,
+              );
             })
           : Promise.resolve();
       decoded.then(done, done);
