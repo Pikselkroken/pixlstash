@@ -162,6 +162,7 @@ class ImageEmbeddingTask(BaseTask):
                     return []
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
                 return [(pid, file_path, None, None, None)]
+            self._db.unprocessable_images.read_succeeded(pid)
             # Hashed from the full frame, then dropped (#2748): the original
             # held to the end of the batch, beside its tensor, is what kept
             # 6.6 GB per batch of 64 24 MP photos.

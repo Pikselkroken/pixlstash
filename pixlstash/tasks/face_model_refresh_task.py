@@ -368,6 +368,7 @@ class FaceModelRefreshTask(BaseTask):
                             error=exc,
                         )
                     continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
             loaded_picture_ids.add(pic.id)
             for frame_index, img, inv_scale in pic_units:
                 units.append((pic, frame_index, img, inv_scale))

@@ -109,9 +109,10 @@ class UnprocessableImageRegistry:
     # the staleness only ever delays a *retry* - never a suppression.
     ACTIVE_CACHE_TTL_S = 5.0
 
-    # How many reads of one picture may fail for a reason that clears by itself
-    # (:func:`read_error_is_transient`) before it is held like any unreadable
-    # file. A file another program keeps open fails that way on every read.
+    # How many reads of one picture in a row may fail for a reason that clears
+    # by itself (:func:`read_error_is_transient`) before it is held like any
+    # unreadable file. A file another program keeps open fails that way on every
+    # read; a good read in between (:meth:`read_succeeded`) starts the count again.
     TRANSIENT_MISS_LIMIT = 3
 
     def __init__(self, max_entries: int = MAX_ENTRIES) -> None:
@@ -121,7 +122,8 @@ class UnprocessableImageRegistry:
         self._entries: dict[int, tuple[str, int, int]] = {}
         # (monotonic time, ids) of the last full re-validation, or None.
         self._active_cache: "tuple[float, frozenset[int]] | None" = None
-        # picture_id -> reads that failed for a reason that clears by itself.
+        # picture_id -> reads in a row that failed for a reason that clears by
+        # itself.
         self._transient_misses: dict[int, int] = {}
         # Reads ``(roots, mount_points)`` (see `use_library_locations`), the
         # last answer, and when it was read.
@@ -206,6 +208,11 @@ class UnprocessableImageRegistry:
             self.TRANSIENT_MISS_LIMIT,
         )
         return True
+
+    def read_succeeded(self, picture_id: int) -> None:
+        """Start *picture_id*'s count of failed reads again after a read that worked."""
+        with self._lock:
+            self._transient_misses.pop(int(picture_id), None)
 
     def mark_unprocessable(
         self,

@@ -851,6 +851,42 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
         assert finder.find_task() is None
 
 
+def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monkeypatch):
+    """A machine that runs short of file handles now and then fails a few
+    reads of the same picture over a long session. Only failures with no good
+    read between them hold it."""
+    path = tmp_path / "a.png"
+    Image.new("RGB", (4, 4)).save(path)
+    real_open = Image.open
+    reads_fail = True
+
+    def _open(fp, *args, **kwargs):
+        if reads_fail and str(fp) == str(path):
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", _open)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+
+        def _read(*, fail):
+            nonlocal reads_fail
+            reads_fail = fail
+            task = ImageEmbeddingTask(
+                database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+            )
+            task._preload_images_task()
+            if fail:
+                task._process_preloaded(task._wait_for_preload())
+
+        _read(fail=True)
+        _read(fail=False)
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT - 1):
+            _read(fail=True)
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 @pytest.mark.parametrize(
     ("failure", "held"),
     [

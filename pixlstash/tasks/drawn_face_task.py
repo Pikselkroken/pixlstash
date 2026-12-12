@@ -92,6 +92,9 @@ class DrawnFaceTask(BaseTask):
             if img is None:
                 self._mark_unreadable(pic, path, "could not be decoded")
                 continue
+            registry = getattr(self._db, "unprocessable_images", None)
+            if registry is not None:
+                registry.read_succeeded(pic.id)
             h, w = img.shape[:2]
             try:
                 boxes = AnimeFaceDetector.detect(session, img)

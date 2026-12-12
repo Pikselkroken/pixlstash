@@ -359,6 +359,9 @@ class QualityTask(BaseTask):
                         pic.file_path,
                     )
                 continue
+            registry = getattr(self._db, "unprocessable_images", None)
+            if registry is not None:
+                registry.read_succeeded(pic.id)
 
             height, width, _ = size
             ext = os.path.splitext(pic.file_path or "")[1].lstrip(".").upper()

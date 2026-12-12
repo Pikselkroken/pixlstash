@@ -81,7 +81,7 @@ class ColourSharesTask(BaseTask):
             return None
         try:
             with open(thumb_path, "rb") as handle:
-                return shares_as_json(shares_from_bytes(handle.read()))
+                summary = shares_as_json(shares_from_bytes(handle.read()))
         except Exception as exc:
             self._mark_unreadable(
                 pic,
@@ -90,6 +90,10 @@ class ColourSharesTask(BaseTask):
                 error=exc,
             )
             return None
+        registry = getattr(self._db, "unprocessable_images", None)
+        if registry is not None:
+            registry.read_succeeded(pic.id)
+        return summary
 
     def _mark_unreadable(self, pic, path, reason: str, *, error=None) -> None:
         """Skip the picture until *path* changes, and say why once.
