@@ -168,7 +168,7 @@ defineExpose({
 
    It used to float 64px up, over the bottom of the picture, and so covered
    the NEXT picture for the whole dwell window after a delete or a move
-   (#3767). The pill is one slim line (~20px) so it fits inside the 24px
+   (#3767). A picture zoomed past fit may still run under it. The pill is one slim line (~20px) so it fits inside the 24px
    gutter: --space-1 above the filmstrip and about as much below the picture.
    The swipe/chrome hints share this lane but stand down while a receipt is up.
 
@@ -274,6 +274,7 @@ defineExpose({
 }
 
 .r-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -287,6 +288,14 @@ defineExpose({
   line-height: var(--leading-snug);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+/* The slim pill leaves the button ~18px tall; this invisible band makes the
+   pointer target 26px (WCAG 2.5.8) without making the pill taller. */
+.r-btn::after {
+  content: "";
+  position: absolute;
+  inset-block: calc(-1 * var(--space-2));
+  inset-inline: 0;
 }
 /* The pill is dark in both themes, so hover takes the on-dark ink rather than
    the theme's. */
