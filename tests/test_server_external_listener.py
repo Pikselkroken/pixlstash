@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -411,22 +412,34 @@ def test_the_desktop_backend_stops_when_the_shell_process_exits():
         stderr=subprocess.PIPE,
         text=True,
     )
-    try:
-        serving = ""
+    output = []
+    serving = threading.Event()
+
+    def read_stderr():
         for line in backend.stderr:
-            serving += line
+            output.append(line)
             if "Uvicorn running on" in line:
-                break
-        assert "Uvicorn running on" in serving
+                serving.set()
+
+    reader = threading.Thread(target=read_stderr, daemon=True)
+    reader.start()
+    try:
+        assert serving.wait(30), "".join(output)
+        # A wait that returned at once would stop the backend of every desktop
+        # start, and the stop below would still pass.
+        time.sleep(2)
+        assert backend.poll() is None, "".join(output)
+        assert "The desktop shell has gone" not in "".join(output)
         shell.kill()
         shell.wait()
-        _, stderr = backend.communicate(timeout=15)
+        backend.wait(timeout=15)
+        reader.join(5)
     finally:
         shell.kill()
         shell.wait()
         backend.kill()
         backend.wait()
-    assert backend.returncode == 0, serving + stderr
+    assert backend.returncode == 0, "".join(output)
 
 
 class _ListenerUntilTheWatchEnds:
