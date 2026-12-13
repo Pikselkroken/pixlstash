@@ -6987,17 +6987,33 @@ function handleDescriptionUpdate(imageId, newDescription) {
   // would land carrying the pre-save description, which the merge below now
   // treats as authoritative.
   metadataRequestId += 1;
-  if (image.value && image.value.id === imageId) {
+  // Compare as strings: a lightbox reopened from the URL holds the id as a
+  // string until the grid row (a number) replaces it, which can happen while
+  // the save is in flight. A strict match then dropped the reset's null.
+  if (image.value && String(image.value.id) === String(imageId)) {
     image.value = { ...image.value, description: newDescription };
   }
   if (Array.isArray(allImages.value)) {
-    const idx = allImages.value.findIndex((img) => img && img.id === imageId);
+    const idx = allImages.value.findIndex(
+      (img) => img && String(img.id) === String(imageId),
+    );
     if (idx !== -1) {
       allImages.value[idx] = {
         ...allImages.value[idx],
         description: newDescription,
       };
     }
+  }
+  // The snapshot frozen on open too: a grid repaint re-resolves the picture
+  // from it, and a reset's null does not survive that (only a non-null
+  // description is kept), so an old copy there would bring the text back.
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) {
+    frozenAllImages.value = frozen.map((item) =>
+      String(item?.id) === String(imageId)
+        ? { ...item, description: newDescription }
+        : item,
+    );
   }
   emit("update-description", imageId, newDescription);
 }
