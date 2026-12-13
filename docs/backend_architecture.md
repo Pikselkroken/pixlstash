@@ -2612,8 +2612,9 @@ never on the read path:
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   scan opens each new file through `open_reference_picture`, which refuses the
-  same links and reads the target it checked, so such a link is never indexed
-  or thumbnailed; the root scan indexes links as they are. What keeps the
+  same links and reads the target it checked, so such a link is never indexed;
+  the serve and the other readers check the link by name before they open the
+  file. The root scan indexes links as they are. What keeps the
   link trustworthy is that restore refuses every non-regular archive member
   (`_safe_member_target`), so PixlStash never creates a symlink from a backup.
   A sampled-hash delete of a reference original reads through the link and
