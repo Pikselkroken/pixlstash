@@ -44,6 +44,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.resources import cuda_checkpoint
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.unprocessable_image_registry import read_error_is_transient
 
 
 logger = get_logger(__name__)
@@ -78,47 +79,6 @@ CROP_TAGS_BY_KIND = {
     "centre": CENTRE_CROP_TAG_WHITELIST,
     "small_face": CENTRE_CROP_TAG_WHITELIST,
 }
-
-
-def _is_transient_load_error(exc: BaseException) -> bool:
-    """True when *exc* means the machine failed, not that the file is corrupt.
-
-    This is the gate on `mark_unprocessable`. A mark suppresses the picture in
-    `base_task_finder._filter_and_claim`, i.e. for **every** batch finder -
-    thumbnails, embeddings and quality as well as tagging - until the file's
-    mtime/size changes, and `vault._count_missing_*` subtracts suppressed ids
-    from the "remaining" counters, so the loss does not even show in the UI.
-    Marking a good picture because the machine ran out of file descriptors would
-    therefore disable it silently for the rest of the server session.
-
-    `OSError.errno` is the discriminator, and it is exact: a real filesystem or
-    resource failure carries one (``EMFILE`` 24, ``EIO`` 5, ``ESTALE`` 116),
-    while PIL's decode failures do not - both `UnidentifiedImageError` and the
-    ``"image file is truncated"`` `OSError` leave it `None`.
-    """
-    if isinstance(exc, MemoryError):
-        return True
-    return isinstance(exc, OSError) and exc.errno is not None
-
-
-def _file_is_readable(file_path: str) -> bool:
-    """True when the file's bytes can be read at all.
-
-    The last check before declaring a picture undecodable, for the decoders that
-    swallow their own errors: `extract_representative_video_frames` returns `[]`
-    whenever `cv2.VideoCapture` fails to open, which includes failing under file
-    descriptor exhaustion. Without this, that path marks a good video.
-    """
-    try:
-        ImageUtils.require_readable(file_path)
-        return True
-    except OSError as exc:
-        logger.warning(
-            "TagTask: %s could not be read (%s); not marking it unprocessable",
-            file_path,
-            exc,
-        )
-        return False
 
 
 def _faces_signature(faces) -> tuple:
@@ -287,18 +247,21 @@ class TagTask(BaseTask):
 
     _PRELOAD_WORKERS = 4
 
-    def _load_pic(self, pic) -> "tuple[str | None, PILImage.Image | None, bool]":
+    def _load_pic(
+        self, pic
+    ) -> "tuple[str | None, PILImage.Image | None, BaseException | None]":
         """Load *pic*'s image for tagging.
 
         Args:
             pic: The picture to load.
 
         Returns:
-            ``(file_path, image, undecodable)``. ``undecodable`` is True **only**
-            when the file's bytes were readable and still could not be decoded by
-            any loader - the sole condition under which the caller may mark it in
-            the unprocessable registry (see `_is_transient_load_error` for why
-            that distinction has to be exact).
+            ``(file_path, image, read_error)``. ``read_error`` is what the first
+            decoder raised when that can clear by itself
+            (:func:`read_error_is_transient`): the shared loader would fail the
+            same way, so it is not tried, and the caller hands the error to the
+            unprocessable registry, which decides whether the picture is read
+            again.
 
         The extension only picks which decoder is tried first. Whatever it says,
         a failure falls back to `ImageUtils.load_image_or_video`, the loader the
@@ -312,7 +275,7 @@ class TagTask(BaseTask):
                 "TagTask: picture %s has no resolvable file path",
                 getattr(pic, "id", None),
             )
-            return None, None, False
+            return None, None, None
 
         try:
             ext = os.path.splitext(str(file_path))[1].lower()
@@ -321,7 +284,7 @@ class TagTask(BaseTask):
                     str(file_path), count=1
                 )
                 if frames:
-                    return file_path, frames[0].convert("RGB"), False
+                    return file_path, frames[0].convert("RGB"), None
                 logger.debug(
                     "TagTask: no frames extracted from %s; trying the shared loader",
                     file_path,
@@ -346,16 +309,11 @@ class TagTask(BaseTask):
                 return (
                     file_path,
                     ImageOps.exif_transpose(PILImage.open(file_path)).convert("RGB"),
-                    False,
+                    None,
                 )
         except Exception as exc:
-            if _is_transient_load_error(exc):
-                logger.warning(
-                    "TagTask: transient failure loading %s (%s); leaving it to retry",
-                    file_path,
-                    exc,
-                )
-                return file_path, None, False
+            if read_error_is_transient(exc):
+                return file_path, None, exc
             logger.debug(
                 "TagTask: %s did not decode by extension (%s); trying the shared loader",
                 file_path,
@@ -367,8 +325,8 @@ class TagTask(BaseTask):
         # concluding anything; it logs its own cause at ERROR.
         array = ImageUtils.load_image_or_video(str(file_path))
         if array is not None:
-            return file_path, PILImage.fromarray(array), False
-        return file_path, None, _file_is_readable(str(file_path))
+            return file_path, PILImage.fromarray(array), None
+        return file_path, None, None
 
     def _build_quality_crop(
         self, pic, faces, target, preloaded_images, face_scale=FACE_CROP_SCALE
@@ -415,18 +373,13 @@ class TagTask(BaseTask):
             ]
             img = preloaded_images.get(file_path)
             if img is None:
-                file_path, img, undecodable = self._load_pic(pic)
+                file_path, img, read_error = self._load_pic(pic)
                 if img is None:
-                    if undecodable:
-                        self._mark_unprocessable(pic, file_path)
-                    else:
-                        # Not undecodable, so either the machine failed
-                        # (retry it, mark nothing) or the file's whole
-                        # location is gone - the one case neither the
-                        # registry nor the missing-file purge would take.
-                        self._hold_unreachable(pic, file_path)
+                    if not self._hold_unreachable(pic, file_path):
+                        self._mark_unprocessable(pic, file_path, read_error)
                     return None
                 preloaded_images[file_path] = img
+            self._db.unprocessable_images.read_succeeded(pic.id)
             w, h = img.size
             if valid_faces:
                 largest_face = max(
@@ -481,12 +434,14 @@ class TagTask(BaseTask):
             )
             return None
 
-    def _hold_unreachable(self, pic, file_path) -> None:
+    def _hold_unreachable(self, pic, file_path) -> bool:
         """Hold *pic* out of the finders while its file's location is gone.
 
+        Returns ``True`` if it was held.
+
         The counterpart to :meth:`_mark_unprocessable`, and deliberately NOT a
-        sentinel deletion. Everything `_is_transient_load_error` classes as
-        "the machine failed, not the file" is un-suppressed, so retiring an
+        sentinel deletion. Everything :func:`read_error_is_transient` classes as
+        "the machine failed, not the file" is read again, so retiring an
         unresolved picture would also retire the whole batch behind one
         stalled DataLoader (`wd14.tag_images` returns ``{}`` for all of them)
         or one swallowed ONNX error - and a deleted sentinel never comes back,
@@ -507,20 +462,20 @@ class TagTask(BaseTask):
                 getattr(pic, "id", None),
                 str(file_path),
             )
-            return
-        registry.mark_unreachable(
+            return False
+        return registry.mark_unreachable(
             getattr(pic, "id", None),
             str(file_path),
             reason="tag source location is not mounted",
         )
 
-    def _mark_unprocessable(self, pic, file_path) -> None:
+    def _mark_unprocessable(self, pic, file_path, error) -> None:
         """Record *pic* as undecodable so the finders stop re-selecting it (#585).
 
         Mirrors `thumbnail_generation_task` / `quality_task`: the registry is
         optional on the database object, and its absence degrades to a warning
-        rather than a crash. Only ever called for a genuinely undecodable file -
-        see `_load_pic`'s ``undecodable`` flag.
+        rather than a crash. *error* is `_load_pic`'s ``read_error``; the
+        registry reads the picture again while that error can clear by itself.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is not None:
@@ -528,6 +483,7 @@ class TagTask(BaseTask):
                 getattr(pic, "id", None),
                 str(file_path),
                 reason="tag source could not be decoded",
+                error=error,
             )
         else:
             logger.warning(
@@ -574,7 +530,7 @@ class TagTask(BaseTask):
                 return pic, False, None, None, None
             # The preload never marks: it is best-effort warming, and the batch
             # path re-loads and decides. Marking here would also race the cancel.
-            file_path, img, _undecodable = self._load_pic(pic)
+            file_path, img, _read_error = self._load_pic(pic)
             if img is None:
                 logger.debug(
                     "Preload failed for %s (%s)",
