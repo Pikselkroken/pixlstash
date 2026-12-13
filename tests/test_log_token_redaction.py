@@ -2,6 +2,7 @@
 
 import logging
 import logging.config
+import secrets
 
 import pytest
 
@@ -61,15 +62,17 @@ def test_websocket_line_token_is_redacted(uvicorn_loggers):
 
 def test_share_link_and_encoded_key_are_redacted(uvicorn_loggers):
     access = logging.getLogger("uvicorn.access")
-    # /share/<token>.<ext>: the file name is the token.
-    access.info('%s - "GET %s HTTP/1.1" 200', "c", "/share/test-secret-token.jpg")
+    # /share/<token>.<ext>: the file name is the token, minted as auth mints it.
+    share_token = secrets.token_urlsafe(32)
+    access.info('%s - "GET %s HTTP/1.1" 200', "c", f"/share/{share_token}.jpg")
     # Starlette decodes the key, so %74oken authenticates like token.
     access.info(
         '%s - "GET %s HTTP/1.1" 200', "c", "/pictures?%74oken=test-secret-token"
     )
     share_line, encoded_line = uvicorn_loggers.lines
-    assert "test-secret-token" not in share_line + encoded_line
-    assert "/share/<redacted>" in share_line
+    assert share_token not in share_line
+    assert "test-secret-token" not in encoded_line
+    assert "/share/<redacted>.jpg" in share_line
     assert "?%74oken=<redacted>" in encoded_line
 
 
@@ -79,3 +82,12 @@ def test_lines_without_a_token_are_untouched():
     )
     assert RedactTokenFilter().filter(record)
     assert record.getMessage() == "/x?share_token=ok"
+
+
+def test_a_folder_named_share_in_a_file_path_is_kept():
+    path = "/home/me/.local/share/pixlstash/venv/lib/site-packages/x.py"
+    record = logging.LogRecord(
+        "pixlstash.example", logging.ERROR, __file__, 1, 'File "%s"', (path,), None
+    )
+    assert RedactTokenFilter().filter(record)
+    assert record.getMessage() == f'File "{path}"'

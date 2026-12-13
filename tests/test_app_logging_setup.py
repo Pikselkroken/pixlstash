@@ -194,3 +194,48 @@ def test_a_token_in_a_logged_traceback_is_redacted(tmp_path, root_logging, capsy
         assert "test-secret-token" not in text
         assert "Traceback (most recent call last):" in text
         assert "RuntimeError: GET /x?share_token=ok&token=<redacted> failed" in text
+
+
+def test_a_token_in_an_app_log_line_is_redacted(tmp_path, root_logging, capsys):
+    """The app's own records and their tracebacks go through the same token
+    redaction as uvicorn's, in the file and on the console; a line without a
+    token is kept as it is."""
+    log_file = tmp_path / "server.log"
+    app._configure_logging({"log_level": "info", "log_file": str(log_file)})
+    log = logging.getLogger("pixlstash.example")
+    log.info("Fetched %s", "/api/v1/pictures?token=test-secret-token")
+    try:
+        raise RuntimeError("GET /x?token=test-secret-token failed")
+    except RuntimeError:
+        log.exception("Request failed")
+    log.info("Fetched %s", "/api/v1/pictures?share_token=ok")
+    for handler in root_logging.handlers:
+        handler.flush()
+
+    console = capsys.readouterr()
+    for text in (log_file.read_text(encoding="utf-8"), console.out + console.err):
+        assert "test-secret-token" not in text
+        assert "Fetched /api/v1/pictures?token=<redacted>" in text
+        assert "RuntimeError: GET /x?token=<redacted> failed" in text
+        assert "Fetched /api/v1/pictures?share_token=ok" in text
+
+
+def test_a_log_call_whose_arguments_do_not_fit_is_reported_not_raised(
+    tmp_path, root_logging, capsys
+):
+    """The report on stderr quotes the record's message and arguments, so a
+    token in either is blanked there too."""
+    app._configure_logging(
+        {"log_level": "info", "log_file": str(tmp_path / "server.log")}
+    )
+    log = logging.getLogger("pixlstash.example")
+    # Not written into the logging calls: the report's call stack prints their
+    # source lines.
+    url = "/api/v1/pictures?token=test-secret-token"
+    log.info("%s and %s", url)
+    log.info("%(url)s and %(other)s", {"url": url})
+    log.info(url + " %s and %s", "one")
+
+    err = capsys.readouterr().err
+    assert "--- Logging error ---" in err
+    assert "test-secret-token" not in err

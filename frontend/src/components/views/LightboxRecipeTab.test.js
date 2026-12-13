@@ -64,6 +64,9 @@ let recipeThrows = false;
 // What a read of pictures by id (`/pictures?id=…&fields=grid`) answers.
 let gridRows = [];
 
+// What `GET /stacks/{id}` answers, by stack id: its members in stack order.
+let stacksById = {};
+
 // What `POST /stacks` answers; set by the tests that stack from the strip.
 const postMock = vi.fn();
 
@@ -87,6 +90,9 @@ const getMock = vi.fn(async (url) => {
   }
   if (typeof url === "string" && url.startsWith("/pictures?id=")) {
     return { data: gridRows };
+  }
+  if (typeof url === "string" && /^\/stacks\/\d+$/.test(url)) {
+    return { data: stacksById[url.slice("/stacks/".length)] };
   }
   if (typeof url === "string" && url.includes("/metadata")) {
     return { data: { id: 7, tags: [] } };
@@ -198,6 +204,7 @@ beforeEach(() => {
   recipeRefusal = null;
   recipeThrows = false;
   gridRows = [];
+  stacksById = {};
   getMock.mockClear();
   postMock.mockReset();
   isReadOnly.value = false;
@@ -854,11 +861,12 @@ describe("the lightbox Edit tab", () => {
     wrapper.vm.chromeHidden = true;
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" }));
     await flush();
-    // Tool keys wait for the chrome; E must not bring it back as a tab key.
-    expect(wrapper.vm.chromeHidden).toBe(true);
+    // A tool key brings the chrome back first, then takes its tool (#3776).
+    expect(wrapper.vm.chromeHidden).toBe(false);
+    expect(wrapper.vm.paint.tool.value).toBe("eraser");
   });
 
-  it("keeps the chrome on a canvas click while the Edit tab is open", async () => {
+  it("keeps the chrome on a canvas click while an Edit tool is in hand", async () => {
     // Attached: a click on a detached target never hides the chrome at all.
     const wrapper = await openOn(7, undefined, { ...configured, attach: true });
     const shellHidden = () =>
@@ -867,10 +875,11 @@ describe("the lightbox Edit tab", () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
     try {
       await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      wrapper.vm.paint.tool.value = "brush";
       await wrapper.find(".lightbox-canvas").trigger("click");
       expect(shellHidden()).toBe(false);
-      // On another tab the same click still hides it.
-      await wrapper.findAll(".inspector-tab")[0].trigger("click");
+      // With no tool held the same click hides it, as on any tab (#3776).
+      wrapper.vm.paint.tool.value = null;
       await wrapper.find(".lightbox-canvas").trigger("click");
       expect(shellHidden()).toBe(true);
     } finally {
@@ -878,7 +887,7 @@ describe("the lightbox Edit tab", () => {
     }
   });
 
-  it("keeps the chrome on a canvas tap while the Edit tab is open", async () => {
+  it("keeps the chrome on a canvas tap while an Edit tool is in hand", async () => {
     const wrapper = await openOn(7, undefined, configured);
     wrapper.vm.isMobile = true;
     const shellHidden = () =>
@@ -891,10 +900,11 @@ describe("the lightbox Edit tab", () => {
       await canvas.trigger("touchend");
     };
     await wrapper.findAll(".inspector-tab")[2].trigger("click");
+    wrapper.vm.paint.tool.value = "brush";
     await tap();
     expect(shellHidden()).toBe(false);
-    // On another tab the same tap still hides it.
-    await wrapper.findAll(".inspector-tab")[0].trigger("click");
+    // With no tool held the same tap hides it, as on any tab (#3776).
+    wrapper.vm.paint.tool.value = null;
     await tap();
     expect(shellHidden()).toBe(true);
   });
@@ -1473,6 +1483,139 @@ describe("the lightbox Edit tab", () => {
     expect(ids).toContain("7");
     expect(ids).toContain("3");
     thumb.remove();
+  });
+
+  // The detached Lightbox's own window never closes while the reader stacks in
+  // the main window's grid, so the change cannot wait for close (#3773).
+  it("folds a stack made in another window, and an unstack", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    // The server picked 9 as the cover; 8 is a member this strip never held.
+    // A `fields=grid` row has no count, so the stack is read for it.
+    gridRows = [
+      { id: 9, stack_id: 60, stack_position: 0 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+    ];
+    stacksById = { 60: { id: 60, picture_ids: [9, 5, 8] } };
+    getMock.mockClear();
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
+    await flush();
+    await flush();
+    const reads = getMock.mock.calls
+      .map(([url]) => url)
+      .filter((url) => url.startsWith("/pictures?id=") || url.startsWith("/stacks/"));
+    expect(reads).toEqual(["/pictures?id=5&id=9&fields=grid", "/stacks/60"]);
+    let strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(3);
+    // The same signal again is the same change, read once.
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 8, 9] } });
+    await flush();
+    expect(
+      getMock.mock.calls.filter(([url]) => url.startsWith("/pictures?id=")),
+    ).toHaveLength(1);
+    // Unstacked in the other window: the pictures stand alone again.
+    gridRows = [
+      { id: 9, stack_id: null, stack_position: null },
+      { id: 5, stack_id: null, stack_position: null },
+    ];
+    await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [5, 9] } });
+    await flush();
+    await flush();
+    strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 5, 3, 9]);
+  });
+
+  it("lets no slow read undo a newer stack change, nor lose its own", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    // The first read is held open; it answers with what was true before.
+    let releaseFirst;
+    getMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirst = () =>
+            resolve({ data: [{ id: 5, stack_id: null }, { id: 9, stack_id: null }] });
+        }),
+    );
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [5, 9] } });
+    await flush();
+    // Then 3 joins: the newer read covers 5 and 9 as well.
+    gridRows = [
+      { id: 3, stack_id: 60, stack_position: 2 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+      { id: 9, stack_id: 60, stack_position: 0 },
+    ];
+    stacksById = { 60: { id: 60, picture_ids: [9, 5, 3] } };
+    await wrapper.setProps({ stackUpdate: { key: 2, pictureIds: [3] } });
+    await flush();
+    await flush();
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 9]);
+    releaseFirst();
+    await flush();
+    await flush();
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 9]);
+    expect(strip[1].stackCount).toBe(3);
+  });
+
+  it("still folds the other stacks when one could not be read", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+      { id: 3, tags: [], format: "png" },
+      { id: 9, tags: [], format: "png" },
+    ]);
+    gridRows = [
+      { id: 9, stack_id: 60, stack_position: 0 },
+      { id: 5, stack_id: 60, stack_position: 1 },
+      { id: 3, stack_id: 61, stack_position: 0 },
+    ];
+    // Stack 61 was merged away meanwhile: its read answers 404.
+    stacksById = { 60: { id: 60, picture_ids: [9, 5] } };
+    getMock.mockImplementationOnce(async () => ({ data: gridRows }));
+    getMock.mockImplementationOnce(async () => ({
+      data: stacksById[60],
+    }));
+    getMock.mockImplementationOnce(async () => {
+      const gone = new Error("Stack not found");
+      gone.response = { status: 404 };
+      throw gone;
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [3, 5, 9] } });
+    await flush();
+    await flush();
+    const strip = wrapper.vm.filmstripImages;
+    expect(strip.map((item) => item.id)).toEqual([7, 3, 9]);
+    expect(strip[2].stackCount).toBe(2);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not re-read stack 61"),
+      expect.any(Error),
+    );
+    error.mockRestore();
+  });
+
+  it("reads nothing for a stack change among pictures it does not hold", async () => {
+    const wrapper = await openOn(7, [
+      { id: 7, tags: [], format: "png" },
+      { id: 5, tags: [], format: "png" },
+    ]);
+    getMock.mockClear();
+    await wrapper.setProps({ stackUpdate: { key: 1, pictureIds: [40, 41] } });
+    await flush();
+    expect(
+      getMock.mock.calls.filter(([url]) => url.startsWith("/pictures?id=")),
+    ).toHaveLength(0);
+    expect(wrapper.vm.filmstripImages.map((item) => item.id)).toEqual([7, 5]);
   });
 
   it("keeps the strip and the picks when the server refuses a stack", async () => {
