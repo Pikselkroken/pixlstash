@@ -712,11 +712,13 @@ export class BackendManager {
       // A full disk is likely during a multi-GB install, and an 'error' with no
       // listener throws in the main process. The stream destroys itself on its
       // first error, so this fires once and later writes are dropped.
-      log.on('error', (e) =>
+      let logError: Error | null = null;
+      log.on('error', (e) => {
+        logError = e;
         console.error(
           `[overlay] cannot write the install log ${installLogPath()}, dropping its output: ${e.message}`,
-        ),
-      );
+        );
+      });
       log.write(`\n=== ${new Date().toISOString()} pip ${args.join(' ')} ===\n`);
       // Keep the tail of pip's own output so a failure reports the real cause
       // (e.g. an unresolvable version) instead of a bare exit code.
@@ -785,9 +787,11 @@ export class BackendManager {
           return;
         }
         const detail = tail.trim() ? `\n\n${tail.trim()}` : '';
-        reject(
-          new Error(`pip install failed (exit ${code}).${detail}\n\nFull log: ${installLogPath()}`),
-        );
+        // A log that could not be written does not have this run to show.
+        const logLine = logError
+          ? `The install log ${installLogPath()} could not be written: ${logError.message}`
+          : `Full log: ${installLogPath()}`;
+        reject(new Error(`pip install failed (exit ${code}).${detail}\n\n${logLine}`));
       });
     });
   }

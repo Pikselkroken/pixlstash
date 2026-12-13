@@ -26,6 +26,10 @@ from sqlmodel import delete, select
 from pixlstash.auth import SHARE_LINK_RESET_KEY
 from pixlstash.db_models import Picture
 from pixlstash.utils.image_processing.image_utils import THUMBNAIL_DIR_NAME
+from pixlstash.utils.snapshot_compression import (
+    SNAPSHOT_SCRATCH_MAX_AGE_SECONDS,
+    SNAPSHOT_SCRATCH_PREFIX,
+)
 from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
     VAULT_FILENAME,
@@ -208,6 +212,19 @@ class TestSwitching:
             assert picture_stats._stats_cache == {}
             assert _anomaly._anomaly_region_cache == {}
             assert thumbnail_cleared == [True]
+        finally:
+            server.library_switch.switch_to(original.uuid)
+
+    def test_switching_sweeps_the_opened_librarys_scratch(self, server, second_library):
+        scratch = Path(second_library.path) / "snapshots" / ".tmp"
+        scratch.mkdir(parents=True)
+        old = tempfile.mkdtemp(prefix=SNAPSHOT_SCRATCH_PREFIX, dir=scratch)
+        past = time.time() - SNAPSHOT_SCRATCH_MAX_AGE_SECONDS - 60
+        os.utime(old, (past, past))
+        original = server.library_registry.active_library()
+        try:
+            server.library_switch.switch_to(second_library.uuid)
+            assert not os.path.exists(old)
         finally:
             server.library_switch.switch_to(original.uuid)
 
@@ -476,6 +493,38 @@ class TestFailingToSwitch:
         assert finished.is_set()
         assert server.vault.image_root == library.path
         server.library_switch.switch_to(original.uuid)
+
+    def test_work_that_holds_the_library_refuses_before_the_drain(
+        self, server, second_library, monkeypatch
+    ):
+        """A folder-mapping commit keeps its read lease for minutes, so the
+        drain would only end in the same refusal after turning every request
+        away. The switch is refused before the drain starts."""
+        coordinator = server.library_coordinator
+        real_begin_switch = coordinator.begin_switch
+        drains = []
+
+        def short_drain(timeout=30.0):
+            drains.append(timeout)
+            return real_begin_switch(timeout=0.2)
+
+        monkeypatch.setattr(coordinator, "begin_switch", short_drain)
+        before_vault = server.vault
+        lease = coordinator.acquire_read()
+        with server.folder_structure_commit_lock:
+            server.folder_structure_commit = {"task_id": "held", "status": "running"}
+        try:
+            with pytest.raises(
+                LibrarySwitchError, match="a folder mapping is still being organised"
+            ):
+                server.library_switch.switch_to(second_library.uuid)
+        finally:
+            with server.folder_structure_commit_lock:
+                server.folder_structure_commit = None
+            coordinator.release_read(lease)
+
+        assert drains == []
+        assert server.vault is before_vault
 
     def test_stale_comfyui_output_is_discarded_after_switch(
         self, server, tmp_path, monkeypatch

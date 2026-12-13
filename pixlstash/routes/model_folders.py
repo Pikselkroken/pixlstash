@@ -424,6 +424,13 @@ class ModelFolderResponse(BaseModel):
         default=None,
         description="Why the most recent scan failed. Null unless `scan_status` is `failed`.",
     )
+    refused: Optional[str] = Field(
+        default=None,
+        description=(
+            "Why the path rules refuse this folder where its path leads now, so "
+            "it is not scanned, watched or filled; null when they allow it."
+        ),
+    )
 
 
 class ModelFolderListResponse(BaseModel):
@@ -1235,6 +1242,7 @@ def create_router(server) -> APIRouter:
             present_bytes=present_bytes,
             scan_status=scan_status,
             scan_error=scan_error,
+            refused=refused_by_path_rules(row),
         )
 
     @router.get(

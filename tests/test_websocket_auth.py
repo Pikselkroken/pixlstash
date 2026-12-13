@@ -1077,7 +1077,9 @@ def test_library_switch_terminates_the_updates_socket(
 ):
     """A real socket, a real switch: the old library's subscriber is closed
     with 1012 before the switch answers, and a socket opened afterwards gets
-    a new epoch, which tells a tab that missed the close to reload."""
+    a new epoch, which tells a tab that missed the close to reload. The
+    session check gives the same epoch, so a tab whose first socket opens
+    after a switch can tell too."""
     original = server.library_registry.active_library()
     target = server.library_registry.create(str(tmp_path / "ws-switch"), "WS switch")
 
@@ -1087,6 +1089,8 @@ def test_library_switch_terminates_the_updates_socket(
         try:
             before = websocket.receive_json()
             assert before["type"] == "connected"
+            checked = owner_client.get(f"{API}/check-session")
+            assert checked.json()["epoch"] == before["epoch"], checked.text
             updates_ws = _registered_ws(server, broadcast=True)
             assert updates_ws is not None, "the socket did not register for the drain"
             close_codes = _record_closes(monkeypatch, updates_ws)
@@ -1109,7 +1113,10 @@ def test_library_switch_terminates_the_updates_socket(
             with contextlib.suppress(*_HARNESS_TEARDOWN):
                 context.__exit__(None, None, None)
         with owner_client.websocket_connect(WS_UPDATES) as after:
-            assert after.receive_json()["epoch"] != before["epoch"]
+            epoch_after = after.receive_json()["epoch"]
+            assert epoch_after != before["epoch"]
+        checked = owner_client.get(f"{API}/check-session")
+        assert checked.json()["epoch"] == epoch_after, checked.text
     finally:
         if server.library_registry.active_library().uuid != original.uuid:
             server.library_switch.switch_to(original.uuid)

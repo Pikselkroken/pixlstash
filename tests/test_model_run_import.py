@@ -30,7 +30,6 @@ import json
 import os
 import shutil
 import sqlite3
-import struct
 from types import SimpleNamespace
 
 import pytest
@@ -52,33 +51,26 @@ from pixlstash.services.stack_detector import set_cover
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
+from tests.utils import tensor_entry, write_safetensors
 
 
 class Crash(BaseException):
     """A process death. See the note in ``tests/test_model_move.py``."""
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
 def write_adapter(path, *, name=None, seed=b"", tag_frequency=None):
     """A header-only safetensors with LoRA markers, so it parses as an adapter."""
-    header = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _tensor([16, 8])
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
     metadata = {"format": "pt"}
     if name:
         metadata["ss_output_name"] = name
     if tag_frequency:
         metadata["ss_tag_frequency"] = json.dumps(tag_frequency)
-    header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
     # The seed goes in the payload, so two steps of one run are two different
     # files. Without it every step would hash identically and `model.sha256`
     # being UNIQUE would collapse the whole run into one row.
-    with open(path, "wb") as handle:
-        handle.write(struct.pack("<Q", len(blob)) + blob + seed)
-    return str(path)
+    return write_safetensors(path, header, metadata, payload=seed)
 
 
 @pytest.fixture
@@ -415,6 +407,46 @@ def test_delete_after_import_keeps_a_checkpoint_written_again_after_its_copy(
     assert {o.status for o in report.outcomes} == {STATUS_IMPORTED}
     assert final.read_bytes().endswith(b"a longer stretch")
     assert not os.path.exists(shelf["run_dir"] / "Clementine_000000500.safetensors")
+
+
+def test_delete_after_import_keeps_a_checkpoint_its_copy_now_leads_to(
+    shelf, monkeypatch
+):
+    """The run's file goes after the row names the copy. The destination swapped
+    for a link to the run folder by then leaves the row naming the run's file,
+    so removing it would leave the row naming nothing."""
+    destination = shelf["destination_dir"]
+    register = RunImporter._register
+
+    def register_then_a_swap(self, *args, **kwargs):
+        model_id = register(self, *args, **kwargs)
+        os.rename(destination, f"{destination}.real")
+        os.symlink(shelf["run_dir"], destination, target_is_directory=True)
+        return model_id
+
+    monkeypatch.setattr(RunImporter, "_register", register_then_a_swap)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["run_dir"] / "Clementine.safetensors").exists()
+    assert_no_dangling_rows(shelf["hub"])
+
+
+def test_delete_after_import_through_a_linked_destination_empties_the_run(shelf):
+    """A destination that is itself a link was resolved when planned, so the
+    copy's folder still leads where the plan found it and the run's file goes."""
+    destination = shelf["destination_dir"]
+    os.rename(destination, f"{destination}.real")
+    os.symlink(f"{destination}.real", destination, target_is_directory=True)
+
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert not (shelf["run_dir"] / "Clementine.safetensors").exists()
 
 
 def test_selecting_steps_takes_only_those(shelf):

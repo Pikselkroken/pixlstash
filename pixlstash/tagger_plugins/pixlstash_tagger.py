@@ -24,6 +24,7 @@ if TYPE_CHECKING:  # annotations only - see the function-local import note below
 
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, supports_fp16
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
 from pixlstash.utils.service.caption_utils import naturalize_tags, sanitise_tag
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
@@ -1352,7 +1353,7 @@ class PixlStashTaggerPlugin(TaggerPlugin):
                     img = frames[0].convert("RGB")
                 else:
                     try:
-                        img = PILImage.open(path_str).convert("RGB")
+                        img = exif_transposed(PILImage.open(path_str)).convert("RGB")
                     except Exception as exc:
                         logger.warning(
                             "Could not load %s for tagging: %s", path_str, exc

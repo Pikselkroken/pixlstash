@@ -3313,7 +3313,9 @@ function matchCountLabel(n) {
 
 function onFindKeydown(event) {
   if (event.key === "Escape") {
-    if (!findQuery.value) return;
+    // An input method's Escape cancels its composition, which `findQuery`
+    // does not hold yet, so it stops here even when the field reads empty.
+    if (!findQuery.value && !isImeKey(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (isImeKey(event)) return;

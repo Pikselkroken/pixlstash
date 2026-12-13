@@ -10,7 +10,6 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -304,5 +303,4 @@ class DescriptionTask(BaseTask):
         file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
         if file_path is None:
             return False
-        held = self._db.unprocessable_images.mark_unreachable(pic.id, file_path)
-        return held or file_location_is_unreachable(file_path, ())
+        return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)

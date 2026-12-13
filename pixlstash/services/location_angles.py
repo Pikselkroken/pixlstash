@@ -30,7 +30,6 @@ from pixlstash.services.character_sheet import (
     pictures_in_session,
     unlink_from_sheet_in_session,
 )
-from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
@@ -261,7 +260,7 @@ def frames_of_video(
     if found is None:
         raise SheetNotFound(f"No picture {video_id}.")
     video = found[0]
-    path = ImageUtils.resolve_picture_path(server.vault.image_root, video.file_path)
+    path = server.vault.library_picture_path(video.file_path)
     if not path or not VideoUtils.is_video_file(path):
         raise SheetUnreadable(
             f"Picture {video_id} is not a video this server can read."
@@ -341,9 +340,9 @@ def check_restored(
     by_id = {p.id: p for p in pictures}
 
     def load(pid: int) -> Image.Image:
-        path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, by_id[pid].file_path
-        )
+        path = server.vault.library_picture_path(by_id[pid].file_path)
+        if not path:
+            raise SheetUnreadable(f"Picture {pid} can't be read as an image.")
         try:
             with Image.open(path) as image:
                 return image.convert("RGB")
@@ -405,7 +404,9 @@ def things_in_picture(server, picture_id: int) -> list[str]:
     found = server.vault.db.run_immediate_read_task(pictures_in_session, [picture_id])
     if found is None:
         raise SheetNotFound(f"No picture {picture_id}.")
-    path = ImageUtils.resolve_picture_path(server.vault.image_root, found[0].file_path)
+    path = server.vault.library_picture_path(found[0].file_path)
+    if not path:
+        raise SheetUnreadable(f"Picture {picture_id} can't be read.")
     engine = getattr(server.vault, "_engine", None)
     if engine is None:
         raise SheetUnreadable("The picture describer is not running.")
