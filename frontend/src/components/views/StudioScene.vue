@@ -577,7 +577,11 @@
               icon-left="camera-iris"
               key-hint="ctrl+enter"
               block
-              :disabled="!stillWorkflow || shooting || (figuresRoute && (!figures?.installed || figureJob?.state === 'running'))"
+              :disabled="
+                !stillWorkflow ||
+                shooting ||
+                (figuresRoute && (!figures?.installed || figures?.running || figureJob?.state === 'running'))
+              "
               :loading="shooting || (figuresRoute && figureJob?.state === 'running')"
               data-testid="scene-shoot"
               @click="shoot('still')"
@@ -585,6 +589,13 @@
             >
             <p v-if="figureJob?.state === 'running'" class="studio-hint" data-testid="scene-figures-step">
               {{ figureJob.step }}…
+            </p>
+            <p
+              v-else-if="figuresRoute && figures?.running"
+              class="studio-hint"
+              data-testid="scene-figures-busy"
+            >
+              A 3D figure shoot is running. Shoot again when it ends.
             </p>
             <p v-for="note in figureJob?.notes || []" :key="note" class="studio-hint" data-testid="scene-figures-note">
               {{ note }}
@@ -1958,7 +1969,11 @@ async function readFigures() {
     if (!alive) return;
     figures.value = status;
     clearTimeout(installTimer);
-    if (status.installing) installTimer = setTimeout(readFigures, POLL_MS);
+    // Installing, or a shoot running (another scene's, or this one's from
+    // before the panel was opened): ask again until it ends.
+    if (status.installing || (status.running && figureJob.value?.state !== "running")) {
+      installTimer = setTimeout(readFigures, POLL_MS);
+    }
   } catch (e) {
     console.warn("Couldn't read whether the 3D figure packages are installed", e);
   }
@@ -1993,16 +2008,22 @@ async function figureShoot() {
   }
 }
 
+// Reads of a shoot that may fail in a row before the panel stops asking.
+const FIGURE_READ_TRIES = 20;
+let figureReadFailures = 0;
+
 async function followFigureShoot(jobId) {
   try {
     const job = await getFigureShoot(jobId);
     if (!alive || figureJob.value?.job_id !== jobId) return;
+    figureReadFailures = 0;
     figureJob.value = job;
     if (job.state === "running") {
       figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
       return;
     }
     if (job.state === "failed") shootError.value = `Couldn't shoot. ${job.error || "Please try again."}`;
+    readFigures();
     await load({ keepDraft: true });
     emit("changed");
   } catch (e) {
@@ -2014,6 +2035,12 @@ async function followFigureShoot(jobId) {
       return;
     }
     console.warn("Couldn't read how the 3D figure shoot is going", jobId, e);
+    figureReadFailures += 1;
+    if (figureReadFailures >= FIGURE_READ_TRIES) {
+      figureJob.value = null;
+      shootError.value = "Lost track of the 3D figure shoot. Its picture joins the takes if it finishes.";
+      return;
+    }
     figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
   }
 }

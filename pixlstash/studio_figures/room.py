@@ -30,6 +30,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
@@ -126,8 +127,6 @@ def parse(im: Image.Image, name: str) -> np.ndarray:
     Returns:
         An int (height, width) array of class ids.
     """
-    import torch
-
     proc, model = _segformer(name)
     with torch.no_grad():
         lg = model(**proc(images=im, return_tensors="pt")).logits
@@ -167,8 +166,6 @@ def depth_pro(im: Image.Image) -> tuple[np.ndarray, float]:
     Returns:
         The float64 (height, width) metric depth and the focal length in pixels.
     """
-    import torch
-
     proc, model = _depth_pro()
     with torch.no_grad():
         out = model(**proc(images=im, return_tensors="pt"))

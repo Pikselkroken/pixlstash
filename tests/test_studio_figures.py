@@ -1,5 +1,8 @@
 """The 3D-figure route's pure parts: words, graphs, swap geometry, install pins."""
 
+import subprocess
+import threading
+
 import numpy as np
 import pytest
 from PIL import Image
@@ -10,29 +13,29 @@ from pixlstash.studio_figures import extra, graphs, prompt, shoot, swap
 def test_the_words_are_the_three_parts_and_the_fixed_glue():
     people = [
         prompt.Person(
-            "Bernhard", "A light blue shirt with a dark blue bowtie.", "with glasses"
+            "Ann", "A light blue shirt with a dark blue bowtie.", "with glasses"
         ),
-        prompt.Person("William", "A casual navy blazer"),
+        prompt.Person("Ben", "A casual navy blazer"),
     ]
     scene = prompt.scene_words(
-        ["Bernhard", "William"],
+        ["Ann", "Ben"],
         "an office",
-        {"Bernhard": "talking", "William": ""},
+        {"Ann": "talking", "Ben": ""},
         {"time": "evening", "happening": "rain on the windows"},
     )
     assert scene == (
-        "Bernhard and William in an office. Bernhard, talking. Evening. "
+        "Ann and Ben in an office. Ann, talking. Evening. "
         "Around them: rain on the windows."
     )
     words = prompt.texts(scene, people, "The light comes from behind the people.")
     assert words["main"] == (
-        f"{scene} Bernhard is the person in <Picture 2>. William is the person in "
-        "<Picture 3>. Bernhard wears a light blue shirt with a dark blue bowtie. "
-        "William wears a casual navy blazer. The light comes from behind the people."
+        f"{scene} Ann is the person in <Picture 2>. Ben is the person in "
+        "<Picture 3>. Ann wears a light blue shirt with a dark blue bowtie. "
+        "Ben wears a casual navy blazer. The light comes from behind the people."
     )
     assert words["background"].startswith(prompt.BACKGROUND)
     # Each region's head is its own <Picture 2>.
-    assert words["person1"].startswith("William is the person in <Picture 2>.")
+    assert words["person1"].startswith("Ben is the person in <Picture 2>.")
     assert prompt.head_swap_words(people[0]) == prompt.HEAD_SWAP
     assert prompt.head_swap_words(people[1]).endswith(prompt.NO_GLASSES)
     assert prompt.clause("Ann", "") == ""
@@ -104,10 +107,23 @@ def test_the_swap_crop_stays_in_the_picture_and_the_mask_is_soft():
     det = swap.figure_det([0.5, 0.05, 0.6, 0.9])
     assert det == pytest.approx([0.47, 0.0, 1.0, 0.95])
     im = Image.new("RGB", (1920, 1088), (10, 20, 30))
-    same = swap.paste(
-        im, [(face, crop, Image.new("RGB", (swap.SIDE, swap.SIDE), (10, 20, 30)))]
+    out = np.asarray(
+        swap.paste(
+            im, [(face, crop, Image.new("RGB", (swap.SIDE, swap.SIDE), (250, 0, 0)))]
+        )
     )
-    assert np.array_equal(np.asarray(same), np.asarray(im))
+    x0, y0, x1, y1 = crop
+    inside = out[y0:y1, x0:x1]
+    # The face's middle takes the swap; outside the crop nothing moves.
+    fx, fy = (
+        round((face[0] + face[2]) / 2 * 1920),
+        round((face[1] + face[3]) / 2 * 1088),
+    )
+    assert tuple(out[fy, fx]) == (250, 0, 0)
+    assert (inside[..., 0] > 10).any() and (inside[..., 0] == 10).any()
+    rest = out.copy()
+    rest[y0:y1, x0:x1] = (10, 20, 30)
+    assert (rest == (10, 20, 30)).all()
 
 
 def test_the_canvas_keeps_the_frame_s_shape_at_the_research_size():
@@ -129,3 +145,96 @@ def test_the_install_is_hashed_wheels_into_a_folder_per_pin_set(monkeypatch, tmp
     monkeypatch.setattr("sys.path", list(__import__("sys").path))
     assert extra.activate() is True
     assert str(tmp_path / "pins") == __import__("sys").path[-1]
+
+
+def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
+    seen = {}
+
+    def run(args, env, **_kw):
+        seen.update(args=args, env=env)
+        site = __import__("pathlib").Path(args[args.index("--target") + 1])
+        (site / "anny").mkdir(parents=True)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(extra.subprocess, "run", run)
+    monkeypatch.setenv("PYTHONPATH", "/somewhere")
+    monkeypatch.setenv("PIXLSTASH_TEST_TOKEN", "test-token")
+    (tmp_path / "olderpins").mkdir()
+    folder = tmp_path / "newpins"
+    assert extra._pip_install(folder) is None
+    for flag in ("--no-deps", "--only-binary=:all:", "--require-hashes", "--target"):
+        assert flag in seen["args"]
+    assert "PYTHONPATH" not in seen["env"] and "PIXLSTASH_TEST_TOKEN" not in seen["env"]
+    assert (folder / ".complete").is_file() and (folder / "anny").is_dir()
+    assert not (tmp_path / "olderpins").exists()
+    assert [p.name for p in tmp_path.iterdir()] == ["newpins"]
+
+    monkeypatch.setattr(
+        extra.subprocess,
+        "run",
+        lambda args, **_kw: subprocess.CompletedProcess(
+            args, 1, "", "ERROR: hash mismatch"
+        ),
+    )
+    assert (
+        extra._pip_install(tmp_path / "other")
+        == "The install failed: ERROR: hash mismatch"
+    )
+    assert not (tmp_path / "other").exists()
+
+
+def test_one_shoot_runs_at_a_time(monkeypatch):
+    go = threading.Event()
+    monkeypatch.setattr(shoot, "_shoot", lambda *a: go.wait(5) and 42)
+    plan = shoot.Plan(1, None, "", None, {}, [])
+    first = shoot.start(None, plan, "http://comfy.invalid", {}, {})
+    with pytest.raises(shoot.Busy):
+        shoot.start(None, plan, "http://comfy.invalid", {}, {})
+    assert shoot.running()
+    go.set()
+    for _ in range(100):
+        if not shoot.running():
+            break
+        threading.Event().wait(0.05)
+    assert shoot.job(first)["state"] == "done" and shoot.job(first)["picture_id"] == 42
+
+
+def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0)
+    histories = iter([("running", None), ("success", None)])
+    monkeypatch.setattr(
+        shoot, "_submit_comfyui_prompt", lambda url, g: {"prompt_id": "p1"}
+    )
+    monkeypatch.setattr(shoot, "_fetch_comfyui_history", lambda url, pid: {})
+    monkeypatch.setattr(
+        shoot, "_extract_history_status_and_error", lambda h, pid: next(histories)
+    )
+    monkeypatch.setattr(
+        shoot,
+        "_extract_history_entry",
+        lambda h, pid: {"outputs": {"save": {"images": [{"filename": "a.png"}]}}},
+    )
+    png = shoot._png(Image.new("RGB", (4, 3), (1, 2, 3)))
+    monkeypatch.setattr(shoot, "_download_comfyui_image", lambda url, e: (png, ".png"))
+    assert shoot._run_graph("http://comfy.invalid", {}, "render").size == (4, 3)
+    monkeypatch.setattr(
+        shoot,
+        "_extract_history_status_and_error",
+        lambda h, pid: ("error", "Out of memory"),
+    )
+    with pytest.raises(RuntimeError, match="Out of memory"):
+        shoot._run_graph("http://comfy.invalid", {}, "render")
+
+
+def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_path):
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+
+    def head(path, side=swap.HEAD_SIDE):
+        if path == a:
+            raise ValueError("No face found")
+        return Image.new("RGB", (side, side))
+
+    monkeypatch.setattr(swap, "head_picture", head)
+    assert shoot._face_reference(shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])) == b
+    with pytest.raises(RuntimeError, match="No face was found in any of Ann"):
+        shoot._face_reference(shoot.CastPlan("Ann", [a], [0, 0, 1, 1]))

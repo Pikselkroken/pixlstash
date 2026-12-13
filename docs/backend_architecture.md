@@ -14992,6 +14992,7 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Head Swap*,
   so the routes live in `routes/workflows.py` for that helper), and starts
   one background job (`shoot.start`, one at a time, kept in memory). The job:
+  each person's first reference picture with a face, found before anything slow;
   the location frame cut to `camera.aspect`, long side 2560; the room read
   once per frame and cached under the user cache dir (`room`: vanishing-point
   horizon, ADE20K floor, Depth Pro focal and camera height, Depth-Anything
@@ -15006,10 +15007,11 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   (`swap`); the location's own fine-texture spectrum as grain (`grain`). Both
   graphs are submitted straight to ComfyUI and waited on, as `prompt_llm`
   does, with `PreviewImage` outputs, so only the finished picture is imported
-  (`_import_output_images`) and filed as a still take. Everything but the
+  (`_import_output_images`) and filed as a still take; a scene deleted
+  meanwhile keeps nothing. Everything but the
   renders runs on the CPU. The body model's packages (anny, roma, trimesh,
   warp-lang, rtmlib) are not dependencies: `POST /studio/figures/install`
-  (`LOCAL_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
+  (`LOOPBACK_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
   `--no-deps`, into a folder per pin set under the user data dir, which
   `extra.activate` puts last on `sys.path`.
 - **No Workbench.** The Workbench (a set per project that takes landed on)

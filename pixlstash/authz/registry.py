@@ -1676,8 +1676,8 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         justification="Whether the 3D-figure route's packages are installed; owner only. Under READ_BLOCKED_GET_PREFIXES too",
     ),
     ("POST", "/api/v1/studio/figures/install"): RoutePolicy(
-        _LOCAL,
-        justification="Runs pip on this host to install the 3D-figure route's pinned packages: host capability, local owner only (§16.3)",
+        _LOOPBACK,
+        justification="Runs pip on this host to install third-party code (the 3D-figure route's packages, hash-pinned wheels) onto the server's own import path: the host-shell class of POST /comfyui/pack/install, loopback only (§16.3)",
     ),
     ("POST", "/api/v1/studio/scenes/{scene_id}/figure-shoot"): RoutePolicy(
         _OWNER,

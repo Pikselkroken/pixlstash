@@ -53,8 +53,7 @@ from pixlstash.services.comfyui_service import (
     _upload_image_to_comfyui,
 )
 from pixlstash.services.workflow_composition import aspect_crop
-from pixlstash.studio_figures import extra, figures, grain, graphs, light, prompt, swap
-from pixlstash.studio_figures import room as room_mod
+from pixlstash.studio_figures import extra, grain, graphs, prompt, swap
 
 logger = get_logger(__name__)
 
@@ -155,7 +154,14 @@ def start(
         finally:
             _one_at_a_time.release()
 
-    threading.Thread(target=run, name=f"studio-figures-{job_id}", daemon=True).start()
+    try:
+        threading.Thread(
+            target=run, name=f"studio-figures-{job_id}", daemon=True
+        ).start()
+    except Exception:
+        _one_at_a_time.release()
+        _update(job_id, state="failed", error="The shoot could not start.")
+        raise
     return job_id
 
 
@@ -196,6 +202,12 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
     for member in scene.cast or []:
         who = studio.person(session, member.get("character_id"))
         if who is None:
+            logger.warning(
+                "Scene %s's cast member %s is no longer in the library; the 3D "
+                "figure shoot leaves them out.",
+                scene.id,
+                member.get("character_id"),
+            )
             continue
         box = studio.frame_box(member.get("box"))
         if box is None:
@@ -251,7 +263,8 @@ def _file(session, vault, picture_id: int) -> Path | None:
 def frame_of(path: Path, aspect: str | None) -> Image.Image:
     """The location picture as the shot frames it: upright, cut to the
     camera's aspect, its long side at most ROOM_SIDE."""
-    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    with Image.open(path) as opened:
+        im = ImageOps.exif_transpose(opened).convert("RGB")
     if aspect:
         w, h, x, y = aspect_crop(im.size, aspect)
         im = im.crop((x, y, x + w, y + h))
@@ -271,10 +284,14 @@ def canvas_size(width: int, height: int) -> tuple[int, int]:
     return max(16, round(CANVAS_LONG * width / height / 16) * 16), CANVAS_LONG
 
 
+# Part of the room cache's key: raise it when the room reading changes, so
+# rooms read the old way are read again.
+ROOM_VERSION = 1
+
+
 def room_cache_path(frame: Image.Image) -> Path:
-    digest = hashlib.sha256(frame.tobytes() + repr(frame.size).encode()).hexdigest()[
-        :24
-    ]
+    key = frame.tobytes() + repr((frame.size, ROOM_VERSION)).encode()
+    digest = hashlib.sha256(key).hexdigest()[:24]
     return Path(user_cache_dir("pixlstash"), "studio-figures", "rooms", f"{digest}.npz")
 
 
@@ -318,6 +335,16 @@ def _shoot(
     # builds, so they need to be on the path by then.
     if not extra.activate():
         raise RuntimeError("The 3D figure packages are not installed.")
+    # Here, not at the top: these import torch, and the server must start
+    # without it (test_server_import_pulls_no_ml_libraries; the routes import
+    # this module).
+    from pixlstash.studio_figures import figures, light
+    from pixlstash.studio_figures import room as room_mod
+
+    # The faces first: a person with no usable face stops the shoot in
+    # seconds, not after the room and the figures.
+    _update(job_id, step="Finding each person's face")
+    faces = [_face_reference(m) for m in plan.cast]
 
     _update(job_id, step="Reading the room")
     frame = frame_of(plan.location_path, plan.aspect)
@@ -388,7 +415,7 @@ def _shoot(
 
         heads = []
         for i, m in enumerate(plan.cast):
-            heads.append(upload(swap.head_picture(m.reference_paths[0]), f"head{i}"))
+            heads.append(upload(swap.head_picture(faces[i]), f"head{i}"))
         graph = graphs.render_graph(
             render_base,
             canvas=upload(canvas, "canvas"),
@@ -415,7 +442,7 @@ def _shoot(
                 )
                 continue
             crop = swap.crop_box(face, *size)
-            ref = swap.head_picture(m.reference_paths[0], swap.REF_SIDE)
+            ref = swap.head_picture(faces[i], swap.REF_SIDE)
             graph = graphs.swap_graph(
                 swap_base,
                 crop=upload(swap.close_crop(render, crop), f"crop{i}"),
@@ -444,8 +471,39 @@ def _shoot(
     return _file_take(server, plan.scene_id, _png(finished))
 
 
+def _face_reference(member: CastPlan) -> Path:
+    """The first of the person's reference pictures with a face in it.
+
+    Raises:
+        RuntimeError: none of them has one.
+    """
+    for path in member.reference_paths:
+        try:
+            swap.head_picture(path)
+        except ValueError as exc:
+            logger.info("Skipping %s's reference %s: %s", member.name, path, exc)
+            continue
+        return path
+    raise RuntimeError(
+        f"No face was found in any of {member.name}'s reference pictures. "
+        "Give them a reference picture with a clear face."
+    )
+
+
 def _file_take(server, scene_id: int, data: bytes) -> int:
-    """Import the finished picture and make it one of the scene's takes."""
+    """Import the finished picture and make it one of the scene's takes.
+
+    Raises:
+        RuntimeError: the scene was deleted during the shoot (nothing is
+            imported then).
+    """
+    if (
+        studio_db.run_read(server.vault, lambda session: session.get(Scene, scene_id))
+        is None
+    ):
+        raise RuntimeError(
+            "The scene was deleted during the shoot, so the picture was not kept."
+        )
     new_ids, _dupes, output_ids = _import_output_images(server, [(data, ".png")])
     if not output_ids:
         raise RuntimeError("The finished picture could not be imported.")

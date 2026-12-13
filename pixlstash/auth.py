@@ -282,6 +282,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # The Studio's scenes, cast and items (#2819); its templated reads sit
         # under the /api/v1/studio/ prefix below.
         "/api/v1/studio/overview",
+        # Whether the 3D-figure route's packages are installed (OWNER_ONLY).
+        "/api/v1/studio/figures",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path

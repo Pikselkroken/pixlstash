@@ -1373,12 +1373,12 @@ describe("a scene", () => {
       state: "done",
       step: "Done",
       picture_id: 900,
-      notes: ["William was moved 1.9 m to stand on free floor."],
+      notes: ["Ben was moved 1.9 m to stand on free floor."],
     });
     await vi.advanceTimersByTimeAsync(3100);
     await flushPromises();
     expect(wrapper.find('[data-testid="scene-figures-step"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="scene-figures-note"]').text()).toContain("William was moved");
+    expect(wrapper.find('[data-testid="scene-figures-note"]').text()).toContain("Ben was moved");
     expect(api.getScene.mock.calls.length).toBeGreaterThan(reads);
   });
 

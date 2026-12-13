@@ -33,7 +33,7 @@ from pixlstash.utils.insightface_model_utils import (
     ensure_model_pack_available,
     insightface_root,
 )
-from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 
 if TYPE_CHECKING:
     from pixlstash.studio_figures.room import Room
@@ -563,10 +563,11 @@ def _largest(mask: np.ndarray) -> np.ndarray:
 
 def _clothes_parser():
     def load():
-        from transformers import (
-            AutoImageProcessor,
-            SegformerForSemanticSegmentation,
-        )  # heavy: only when read
+        with locked_ml_import():
+            from transformers import (
+                AutoImageProcessor,
+                SegformerForSemanticSegmentation,
+            )  # heavy: only when read
 
         proc = from_pretrained_local_first(AutoImageProcessor, CLOTHES_MODEL)
         model = from_pretrained_local_first(

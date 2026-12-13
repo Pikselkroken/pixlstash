@@ -158,9 +158,9 @@ def test_lighting_keys_map_the_five_local_changes_to_anny_arguments():
 
 
 def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
-    a = tmp_path / "a" / "Bernhard_ref.png"
-    b = tmp_path / "b" / "Bernhard_ref.png"
-    assert list(F._unique_refs([a, a, tmp_path / "c.png"])) == ["Bernhard_ref", "c"]
+    a = tmp_path / "a" / "ann_ref.png"
+    b = tmp_path / "b" / "ann_ref.png"
+    assert list(F._unique_refs([a, a, tmp_path / "c.png"])) == ["ann_ref", "c"]
     with pytest.raises(ValueError, match="both named"):
         F._unique_refs([a, b])
 

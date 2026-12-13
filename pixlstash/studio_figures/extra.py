@@ -223,6 +223,22 @@ def _pip_install(folder: Path) -> str | None:
         if folder.exists():
             shutil.rmtree(folder)
         os.replace(site, folder)
+        _remove_older_pins(folder)
         return None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _remove_older_pins(folder: Path) -> None:
+    """Delete the folders of earlier pin sets beside *folder*: each is about
+    INSTALL_SIZE_MB, and only the current one is ever activated."""
+    for other in folder.parent.iterdir():
+        if other == folder or not other.is_dir() or other.name.startswith("."):
+            continue
+        try:
+            shutil.rmtree(other)
+            logger.info("Removed the older 3D figure packages in %s", other)
+        except OSError as exc:
+            logger.warning(
+                "Could not remove the older 3D figure packages in %s: %s", other, exc
+            )
