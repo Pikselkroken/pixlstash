@@ -71,9 +71,10 @@ jobs:
       # Every workflow is dispatched even if another's dispatch is refused, and
       # PyPI goes last and never fails this job: it is the part most likely to
       # fail (the version is usually already published) and nothing else
-      # consumes it - Docker installs from source, the installers and the smoke
-      # test build their own wheel. Each dispatched run succeeds or fails on
-      # its own, so a red PyPI run never holds up the rest either.
+      # consumes it - Docker installs from source and the installers build their
+      # own wheel. The install smoke runs inside the PyPI run, so a refused PyPI
+      # dispatch skips it too. Each dispatched run succeeds or fails on its own,
+      # so a red PyPI run never holds up the rest either.
       - name: Dispatch the release workflows
         run: |
           set -uo pipefail
