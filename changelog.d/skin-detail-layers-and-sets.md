@@ -14,4 +14,6 @@
 - Blemishes now follow the light in the picture. Their highlight sits on the
   lit side, a little above each mark, and marks in shadow show only a soft
   brown shadow. A Light angle slider in the blemish layer's editor sets how far
-  above the side the light comes from.
+  above the side the light comes from. Red marks also vary a little in size
+  and colour. A blemish layer you made before keeps its old look until you save
+  it from its editor.

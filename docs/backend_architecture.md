@@ -1924,7 +1924,7 @@ combined, 0 pixels different.
   (`relief_gain`, `dark_k`) and strength fades the relief with the colour. `red` marks also vary in size, depth,
   tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
   without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
-  every save) gives it today's block. The numbers come from the blemish-lighting research rounds.
+  every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
   them (`apply.check_strength`, `check_layer`). Do not widen one without a new judged round.
