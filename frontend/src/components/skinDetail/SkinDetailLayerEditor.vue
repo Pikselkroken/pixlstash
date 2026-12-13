@@ -136,7 +136,7 @@
       </label>
     </template>
 
-    <!-- Blemishes: a count and a reshuffle. -->
+    <!-- Blemishes: a count, the light angle (when the server gives its limits) and a reshuffle. -->
     <template v-if="kind === 'blemishes'">
       <label class="skin-layer__field">
         <span>Count</span>
@@ -149,6 +149,19 @@
           data-testid="skin-layer-count"
         />
         <output>{{ count }}</output>
+      </label>
+      <label v-if="angleRange" class="skin-layer__field">
+        <span>Light angle</span>
+        <input
+          v-model.number="lightAngle"
+          type="range"
+          :min="angleRange.min"
+          :max="angleRange.max"
+          step="1"
+          :aria-valuetext="`${lightAngle} degrees`"
+          data-testid="skin-layer-light-angle"
+        />
+        <output>{{ lightAngle }}°</output>
       </label>
       <button
         type="button"
@@ -187,7 +200,8 @@ import { errorMessage } from "../../utils/apiError.js";
  * @prop kind - "moles" | "freckles" | "blemishes".
  * @prop pictureSrc - the picture's own URL (from the api layer), for moles.
  * @emits draft(settings) - on every slider or mole change, the unsaved settings for the preview:
- *   the freckle dials (`{amount, nose, size, uneven, colour}`), `{moles: [{u, v, d_mm}]}` or `{count}`.
+ *   the freckle dials (`{amount, nose, size, uneven, colour}`), `{moles: [{u, v, d_mm}]}` or
+ *   `{count, light_angle}` (light_angle only when the server gives its limits).
  * @emits save({ body }) - `body` is the layer request for the kind.
  * @emits copy, reshuffle, cancel
  */
@@ -232,6 +246,13 @@ const colourSwatch = computed(() => {
   return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
 });
 const count = ref(props.limits.blemish_count?.[2] ?? 3);
+// How far above the picture's side light the blemishes are lit, in degrees. A layer saved before the
+// dial has none and opens at the default; saving it gives the layer the new lighting.
+const angleRange = computed(() => {
+  const r = props.limits.blemishes?.light_angle;
+  return Array.isArray(r) && r.length >= 3 ? { min: r[0], max: r[1], default: r[2] } : null;
+});
+const lightAngle = ref(props.layer?.light_angle ?? angleRange.value?.default ?? 0);
 const maxMoles = computed(() => props.limits.max_moles ?? 3);
 const sizeRange = computed(() => {
   const r = props.limits.moles_d_mm;
@@ -284,6 +305,7 @@ watch(
       for (const { key } of FRECKLE_DIALS) dials[key] = layer[key] ?? dials[key];
       // An existing blemish layer opens at its own count, so saving keeps it.
       if (Array.isArray(layer.blemishes)) count.value = layer.blemishes.length;
+      if (layer.kind === "blemishes") lightAngle.value = layer.light_angle ?? angleRange.value?.default ?? 0;
     }
   },
   { immediate: true },
@@ -301,7 +323,8 @@ function settings() {
   if (props.kind === "freckles") {
     return Object.fromEntries(freckleDials.value.map(({ key }) => [key, Number(dials[key])]));
   }
-  return { count: Number(count.value) };
+  if (!angleRange.value) return { count: Number(count.value) };
+  return { count: Number(count.value), light_angle: Number(lightAngle.value) };
 }
 
 watch(

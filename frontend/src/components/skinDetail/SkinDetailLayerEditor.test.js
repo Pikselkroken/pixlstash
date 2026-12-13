@@ -42,6 +42,26 @@ describe("SkinDetailLayerEditor", () => {
     expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 5 });
   });
 
+  // The Light angle opens at the layer's own value, or at the default for a layer saved before the dial,
+  // and goes with the count on every draft and save.
+  it("shows the blemish light angle and sends it with the count", async () => {
+    const limits = { ...LIMITS, blemishes: { light_angle: [0, 40, 20] } };
+    const base = { id: 8, name: "Blemishes", kind: "blemishes", set_ids: [1], blemishes: [{ id: "a" }] };
+    const old = mount(SkinDetailLayerEditor, {
+      props: { layer: { ...base, light_angle: null }, kind: "blemishes", characterId: 3, limits },
+    });
+    expect(old.get('[data-testid="skin-layer-light-angle"]').element.value).toBe("20");
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer: { ...base, light_angle: 12 }, kind: "blemishes", characterId: 3, limits },
+    });
+    const slider = wrapper.get('[data-testid="skin-layer-light-angle"]');
+    expect(slider.element.value).toBe("12");
+    await slider.setValue("30");
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ count: 1, light_angle: 30 });
+    await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
+    expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 1, light_angle: 30 });
+  });
+
   // Each slider move is reported for the preview, with the kind's settings only; the
   // layer's visibility is its row's slider, not the editor's.
   it("reports each freckle slider move as a draft, and has no visibility slider of its own", async () => {

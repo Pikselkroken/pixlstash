@@ -1914,6 +1914,17 @@ combined, 0 pixels different.
   placed by hand on a real face. A layer saved before this keeps its records until its count changes or it is
   reshuffled. A face turned near profile can still put a mark of either kind off the face: its far side fits
   poorly.
+- **Blemish light** (the blemish rule's `light` block, `layers.BLEMISH_LIGHT`). A raised blemish (only `red` has
+  height) is shaded by a small dome lit by `light()`'s fit. That fit's "from above" part is not real light, so
+  `lifted` keeps only its side part and turns it `lift_deg` upward (the editor's Light angle dial, 0-40, default 20;
+  0 is a level light). Each mark's light is scaled by how lit its spot is, `lit_share`: the blurred luminance
+  between the 10th and 90th percentiles of the visible skin vertices. Its relief is blurred by up to
+  `relief_blur_max` x its radius where the skin round it is smooth (`grain_at`, read with the face scaled to 520 px
+  wide). The bright side is cut to `highlight` (a quarter), the dark side is a per-channel brown gain
+  (`relief_gain`, `dark_k`) and strength fades the relief with the colour. `red` marks also vary in size, depth,
+  tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
+  without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
+  every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles and blemishes 0-1, a mole
   layer's strength is its darkness, 0.40-0.65. These are the owner-approved limits and are refused outside
   them (`apply.check_strength`, `check_layer`). Do not widen one without a new judged round.
@@ -1967,8 +1978,8 @@ combined, 0 pixels different.
   router is included before the characters router, so `GET /characters/{id}/skin-detail` is not taken by
   `/characters/{id}/{field}`. Mutations broadcast `characters_changed`.
 - **Limits** come from the core (`GET .../skin-detail` returns them as `limits`): strengths from
-  `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, moles and blemishes from `MAX_MOLES` and
-  `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
+  `STRENGTH_LIMITS`, the freckle dials from `FRECKLE_LIMITS`, the blemish Light angle from `BLEMISH_LIMITS`, moles
+  and blemishes from `MAX_MOLES` and `MAX_BLEMISHES`. A mole's size is checked in `apply.check_layer` against (0, 20] mm. The blemish count
   default (3) is the only number the skin-detail service declares itself.
 - **The freckle Colour slider's mark** comes with the layer: `layer_view` adds `colour_swatches`, 101
   `#rrggbb` strings, one per 0.01 step of the colour dial (`layers.freckle_swatches`). Each is the layer's
@@ -1994,7 +2005,7 @@ combined, 0 pixels different.
   that cannot be measured or drawn is reported through `report_error` as "A face of <name> was left as it
   was: <reason>", and the picture is returned unchanged when no person on it has a set.
 - **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin, plus a
-  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose, size, uneven, colour} | {moles} | {count}}`,
+  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose, size, uneven, colour} | {moles} | {count, light_angle}}`,
   applied by `_drafted` to a copy of the layer and checked by `check_layer`; a blemish count is placed with the
   layer's seed away from the person's moles, as a save places it). `hidden: [layer_id]` leaves those layers of the
   set out of the drawing; the plugin's `people` takes it too, and a layer not in the set is a 422. It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through

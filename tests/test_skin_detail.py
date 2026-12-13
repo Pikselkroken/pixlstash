@@ -253,6 +253,17 @@ def test_the_crop_margin_holds_the_largest_marks_window(scene):
         grow = max(1.0 + sum(abs(a) for a in rec["amps"]) for rec in records)
         window = r["window"] * rho * grow + r["window_pad"] + 3 * blur + 2
         assert window < margin, (kind, window, margin)
+    # A raised blemish's grain is read in a ring round it. Only varied kinds are raised, and the variation caps
+    # their size, so the ring of the largest one must fit too.
+    lt = default_rule("blemishes")["light"]
+    raised = {
+        k for k, v in default_rule("blemishes")["kinds"].items() if v["height"] > 0
+    }
+    assert raised <= set(lt["soft"]["kinds"])
+    rho = 0.5 * lt["soft"]["d_mm"][1] * face.px_per_mm
+    s = lt["grain_face_px"] / face.width
+    ring = lt["grain_ring"][1] * rho + (4 * lt["grain_blur"] + 2) / s + 2
+    assert ring < margin, (ring, margin)
 
 
 def test_a_large_mole_on_the_jaw_draws_the_bytes_of_the_whole_picture(scene):
@@ -334,6 +345,10 @@ def test_strength_at_the_approved_limits_is_accepted():
             [dict(id="b", kind="scar", u=500.0, v=600.0, d_mm=3.0, seed=1)],
         ),
         ("blemishes", ("draw", "kinds"), None),
+        ("blemishes", ("draw", "light", "lift_deg"), 40.5),
+        ("blemishes", ("draw", "light", "lift_deg"), -1.0),
+        ("blemishes", ("draw", "light", "highlight"), None),
+        ("blemishes", ("draw", "light", "dark_k"), [1.0, 1.0]),
         ("moles", ("schema",), 2),
         ("moles", ("draw", "window"), "2.5"),
         ("freckles", ("draw", "marks", "chroma"), None),
@@ -388,6 +403,7 @@ def test_a_layer_outside_what_was_approved_is_refused(scene, kind, path, value):
         ("moles", ("reference_drop",), 0.4),
         ("moles", ("colour", "gain"), 0.2),
         ("blemishes", ("kinds", "faded", "drop"), 0.1),
+        ("blemishes", ("light", "soft", "edge"), 1.0),
     ],
 )
 def test_the_stored_drawing_numbers_are_the_ones_drawn_with(scene, kind, path, value):
@@ -606,3 +622,235 @@ def test_every_freckle_part_has_skin_to_place_marks_on():
     for masks in (SM.nose_part_masks(), SM.part_masks()):
         for name, mask in masks.items():
             assert float(area[mask].sum()) > 1.0, name
+
+
+# ---- blemish light -------------------------------------------------------------------------------------------
+
+
+def _old_draw_blemishes(img, face, layer, strength, s_face):
+    """The blemish drawing as it was before the light rule, copied: the bytes a layer saved then must keep."""
+    r = layer["draw"]
+    recs = layer["blemishes"]
+    b, mean = L.light(img, face, r)
+    extra = float(np.sqrt(max(s_face**2 - r["psf_px"] ** 2, 0.0)))
+    proj, skin_px = L._skin_and_proj(recs, face, img.shape)
+    drawn = []
+    for rec, pr in zip(recs, proj):
+        k = r["kinds"][rec["kind"]]
+        m = dict(u=rec["u"], v=rec["v"], d_mm=rec["d_mm"], rec=blemish_shape_record(rec, r),
+                 drop=k["drop"] * strength, height=k["height"], edge=r["edge"] * k["edge"])  # fmt: skip
+        Di, Ti, seen = L.mark_layers(
+            [m], face, img.shape, b, mean, extra, r, [pr], skin_px
+        )
+        if seen[0] and Di.max() > 0:
+            drawn.append((rec, Di, Ti))
+    Tt = sum((Ti for _, _, Ti in drawn), np.zeros(img.shape[:2], np.float32))
+    out = np.clip(
+        np.round(img.astype(np.float32) * (1.0 + Tt[..., None])), 0, 255
+    ).astype(np.uint8)
+    for rec, Di, _ in drawn:
+        mode, val = r["kinds"][rec["kind"]]["colour"]
+        tint = (
+            L.target_tint(img, Di, val, r["colour"]["red"])
+            if mode == "target"
+            else tuple(val)
+        )
+        out = apply_drop(out, Di, tint, r["exponent"])
+    return out
+
+
+@pytest.fixture(scope="module")
+def lit_scene(scene):
+    """The synthetic face lit strongly from one side, with red blemishes on both cheeks, raised high enough
+    (the stored dome height) for their shading to be measured."""
+    img0, face = scene["img"], scene["face"]
+    ramp = np.linspace(1.35, 0.65, img0.shape[1])[None, :, None]
+    img = np.clip(img0.astype(np.float32) * ramp, 0, 255).astype(np.uint8)
+    s_face = edge_sigma(img, G.face_region_rounded(face, img.shape))[0]
+    uv = G.UV_PX
+    recs = [dict(id=f"b{i}", kind="red", u=float(uv[v, 0]), v=float(uv[v, 1]), d_mm=4.0, seed=i)
+            for i, v in enumerate((205, 425, 50, 280))]  # fmt: skip
+    lt = default_rule("blemishes")["light"]
+    rho = [
+        0.5 * L.soft_variation(rec, L.BLEMISH_KINDS["red"], lt)[0] * face.px_per_mm
+        for rec in recs
+    ]
+    proj = G.project([(rec["u"], rec["v"]) for rec in recs], face, img.shape)
+
+    def draw(strength=1.0, red=None, **light):
+        layer = new_layer("blemishes", blemishes=recs)
+        layer["draw"]["kinds"]["red"].update({"height": 3.0, **(red or {})})
+        layer["draw"]["light"].update(light)
+        return draw_blemishes(img, face, layer, strength, s_face)[0]
+
+    return dict(
+        img=img, face=face, s_face=s_face, recs=recs, rho=rho, proj=proj, draw=draw
+    )
+
+
+def _brightening(img, out):
+    """The largest share by which the drawing brightens a channel: the relief's bright side, T."""
+    return float((out.astype(np.float64) / np.maximum(img, 1) - 1.0).max())
+
+
+def _highlight_centroids(scene_, out):
+    """Per mark (x, y) offsets in radii of the centroid of where the drawing lightens L*, and its total."""
+    lab0 = bgr_to_lab(scene_["img"]).astype(np.float64)[..., 0]
+    d = np.clip(bgr_to_lab(out).astype(np.float64)[..., 0] - lab0, 0, None)
+    yy, xx = np.mgrid[: d.shape[0], : d.shape[1]]
+    rows = []
+    for (x, y, _, _), rho in zip(scene_["proj"], scene_["rho"]):
+        w = d * (np.hypot(xx - x, yy - y) <= 2.5 * rho)
+        t = w.sum()
+        rows.append(((w * xx).sum() / t - x) / rho if t else 0.0)
+        rows[-1] = (rows[-1], ((w * yy).sum() / t - y) / rho if t else 0.0, float(t))
+    return rows
+
+
+def test_a_blemish_layer_saved_before_the_light_rule_draws_its_old_bytes(
+    scene, lit_scene
+):
+    """A layer stored without the rule's light block still checks, and draws exactly what it drew then."""
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "blemishes")
+    for img, face, s_face, recs in (
+        (scene["img"], scene["face"], None, entry.layer["blemishes"]),
+        (lit_scene["img"], lit_scene["face"], lit_scene["s_face"], lit_scene["recs"]),
+    ):
+        old = new_layer("blemishes", blemishes=recs)
+        del old["draw"]["light"]
+        check_layer(old)
+        assert L.light_angle(old) is None
+        if s_face is None:
+            s_face = edge_sigma(img, G.face_region_rounded(face, img.shape))[0]
+        for strength in (1.0, 0.4):
+            out = draw_blemishes(img, face, old, strength, s_face)[0]
+            assert np.array_equal(
+                out, _old_draw_blemishes(img, face, old, strength, s_face)
+            )
+            new = new_layer("blemishes", blemishes=recs)
+            assert not np.array_equal(
+                out, draw_blemishes(img, face, new, strength, s_face)[0]
+            )
+
+
+def test_setting_the_light_angle_gives_an_old_layer_todays_rule():
+    layer = new_layer("blemishes", blemishes=[])
+    del layer["draw"]["light"]
+    L.set_light_angle(layer, 12)
+    assert layer["draw"]["light"] == dict(
+        default_rule("blemishes")["light"], lift_deg=12.0
+    )
+    check_layer(layer)
+    assert L.light_angle(layer) == 12.0
+
+
+def test_the_light_is_the_side_light_lifted():
+    """lifted keeps the fit's side part and replaces its "from above" part: level at 0 degrees, and at any angle
+    above the mark (picture y points down), on the light's own side, with the side part's strength."""
+    assert np.array_equal(L.lifted([0.3, -0.5, 0.2], 0.0)[[0, 2]], [0.3, 0.2])
+    assert L.lifted([0.3, -0.5, 0.2], 0.0)[1] == 0.0
+    for bx in (0.3, -0.3):
+        b = L.lifted([bx, 0.4, 0.2], 20.0)
+        assert (
+            np.isclose(np.hypot(b[0], b[1]), 0.3)
+            and b[1] < 0
+            and np.sign(b[0]) == np.sign(bx)
+        )
+        assert np.isclose(np.degrees(np.arctan2(-b[1], abs(b[0]))), 20.0)
+    lum = np.array([[10.0, 50.0, 90.0]])
+    assert [L.lit_share(lum, x, 0, 10, 90) for x in (0, 1, 2, 5, -1)] == [
+        0.0,
+        0.5,
+        1.0,
+        0.0,
+        0.0,
+    ]
+
+
+def test_blemish_highlights_sit_above_the_mark_and_on_the_lit_cheek(lit_scene):
+    up = _highlight_centroids(
+        lit_scene, lit_scene["draw"](red=dict(drop=1e-4), highlight=1.0)
+    )
+    level = _highlight_centroids(
+        lit_scene, lit_scene["draw"](red=dict(drop=1e-4), highlight=1.0, lift_deg=0.0)
+    )
+    lit = [i for i, (_, _, t) in enumerate(up) if t > 100]
+    assert len(lit) >= 2
+    for i in lit:
+        assert up[i][1] < -0.15 and abs(level[i][1]) < 0.05, (i, up[i], level[i])
+    # The marks on the shadowed cheek get a small part of the lit cheek's highlight.
+    lum, _, v = L._skin_light(
+        lit_scene["img"], lit_scene["face"], default_rule("blemishes")
+    )
+    lo, hi = np.percentile(v, [10, 90])
+    share = [L.lit_share(lum, x, y, lo, hi) for x, y, _, _ in lit_scene["proj"]]
+    dark = [i for i in range(len(share)) if share[i] < 0.3]
+    assert dark and all(share[i] > 0.7 for i in lit)
+    assert max(up[i][2] for i in dark) < 0.2 * min(up[i][2] for i in lit)
+
+
+def test_the_highlight_is_a_quarter_and_strength_fades_the_relief(lit_scene):
+    img, draw = lit_scene["img"], lit_scene["draw"]
+    full = _brightening(img, draw(red=dict(drop=1e-4), highlight=1.0))
+    quarter = _brightening(img, draw(red=dict(drop=1e-4)))
+    faded = _brightening(img, draw(strength=0.25, red=dict(drop=1e-4)))
+    assert full > 0.05
+    tol = 1.0 / 60  # one 8-bit step on the darkest skin channel the marks sit on
+    assert quarter <= 0.25 * full + tol and quarter > 0.1 * full
+    assert faded <= 0.25 * quarter + tol
+    # The dark side stays whole at a quarter highlight.
+    lab0 = bgr_to_lab(img).astype(np.float64)[..., 0]
+    deepest = [float((bgr_to_lab(o).astype(np.float64)[..., 0] - lab0).min())
+               for o in (draw(red=dict(drop=1e-4), highlight=1.0), draw(red=dict(drop=1e-4)))]  # fmt: skip
+    assert deepest[0] < -5 and abs(deepest[0] - deepest[1]) < 0.5
+
+
+def test_the_blemish_dark_side_is_brown_and_its_relief_stays_near_the_mark(lit_scene):
+    img, draw = lit_scene["img"], lit_scene["draw"]
+    lab0 = bgr_to_lab(img).astype(np.float64)
+    brown = bgr_to_lab(draw(red=dict(drop=1e-4))).astype(np.float64)
+    grey = bgr_to_lab(draw(red=dict(drop=1e-4), dark_k=[1.0, 1.0, 1.0])).astype(
+        np.float64
+    )
+    dark = (grey[..., 0] - lab0[..., 0]) < -1.0
+    assert dark.sum() > 50
+    assert (brown[..., 2] - grey[..., 2])[dark].mean() > 1.5  # more yellow
+    assert abs((brown[..., 0] - grey[..., 0])[dark].mean()) < 0.5  # as dark
+    # Nothing the relief changes lies farther than 3 radii from a mark (its dome has sd 0.5 radii).
+    full, flat = draw(), draw(red=dict(height=0.0))
+    changed = (full != flat).any(-1)
+    yy, xx = np.mgrid[: img.shape[0], : img.shape[1]]
+    near = np.min([np.hypot(xx - x, yy - y) / rho
+                   for (x, y, _, _), rho in zip(lit_scene["proj"], lit_scene["rho"])], axis=0)  # fmt: skip
+    assert changed.sum() > 100 and near[changed].max() <= 3.0
+    # The relief is softened on smooth skin: the synthetic skin is smooth, so the blur changes the picture.
+    assert not np.array_equal(full, draw(relief_blur_max=0.0))
+
+
+def test_only_the_varied_kinds_vary_and_always_the_same_way():
+    lt = default_rule("blemishes")["light"]
+    kinds = default_rule("blemishes")["kinds"]
+    assert (
+        L.soft_variation(dict(kind="faded", seed=3, d_mm=3.0), kinds["faded"], lt)
+        is None
+    )
+    seen = set()
+    for seed in range(200):
+        rec = dict(kind="red", seed=seed, d_mm=3.0)
+        d, f, tint, edge = L.soft_variation(rec, kinds["red"], lt)
+        assert (d, f, tint, edge) == L.soft_variation(rec, kinds["red"], lt)
+        assert 2.0 <= d <= 4.5 and 0.45 <= f <= 0.85 and edge == 2.0
+        assert -2.2 * 1.1 <= tint[0] <= -2.2 * 0.7 and -0.6 <= tint[1] <= 0.1
+        seen.add(round(d, 3))
+    assert len(seen) > 100
+
+
+def test_moles_never_take_the_blemish_light_rule(scene):
+    """The light rule is the blemishes' alone: a mole layer carrying it is refused, so moles draw as before."""
+    assert "light" not in default_rule("moles")
+    layer = copy.deepcopy(
+        next(e.layer for e in scene["stack"] if e.layer["kind"] == "moles")
+    )
+    layer["draw"]["light"] = default_rule("blemishes")["light"]
+    with pytest.raises(ValueError):
+        check_layer(layer)
