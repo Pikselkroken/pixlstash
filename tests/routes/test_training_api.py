@@ -1161,16 +1161,16 @@ def _meanwhile(monkeypatch, owner, job_id, step):
     return start, answers, picks
 
 
-def _two_step_run(owner, server, temp_dir):
+def _two_step_run(owner, server, temp_dir, on_cover=()):
     """A run trained for a set, shelved as steps 750 (the cover, carrying the
-    run's set) and 1000; returns the job, the set's attachment, the stack and
-    both shas."""
+    run's set and *on_cover*) and 1000; returns the job, the set's attachment,
+    the stack and both shas."""
     set_id = _make_picture_set(owner, name="Trained for")
     job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
     cover, picked = "a1" * 32, "b2" * 32
     stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
     ours = {"entity_type": "set", "entity_id": set_id}
-    for sha, attachments in ((cover, [ours]), (picked, [])):
+    for sha, attachments in ((cover, [ours, *on_cover]), (picked, [])):
         r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
         assert r.status_code == 200, r.text
     return job_id, ours, stack_id, cover, picked
@@ -1252,6 +1252,35 @@ def test_a_cover_pick_during_the_runs_import_leaves_its_set_on_one_step(monkeypa
         assert fetch_attachments(server.vault) == {
             picked: [{"entity_type": "set", "entity_id": set_id}]
         }
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_failed_cover_pick_puts_the_set_back_beside_one_deleted_meanwhile(
+    monkeypatch,
+):
+    """The cover also carries a second set, which another request deletes
+    while the cover move waits on the hub; the cover move then fails. The run's
+    set still goes back to the cover, beside the deleted set's row."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        other_id = _make_picture_set(owner, name="Deleted meanwhile")
+        other = {"entity_type": "set", "entity_id": other_id}
+        job_id, ours, _, cover, picked = _two_step_run(
+            owner, server, temp_dir, on_cover=[other]
+        )
+        deletes = []
+
+        def deleted_then_locked(hub, stack_id, model_id):
+            deletes.append(owner.delete(f"/picture_sets/{other_id}").status_code)
+            _hub_locked(hub, stack_id, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", deleted_then_locked)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert deletes == [200]
+        assert fetch_attachments(server.vault) == {cover: [other, ours]}
     finally:
         _teardown(temp_dir, server)
 

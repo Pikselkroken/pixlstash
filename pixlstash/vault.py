@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Collection, Optional
 from concurrent.futures import Future
 
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 from sqlalchemy import func, and_, or_, update
 
 
@@ -89,7 +89,10 @@ from pixlstash.services.managed_model_store import (
     find_download_folder,
     refused_by_path_rules,
 )
-from pixlstash.services.model_shelf_service import replace_attachments_in_session
+from pixlstash.services.model_shelf_service import (
+    UnknownAttachmentEntityError,
+    replace_attachments_in_session,
+)
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME
@@ -186,22 +189,38 @@ def _put_back_trained_attachment(
     """Give each model in *before* the run's set or character back if it held
     it, or take it off if it did not, in one transaction.
 
-    Only that attachment changes: the model's others are read in the same
-    writer task and kept, so an edit another request made since the move stays.
+    Only that attachment's row is written. The model's other rows are left as
+    they are: an edit another request made since the move stays, and the row of
+    a set deleted since (deleting a set leaves its rows) does not refuse the
+    write-back.
+
+    Raises:
+        UnknownAttachmentEntityError: The run's own set or character is gone
+            from the vault; nothing is written.
     """
     entity = _trained_entity(run)
 
     def write(session: Session) -> None:
         for sha256, held in before:
-            now = session.exec(
-                select(
-                    AdapterAttachment.entity_type, AdapterAttachment.entity_id
-                ).where(AdapterAttachment.adapter_sha256 == sha256)
-            ).all()
-            wanted = [tuple(row) for row in now if tuple(row) != entity]
+            session.exec(
+                delete(AdapterAttachment).where(
+                    AdapterAttachment.adapter_sha256 == sha256,
+                    AdapterAttachment.entity_type == entity[0],
+                    AdapterAttachment.entity_id == entity[1],
+                )
+            )
             if held:
-                wanted.append(entity)
-            replace_attachments_in_session(session, sha256, wanted)
+                table = Character if entity[0] == ENTITY_CHARACTER else PictureSet
+                if session.get(table, entity[1]) is None:
+                    raise UnknownAttachmentEntityError(*entity)
+                session.add(
+                    AdapterAttachment(
+                        adapter_sha256=sha256,
+                        entity_type=entity[0],
+                        entity_id=entity[1],
+                        created_at=datetime.datetime.now(datetime.timezone.utc),
+                    )
+                )
         session.commit()
 
     vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
