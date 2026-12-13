@@ -67,7 +67,7 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 TESTS_DIR = REPO_ROOT / "tests"
 DURATIONS_PATH = TESTS_DIR / "ci_test_durations.json"
 
-# These workflows can publish packages/images/pages, create release issues or
+# These workflows can publish packages/images/pages, create or edit issues or
 # PRs, attach signed artifacts, mint OIDC tokens, or consume release-signing
 # secrets. Their action and shell boundaries therefore need stronger invariants
 # than an ordinary read-only CI job.
@@ -76,6 +76,7 @@ PRIVILEGED_WORKFLOW_PATHS = tuple(
     for name in (
         "ai-review.yml",
         "certum-signer-image.yml",
+        "dependency-audit.yml",
         "docker-publish.yml",
         "electron.yml",
         "ffmpeg-mirror.yml",
