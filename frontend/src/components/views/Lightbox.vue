@@ -1525,10 +1525,11 @@ import { FAVOURITE_KEY } from "../../stores/useFavouritesStore";
 import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
-  applyStackBackgroundAlpha,
+  applyStackBadgeTint,
   faceBoxColor,
   getStackColor,
   getStackColorIndexFromId,
+  getStackHue,
   toggleScore,
 } from "../../utils/utils.js";
 import {
@@ -1627,6 +1628,10 @@ const props = defineProps({
   // been missed.
   resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
+  // The grid's own stack colour for a picture, so a stack wears the same hue
+  // here as in the grid. The grid numbers stacks by where they appear on it,
+  // which the lightbox cannot work out alone.
+  stackColorFor: { type: Function, default: null },
   showProblemIcon: { type: Boolean, default: true },
   // False from the Scrapheap, which shows no heart: click and H both go inert.
   favouritable: { type: Boolean, default: true },
@@ -2778,6 +2783,7 @@ function getLightboxStackCount(item) {
 
 function getLightboxStackColor(item) {
   if (!item) return null;
+  if (props.stackColorFor) return props.stackColorFor(item);
   if (typeof item.stackColor === "string" && item.stackColor) {
     return item.stackColor;
   }
@@ -4637,12 +4643,17 @@ const filmstripCanvasData = computed(() => {
       }
       return appendShareToken(thumbnail);
     })();
+    // Drawn as the grid draws it: the open band in the grid's mat colour and
+    // the badge glyph in its badge tint, both from the stack's hue alone.
     const stackColor = getLightboxStackColor(item);
-    const stackTileStyle = (() => {
-      if (!isStackExpanded) return {};
-      const color = applyStackBackgroundAlpha(stackColor);
-      return color ? { "--filmstrip-stack-bg": color } : {};
-    })();
+    const stackHue = getStackHue(stackColor);
+    const stackTint = applyStackBadgeTint(stackColor);
+    const stackTileStyle =
+      isStackExpanded && stackHue !== null
+        ? {
+            "--filmstrip-stack-bg": `hsl(${stackHue} var(--stack-mat-saturation) var(--stack-mat-lightness))`,
+          }
+        : {};
 
     return {
       ...item,
@@ -4670,7 +4681,7 @@ const filmstripCanvasData = computed(() => {
           : [];
         return tags.length ? `Penalised tags: ${tags.join(", ")}` : "";
       })(),
-      stackIconStyle: stackColor ? { color: stackColor } : {},
+      stackIconStyle: stackTint ? { color: stackTint } : {},
       stackTileStyle,
     };
   });
