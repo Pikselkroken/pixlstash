@@ -586,7 +586,8 @@ WORKFLOW_TOOLS = [
                     "type": "number",
                     "description": "How long to wait for the runs to end "
                     f"(default {RUN_WAIT_SECONDS}, at most "
-                    f"{MAX_RUN_WAIT_SECONDS}). 0 answers at once.",
+                    f"{MAX_RUN_WAIT_SECONDS}). 0 answers once PixlStash has "
+                    "accepted the runs, without waiting for them to end.",
                 },
             },
         },
