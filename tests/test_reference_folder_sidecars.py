@@ -2850,6 +2850,44 @@ def test_a_failed_relocation_between_drives_moves_a_folder_back_once_it_is_on_di
     assert removed.get(moved) is True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows needs a privilege to make links")
+def test_a_relocation_into_one_of_its_own_folders_keeps_that_folder(
+    server, tmp_path, monkeypatch
+):
+    """Another account swaps the empty destination for a link to a folder of
+    the reference folder once the relocation has checked it, so that folder
+    would move into itself. Its rename fails, and a copy must refuse it too:
+    wrong if the folder, or the picture in it, is lost."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root = tmp_path / "old"
+    new_root = tmp_path / "new"
+    (old_root / "sub" / "deep").mkdir(parents=True)
+    new_root.mkdir()
+    folder_id = _make_folder(server, str(old_root))
+    img = _make_image(str(old_root / "sub" / "deep"), "bird.png")
+    _index_picture(server, folder_id, img)
+    real_listdir = os.listdir
+
+    def swap_the_destination_for_a_link(path="."):
+        names = real_listdir(path)
+        if str(path) == str(new_root):
+            # Just after the check that the destination is empty.
+            os.rmdir(new_root)
+            os.symlink(old_root / "sub", new_root)
+        return names
+
+    monkeypatch.setattr(os, "listdir", swap_the_destination_for_a_link)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": str(new_root)},
+    )
+
+    assert os.path.isfile(img), resp.text
+    assert resp.status_code == 500, resp.text
+
+
 @pytest.mark.parametrize("folder", [False, _FAILED_FOLDER_FLUSH])
 def test_a_failed_flush_keeps_a_copy_whose_source_went(
     server, tmp_path, monkeypatch, folder
