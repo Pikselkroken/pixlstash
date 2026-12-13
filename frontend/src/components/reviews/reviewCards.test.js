@@ -28,7 +28,6 @@ vi.mock("../../utils/apiClient", () => ({
     post: vi.fn().mockResolvedValue({ data: {} }),
   },
   isReadOnly: { value: false },
-  appendShareToken: vi.fn((url) => url),
 }));
 
 import { apiClient, appendShareToken } from "../../utils/apiClient";
