@@ -96,6 +96,7 @@ from tests.utils import (
     bearer_client,
     mint_read_token,
     quiesce_background_work,
+    SaysWhenWaitedOn,
     serve_bytes,
     tensor_entry,
     write_adapter,
@@ -8901,6 +8902,73 @@ def test_a_cover_pick_whose_model_leaves_the_stack_meanwhile_moves_nothing(
         rows = shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
         attached = {row["id"]: row["attachments"] for row in rows}
         assert (attached[alice], attached[dana]) == (the_set, [])
+    finally:
+        with server.hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET training_run_id = NULL WHERE training_run_id = ?",
+                (run_id,),
+            )
+            conn.execute("DELETE FROM training_run WHERE id = ?", (run_id,))
+
+
+def test_two_cover_picks_at_once_leave_the_runs_set_on_the_cover(
+    shelf_env, monkeypatch
+):
+    """One tab picks dana; between its LoRA move and its cover move, another
+    picks alice back. The second pick waits for the first, so the run's set
+    ends on alice, the cover."""
+    server = shelf_env.server
+    alice = shelf_env.model_ids["alice.safetensors"]
+    dana = shelf_env.model_ids["dana.safetensors"]
+    the_set = [{"entity_type": "set", "entity_id": shelf_env.set_id}]
+    _attach(server, ADAPTER_WITH_BASE, "set", shelf_env.set_id)
+    with server.hub.transaction() as conn:
+        run_id = conn.execute(
+            "INSERT INTO training_run (uuid, library_uuid, name, status, set_id, "
+            "created_at) VALUES ('two-tabs-run', ?, 'Two tabs run', 'completed', ?, "
+            "'2026-08-01T00:00:00Z')",
+            (server.vault.library_uuid, shelf_env.set_id),
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET training_run_id = ? WHERE stack_id = ?",
+            (run_id, STACK_ID),
+        )
+    go_on, answers = threading.Event(), []
+    monkeypatch.setattr(vault_module, "_TRAINED_COVER_LOCK", SaysWhenWaitedOn(go_on))
+    real_set_cover = vault_module.set_cover
+
+    def pick(model_id):
+        return shelf_env.owner.patch(
+            f"{API}/model-stacks/{STACK_ID}/cover", json={"model_id": model_id}
+        )
+
+    def pick_alice():
+        answers.append(pick(alice))
+        go_on.set()
+
+    second = threading.Thread(target=pick_alice)
+
+    def set_cover_meanwhile(hub, stack_id, model_id):
+        if second.ident is None:
+            second.start()
+            assert go_on.wait(timeout=60)
+        return real_set_cover(hub, stack_id, model_id)
+
+    monkeypatch.setattr(vault_module, "set_cover", set_cover_meanwhile)
+    try:
+        r = pick(dana)
+        second.join()
+
+        assert [r.status_code, answers[0].status_code] == [200, 200], answers[0].text
+        rows = {
+            row["id"]: row
+            for row in shelf_env.owner.get(f"{API}/adapters").json()["adapters"]
+        }
+        assert (
+            rows[alice]["stack_position"],
+            rows[alice]["attachments"],
+            rows[dana]["attachments"],
+        ) == (0, the_set, [])
     finally:
         with server.hub.transaction() as conn:
             conn.execute(
