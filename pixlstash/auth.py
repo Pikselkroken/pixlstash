@@ -3683,19 +3683,7 @@ class AuthService:
             if not user:
                 raise HTTPException(status_code=404, detail="User not found")
 
-            def fetch_tokens(session: Session, user_id: int):
-                return session.exec(
-                    select(UserToken).where(UserToken.user_id == user_id)
-                ).all()
-
-            tokens = self._db.run_task(
-                fetch_tokens, user.id, priority=DBPriority.IMMEDIATE
-            )
-            matched_token = None
-            for token in tokens:
-                if bcrypt.verify(request.token, token.token_hash):
-                    matched_token = token
-                    break
+            matched_token = self._token_from_value(request.token)
             # Signing in requires a credential with full, unscoped owner
             # authority: an unexpired ALL-scope token with no resource
             # restriction. This is the rule require_unscoped_owner and the
