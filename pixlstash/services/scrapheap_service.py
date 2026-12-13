@@ -1516,6 +1516,20 @@ class ScrapheapDeleteConfirmations:
             )
 
 
+# Folders file_location_is_unreachable has warned about. It only picks a log
+# level, so it takes no lock: a race between threads costs one extra line.
+_unreadable_folders_warned: set[str] = set()
+
+
+def _log_unreadable_folder(folder: str, message: str, exc: OSError) -> None:
+    """Log *message* at WARNING the first time *folder* fails, at DEBUG after."""
+    if folder in _unreadable_folders_warned:
+        logger.debug(message, exc)
+        return
+    _unreadable_folders_warned.add(folder)
+    logger.warning(message, exc)
+
+
 def file_location_is_unreachable(
     file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
 ) -> bool:
@@ -1533,6 +1547,8 @@ def file_location_is_unreachable(
     an I/O error, is unreachable too. A path through a link loop, or with a
     name too long for the file system, names no file and is judged as a
     missing one.
+    A folder that cannot be read is logged at WARNING once, not once per file,
+    until it can be read again.
     A path outside every library folder is judged by its own folder. A link is
     judged by where it points, so a link into a drive that is not mounted is
     unreachable and a link to a deleted file is not.
@@ -1577,7 +1593,11 @@ def file_location_is_unreachable(
             errno.ELOOP,
             errno.ENAMETOOLONG,
         ):
-            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+            _log_unreadable_folder(
+                os.path.dirname(target),
+                "%s; the file counts as unreachable, not deleted",
+                exc,
+            )
             return True
     location = next(
         (root for root in roots if path_is_within(target, root)),
@@ -1585,13 +1605,19 @@ def file_location_is_unreachable(
     )
     try:
         with os.scandir(location) as entries:
-            return next(entries, None) is None
+            empty = next(entries, None) is None
     except FileNotFoundError:
         # A missing folder is the usual unplugged drive, not an error.
         return True
     except OSError as exc:
-        logger.warning("%s; its files count as unreachable, not deleted", exc)
+        _log_unreadable_folder(
+            location, "%s; its files count as unreachable, not deleted", exc
+        )
         return True
+    # The file's folder could be entered and the library folder listed, so a
+    # later failure of either warns again.
+    _unreadable_folders_warned.difference_update((os.path.dirname(target), location))
+    return empty
 
 
 def picture_file_is_gone(

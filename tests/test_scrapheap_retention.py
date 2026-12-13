@@ -2600,11 +2600,11 @@ def _picture_on_a_mounted_drive(server, tmp_path, monkeypatch):
     return folder_dir, away_id, away_path, unplug
 
 
-def _purge(server, picture_id):
+def _purge(server, *picture_ids):
     from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 
     pictures = server.vault.db.run_immediate_read_task(
-        lambda s: [s.get(Picture, picture_id)]
+        lambda s: [s.get(Picture, picture_id) for picture_id in picture_ids]
     )
     return MissingFilePurgeTask(
         database=server.vault.db,
@@ -2780,6 +2780,43 @@ def test_a_folder_that_cannot_be_entered_is_named_as_a_cause(server, tmp_path, c
     assert all("cannot be read" in cause for cause in causes), causes
 
 
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+def test_a_folder_that_cannot_be_entered_is_logged_once_per_folder(
+    server, tmp_path, caplog
+):
+    """Pictures in a folder that cannot be entered, purged twice, log the
+    folder's error once and one skip line per pass naming the folder and the
+    count, not a line per picture, and every picture is kept."""
+    locked = tmp_path / "refs" / "locked"
+    locked.mkdir(parents=True)
+    picture_ids = [
+        _make_reference_picture(
+            server,
+            str(locked.parent),
+            os.path.join("locked", f"{i}.png"),
+            allow_delete=True,
+        )[0]
+        for i in range(3)
+    ]
+
+    os.chmod(locked, 0o000)
+    try:
+        purged = [_purge(server, *picture_ids)["purged"] for _ in range(2)]
+    finally:
+        os.chmod(locked, 0o755)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    errors = [m for m in warnings if "counts as unreachable" in m]
+    skips = [m for m in warnings if m.startswith("MissingFilePurgeTask: SKIPPING")]
+    assert purged == [0, 0]
+    assert len(errors) == 1, errors
+    assert len(skips) == 2, skips
+    assert all(f"SKIPPING 3 picture(s) in {locked} " in m for m in skips), skips
+
+
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     server, tmp_path, monkeypatch
 ):
@@ -2837,7 +2874,8 @@ def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
 def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, caplog):
     """A library folder that cannot be listed for another reason than being
     gone still counts as unreachable, and the log names the error, so a
-    permissions problem does not read as an unplugged drive."""
+    permissions problem does not read as an unplugged drive. It names it once,
+    however often the folder is asked about."""
     folder = str(tmp_path / "locked")
     os.makedirs(folder)
     real_scandir = os.scandir
@@ -2848,11 +2886,20 @@ def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, capl
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    unreachable = scrapheap_service.file_location_is_unreachable(
-        os.path.join(folder, "a.png"), (folder,)
-    )
+    unreachable = [
+        scrapheap_service.file_location_is_unreachable(
+            os.path.join(folder, "a.png"), (folder,)
+        )
+        for _ in range(2)
+    ]
 
-    assert unreachable and "[Errno 13] Permission denied" in caplog.text
+    errors = [
+        r
+        for r in caplog.records
+        if r.levelname == "WARNING" and "[Errno 13] Permission denied" in r.getMessage()
+    ]
+    assert unreachable == [True, True]
+    assert len(errors) == 1, caplog.text
 
 
 def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):

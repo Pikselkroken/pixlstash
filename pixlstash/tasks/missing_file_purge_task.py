@@ -108,6 +108,7 @@ class MissingFilePurgeTask(BaseTask):
         if self._reference_folder_mount_points is not None:
             mounts = self._reference_folder_mount_points()
         unreachable = 0
+        skipped_by_folder: dict[str, int] = {}
         reachable = []
         for pic in missing:
             resolved = resolved_paths[pic.id]
@@ -120,19 +121,28 @@ class MissingFilePurgeTask(BaseTask):
                 # file that never went anywhere. Skip until the volume is
                 # back; the next pass will re-examine it.
                 unreachable += 1
-                logger.warning(
-                    "MissingFilePurgeTask: SKIPPING picture %s - its "
-                    "location is unreachable (the library folder holding %s, "
-                    "or a link target's folder, is missing or empty, or a "
-                    "folder on its path cannot be read; unplugged drive, "
-                    "network share or permissions?). Not purging, because the "
-                    "file may still exist.",
+                folder = os.path.dirname(resolved)
+                skipped_by_folder[folder] = skipped_by_folder.get(folder, 0) + 1
+                logger.debug(
+                    "MissingFilePurgeTask: skipping picture %s at %s - its "
+                    "location is unreachable.",
                     pic.id,
                     resolved,
                 )
                 continue
             reachable.append(pic)
         missing = reachable
+        for folder, count in skipped_by_folder.items():
+            logger.warning(
+                "MissingFilePurgeTask: SKIPPING %d picture(s) in %s - its "
+                "location is unreachable (the library folder holding it, "
+                "or a link target's folder, is missing or empty, or a "
+                "folder on its path cannot be read; unplugged drive, "
+                "network share or permissions?). Not purging, because the "
+                "files may still exist.",
+                count,
+                folder,
+            )
 
         if unreachable:
             logger.warning(
