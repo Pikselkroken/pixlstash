@@ -7837,7 +7837,7 @@ const SORT_ONLY_WATCH_INDICES = [10, 11, 12];
  * selection never reaches a picture the user cannot see. Then bring the
  * chosen picture into view at its new place, with the keyboard cursor on it.
  */
-function followSelectionAfterSort() {
+function followSelectionAfterSort({ reveal = true } = {}) {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -7849,7 +7849,7 @@ function followSelectionAfterSort() {
   ) {
     lastSelectedImageId.value = null;
   }
-  if (!kept.length || lightboxOpen.value) return;
+  if (!reveal || !kept.length) return;
   // The picture last clicked, else the first selected one in the new order.
   const keptIds = new Set(kept.map(String));
   const anchor = lastSelectedImageId.value;
@@ -7916,8 +7916,10 @@ watch(
       dropSearchesForViewChange(next[0], next[1]);
     }
     if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
-    // A new sort shows the same pictures in a new order, so the selection
-    // stays. Anything else here can change which pictures the grid holds.
+    // A new sort mostly shows the same pictures in a new order, so the
+    // selection stays, and the pictures it no longer shows drop out of it once
+    // the grid is rebuilt (a "Similarity to" sort can show fewer). Anything
+    // else here starts again with nothing selected.
     const sortOnly = changedOnlyAt(next, prev, SORT_ONLY_WATCH_INDICES);
     _resetGridState({ keepSelection: sortOnly });
     updateSelectedGroupName();
@@ -7932,9 +7934,13 @@ watch(
     if (sortOnly) {
       fetched.then((result) => {
         // A newer view change owns the grid now, and it prunes or clears the
-        // selection itself.
-        if (!result?.success || fetchKey !== buildGridFetchKey()) return;
-        followSelectionAfterSort();
+        // selection itself. Under the lightbox the rows wait until it closes,
+        // and closing it selects the picture it ended on.
+        if (fetchKey !== buildGridFetchKey() || lightboxOpen.value) return;
+        // A failed load still prunes, to what it left on screen.
+        if (result?.success || result?.error) {
+          followSelectionAfterSort({ reveal: result.success === true });
+        }
       });
     }
   },
