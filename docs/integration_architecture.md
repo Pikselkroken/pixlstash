@@ -61,7 +61,7 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Colour filter and colour summary (#2151).** `colour=<swatch>:<min_percent>` (repeatable, ANDed) on `GET /pictures`, `/pictures/count`, `/pictures/search`, `/pictures/stats` and `/pictures/likeness-groups`: swatches are `red, orange, yellow, green, teal, blue, purple, pink, brown, white, grey, black`, percent 0-100. An unknown swatch or malformed entry is HTTP 422. `GET /pictures/{id}/metadata` returns `colour_shares`: a list of 12 numbers in that swatch order, summing to 100, or null when not computed or unreadable.
 
-**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected and removes through `bulk_remove` at any size.
+**Tags of a large selection (#3323).** `POST /pictures/tags/summary` takes `{picture_ids}` with no cap and answers `{total, tags: [{tag, count, locked}]}`: how many of the pictures carry each tag, and how many of those a locked set freezes. `POST /pictures/tags/bulk_remove` takes `{picture_ids, tag}` (and `X-Operation-Batch-Id`) and answers `{status, count, picture_ids, skipped_locked}`; it records the human NEG for each removal and is one undo step. `POST /pictures/tags/bulk_add` takes the same body and answers the same shape for the pictures that lacked the tag; it drops each one's pending-retag sentinel, records a human POS where the tag is in the tagger's label space, and is one undo step. `bulk_fetch` keeps its 200-id cap for per-picture tag ids. The rail (`useSelectionTags`) reads the summary past 100 selected, removes through `bulk_remove` and adds through `bulk_add` (one request per tag) at any size.
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
@@ -427,10 +427,12 @@ number as its stack badge.
   metadata refresh the SPA uses for every other `updated` event cannot repair a
   badge. See §8.2 for the branch that consumes it.
 - **`set_ids` rides the same `fields=grid` projection (#3320)** and is also
-  listing-only. The SPA keeps it current from its own membership calls
+  listing-only. The SPA patches it at once from its own membership calls
   (`onSetMembershipChange`), not from the per-card metadata refresh. A
-  resource-scoped token reads it as `null`. An undo of a membership change does
-  not update it until the next fetch.
+  resource-scoped token reads it as `null`. Every membership change (the set
+  routes, a set's deletion, a smart set's refresh, an applied move, and the
+  undo and redo of any of them) also sends an `updated` event of its own with
+  `fields: ["set_ids"]`, naming the pictures whose sets changed; see §8.2.
 - **The undo and the redo announce it back**, from
   `operation_log_service._emit`. The surviving members carry no facet diff and
   are therefore not even in the operation's picture list, so they are resolved
@@ -439,6 +441,14 @@ number as its stack badge.
   `fields: ["stack_count"]` announcement. That rule is general, not
   keep-cover-only's: any lifecycle move changes the live count of every stack it
   touched.
+- **The stacks routes announce membership** (#3681): `POST /stacks` (create,
+  append, merge), `POST /stacks/{id}/members` and `DELETE /stacks/{id}/members`
+  (remove, dissolve) emit `CHANGED_PICTURES` with
+  `fields: ["stack_count", "stack_id"]`, `change_kind: "updated"` and the
+  request's origin envelope. The ids are every row of the affected stack,
+  Scrapheap members included: for a create, the resulting stack; for a removal,
+  the stack as it was before the change. `stack_id` tells the SPA that cards must
+  fold or appear, which a badge patch cannot do (§8.2).
 
 **The frontend consumer (shipped).** `api/stacks.js` owns both URLs
 (`previewKeepCoverOnly` / `keepCoverOnly`); the copy and the two selection
@@ -1772,7 +1782,7 @@ read/write one.
 | `PATCH /libraries/{library_uuid}` | `local_owner_only` | `{ name }` → the library |
 | `DELETE /libraries/{library_uuid}` | `local_owner_only` | `{ status, library, inert_share_links }` |
 | `POST /libraries/active` | `local_owner_only` | `{ uuid }` → the library |
-| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; dev and rc builds only (`GET /version`'s `downgrade_to`) |
+| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; every build after 2.0.4 (`GET /version`'s `downgrade_to`) |
 
 **`can_manage` is the single gate the frontend reads.** The listing is
 `owner_only` so the Settings tab renders for any owner; every management verb is
@@ -2108,8 +2118,8 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 - `groups`: position order. `tag_count` counts every tag filed in the group, library or not.
 - `tags`: **only** tags some picture carries (sentinels excluded), name → group id. A
   filed tag no picture carries is not here; read it from the listing.
-- `ungrouped_count`: library tags with no filing. `all_count`: distinct known tags,
-  filed or in the library.
+- `ungrouped_count`: tags some picture outside the Scrapheap carries, with no filing.
+  `all_count`: distinct known tags, filed or in the library.
 
 **The listing** (`GET /tag_groups/tags`):
 
@@ -2117,8 +2127,9 @@ read-blocked belt. Backend: `docs/backend_architecture.md` §6.1.
 {"total": 114066, "tags": [{"tag": "arisel uwu", "count": 18, "group_id": 3}]}
 ```
 
-- `group=<id>`: every tag filed there; `count` is the library's pictures carrying the
-  tag (0 when none). `group=none`: library tags with no filing (`group_id` null).
+- `group=<id>`: every tag filed there; `count` is the pictures outside the Scrapheap
+  carrying the tag (0 when none). `group=none`: library tags with no filing
+  (`group_id` null).
   `group=all`: the union, with `group_id` null for an unfiled tag.
 - `q`: case-insensitive substring (max 200 characters). `total` counts every match,
   not the page. `sort=pictures`: count descending, then name; `sort=name`: name ascending.
@@ -2369,6 +2380,7 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
 | POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?}` (freckles), `{moles: [{u, v, d_mm}]}` or `{count}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format}`: the picture a skin-detail result was drawn on; both null for any other picture, and `original_id` null to a token that cannot see the original |
 | POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
 
 A layer or set id is always looked up under the person in the path. Another
@@ -2378,6 +2390,18 @@ person's layer or set is a 404 in a path and a 422 in a body.
 re-read the person's skin detail.
 
 **Errors** are `{detail: "a plain sentence"}`.
+
+**A layer already on the picture is not drawn again** unless that person's
+entry has `reapply: true`, in the preview and in the plugin's `people`. The
+preview's `X-Skin-Detail-Applied` header lists the named people's layer ids
+already on the picture (comma-separated, empty for none).
+
+**A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
+skin-detail result for the picture it was drawn on before it runs, and the new
+result replaces the original's earlier results: they go to the Scrapheap (one
+undoable move), named in the answer's `replaced_picture_ids`. The preview and
+the face map draw the picture in their path, so the client asks
+`…/skin-detail/original` first and sends them the original.
 
 **The preview's people map** uses the same keys as the plugin's `people`
 parameter, so a preview and a saved "Apply" draw the same pixels. A person with
@@ -2527,7 +2551,7 @@ The backend's [EventType](../pixlstash/event_types.py) enum names are **not** se
 | `source` | `"ui"` \| `"external"` | Coarse origin class. `"ui"` = an attributable owner action through the SPA; `"external"` = work that originated outside the UI (watch/reference folders, external API writes, background ML finishers, externally-run ComfyUI). Defaults to `"external"`. |
 | `origin_client_id` | `string` \| `null` | The `X-Client-Id` of the originating tab, or `null` for background/external work. **The primary signal** — a tab recognises the echo of its own change by matching this against its own id. |
 | `picture_ids` | `number[]` | Affected picture ids. |
-| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Four values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3) and `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call). See §8.2. |
+| `fields` | `string[]` (optional) | Columns that changed (e.g. `["smart_score"]`); drives the silent-vs-sort-changed decision. Omitted for edits that may affect any view (user edits, imports). Five values are **not** columns and name a routing class instead: `detections` and `faces` (card content; a face redetect's event also carries `new_faces`, the count of faces it added), `pixels` (the picture's own bytes were rewritten — see §8.3), `stack_count` (the stack's live member count, derived by the listing endpoint and re-read by its own targeted call) and `set_ids` (the sets the picture is in, a listing value re-read the same way). See §8.2. |
 | `change_kind` | `"added"` \| `"updated"` \| `"removed"` \| `"restored"` (optional) | Set at the emit site where cheap (`removed` on deletes is free; `added` is implicit for `picture_imported`). **Omitted entirely when unset** — the SPA infers `added` for `picture_imported` and falls back to `updated` otherwise. `"restored"` is a scrapheap comeback (undo of a move, or `POST /pictures/scrapheap/restore`): the card returns, but the picture is **not** new to the vault, so the sidebar must not raise its NEW marker for it. The value set is a closed allowlist on **both** ends — `WsBroadcasterMixin.CHANGE_KINDS` and `resolveChangeKind` — and each silently degrades an unknown kind (the backend drops the field, the SPA falls back to `updated`), so the two move together or not at all. |
 
 Per-type payload specifics (all carry the envelope fields above):
@@ -2562,7 +2586,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
@@ -2585,8 +2609,8 @@ The picture-event policy lives in [`useGridRealtimeSync.js`](../frontend/src/com
    - `updated` with known fields that are **invisible** to the current sort/filter → **ignored** (e.g. a background `smart_score` recompute under a date sort) to avoid a per-card `/metadata` + thumbnail **refetch storm** for values that aren't even displayed.
 4. **Unrecognised shape** (e.g. a bulk sort/filter-defining change) → a rare, **logged** full-reload fallback.
 
-Two field classes are decided **before** the origin dispatch, because for both
-of them the origin makes no difference to what has to happen:
+Three field classes are decided **before** the origin dispatch, because for
+all of them the origin makes no difference to what has to happen:
 
 - **Card-content fields** (`detections`, `faces`, `pixels`) → never a pill and never a
   reshuffle. `detections` and `faces` take a targeted per-card `refreshGridImage`; `pixels`
@@ -2611,12 +2635,20 @@ of them the origin makes no difference to what has to happen:
   repair a stack badge. Uniform across origins for the same reason `restored`
   is: the acting tab has no optimistic local copy of a server-computed count,
   and an undo (Ctrl+Z, the toolbar, the lightbox) has no local grid op at all.
+  With `stack_id` in the list the membership moved: the acting tab still takes
+  the badge patch (it refetches after its own write), even under the
+  stack-time sort, another UI tab reloads (deferred under the lightbox), and an
+  external change raises the "View changed externally" pill.
 
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must
   not happen while a ghost window is open.
+- **Set facets** (`set_ids`) → **one batched** `refreshSetIds(ids)` read
+  (`POST /picture_sets/membership`) that rewrites the named cards' set tabs,
+  for every origin, so this tab's own undo lands too. Only the tabs change, so
+  it is not deferred under an open lightbox.
 
-Both require **every** named field to be in the class. Mixed fields fall through
+All three require **every** named field to be in the class. Mixed fields fall through
 to the ordinary dispatch, so a cover that also gained a score still gets the
 sort treatment its own (separate) announcement carries.
 
@@ -4226,8 +4258,8 @@ carry the whole consent and the client must show all three:
   present it as a failure.
 - `cross_volume_count` — pictures sitting across a mount point from where the
   layout would put them. **Those cannot be moved at all**: the destination is
-  claimed with `os.link` and then `os.replace`, and both refuse to cross a
-  device, so they are refused in the plan rather than attempted. They are also
+  claimed with `os.link` and then `os.replace` (on Windows, `os.rename`), and
+  each refuses to cross a device, so they are refused in the plan rather than attempted. They are also
   in `skipped_counts` as `destination_other_volume`, they are not in
   `picture_count`, and they stay exactly where they are. Non-zero is worth
   saying out loud before the run — it is the one case where "make it all match"

@@ -47,6 +47,7 @@ from pixlstash.utils.media_files import is_cached_render, is_supported_media_fil
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
+from pixlstash import schema_compat
 from pixlstash.hub.bootstrap import known_vault_revisions, newer_library_message
 from pixlstash.services.portable_identity import (
     PortableIdentityScrubError,
@@ -192,9 +193,7 @@ def _validate_vault_connection(
         label=label,
         required_tables={"picture", "alembic_version"},
     )
-    rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
-    known = known_vault_revisions()
-    unknown = [row[0] for row in rows if row[0] and row[0] not in known]
+    unknown = schema_compat.blocking_revisions(conn, known_vault_revisions())
     if unknown:
         raise BackupError(newer_library_message(unknown, library=label))
     if library.vault_uuid is not None:

@@ -41,10 +41,15 @@ class WorkPlanner:
     MIN_INTERVAL_S = 0.05
     MAX_INTERVAL_S = 10.0
     BACKOFF_FACTOR = 1.8
-    # How long stop() waits for the loop thread, how long start() waits for a
-    # previous thread that is still winding down, and how long detach_finders()
-    # waits for a find_task() of a finder it removes.
+    # How long stop() waits for the loop thread, and how long start() waits
+    # for a previous thread that is still winding down.
     STOP_JOIN_TIMEOUT_S = 5.0
+    # How long detach_finders() waits for a find_task() of a finder it
+    # removes, or the submit() of a task one found. Longer than the join,
+    # because submit() can wait out a model load: TagTask.on_queued() waits
+    # for the tagger, which waits for the engine's model lock while another
+    # task loads the captioner. That took 15-20 s on a CPU CI runner (#3802).
+    DETACH_WAIT_S = 60.0
 
     @staticmethod
     def work_finders(
@@ -367,8 +372,9 @@ class WorkPlanner:
         so the dependent finder blocked for ever anyway.
 
         Raises:
-            RuntimeError: A `find_task()` of theirs is still running
-                `STOP_JOIN_TIMEOUT_S` later. The finders stay detached.
+            RuntimeError: A `find_task()` of theirs, or the `submit()` of a
+                task one of them found, is still running `DETACH_WAIT_S`
+                later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -388,13 +394,14 @@ class WorkPlanner:
             # could read what the caller changes once this returns.
             if not self._finding_done.wait_for(
                 lambda: not removed.intersection(self._finding),
-                timeout=self.STOP_JOIN_TIMEOUT_S,
+                timeout=self.DETACH_WAIT_S,
             ):
                 searching = ", ".join(sorted(removed.intersection(self._finding)))
                 raise RuntimeError(
-                    f"WorkPlanner detached {searching}, but its find_task() is "
-                    f"still running {self.STOP_JOIN_TIMEOUT_S}s later. A finder "
-                    "is blocked."
+                    f"WorkPlanner detached {searching}, but its find_task(), "
+                    "or the submit() of a task it found, is still running "
+                    f"{self.DETACH_WAIT_S}s later. A finder or the task "
+                    "runner is blocked."
                 )
         return removed
 
@@ -673,17 +680,18 @@ class WorkPlanner:
             if detached:
                 self._release_unsubmitted(finder, task, "its finder was detached")
                 break
-            if stalled_since is not None:
-                logger.warning(
-                    "[PIPELINE_STALL] %s refilled after %.2fs",
-                    finder_name,
-                    time.perf_counter() - stalled_since,
-                )
-            with self._lock:
-                if task_id:
-                    self._finder_by_task_id[task_id] = finder_name
-
+            # Everything from here runs inside the ``try``, so the ``finally``
+            # takes the name back out of ``_finding`` whatever raises.
             try:
+                if stalled_since is not None:
+                    logger.warning(
+                        "[PIPELINE_STALL] %s refilled after %.2fs",
+                        finder_name,
+                        time.perf_counter() - stalled_since,
+                    )
+                with self._lock:
+                    if task_id:
+                        self._finder_by_task_id[task_id] = finder_name
                 submitted_task_id = self._task_runner.submit(task)
             except Exception as submit_exc:
                 with self._lock:

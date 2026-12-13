@@ -549,6 +549,7 @@ jobs:
           tests/test_default_tag_groups.py
           tests/test_description_cancel_blanking.py
           tests/test_desktop_dev_scratch.py
+          tests/test_detection_model.py
           tests/test_detections_scope.py
           tests/test_docker_demo_hub_rewrite.py
           tests/test_downloads_intake.py
@@ -639,6 +640,7 @@ jobs:
           tests/test_picture_mutation_scope.py
           tests/test_picture_plugins.py
           tests/test_picture_recipe.py
+          tests/test_picture_serving.py
           tests/test_picture_set_locking.py
           tests/test_picture_sets.py
           tests/test_picture_sets_query_cost.py
@@ -670,6 +672,7 @@ jobs:
           tests/test_root_scan_first_import.py
           tests/test_saturation_match_plugin.py
           tests/test_saved_recipes.py
+          tests/test_schema_compat.py
           tests/test_scope_table.py
           tests/test_score_agreement_stats.py
           tests/test_scrapheap_retention.py
@@ -1157,6 +1160,7 @@ jobs:
             tests/test_openapi_response_schemas.py \
             tests/test_find_orphaned_files.py \
             tests/test_library_layout.py \
+            tests/test_reference_folder_sidecars.py \
             tests/test_server.py \
             tests/test_authentication.py \
             tests/test_rate_limiter.py \

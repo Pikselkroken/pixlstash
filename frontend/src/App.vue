@@ -260,7 +260,6 @@ const photosDialogOpen = ref(false);
 // still refreshes it for everything else that reads this ref.
 const installType = ref(defaultInstallType());
 const appVersion = ref("");
-const downgradeTo = ref("");
 const dockerVariant = ref("gpu");
 const loading = ref(null);
 const error = ref(null);
@@ -1036,13 +1035,11 @@ watch(
 // --- Lifecycle ---
 onMounted(async () => {
   markStart("pixlstash:app-mounted-to-interactive");
-  // A full restore that failed after its socket closed reloaded this tab. The
-  // card stays until dismissed, since the user may have looked away meanwhile.
+  // A full restore that failed after its socket closed reloaded this tab.
   const restoreFailure = takeFullRestoreFailure();
   if (restoreFailure) {
     noticeStore.error(`Restore failed: ${restoreFailure}`, {
       key: "full-restore-failure",
-      timeout: 0,
     });
   }
   // Start the app-wide tasks poll so the title bar's Tasks pill is live
@@ -1059,9 +1056,6 @@ onMounted(async () => {
       }
       if (typeof data?.docker_variant === "string") {
         dockerVariant.value = data.docker_variant;
-      }
-      if (typeof data?.downgrade_to === "string") {
-        downgradeTo.value = data.downgrade_to;
       }
     })
     .catch(() => {});
@@ -1154,7 +1148,6 @@ defineExpose({
         :check-for-updates="userPrefsStore.checkForUpdates"
         :active-library-name="activeLibraryName"
         :lightbox-open="lightboxOpen"
-        :downgrade-to="downgradeTo"
         @open-settings="openSettingsDialog"
         @detach-lightbox="gridContainer?.detachLightbox()"
         @attach-lightbox="attachLightbox"

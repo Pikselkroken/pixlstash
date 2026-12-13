@@ -1477,7 +1477,7 @@ def _extensions_answer(monkeypatch, answer, loader=None):
     ``GET /object_info/PixlStashCheckpointLoader`` (*loader*; ``{}``, no such
     class, by default)."""
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, allow_redirects=True, proxies=None):
         got = answer
         if "/object_info/" in url:
             got = {} if loader is None else loader

@@ -1160,6 +1160,49 @@ describe("useUpdatesSocket: a picture was turned (#1419)", () => {
   });
 });
 
+// The wire that carries a stack made in the other window to an open lightbox,
+// whose filmstrip the grid's deferred re-read never reaches (#3773).
+describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
+  const stacked = (extra) => ({
+    type: "pictures_changed",
+    change_kind: "updated",
+    picture_ids: [5, 9],
+    fields: ["stack_count", "stack_id"],
+    source: "ui",
+    ...extra,
+  });
+
+  it("signals the lightbox for a stack made in another window", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: "the-other-window" }));
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
+  it("stays put for this window's own stack, folded where it was made", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: wsStore.clientId }));
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+
+  it("stays put for background work, which moves no card under the reader", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: null, source: "external" }));
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+
+  it("stays put for a badge count that moved no picture", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({ origin_client_id: "the-other-window", fields: ["stack_count"] }),
+    );
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+});
+
 // A layout move of a fresh workflow output arrives with no origin. Outside a
 // folder view the file's path selects nothing, so it must not count as a
 // view change; inside one the move can take the card out of the view.

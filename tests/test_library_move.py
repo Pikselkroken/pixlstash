@@ -604,6 +604,20 @@ class TestWhatIsLeftBehind:
         assert _here(server, lost).deleted is False
         assert _here(server, fine).deleted is True
 
+    def test_a_picture_stored_outside_the_library_is_not_copied(
+        self, server, owner, other, tmp_path
+    ):
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(_png())
+        stray = server.vault.db.run_task(_insert, Picture(file_path=str(outside)), [])
+        fine = _add(server, _png())
+
+        body = _move(owner, other, [stray, fine]).json()
+
+        assert body["failed"] == [stray]
+        assert body["moved"] == [fine]
+        assert _here(server, stray).deleted is False
+
     def test_an_id_that_is_not_a_live_picture_is_not_reported_as_moved(
         self, server, owner, other
     ):

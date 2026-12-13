@@ -261,6 +261,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/server-config/watch-folders",
         "/api/v1/server-config/filesystem-roots",
         "/api/v1/filesystem/browse",
+        # The host's drives and home folders, for the same picker.
+        "/api/v1/filesystem/places",
         # Walks the server filesystem from a client-supplied path to detect
         # sidecar naming. A folder/filesystem endpoint, so READ tokens (handed
         # out to view a shared gallery) must not reach it.

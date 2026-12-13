@@ -7,7 +7,8 @@ name: Install smoke (pip, 3 OSes)
 #
 # NOT on every PR. Installing torch three times is minutes of runner per run,
 # and the fast PR gate is deliberately kept fast; this fires on release prep and
-# on demand, which is when packaging can actually have broken.
+# on demand, which is when packaging can actually have broken. On a v* tag,
+# publish-pypi.yml calls it, and publishes only once every leg has passed.
 #
 # What stays manual (and why): importing a picture and looking at the grid needs
 # a human or a browser harness, GPU/overlay behaviour needs real hardware, and
@@ -20,12 +21,16 @@ on:
         description: "Existing release tag to rebuild with this workflow (e.g. v1.13.2). Run from main; see rebuild-release.yml."
         required: false
         type: string
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Existing release tag to build, passed on by publish-pypi.yml on a rebuild."
+        required: false
+        type: string
   push:
     branches:
       - 'release-**'
       - 'rc-prep-**'
-    tags:
-      - 'v*'
 
 permissions:
   contents: read

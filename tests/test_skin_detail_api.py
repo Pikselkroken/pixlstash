@@ -17,15 +17,23 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from pixlstash.db_models import Character, Face, Picture
-from pixlstash.db_models.skin_detail import SkinDetailLayer
+from pixlstash.db_models import Character, Face, Picture, PictureSetMember
+from pixlstash.db_models.skin_detail_render import SkinDetailRender
+from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
+from pixlstash.image_plugins.service import import_derived_outputs
 from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail.layers import default_rule
-from tests.test_skin_detail import _freckle_maps, _landmarks, _picture
-from tests.utils import API_PREFIX, bearer_client, mint_read_token
+from tests.utils import (
+    API_PREFIX,
+    bearer_client,
+    mint_read_token,
+    seeded_freckle_maps,
+    synthetic_face_landmarks,
+    synthetic_face_picture,
+)
 
 BOX = [60.0, 40.0, 360.0, 380.0]
 
@@ -33,7 +41,7 @@ BOX = [60.0, 40.0, 360.0, 380.0]
 def _fakes():
     """Fake functions standing in for the map maker and the blemish placement, keyed by (module, name)."""
 
-    lab, ext = _freckle_maps()
+    lab, ext = seeded_freckle_maps()
 
     def freckle_maps(seed):
         fields = dict(
@@ -66,7 +74,9 @@ def _fakes():
 @pytest.fixture(scope="module")
 def env():
     mp = pytest.MonkeyPatch()
-    mp.setattr(S, "face_landmarks", lambda bgr, face_id, bbox: _landmarks())
+    mp.setattr(
+        S, "face_landmarks", lambda bgr, face_id, bbox: synthetic_face_landmarks()
+    )
     for (module, name), fake in _fakes().items():
         mp.setattr(module, name, fake)
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -83,8 +93,10 @@ def env():
             assert resp.status_code == 200, resp.text
 
             image_root = server.vault.image_root
-            fitted = G.fit_face(_landmarks().lm68, _landmarks().lm106, None)
-            img = _picture(fitted)
+            fitted = G.fit_face(
+                synthetic_face_landmarks().lm68, synthetic_face_landmarks().lm106, None
+            )
+            img = synthetic_face_picture(fitted)
             rel = os.path.join("skin_test", "picture.png")
             os.makedirs(os.path.dirname(os.path.join(image_root, rel)), exist_ok=True)
             cv2.imwrite(os.path.join(image_root, rel), img)
@@ -573,6 +585,32 @@ def test_the_picture_is_read_again_when_its_file_changes(env):
     assert np.array_equal(restored, original)
 
 
+def test_a_picture_stored_outside_the_library_is_not_read(env, tmp_path):
+    outside = str(tmp_path / "outside.png")
+    cv2.imwrite(outside, np.zeros((8, 8, 3), np.uint8))
+
+    def add(session):
+        pic = Picture(file_path=outside, deleted=False)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    def remove(session):
+        session.delete(session.get(Picture, pid))
+        session.commit()
+
+    pid = env.server.vault.db.run_task(add)
+    try:
+        r = env.client.post(f"{API_PREFIX}/pictures/{pid}/skin-detail/preview", json={})
+        assert r.status_code == 422, r.headers["content-type"]
+    finally:
+        env.server.vault.db.run_task(remove)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview", json={}
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_an_empty_mole_layer_is_made_for_its_editor_and_previews(env):
     # Add layer opens a new mole layer's editor at once, so the layer starts with no moles and no picture.
     mine = _make_set(env, env.Alder, "Empty moles")
@@ -818,3 +856,271 @@ def test_the_face_map_reaches_only_people_on_the_picture(env):
     assert r.status_code == 422, r.text
     assert "no face on this picture" in r.json()["detail"]
     assert "to_map" not in r.json()
+
+
+def _applied(env, picture_id):
+    def fetch(session):
+        return sorted(
+            session.exec(
+                select(SkinDetailApplied.layer_id).where(
+                    SkinDetailApplied.picture_id == picture_id
+                )
+            ).all()
+        )
+
+    return env.server.vault.db.run_task(fetch)
+
+
+def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Once")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    people = {str(env.Alder): {"set_id": mine["id"]}}
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [env.picture],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [out] = r.json()["output_picture_ids"]
+    assert out != env.picture
+    assert layer["id"] in _applied(env, out)
+    assert layer["id"] not in _applied(env, env.picture)
+
+    # The output's own face, as face extraction would find it. It is made a picture with the record that is not a
+    # result (as a filtered copy of a result is): a run on a result draws on its original instead.
+    def add_face(session):
+        session.add(
+            Face(picture_id=out, face_index=0, character_id=env.Alder, bbox=BOX)
+        )
+        session.delete(session.get(SkinDetailRender, out))
+        session.commit()
+
+    env.server.vault.db.run_task(add_face)
+
+    def preview(choice):
+        return env.client.post(
+            f"{API_PREFIX}/pictures/{out}/skin-detail/preview",
+            json={"people": {str(env.Alder): choice}},
+        )
+
+    left_out = preview({"set_id": mine["id"]})
+    again = preview({"set_id": mine["id"], "reapply": True})
+    assert left_out.status_code == 200 and again.status_code == 200, again.text
+    assert left_out.headers["x-skin-detail-drawn"] == "0"
+    assert again.headers["x-skin-detail-drawn"] == "1"
+    assert str(layer["id"]) in left_out.headers["x-skin-detail-applied"].split(",")
+
+    # Run again without asking: nothing is drawn, so no new picture is made.
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [out],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["output_picture_ids"] == [out]
+    assert r.json()["created_picture_ids"] == []
+
+    # Asked to, it draws the layer a second time on a new picture, which keeps the record.
+    people[str(env.Alder)]["reapply"] = True
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [out],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [twice] = r.json()["output_picture_ids"]
+    assert twice != out
+    assert layer["id"] in _applied(env, twice)
+
+
+def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    _pic, bgr = S.picture_bgr(env.server, env.picture)
+
+    def mark(session):
+        session.add(SkinDetailApplied(picture_id=env.picture, layer_id=layer["id"]))
+        session.commit()
+        return session.get(Picture, env.picture)
+
+    source = env.server.vault.db.run_task(mark)
+    edited = bgr.copy()
+    edited[:8, :8] = 255 - edited[:8, :8]
+    ok, png = cv2.imencode(".png", edited)
+    assert ok
+    generated = edited.copy()
+    generated[-8:, -8:] = 255 - generated[-8:, -8:]
+    ok, generated_png = cv2.imencode(".png", generated)
+    assert ok
+    try:
+        # The third value is the output id for each source.
+        [out] = import_derived_outputs(
+            env.server,
+            [source],
+            [(png.tobytes(), ".png")],
+            stack=False,
+            keep_skin_detail=True,
+        )[2]
+        # A generated picture (a character sheet, a location shot) does not carry the marks.
+        [fresh] = import_derived_outputs(
+            env.server, [source], [(generated_png.tobytes(), ".png")], stack=False
+        )[2]
+    finally:
+        # The shared picture goes back to having no skin detail on it.
+        env.server.vault.db.run_task(
+            lambda session: (
+                session.delete(
+                    session.get(SkinDetailApplied, (env.picture, layer["id"]))
+                ),
+                session.commit(),
+            )
+        )
+    assert out != env.picture
+    assert layer["id"] in _applied(env, out)
+    assert fresh not in (out, env.picture)
+    assert _applied(env, fresh) == []
+
+
+def _apply(env, picture_id, people):
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [picture_id],
+            "parameters": {"people": json.dumps(people)},
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _deleted(env, picture_id):
+    return env.server.vault.db.run_task(
+        lambda session: session.get(Picture, picture_id).deleted
+    )
+
+
+@pytest.fixture(scope="module")
+def renders(env):
+    """An original with a two-layer set applied once (``first``), then applied again from that result with one
+    layer hidden (``second``)."""
+    moles = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Redrawn")
+    other = _make_moles(env, env.Alder, env.picture, points=((180, 230),))
+    r = env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={
+            "layers": [
+                {"layer_id": moles["id"], "strength": 0.5},
+                {"layer_id": other["id"], "strength": 0.5},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    both = {str(env.Alder): {"set_id": mine["id"]}}
+    hidden = {str(env.Alder): {"set_id": mine["id"], "hidden": [str(other["id"])]}}
+    first_run = _apply(env, env.picture, both)
+    [first] = first_run["created_picture_ids"]
+    second_run = _apply(env, first, hidden)
+    return SimpleNamespace(
+        first=first,
+        first_run=first_run,
+        second_run=second_run,
+        hidden=hidden,
+    )
+
+
+def test_applying_from_a_result_draws_on_the_original_and_replaces_the_result(
+    env, renders
+):
+    run = renders.second_run
+    assert run["picture_ids"] == [env.picture]
+    [second] = run["created_picture_ids"]
+    assert run["replaced_picture_ids"] == [renders.first]
+    assert _deleted(env, renders.first)
+    assert not _deleted(env, second)
+    assert not _deleted(env, env.picture)
+    # Drawn on the original: the same choice applied to the original gives the same pixels, so the same picture.
+    again = _apply(env, env.picture, renders.hidden)
+    assert again["created_picture_ids"] == []
+    assert again["output_picture_ids"] == [second]
+    assert again["replaced_picture_ids"] == []
+    assert not _deleted(env, second)
+
+
+def test_a_result_names_its_original_and_the_original_names_none(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    r = env.client.get(f"{API_PREFIX}/pictures/{second}/skin-detail/original")
+    assert r.status_code == 200, r.text
+    assert r.json()["original_id"] == env.picture
+    assert r.json()["format"]
+    r = env.client.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/original")
+    assert r.json() == {"original_id": None, "format": None}
+
+
+def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    set_id = env.client.post(
+        f"{API_PREFIX}/picture_sets", json={"name": "Result only"}
+    ).json()["picture_set"]["id"]
+
+    # The set holds the result alone, as after it was taken out of its stack (adding a picture adds its stack).
+    def hold_result(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=second))
+        session.commit()
+
+    env.server.vault.db.run_task(hold_result)
+    url = f"{API_PREFIX}/pictures/{second}/skin-detail/original"
+
+    def as_token():
+        token = mint_read_token(
+            env.client, "result link", resource_type="picture_set", resource_id=set_id
+        )
+        return bearer_client(env.server, token).get(url)
+
+    r = as_token()
+    assert r.status_code == 200, r.text
+    assert r.json() == {"original_id": None, "format": None}
+    r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
+    assert r.status_code == 200, r.text
+    r = as_token()
+    assert r.status_code == 200, r.text
+    assert r.json()["original_id"] == env.picture
+
+
+def test_a_result_and_its_original_applied_together_make_one_result(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    redrawn = next(
+        s
+        for s in env.client.get(_url(env.Alder)).json()["sets"]
+        if s["name"] == "Redrawn"
+    )
+    layer_id = redrawn["layers"][0]["layer_id"]
+    # A strength not drawn before, so the run makes a new picture; both entries draw on the original.
+    choice = dict(renders.hidden[str(env.Alder)], strengths={str(layer_id): 0.6})
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [second, env.picture],
+            "parameters": {"people": json.dumps({str(env.Alder): choice})},
+        },
+    )
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert run["picture_ids"] == [env.picture, env.picture]
+    [made] = run["created_picture_ids"]
+    assert run["output_picture_ids"] == [made, made]
+    assert run["replaced_picture_ids"] == [second]
+    assert not _deleted(env, made)
+    assert _deleted(env, second)
