@@ -360,6 +360,15 @@
             @pointerleave="onPanEnd"
           >
             <div ref="mediaInnerRef" class="lightbox-media-inner">
+              <!-- The last frame of the video just left (#3774). -->
+              <canvas
+                v-if="heldFrame"
+                :ref="paintHeldFrame"
+                :width="heldFrame.width"
+                :height="heldFrame.height"
+                aria-hidden="true"
+                class="lightbox-img"
+              />
               <template v-if="image">
                 <template v-if="isSupportedVideoFile(getLightboxFormat(image))">
                   <img
@@ -374,14 +383,14 @@
                     ref="videoRef"
                     :src="videoSrc"
                     class="lightbox-video"
-                    :class="{ 'lightbox-video--held': heldImageSrc }"
+                    :class="{ 'lightbox-incoming--held': heldImageSrc || heldFrame }"
                     controls
                     preload="metadata"
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @loadedmetadata="updateLightboxDims"
-                    @loadeddata="releaseVideoHold"
+                    @loadeddata="releaseHolds"
                     @error="handleVideoError"
                   ></video>
                   <!-- One box for every way a refused clip goes (#2807): a
@@ -447,6 +456,7 @@
                     :src="shownImageSrc"
                     :alt="image.description || 'Full Image'"
                     class="lightbox-img"
+                    :class="{ 'lightbox-incoming--held': heldFrame }"
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @load="handleFullImageLoad"
@@ -1425,6 +1435,7 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
   computed,
   nextTick,
   toRefs,
@@ -5156,8 +5167,66 @@ watch(
 watch(open, (isOpen) => {
   if (isOpen) return;
   shownImageSrc.value = fullImageSrc.value;
-  releaseVideoHold();
+  releaseHolds();
 });
+
+// Leaving a video (to a picture or another video): its element goes or is
+// emptied, so its last frame is copied onto a canvas first and stays up, the
+// incoming media hidden behind it, until that media loads, fails, or the
+// ceiling passes. Copying is a GPU blit; no encoding, and a cross-origin video
+// only taints the canvas, which is never read back.
+const heldFrame = shallowRef(null);
+let frameHoldTimer = null;
+let paintedFrame = null;
+function releaseFrameHold() {
+  clearTimeout(frameHoldTimer);
+  frameHoldTimer = null;
+  if (!heldFrame.value) return;
+  heldFrame.value = null;
+  paintedFrame = null;
+  scheduleLightboxDimsUpdate();
+}
+function releaseHolds() {
+  releaseVideoHold();
+  releaseFrameHold();
+}
+function captureVideoFrame(el) {
+  if (!el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = el.videoWidth;
+  canvas.height = el.videoHeight;
+  try {
+    canvas.getContext("2d").drawImage(el, 0, 0);
+  } catch (err) {
+    console.warn(
+      "Could not copy the video's last frame; the stage is empty until the next picture loads",
+      err,
+    );
+    return null;
+  }
+  return canvas;
+}
+watch(videoSrc, (src, previousSrc) => {
+  // A close empties the video too; nothing is held for the next open.
+  if (!previousSrc || !open.value) return;
+  const frame = captureVideoFrame(videoRef.value);
+  if (!frame) return;
+  clearTimeout(frameHoldTimer);
+  paintedFrame = null;
+  heldFrame.value = frame;
+  frameHoldTimer = setTimeout(releaseFrameHold, LIGHTBOX_SWAP_WAIT_MS);
+});
+function paintHeldFrame(el) {
+  if (!el || !heldFrame.value || paintedFrame === heldFrame.value) return;
+  try {
+    el.getContext("2d").drawImage(heldFrame.value, 0, 0);
+    paintedFrame = heldFrame.value;
+  } catch (err) {
+    console.warn("Could not draw the held video frame", err);
+  }
+}
 
 /** The <img> only once it shows the open picture, never the outgoing one. */
 function openPictureImgEl() {
@@ -6209,7 +6278,8 @@ function scheduleLightboxDimsUpdate() {
 function updateLightboxDims() {
   // The outgoing picture is not measured: the boxes and the zoom wait for the
   // open one's load event.
-  const img = openPictureImgEl();
+  const held = Boolean(heldImageSrc.value || heldFrame.value);
+  const img = held ? null : openPictureImgEl();
   if (img) {
     const rect = img.getBoundingClientRect();
     const width = img.clientWidth || rect.width || 1;
@@ -6220,7 +6290,7 @@ function updateLightboxDims() {
     lightboxDims.value.naturalHeight = img.naturalHeight;
     lightboxDims.value.offsetX = img.offsetLeft || 0;
     lightboxDims.value.offsetY = img.offsetTop || 0;
-  } else if (videoRef.value && !heldImageSrc.value) {
+  } else if (videoRef.value && !held) {
     const rect = videoRef.value.getBoundingClientRect();
     const width = videoRef.value.clientWidth || rect.width || 1;
     const height = videoRef.value.clientHeight || rect.height || 1;
@@ -6279,6 +6349,7 @@ function handleFullImageLoad(event) {
   // Ignore a late event from the element replaced by a reactive src change.
   if (mediaEventSrc(event) !== fullImageSrc.value) return;
   fullImageErrorSrc.value = "";
+  releaseFrameHold();
   updateLightboxDims();
 }
 
@@ -6286,6 +6357,7 @@ function handleFullImageError(event) {
   const failedSrc = mediaEventSrc(event);
   if (!failedSrc || failedSrc !== fullImageSrc.value) return;
   console.warn("Full image load error for", event?.target?.src || failedSrc);
+  releaseFrameHold();
   fullImageErrorSrc.value = failedSrc;
 }
 
@@ -6296,7 +6368,7 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
-  releaseVideoHold();
+  releaseHolds();
   videoError.value = err ?? { code, message: msg };
   if (code === 4 && !videoCopy.value) void askForCopy(false);
 }

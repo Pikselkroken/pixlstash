@@ -552,9 +552,10 @@
   border-radius: var(--radius-lg);
 }
 
-/* Behind the outgoing picture until its first frame (#3774): out of the flow,
-   so the picture keeps its place, and still loading. */
-.lightbox-video--held {
+/* Incoming media behind the outgoing picture or video frame until it is ready
+   (#3774): out of the flow, so what is held keeps its place, and still
+   loading. */
+.lightbox-incoming--held {
   position: absolute;
   visibility: hidden;
 }

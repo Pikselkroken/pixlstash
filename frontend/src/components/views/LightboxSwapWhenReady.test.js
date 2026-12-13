@@ -83,6 +83,7 @@ async function openOn7() {
         { id: 8, format: "jpg", tags: [] },
         { id: 9, format: "jpg", tags: [] },
         { id: 10, format: "mp4", tags: [] },
+        { id: 11, format: "mp4", tags: [] },
       ],
       backendUrl: "http://test",
     },
@@ -95,19 +96,32 @@ async function openOn7() {
 }
 
 let restore = [];
+function stubOn(proto, key, value) {
+  const desc = Object.getOwnPropertyDescriptor(proto, key);
+  Object.defineProperty(proto, key, { configurable: true, get: () => value });
+  restore.push(() =>
+    desc ? Object.defineProperty(proto, key, desc) : delete proto[key],
+  );
+}
+
+let drawImage;
 beforeEach(() => {
   setActivePinia(createPinia());
   probes = [];
+  restore = [];
   vi.stubGlobal("Image", ProbeImage);
-  // The shown <img> holds a decoded bitmap.
-  const proto = HTMLImageElement.prototype;
-  restore = ["complete", "naturalWidth", "naturalHeight"].map((key) => {
-    const desc = Object.getOwnPropertyDescriptor(proto, key);
-    Object.defineProperty(proto, key, {
-      configurable: true,
-      get: () => (key === "complete" ? true : 100),
-    });
-    return () => Object.defineProperty(proto, key, desc);
+  // The shown <img> holds a decoded bitmap, and a shown video a frame.
+  stubOn(HTMLImageElement.prototype, "complete", true);
+  stubOn(HTMLImageElement.prototype, "naturalWidth", 100);
+  stubOn(HTMLImageElement.prototype, "naturalHeight", 100);
+  stubOn(HTMLMediaElement.prototype, "readyState", 4);
+  stubOn(HTMLVideoElement.prototype, "videoWidth", 160);
+  stubOn(HTMLVideoElement.prototype, "videoHeight", 90);
+  drawImage = vi.fn();
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = () => ({ drawImage });
+  restore.push(() => {
+    HTMLCanvasElement.prototype.getContext = getContext;
   });
 });
 
@@ -153,11 +167,51 @@ describe("stepping to the next picture in the lightbox", () => {
     // The video loads hidden behind the outgoing picture.
     const video = wrapper.find("video.lightbox-video");
     expect(video.exists()).toBe(true);
-    expect(video.classes()).toContain("lightbox-video--held");
+    expect(video.classes()).toContain("lightbox-incoming--held");
     expect(shownSrc(wrapper)).toBe(URL_7);
 
     await video.trigger("loadeddata");
     expect(wrapper.find("img.lightbox-img").exists()).toBe(false);
-    expect(video.classes()).not.toContain("lightbox-video--held");
+    expect(video.classes()).not.toContain("lightbox-incoming--held");
+  });
+
+  async function onVideo10(wrapper) {
+    await wrapper.setProps({ initialImageId: 10 });
+    await flush();
+    await wrapper.find("video.lightbox-video").trigger("loadeddata");
+    expect(wrapper.find("canvas").exists()).toBe(false);
+  }
+
+  it("keeps a video's last frame up until the next picture loads", async () => {
+    const wrapper = await openOn7();
+    await onVideo10(wrapper);
+
+    await wrapper.setProps({ initialImageId: 8 });
+    await flush();
+    // The frame is copied from the video and drawn on the held canvas.
+    expect(wrapper.find("canvas").exists()).toBe(true);
+    expect(drawImage).toHaveBeenCalled();
+    const img = wrapper.find("img.lightbox-img");
+    expect(img.attributes("src")).toBe(URL_8);
+    expect(img.classes()).toContain("lightbox-incoming--held");
+
+    await img.trigger("load");
+    expect(wrapper.find("canvas").exists()).toBe(false);
+    expect(img.classes()).not.toContain("lightbox-incoming--held");
+  });
+
+  it("keeps a video's last frame up until the next video has a frame", async () => {
+    const wrapper = await openOn7();
+    await onVideo10(wrapper);
+
+    await wrapper.setProps({ initialImageId: 11 });
+    await flush();
+    const video = wrapper.find("video.lightbox-video");
+    expect(wrapper.find("canvas").exists()).toBe(true);
+    expect(video.classes()).toContain("lightbox-incoming--held");
+
+    await video.trigger("loadeddata");
+    expect(wrapper.find("canvas").exists()).toBe(false);
+    expect(video.classes()).not.toContain("lightbox-incoming--held");
   });
 });
