@@ -15,7 +15,7 @@ import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
 import { apiClient } from "../../utils/apiClient";
-import { getStackColor } from "../../utils/utils.js";
+import { applyStackBadgeTint, getStackColor } from "../../utils/utils.js";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -73,7 +73,7 @@ const PICTURES = Array.from({ length: 60 }, (_, i) => ({
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function openLightboxOn(id, allImages = PICTURES) {
+async function openLightboxOn(id, allImages = PICTURES, extraProps = {}) {
   setActivePinia(createPinia());
   reveal.mockClear();
   const wrapper = mount(Lightbox, {
@@ -85,6 +85,7 @@ async function openLightboxOn(id, allImages = PICTURES) {
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
+      ...extraProps,
     },
     global: { stubs: STUBS },
   });
@@ -238,6 +239,28 @@ describe("Lightbox stack chip", () => {
     await flush();
     expect(activeId(wrapper)).toBe(4);
     expect(chipText(wrapper)).toBe("3 of 3 in this stack");
+  });
+
+  it("wears the grid's colour for the stack, not one of its own", async () => {
+    // The grid numbers stacks by where they appear, so stack 5 can be its
+    // second colour while the stack id alone would give the sixth.
+    const gridColor = getStackColor(1);
+    const wrapper = await openLightboxOn(2, STACK, {
+      stackColorFor: (item) => (item?.stack_id === 5 ? gridColor : null),
+    });
+    expect(wrapper.find(".lightbox-stack-chip").attributes("style")).toContain(
+      `--stack-chip-tint: ${gridColor}`,
+    );
+    await step(wrapper, 1);
+    await flush();
+    const member = strip(wrapper)
+      .props("items")
+      .find((item) => item.id === 3);
+    // The open band in the grid's mat colour, the glyph in its badge tint.
+    expect(member.stackTileStyle["--filmstrip-stack-bg"]).toBe(
+      "hsl(145 var(--stack-mat-saturation) var(--stack-mat-lightness))",
+    );
+    expect(member.stackIconStyle.color).toBe(applyStackBadgeTint(gridColor));
   });
 
   const arrow = async (key) => {

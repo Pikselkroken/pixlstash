@@ -20,6 +20,7 @@
     :stackUpdate="wsStore.wsStackUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
+    :stackColorFor="getStackCardColor"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
     :in-scrapheap="isScrapheapView"
@@ -7202,6 +7203,7 @@ const {
   mapGridImages,
   getStackRunMark,
   getStackMatHue,
+  getStackCardColor,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
   refreshExpandedStacksAfterFetch,
