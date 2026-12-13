@@ -223,8 +223,23 @@ def create_router(server) -> APIRouter:
 
         now = datetime.now(timezone.utc)
 
-        def handle_session(session: Session) -> None:
-            existing = session.get(GuestSession, session_id)
+        # The page makes up a new session_id on each visit; a returning guest's
+        # cookie names the session their earlier scores are in.
+        cookie_session_id = getattr(request.state, "guest_session_id", None)
+
+        def handle_session(session: Session) -> str:
+            """Write the scores and return the session they went into."""
+            sid = session_id
+            if cookie_session_id is not None:
+                returning = session.get(GuestSession, cookie_session_id)
+                # The cookie resolves whatever the token, and another share
+                # link's session is not this guest's to write into.
+                if (
+                    returning is not None
+                    and returning.token_public_id == token_public_id
+                ):
+                    sid = cookie_session_id
+            existing = session.get(GuestSession, sid)
 
             if existing is None:
                 # Brand-new session - check active concurrent limit first
@@ -258,7 +273,7 @@ def create_router(server) -> APIRouter:
 
                 # Insert new GuestSession
                 new_session = GuestSession(
-                    session_id=session_id,
+                    session_id=sid,
                     token_public_id=token_public_id,
                     created_at=now,
                     last_active_at=now,
@@ -288,19 +303,22 @@ def create_router(server) -> APIRouter:
                         " (session_id, token_public_id, picture_id, score, scored_at)"
                         " VALUES (:sid, :tid, :pid, :score, :scored_at)"
                     ).bindparams(
-                        sid=session_id,
+                        sid=sid,
                         tid=token_public_id,
                         pid=pic_id,
                         score=score_val,
                         scored_at=now.isoformat(),
                     )
                 )
+            return sid
 
-        def _run(session: Session):
-            handle_session(session)
+        def _run(session: Session) -> str:
+            sid = handle_session(session)
             session.commit()
+            return sid
 
-        server.vault.db.run_task(_run, priority=DBPriority.IMMEDIATE)
+        # From here on, the session the scores went into.
+        session_id = server.vault.db.run_task(_run, priority=DBPriority.IMMEDIATE)
 
         # Update in-memory active-session tracker
         server.auth.record_guest_activity(session_id, token_public_id)

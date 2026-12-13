@@ -91,9 +91,9 @@ def _setup(
     return server, client, read_token
 
 
-def _import_picture(owner_client) -> int:
+def _import_picture(owner_client, color: tuple[int, int, int] = (200, 100, 50)) -> int:
     """Upload a tiny PNG and return its picture id."""
-    png = _make_png_bytes()
+    png = _make_png_bytes(color=color)
     resp = owner_client.post(
         f"{API}/pictures/import",
         files=[("file", ("test.png", png, "image/png"))],
@@ -110,7 +110,7 @@ def _import_picture(owner_client) -> int:
         time.sleep(0.1)
     pics = owner_client.get(f"{API}/pictures").json()
     assert pics, "No pictures after import"
-    return pics[0]["id"]
+    return max(p["id"] for p in pics)
 
 
 def _read_client(server, read_token, *, cookies: Optional[dict] = None) -> TestClient:
@@ -424,6 +424,53 @@ def test_get_returns_scores_after_post():
             scores = r.json()["scores"]
             assert str(pic_id) in scores
             assert scores[str(pic_id)] == 3
+        finally:
+            server.__exit__(None, None, None)
+
+
+def test_a_returning_guest_scores_into_the_session_their_cookie_names():
+    """A new page's session_id does not cut a guest off from earlier scores.
+
+    Another share link's guest in the same browser still scores into its own
+    session.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        server, owner_client, read_token = _setup(tmp)
+        try:
+            first = _import_picture(owner_client)
+            second = _import_picture(owner_client, color=(10, 200, 30))
+
+            def score(token, cookie, session_id, picture_id, value):
+                cookies = {"guest_session": cookie} if cookie else None
+                r = _read_client(server, token, cookies=cookies).post(
+                    f"{API}/pictures/guest-scores",
+                    json={
+                        "session_id": session_id,
+                        "set_cookie": True,
+                        "scores": {str(picture_id): value},
+                    },
+                )
+                assert r.status_code == 200, r.text
+                return r.cookies["guest_session"]
+
+            def scores_of(token, cookie):
+                reader = _read_client(server, token, cookies={"guest_session": cookie})
+                return reader.get(f"{API}/pictures/guest-scores").json()["scores"]
+
+            cookie = score(read_token, None, "visit-one", first, 3)
+            cookie = score(read_token, cookie, "visit-two", second, 4)
+            both = {str(first): 3, str(second): 4}
+            assert scores_of(read_token, cookie) == both
+
+            r = owner_client.post(
+                f"{API}/users/me/token",
+                json={"description": "second link", "scope": "READ"},
+            )
+            assert r.status_code == 200, r.text
+            other_token = r.json()["token"]
+            other_cookie = score(other_token, cookie, "other-link", first, 1)
+            assert scores_of(other_token, other_cookie) == {str(first): 1}
+            assert scores_of(read_token, cookie) == both
         finally:
             server.__exit__(None, None, None)
 
