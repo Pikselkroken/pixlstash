@@ -1782,7 +1782,7 @@ read/write one.
 | `PATCH /libraries/{library_uuid}` | `local_owner_only` | `{ name }` → the library |
 | `DELETE /libraries/{library_uuid}` | `local_owner_only` | `{ status, library, inert_share_links }` |
 | `POST /libraries/active` | `local_owner_only` | `{ uuid }` → the library |
-| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; dev and rc builds only (`GET /version`'s `downgrade_to`) |
+| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; every build after 2.0.4 (`GET /version`'s `downgrade_to`) |
 
 **`can_manage` is the single gate the frontend reads.** The listing is
 `owner_only` so the Settings tab renders for any owner; every management verb is
