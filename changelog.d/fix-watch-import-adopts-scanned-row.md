@@ -5,3 +5,4 @@
 - Fixed: an image plugin's edit of a picture in a reference folder could get two
   entries in the library when the folder's scan found the new file before the
   edit was saved.
+- Fixed: an import could change the tags of a picture in a locked set.

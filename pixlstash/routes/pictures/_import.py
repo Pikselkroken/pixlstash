@@ -56,7 +56,7 @@ from pixlstash.db_models.tag import (
 from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
-from pixlstash.services.set_lock_service import locked_set_ids
+from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_ids
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
 
 from ._helpers import (
@@ -1003,9 +1003,11 @@ def register_routes(router, server):
                     ):
                         if not mapping:
                             return []
+                        # A picture in a locked set keeps its tags.
+                        locked = locked_picture_ids(session, mapping.keys())
                         pics = session.exec(
                             select(Picture)
-                            .where(Picture.id.in_(list(mapping.keys())))
+                            .where(Picture.id.in_(list(mapping.keys() - locked)))
                             .where(Picture.deleted.is_(False))
                         ).all()
                         changed_ids = []

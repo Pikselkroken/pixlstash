@@ -1057,6 +1057,118 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
     assert tags == {"hat", "sky"}, tags
 
 
+def _tags_of(srv, picture_ids):
+    def read(session):
+        return {
+            pid: set(session.exec(select(Tag.tag).where(Tag.picture_id == pid)))
+            for pid in picture_ids
+        }
+
+    return srv.vault.db.run_task(read)
+
+
+def _lock_in_a_set(session, picture_id):
+    picture_set = PictureSet(name="frozen", locked=True)
+    session.add(picture_set)
+    session.flush()
+    session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
+
+
+@pytest.mark.parametrize("path", ["staging", "one_shot"])
+def test_an_import_leaves_the_tags_of_a_locked_adopted_row_alone(
+    owner_server, monkeypatch, path
+):
+    """A locked set freezes its pictures' tags, the pending sentinel included,
+    so a caption does not reach a scan's row that is in one; the other adopted
+    row still takes its caption."""
+    srv, client = owner_server
+    real = ImageUtils.create_picture_from_bytes
+    scanned: list[int] = []
+    locked: list[int] = []
+
+    def scan_gets_there_first(*args, **kwargs):
+        picture = real(*args, **kwargs)
+
+        def index(session):
+            row = Picture(
+                file_path=picture.file_path,
+                pixel_sha=picture.pixel_sha,
+                size_bytes=picture.size_bytes,
+            )
+            session.add(row)
+            session.flush()
+            session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
+            if not locked:
+                _lock_in_a_set(session, row.id)
+                locked.append(row.id)
+            session.commit()
+            return row.id
+
+        scanned.append(srv.vault.db.run_task(index))
+        return picture
+
+    monkeypatch.setattr(
+        ImageUtils, "create_picture_from_bytes", staticmethod(scan_gets_there_first)
+    )
+    run_import = _staging_import if path == "staging" else _one_shot_import
+    status = run_import(
+        client,
+        [
+            ("a.png", _png_bytes(color=(12, 34, 56))),
+            ("a.txt", b"hat, sky"),
+            ("b.png", _png_bytes(color=(65, 43, 21))),
+            ("b.txt", b"hat, sky"),
+        ],
+    )
+    assert status["imported_count"] == 2, status
+    assert sorted(_picture_ids(srv)) == sorted(scanned)
+
+    tags = _tags_of(srv, scanned)
+    (frozen,) = locked
+    (unlocked,) = set(scanned) - {frozen}
+    assert tags[frozen] == {TAG_PENDING_SENTINEL}, tags
+    assert tags[unlocked] == {"hat", "sky"}, tags
+
+
+def test_a_duplicate_upload_leaves_the_tags_of_a_locked_picture_alone(owner_server):
+    """A duplicate's caption replaces the picture's tags, unless a locked set
+    freezes them."""
+    srv, client = owner_server
+    frozen_png = _png_bytes(color=(10, 200, 30))
+    unlocked_png = _png_bytes(color=(200, 10, 30))
+    frozen = _one_shot_import(client, [("frozen.png", frozen_png)])["results"][0][
+        "picture_id"
+    ]
+    unlocked = _one_shot_import(client, [("unlocked.png", unlocked_png)])["results"][0][
+        "picture_id"
+    ]
+
+    def tag_both_and_lock_one(session):
+        session.add(Tag(picture_id=frozen, tag="legacy"))
+        session.add(Tag(picture_id=unlocked, tag="legacy"))
+        _lock_in_a_set(session, frozen)
+        session.commit()
+
+    srv.vault.db.run_task(tag_both_and_lock_one)
+    before = _tags_of(srv, [frozen])[frozen]
+    assert "legacy" in before
+
+    status = _one_shot_import(
+        client,
+        [
+            ("frozen.png", frozen_png),
+            ("frozen.txt", b"hat, sky"),
+            ("unlocked.png", unlocked_png),
+            ("unlocked.txt", b"hat, sky"),
+        ],
+    )
+    assert status["duplicate_count"] == 2, status
+
+    tags = _tags_of(srv, [frozen, unlocked])
+    assert tags[frozen] == before, tags
+    assert tags[unlocked] == {"hat", "sky"}, tags
+
+
 def test_staged_import_saves_its_rows_in_batches(owner_server, monkeypatch):
     """Rows are saved while the import runs, so none waits out the scan's
     settle window; the last partial batch is saved too."""

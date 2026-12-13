@@ -29,7 +29,7 @@ from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
     reconcile_entity_projects_change,
 )
-from pixlstash.services.set_lock_service import locked_set_ids
+from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -582,8 +582,12 @@ class PictureImportTask(BaseTask):
                 else:
                     session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
             fresh_ids = {id(pic) for pic in fresh}
+            # A picture in a locked set keeps its tags, the sentinel included.
+            locked = locked_picture_ids(
+                session, [pic.id for pic in batch if id(pic) not in fresh_ids]
+            )
             for pic in batch:
-                if id(pic) in fresh_ids or pic.id is None:
+                if id(pic) in fresh_ids or pic.id is None or pic.id in locked:
                     continue
                 # Adopted: the scan's row already has the pending sentinel, but
                 # it could not see this import's sidecar, which sits in staging.
