@@ -12,6 +12,7 @@ from platformdirs import user_data_dir
 
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.pixl_logging import get_logger
+from pixlstash.tagger_plugins.registry import _describe_failure
 
 logger = get_logger(__name__)
 
@@ -139,16 +140,9 @@ class ImagePluginManager:
             return (plugin.name or "").strip(), plugin
         # SystemExit as well as Exception, here and in `_load_module`: a
         # sys.exit() in plugin code would otherwise stop the server.
-        # KeyboardInterrupt is still allowed through. A SystemExit's text is
-        # only its exit code, or empty for a bare sys.exit(), so the type name
-        # leads it.
+        # KeyboardInterrupt is still allowed through.
         except (Exception, SystemExit) as exc:
-            detail = (
-                f"{type(exc).__name__}: {exc}"
-                if isinstance(exc, SystemExit) and str(exc)
-                else str(exc) or type(exc).__name__
-            )
-            message = f"Failed to initialize plugin: {detail}"
+            message = f"Failed to initialize plugin: {_describe_failure(exc)}"
             self._errors.append(PluginLoadError(file=path, message=message))
             logger.warning("%s (%s)", message, path)
             return None
@@ -168,12 +162,7 @@ class ImagePluginManager:
             spec.loader.exec_module(module)
             return module
         except (Exception, SystemExit) as exc:
-            detail = (
-                f"{type(exc).__name__}: {exc}"
-                if isinstance(exc, SystemExit) and str(exc)
-                else str(exc) or type(exc).__name__
-            )
-            message = f"Failed to import plugin module: {detail}"
+            message = f"Failed to import plugin module: {_describe_failure(exc)}"
             self._errors.append(PluginLoadError(file=path, message=message))
             logger.warning("%s (%s)", message, path)
             return None
