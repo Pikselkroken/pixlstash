@@ -32,6 +32,7 @@ from pathlib import Path
 import psutil
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from pixlstash import vault as vault_module
 from pixlstash.hub import dataset_snapshots, training_runs
@@ -1080,6 +1081,61 @@ def test_a_failed_cover_pick_keeps_an_attachment_made_meanwhile(monkeypatch):
         assert r.status_code == 500, r.text
         assert edits == [200]
         assert fetch_attachments(server.vault) == {cover: [ours], picked: [other]}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_cover_pick_made_during_another_leaves_the_runs_set_on_a_step():
+    """One tab picks the cover again, whose LoRA carries the run's set; another
+    picks the next step just after the first has read its first step's
+    attachments. The set ends on the step the second tab picked, not on
+    neither."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+        ours = {"entity_type": "set", "entity_id": set_id}
+        for sha, attachments in ((cover, [ours]), (picked, [])):
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+            assert r.status_code == 200, r.text
+        writer = server.vault.db._task_worker
+        second, picks = {}, []
+
+        def pick_meanwhile(conn, cursor, statement, parameters, context, executemany):
+            # After the first pick's first read of its steps' attachments.
+            read = statement.lstrip().upper().startswith("SELECT")
+            if picks or not read or "adapter_attachment" not in statement:
+                return
+            if not {cover, picked} & set(parameters):
+                return
+            pick = threading.Thread(
+                target=lambda: second.update(
+                    r=owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+                )
+            )
+            picks.append(pick)
+            pick.start()
+            # A read inside the writer task cannot wait for the second pick,
+            # which needs that task's thread.
+            if threading.current_thread() is not writer:
+                pick.join()
+
+        engine = server.vault.db._engine
+        event.listen(engine, "after_cursor_execute", pick_meanwhile)
+        try:
+            r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 750})
+            for pick in picks:
+                pick.join()
+        finally:
+            event.remove(engine, "after_cursor_execute", pick_meanwhile)
+
+        assert r.status_code == 200, r.text
+        assert len(picks) == 1
+        assert second["r"].status_code == 200, second["r"].text
+        held = fetch_attachments(server.vault)
+        assert (held.get(cover, []), held.get(picked, [])) == ([], [ours])
     finally:
         _teardown(temp_dir, server)
 

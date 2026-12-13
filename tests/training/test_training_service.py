@@ -3369,21 +3369,16 @@ def test_a_run_completed_from_the_shelf_gets_its_chosen_cover_and_attachment(
     without them. The run completed from the shelf gets both."""
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
+    def read(statement):
+        attachments = held.get(statement.whereclause.right.value, [])
+        return SimpleNamespace(all=lambda: attachments)
 
     def replace(session, sha256, wanted):
         held[sha256] = list(wanted)
 
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
     monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
-    vault_db = SimpleNamespace(
-        run_task=lambda write, priority: write(SimpleNamespace(commit=lambda: None))
-    )
+    session = SimpleNamespace(exec=read, commit=lambda: None)
+    vault_db = SimpleNamespace(run_task=lambda write, priority: write(session))
     service, job, checkpoints, importer = _a_finished_run_left_running(
         hub,
         repo_dir,

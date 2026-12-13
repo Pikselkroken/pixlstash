@@ -1115,11 +1115,17 @@ def test_a_chosen_step_the_trainer_pruned_leaves_the_final_the_cover(shelf):
     assert _cover_of(shelf["hub"], run_id) is None
 
 
-#: A stand-in vault's database: it runs a write at once, in a session with
-#: nothing to commit.
-_WRITES_AT_ONCE = SimpleNamespace(
-    run_task=lambda write, priority: write(SimpleNamespace(commit=lambda: None))
-)
+def _writes_at_once(held):
+    """A stand-in vault's database over *held*, ``sha256 -> [(entity_type,
+    entity_id), ...]``: it runs a write at once, in a session that reads a
+    model's attachments from *held* and has nothing to commit."""
+
+    def read(statement):
+        attachments = held.get(statement.whereclause.right.value, [])
+        return SimpleNamespace(all=lambda: attachments)
+
+    session = SimpleNamespace(exec=read, commit=lambda: None)
+    return SimpleNamespace(run_task=lambda write, priority: write(session))
 
 
 def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
@@ -1131,19 +1137,11 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     _download_target(shelf)
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
-
     def replace(session, sha256, wanted):
         held[sha256] = list(wanted)
 
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
     monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
-    stand_in = SimpleNamespace(_hub=shelf["hub"], db=_WRITES_AT_ONCE)
+    stand_in = SimpleNamespace(_hub=shelf["hub"], db=_writes_at_once(held))
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
     Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
     shas = {
@@ -1201,19 +1199,11 @@ def test_a_final_already_in_another_stack_is_still_the_sets_lora(
     final_sha = _final_in_another_stack(shelf, final_position)
     held: dict[str, list] = {}
 
-    def fetch(vault, *, sha256=None):
-        return {
-            sha256: [
-                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
-            ]
-        }
-
     def replace(session, sha256, wanted):
         held[sha256] = list(wanted)
 
-    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
     monkeypatch.setattr(vault_module, "replace_attachments_in_session", replace)
-    stand_in = SimpleNamespace(_hub=shelf["hub"], db=_WRITES_AT_ONCE)
+    stand_in = SimpleNamespace(_hub=shelf["hub"], db=_writes_at_once(held))
     run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
 
     result = Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
