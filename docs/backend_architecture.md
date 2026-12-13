@@ -13202,7 +13202,9 @@ it and the trainer's output says why.
 returns every value with its source (`model`, `subject`, `effort`, `pictures`,
 `captions`, `gpu`, `pinned`) for the dialog's "Comes from" column. Steps are
 `steps_per_picture × pictures`, clamped. Pins win over every derived value;
-alpha follows a pinned rank unless pinned itself. The profile is the first one
+alpha follows a pinned rank unless pinned itself. A Prodigy run has no
+learning rate in its values (a pinned one is dropped unchecked), since Prodigy
+sets its own. The profile is the first one
 in the fit choice whose `max_bucket`, `max_rank` and `max_batch` cover the run
 and whose VRAM and RAM needs fit. A pinned memory setting (say 8-bit off)
 widens the search to every profile and keeps only those with that setting, so
@@ -13337,8 +13339,9 @@ no caption files, so each picture trains on the trigger word alone.
 `GET /training/dataset` counts `undescribed` and `uncaptioned` pictures beside
 `untagged`, so the dialog warns by the form chosen. The rendered config is the template, the
 resolved values (checked by `validate_tunables`) and the locked keys merged
-last; placeholders are substituted after the merge, so a recipe's prompts get
-the trigger word. A sample prompt expands `{{TRIGGER_WORD}}` and nothing else,
+last, then a Prodigy run's `train.lr` set to `PRODIGY_LR`; placeholders are
+substituted after the merge, so a recipe's prompts get the trigger word. A
+sample prompt expands `{{TRIGGER_WORD}}` and nothing else,
 so a prompt naming `{{DATASET_FOLDER}}` or `{{TRAINING_FOLDER}}` stays literal
 and no host path reaches `/live`, which shows prompts unredacted (#2295). The
 trigger word is stripped once (`normalise_trigger_word`) wherever it is written:
