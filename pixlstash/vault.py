@@ -78,7 +78,7 @@ from pixlstash.services.snapshot_service import SnapshotService
 from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
-from pixlstash.services.stack_detector import StackRefused, set_cover
+from pixlstash.services.stack_detector import set_cover
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -1786,10 +1786,11 @@ class Vault:
             before = _move_trained_attachment(self, run, others, target["sha256"])
         try:
             set_cover(hub, target["stack_id"], target["id"])
-        except StackRefused:
-            # The model left its stack after the read above (another request
-            # unstacked or released it): each model the move wrote gets back
-            # what it held.
+        except Exception:
+            # set_cover commits nothing when it raises: refused because the
+            # model left its stack after the read above (another request
+            # unstacked or released it), or the hub stayed locked. Each model
+            # the move wrote gets back what it held.
             _write_attachments(self, before)
             raise
         return True
