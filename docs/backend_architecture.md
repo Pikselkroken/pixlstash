@@ -2573,6 +2573,55 @@ Every vault table whose primary key is one integer column of its own is `AUTOINC
 
 ---
 
+### 12.4 Newer libraries: the schema floor
+
+A build no longer refuses every vault whose revision it does not know.
+`pixlstash/schema_compat.py` holds `SCHEMA_FLOOR`: the oldest revision whose
+code can still use a vault this build migrated. `database._run_migrations`
+writes it into the vault's `schema_compat` table (`key`/`value`, `WITHOUT
+ROWID`, created outside Alembic) after every upgrade to head, in the same
+transaction as the migrations. Beside it, `revisions` holds a JSON array of
+every revision the writing build knew. A build that finds an unknown revision
+reads both:
+
+- **Known floor, and the writer knew every revision this build knows:** the
+  vault was written by a newer build. It opens as it is. No migration runs and
+  nothing is restamped, so the newer build later finds it as it left it. The
+  older build leaves `older_open:<its head>` with the time. Nothing reads that
+  yet: it lets a later build find rows an older one wrote after the newer
+  build's one-off backfills had run.
+- **Anything else** is refused as before, with "last opened by a newer
+  PixlStash". That includes a sibling: a branch, a renamed release-candidate
+  migration or a hotfix that added a migration this build lacks. Its vault
+  would otherwise open without this build's own migration.
+
+These three keys are what v2.1.0, the first build with the floor, reads and
+writes. A later build may add keys, but must keep these meaning the same.
+
+The "missing revision, stamp head" fallbacks are gone. They wrote this build's
+head over a newer one, which would have made the newer build run its own
+migrations a second time.
+
+The same check runs everywhere a vault's revision is read:
+`prevalidate_opened_library`, `assert_vault_not_newer` (switching),
+`_validate_vault_connection` (backup and restore of an archive) and the
+snapshot restore path. `_upgrade_snapshot_schema` uses a newer snapshot with a
+known floor without upgrading it, since Alembic cannot start from a revision
+it has never seen.
+
+**The rule this puts on every migration:** stay additive. A new column is
+nullable or has a server default, a new foreign key cascades or sets null, and
+nothing an older build reads is dropped, renamed or given a new meaning. A
+migration that has to break that raises `SCHEMA_FLOOR` to its own revision.
+`tests/test_schema_compat.py::test_no_migration_above_the_floor_breaks_an_older_build`
+fails on a drop, rename or alter above the floor. A change of meaning, such as
+0164 turning stored boxes, is not something a test can see: raise the floor
+by hand. The floor starts at 0164 for that reason. Builds from before this
+change ignore the floor and still refuse newer vaults.
+
+The hub keeps the same promise its own way: its schema stays at version 2 and
+only gains tables and columns older builds ignore (`hub/schema.py`).
+
 ## 13. Storage Architecture
 
 ### Image vault
