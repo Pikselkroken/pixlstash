@@ -124,8 +124,10 @@ def _flush_copy(path: str) -> None:
     owner for it."""
     mode = os.stat(path).st_mode
     os.chmod(path, mode | stat.S_IREAD | stat.S_IWRITE)
-    _fsync_file_and_parent(path)
-    os.chmod(path, mode)
+    try:
+        _fsync_file_and_parent(path)
+    finally:
+        os.chmod(path, mode)
 
 
 def _copy_and_flush(source: str, destination: str) -> None:

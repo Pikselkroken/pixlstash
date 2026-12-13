@@ -2813,15 +2813,21 @@ def test_a_failed_flush_keeps_a_copy_whose_source_went(
 ):
     """Another program removes the picture once the move has copied its bytes
     to another drive, and then the copy's flush, or its folder's, fails. The
-    move fails, and the copy, the one left of the picture, stays."""
+    move fails, and the copy, the one left of the picture, stays with its
+    mode."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
     )
+    if os.name != "nt":
+        # Windows will not remove a read-only file.
+        os.chmod(img, 0o444)
     real_copy, real_fsync = getattr(shutil, _COPY_BYTES), os.fsync
 
     def remove_the_source_after_its_bytes(src, dst, **kwargs):
         copied = real_copy(src, dst, **kwargs)
+        # As copy2 would; copystat then finds the source gone.
+        shutil.copymode(src, dst)
         os.remove(src)
         return copied
 
@@ -2846,6 +2852,9 @@ def test_a_failed_flush_keeps_a_copy_whose_source_went(
         {},
         [picture],
     )
+    if os.name != "nt":
+        (kept,) = os.listdir(dest_dir)
+        assert stat.S_IMODE(os.stat(os.path.join(dest_dir, kept)).st_mode) == 0o444
 
 
 @pytest.mark.skipif(
