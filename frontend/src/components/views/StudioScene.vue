@@ -1967,12 +1967,18 @@ async function readFigures() {
   try {
     const status = await getFiguresStatus();
     if (!alive) return;
+    const untracked = figureJob.value?.state !== "running";
+    const ended = untracked && figures.value?.running && !status.running;
     figures.value = status;
     clearTimeout(installTimer);
     // Installing, or a shoot running (another scene's, or this one's from
     // before the panel was opened): ask again until it ends.
-    if (status.installing || (status.running && figureJob.value?.state !== "running")) {
+    if (status.installing || (status.running && untracked)) {
       installTimer = setTimeout(readFigures, POLL_MS);
+    } else if (ended) {
+      // That shoot may have filed its take in this scene.
+      await load({ keepDraft: true });
+      emit("changed");
     }
   } catch (e) {
     console.warn("Couldn't read whether the 3D figure packages are installed", e);
@@ -1993,13 +1999,14 @@ async function installFigurePackages() {
 
 async function figureShoot() {
   // Ctrl+Enter reaches here past the disabled button.
-  if (!figures.value?.installed || figureJob.value?.state === "running") return;
+  if (!figures.value?.installed || figures.value?.running || figureJob.value?.state === "running") return;
   shooting.value = true;
   shootError.value = "";
   try {
     await save([]);
     const { job_id: jobId } = await startFigureShoot(props.sceneId);
     figureJob.value = { job_id: jobId, state: "running", step: "Starting", notes: [] };
+    figureReadFailures = 0;
     followFigureShoot(jobId);
   } catch (e) {
     shootError.value = `Couldn't shoot. ${errorMessage(e, "Please try again.")}`;

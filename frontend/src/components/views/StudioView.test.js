@@ -1382,6 +1382,38 @@ describe("a scene", () => {
     expect(api.getScene.mock.calls.length).toBeGreaterThan(reads);
   });
 
+  it("waits out a 3D figure shoot started elsewhere, then shows its take", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [
+        {
+          id: "manual:figures",
+          name: "Qwen-Image 2.1 3D Figures Scene (PixlStash)",
+          built_in: true,
+          type: null,
+          reference_inputs: 0,
+        },
+      ],
+    });
+    const busy = { installed: true, installing: false, error: null, size_mb: 500, running: true };
+    api.getFiguresStatus.mockResolvedValue(busy);
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="scene-shoot"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="scene-figures-busy"]').exists()).toBe(true);
+    // Ctrl+Enter gets past a disabled button, but not past a running shoot.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }));
+    await flushPromises();
+    expect(api.startFigureShoot).not.toHaveBeenCalled();
+
+    const reads = api.getScene.mock.calls.length;
+    api.getFiguresStatus.mockResolvedValue({ ...busy, running: false });
+    await vi.advanceTimersByTimeAsync(3100);
+    await flushPromises();
+    expect(api.getScene.mock.calls.length).toBeGreaterThan(reads);
+    expect(wrapper.find('[data-testid="scene-shoot"]').attributes("disabled")).toBeUndefined();
+  });
+
   it("offers a scene workflow first and fans every picture into its one input", async () => {
     api.listWorkflowCards.mockResolvedValue({
       cards: [

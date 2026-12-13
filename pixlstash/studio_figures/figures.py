@@ -927,12 +927,14 @@ def _check_spot(vb: np.ndarray, spot: np.ndarray, ctx: dict, cam: _Camera) -> di
         out["sole_floor"] = float(floor[r[sole], u[sole]].mean())
         out["sole_depth"] = float((np.abs(Z[r[sole], u[sole]] - d[sole]) < 0.30).mean())
         zr = Z[r[low], u[low]]
-        out["inside"] = float(
-            ((np.abs(zr - d[low]) < 0.25) & ~floor[r[low], u[low]]).mean()
-        )
-        out["front"] = float(
-            (zr < d[low] - 0.25).mean()
-        )  # reported only: room surfaces in front of the body
+        if zr.size:
+            out["inside"] = float(
+                ((np.abs(zr - d[low]) < 0.25) & ~floor[r[low], u[low]]).mean()
+            )
+            # reported only: room surfaces in front of the body
+            out["front"] = float((zr < d[low] - 0.25).mean())
+        else:  # nothing of the body below the hips is in the frame
+            out["inside"] = out["front"] = 0.0
     out["gap_m"] = float(min([np.linalg.norm(spot - q) for q in ctx["taken"]] + [9.9]))
     out["clear"] = bool(out["in_frame"] > 0.95 and out["sole_floor"] >= 0.8 and out["sole_depth"] >= 0.8
                         and out["inside"] < 0.03 and out["gap_m"] >= 0.6)  # fmt: skip
@@ -1038,7 +1040,7 @@ def build_figures(
         p = dict(name=m.name, gender=0.0 if sex == "m" else 1.0, sex=sex, height_m=height, pocket_drop=0.0,
                  cx_px=float(m.cx_px), feet_px=float(m.feet_px), paths=paths, ages=[v[1] for v in votes])  # fmt: skip
         _step(steps, "2 gender", m.name, gs, f"InsightFace votes {votes} -> {sex}", t0)
-        _step(steps, "2 height", m.name, hs, hd, time.time())
+        _step(steps, "2 height", m.name, hs, hd, t0)
         p["spot0"] = _floor_point(cam, p["cx_px"], p["feet_px"])
         people.append(p)
     # step 4 (rule): the turn towards the nearest other person, from the planned spots

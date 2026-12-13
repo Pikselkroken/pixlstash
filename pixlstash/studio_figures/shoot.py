@@ -106,7 +106,9 @@ def job(job_id: str) -> dict | None:
     """A copy of the job's state, or None for an id this server does not know."""
     with _jobs_lock:
         found = _jobs.get(job_id)
-        return dict(found) if found else None
+        if not found:
+            return None
+        return {**found, "notes": list(found["notes"])}
 
 
 def running() -> bool:

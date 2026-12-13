@@ -250,7 +250,13 @@ def window_rule(
     x0 = min(b[0] for b in boxes) / W
     x1 = max(b[2] for b in boxes) / W
     feet = [((b[0] + b[2]) / 2 / W, b[3] / H) for b in boxes]
-    fd = float(np.median([d[min(h - 1, int(fy * h)) - 3 : min(h, int(fy * h) + 3), int(fx * w)].mean() for fx, fy in feet]))  # fmt: skip
+
+    def foot_depth(fx: float, fy: float) -> float:
+        row = min(h - 1, max(0, int(fy * h)))
+        col = min(w - 1, max(0, int(fx * w)))
+        return float(d[max(0, row - 3) : min(h, row + 3), col].mean())
+
+    fd = float(np.median([foot_depth(fx, fy) for fx, fy in feet]))
     bright = (y >= np.percentile(y, 97)) & (y > 200)
     share = float(bright.mean())
     yy, xx = np.nonzero(bright)
