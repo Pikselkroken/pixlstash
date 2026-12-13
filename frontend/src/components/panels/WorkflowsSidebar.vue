@@ -338,6 +338,7 @@ function pickFacet(key, id, event) {
         class="sidebar-list-item"
         :class="{ active: op.lit }"
         :aria-current="op.lit ? 'page' : undefined"
+        data-guide="workflows.operations"
         @click="pickOperation(op.id)"
       >
         <span class="sidebar-list-icon" aria-hidden="true"
