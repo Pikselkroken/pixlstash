@@ -4197,6 +4197,10 @@ class AuthService:
                         status_code=403, content={"detail": COMFYUI_SCOPE_REFUSAL}
                     )
             elif token_scope is not None:
+                # The path the router matches on, as for the ComfyUI key above.
+                # Starlette's route patterns end in ``$``, which also matches
+                # before one trailing newline, so ``/x\n`` runs the route ``/x``.
+                routed_path = request.scope["path"].removesuffix("\n")
                 if token_scope.scope != "READ":
                     # ``READ`` is the only scope ``create_token`` will mint that
                     # reaches here, so anything else is a misconfigured row or a
@@ -4216,7 +4220,7 @@ class AuthService:
                 if token_scope.scope not in WRITE_ENABLED_SCOPES:
                     if (
                         request.method not in ("GET", "HEAD", "OPTIONS")
-                        and request.url.path not in READ_SAFE_POST_PATHS
+                        and routed_path not in READ_SAFE_POST_PATHS
                     ):
                         return JSONResponse(
                             status_code=403,
@@ -4226,8 +4230,8 @@ class AuthService:
                 # token, write-enabled or not: the restriction is about what a
                 # narrow credential may *see*, not about what it may change.
                 if request.method == "GET" and (
-                    request.url.path in READ_BLOCKED_GET_PATHS
-                    or request.url.path.startswith(READ_BLOCKED_GET_PREFIXES)
+                    routed_path in READ_BLOCKED_GET_PATHS
+                    or routed_path.startswith(READ_BLOCKED_GET_PREFIXES)
                 ):
                     return JSONResponse(
                         status_code=403,

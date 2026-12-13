@@ -77,6 +77,8 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select, update
+from starlette.datastructures import URL
+from starlette.requests import HTTPConnection
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
@@ -1059,6 +1061,42 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
             f"READ token should not restore pictures, got {r.status_code}: {r.text}"
         )
 
+    def test_a_post_is_judged_by_the_path_the_router_matches(self, library_env):
+        """A shortened ``request.url.path`` must not make a POST read-safe."""
+        client = TestClient(library_env.server.api)
+        headers = {"Authorization": f"Bearer {library_env.read_token}"}
+        body = {"picture_ids": library_env.picture_ids}
+        with patch.object(
+            HTTPConnection, "url", property(_url_as_starlette_1_8_built_it)
+        ):
+            allowed = client.post(
+                f"{API}/pictures/thumbnails", json=body, headers=headers
+            )
+            refused = client.post(
+                f"{API}/pictures/thumbnails%3F", json=body, headers=headers
+            )
+        assert allowed.status_code == 200, allowed.text
+        assert refused.status_code == 403, (
+            "a POST whose routed path is not read-safe passed the READ check, "
+            f"got {refused.status_code}: {refused.text}"
+        )
+        assert refused.json()["detail"] == "Token is read-only"
+
+
+def _url_as_starlette_1_8_built_it(connection) -> URL:
+    """``request.url`` as Starlette 1.6.0 to 1.8.x built it.
+
+    Those releases joined the decoded path to the query string and split the
+    result, so a decoded ``?`` or ``#`` ended ``request.url.path`` early while
+    ``scope["path"]``, the path the router matches, stayed whole. The pinned
+    release escapes both characters, so this stands in for the older ones.
+    """
+    url = f"http://testserver{connection.scope['path']}"
+    query = connection.scope.get("query_string", b"")
+    if query:
+        url += "?" + query.decode()
+    return URL(url)
+
 
 # ---------------------------------------------------------------------------
 # 2. READ token must not access owner-restricted endpoints
@@ -1082,6 +1120,17 @@ class TestReadTokenBlocksOwnerData(_SharedPictureLibrary):
             f"READ token should not read user config (contains secrets), "
             f"got {r.status_code}: {r.text}"
         )
+
+    def test_a_blocked_get_is_judged_by_the_path_the_router_matches(self, library_env):
+        """The router runs a literal route for its path plus one trailing newline."""
+        r = TestClient(library_env.server.api).get(
+            f"{API}/filesystem/browse%0A",
+            headers={"Authorization": f"Bearer {library_env.read_token}"},
+        )
+        assert r.status_code == 403, r.text
+        # The gate refuses this path as well, with its own detail, so the
+        # detail is what shows the READ belt refused it.
+        assert r.json()["detail"] == "Token is read-only"
 
     def test_cannot_list_tokens(self, library_env):
         """READ token must not enumerate the owner's other token metadata."""
