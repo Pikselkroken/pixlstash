@@ -1071,7 +1071,8 @@ class Vault:
         """Open a stored picture for a share link's recipient.
 
         :meth:`library_picture_path` with every link in the path resolved: the
-        file must lie inside one of :meth:`library_picture_roots`, each resolved
+        file must lie inside one of :meth:`library_picture_roots` (a reference
+        picture inside one of :meth:`reference_folder_roots`), each resolved
         too, or nothing is opened. :func:`open_within` opens it, so a link
         swapped in after the check fails the open, and what is read from the
         handle is the file that was checked.
@@ -1094,7 +1095,8 @@ class Vault:
         """:meth:`library_picture_path` for a share link's recipient.
 
         Also ``None`` when, with every link in the path resolved, the file lies
-        outside every one of :meth:`library_picture_roots`, each resolved too.
+        outside every one of :meth:`library_picture_roots` (for a reference
+        picture, every one of :meth:`reference_folder_roots`), each resolved too.
         For a route that reads the file by path to build something from it (a
         thumbnail, a crop, its metadata); the original's bytes are sent through
         :meth:`open_contained_picture`. A missing file inside the library still
@@ -1111,10 +1113,23 @@ class Vault:
         return None
 
     def _root_holding_target(self, path: str) -> Optional[str]:
-        """The resolved library root that holds *path* with its links resolved."""
+        """The resolved library root that holds *path* with its links resolved.
+
+        A reference picture (one outside ``image_root``) is held only by a
+        reference folder that does not hold ``image_root``, so a reference
+        picture is sent only from inside a reference folder.
+        """
         resolved = real_path(path)
-        for root in self.library_picture_roots():
-            folder = real_path(root)
+        if lexically_within(path, (self.image_root,)):
+            folders = [real_path(root) for root in self.library_picture_roots()]
+        else:
+            library = real_path(self.image_root)
+            folders = [
+                folder
+                for folder in map(real_path, self.reference_folder_roots())
+                if not is_within(library, folder)
+            ]
+        for folder in folders:
             if is_within(resolved, folder):
                 return folder
         return None

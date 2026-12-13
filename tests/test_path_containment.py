@@ -1783,6 +1783,107 @@ def test_a_share_recipient_is_not_sent_a_file_a_link_leads_to_outside_the_librar
     assert kept["range"].content == targets["in"][:4]
 
 
+def test_a_share_recipient_is_not_sent_a_library_file_a_reference_link_leads_to(
+    server, tmp_path
+):
+    """§13. A reference picture is held only by a reference folder: a link in
+    one that leads into the library's own folder is refused to a share link's
+    recipient, original and preview. Positive control: the library file itself,
+    shared as a library picture, is sent."""
+    name = "reference-link-target.png"
+    library_file = os.path.join(server.vault.image_root, name)
+    _write_distinct_png(Path(library_file))
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    os.symlink(library_file, folder / "link.png")
+    rf_id = _add_reference_folder(server, str(folder))
+    link_id = _add_picture(server, str(folder / "link.png"), rf_id, format="PNG")
+    library_id = _add_picture(server, name, format="PNG")
+    target = Path(library_file).read_bytes()
+
+    owner = _log_in(server)
+    anonymous = TestClient(server.api)
+    served = {}
+    try:
+        for pid in (link_id, library_id):
+            token = mint_read_token(
+                owner,
+                f"picture {pid}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                served[pid] = {
+                    "token": recipient.get(f"/pictures/{pid}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                    "thumbnail": recipient.get(f"/pictures/thumbnails/{pid}.webp"),
+                }
+            finally:
+                recipient.close()
+    finally:
+        anonymous.close()
+        owner.close()
+
+    refused, sent = served[link_id], served[library_id]
+    statuses = {route: answer.status_code for route, answer in refused.items()}
+    assert statuses == dict.fromkeys(refused, 404)
+    for route in ("token", "share link"):
+        assert target not in refused[route].content, route
+        assert sent[route].status_code == 200, route
+        assert sent[route].content == target, route
+
+
+def test_a_share_recipient_is_not_sent_a_library_file_through_a_folder_holding_the_library(
+    server,
+):
+    """§13. A reference folder that holds the library's own folder holds no
+    reference picture for a share link's recipient: a link at its top that
+    leads to a library file is refused."""
+    name = "outer-link-target.png"
+    library_file = os.path.join(server.vault.image_root, name)
+    _write_distinct_png(Path(library_file))
+    outer = os.path.dirname(server.vault.image_root)
+    link = os.path.join(outer, "outer-link.png")
+    os.symlink(library_file, link)
+    try:
+        rf_id = _add_reference_folder(server, outer)
+        link_id = _add_picture(server, link, rf_id, format="PNG")
+        owner = _log_in(server)
+        anonymous = TestClient(server.api)
+        try:
+            token = mint_read_token(
+                owner,
+                f"picture {link_id}",
+                resource_type="picture",
+                resource_id=link_id,
+                watermark=False,
+                strip_metadata=False,
+            )
+            recipient = bearer_client(server, token)
+            try:
+                answers = {
+                    "token": recipient.get(f"/pictures/{link_id}.png"),
+                    # Absolute, so the conftest leaves the path unprefixed.
+                    "share link": anonymous.get(f"http://testserver/share/{token}.png"),
+                }
+            finally:
+                recipient.close()
+        finally:
+            anonymous.close()
+            owner.close()
+    finally:
+        os.remove(link)
+
+    target = Path(library_file).read_bytes()
+    for route, answer in answers.items():
+        assert answer.status_code == 404, route
+        assert target not in answer.content, route
+
+
 def test_a_share_recipient_gets_nothing_built_from_a_file_a_link_leads_outside(
     server, tmp_path
 ):

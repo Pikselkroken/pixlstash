@@ -2643,13 +2643,15 @@ never on the read path:
   A share link's recipient (`/share/{slug}`, or a READ token tied to a picture,
   set, character or project: `filter_helpers.is_resource_scoped_request`) is
   sent an original only through `Vault.open_contained_picture`: with every link
-  in it resolved, the path must lie inside one of those roots, each resolved
-  too, and `path_utils.open_within` opens it, so a link swapped in after the
+  in it resolved, the path must lie inside one of those roots (a reference
+  picture inside a reference folder that does not hold `image_root`), each
+  resolved too, and
+  `path_utils.open_within` opens it, so a link swapped in after the
   check fails the open. The bytes sent come from that handle: on
   `/share/{slug}` and `GET /pictures/{id}.{ext}` (one byte range at most), and
   in the zip export, which copies each picture from it into the export's
-  private folder and leaves out one it refuses. A link that stays inside the
-  library is served to the recipient as its target. The serve
+  private folder and leaves out one it refuses. A link that stays inside those
+  roots is served to the recipient as its target. The serve
   route normalises the stored path once and checks and opens that same value: a
   `..` cannot be checked in one spelling and opened in another. The reference
   and root scans index such links as they did before this change. What keeps the
@@ -2668,7 +2670,8 @@ never on the read path:
   ComfyUI workflow and recipe, and the LoRA list of `/pictures/workflows`)
   take the path from `routes/_helpers.picture_path_for`. For the recipient it
   answers `Vault.contained_picture_path`, which is also `None` when a link in
-  the path leads outside every resolved root. Those routes then read the file
+  the path leads outside every resolved root (for a reference picture, every
+  reference folder that does not hold `image_root`). Those routes then read the file
   by path, so the check and the read are two steps; what they send is built
   from the file, never the file itself.
 - **Blocklists and reachability verdicts read the raw rows.**
