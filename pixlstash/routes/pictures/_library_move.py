@@ -138,9 +138,11 @@ def _read_source(session: Session, ids: list[int]):
     return rows, locked_picture_ids(session, list(pictures))
 
 
-def _copy_into(target, source_root: str, row) -> str:
+def _copy_into(target, source, row) -> str:
     """Put one picture into *target*. Returns ``new``, ``duplicate`` or ``scrapheaped``."""
-    source_path = ImageUtils.resolve_picture_path(source_root, row.file_path)
+    source_path = source.library_picture_path(row.file_path)
+    if source_path is None:
+        raise FileNotFoundError(f"Picture {row.id} has no file in this library.")
     with open(source_path, "rb") as handle:
         data = handle.read()
     ext = os.path.splitext(row.file_path)[1].lower()
@@ -245,7 +247,7 @@ def register_routes(router, server):
                     if row.id in locked:
                         continue
                     try:
-                        outcomes[row.id] = _copy_into(target, source.image_root, row)
+                        outcomes[row.id] = _copy_into(target, source, row)
                     except Exception:
                         # Left where it is: nothing here is touched until the
                         # copy is committed there.
