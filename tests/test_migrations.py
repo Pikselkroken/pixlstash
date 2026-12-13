@@ -2795,6 +2795,27 @@ def test_0164_turns_segment_boxes_onto_the_picture_as_shown():
     assert boxes == expected
 
 
+def test_0164_leaves_a_segment_row_with_no_box_alone():
+    """A Segment row with a NULL box, on a photo whose boxes 0164 turns, is
+    kept as it is and does not stop the upgrade.
+    """
+    photo = dict(format="JPEG", is_video=0, width=40, height=24, orientation=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, {"unboxed.jpg": photo}, [5, 3, 17, 9])
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("UPDATE detection SET bbox = NULL")
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT bbox FROM detection").fetchall() == [(None,)]
+
+
 def test_0164_deletes_the_segment_boxes_of_a_rotated_picture():
     """A picture named by a rotate in the operation log loses its Segment rows,
     whatever its orientation; a picture no rotate names keeps its row.

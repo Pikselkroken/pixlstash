@@ -20,6 +20,7 @@ import { nextTick, h } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
+  appendShareToken: vi.fn((url) => url),
   onSessionReset: () => () => {},
   sessionContext: { value: null },
   apiClient: {
@@ -27,9 +28,10 @@ vi.mock("../../utils/apiClient", () => ({
     post: vi.fn().mockResolvedValue({ data: {} }),
   },
   isReadOnly: { value: false },
+  appendShareToken: vi.fn((url) => url),
 }));
 
-import { apiClient } from "../../utils/apiClient";
+import { apiClient, appendShareToken } from "../../utils/apiClient";
 import ReviewBinaryCard from "./ReviewBinaryCard.vue";
 import ReviewPairCard from "./ReviewPairCard.vue";
 import ReviewDecisionBar from "./ReviewDecisionBar.vue";
@@ -117,9 +119,14 @@ beforeEach(() => {
   setActivePinia(createPinia());
   window.localStorage.clear();
   vi.clearAllMocks();
+  appendShareToken.mockImplementation((url) => url);
   apiClient.get.mockResolvedValue({ data: [] });
   apiClient.post.mockResolvedValue({ data: {} });
+  appendShareToken.mockImplementation((url) => url);
 });
+
+// Stands in for an active share token, so a test can see which URLs carry it.
+const withToken = (url) => `${url}${url.includes("?") ? "&" : "?"}token=t`;
 
 describe("ReviewBinaryCard", () => {
   it("mounts a remove suggestion with neighbours and the tagger line", () => {
@@ -238,6 +245,45 @@ describe("ReviewBinaryCard", () => {
     );
   });
 
+  it("keeps the last thumbnails on screen while the next batch read is pending", async () => {
+    apiClient.post.mockResolvedValueOnce({
+      data: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } },
+    });
+    const w = mount(ReviewBinaryCard, {
+      props: { item: binaryItem({ picture_ext: null }) },
+      global: globalOpts,
+    });
+    await flushPromises();
+    apiClient.post.mockReturnValueOnce(new Promise(() => {}));
+    await w.setProps({
+      item: binaryItem({ id: 2, picture_ext: null, neighbors: [{ picture_id: 31, has: false }] }),
+    });
+    // Same picture, the read for the new neighbours still out: no blank flash.
+    expect(w.find(".rs-bin-img").attributes("src")).toBe(
+      "http://backend.test/pictures/thumbnails/10.webp?v=a",
+    );
+  });
+
+  it("puts the share token on the card's image and thumbnail URLs", async () => {
+    appendShareToken.mockImplementation((url) =>
+      url.includes("?") ? `${url}&token=t` : `${url}?token=t`,
+    );
+    apiClient.post.mockResolvedValueOnce({
+      data: { 10: { thumbnail: "/pictures/thumbnails/10.webp?v=a" } },
+    });
+    const w = mount(ReviewBinaryCard, {
+      props: { item: binaryItem() },
+      global: globalOpts,
+    });
+    await flushPromises();
+    expect(w.find(".rs-bin-img").attributes("src")).toBe(
+      "http://backend.test/pictures/10.jpg?token=t",
+    );
+    expect(w.findAll(".rs-thumb-img")[0].attributes("src")).toBe(
+      "http://backend.test/pictures/thumbnails/11.webp?token=t",
+    );
+  });
+
   it("keeps the plain thumbnail URLs when the batch read fails", async () => {
     apiClient.post.mockRejectedValue(new Error("thumbnail batch failed"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -249,6 +295,23 @@ describe("ReviewBinaryCard", () => {
       "http://backend.test/pictures/thumbnails/13.webp",
     ]);
     warn.mockRestore();
+  });
+
+  it("puts the share token on the picture and thumbnail URLs", async () => {
+    appendShareToken.mockImplementation(withToken);
+    apiClient.post.mockResolvedValue({
+      data: { 11: { thumbnail: "/pictures/thumbnails/11.webp?v=b" } },
+    });
+    const w = mount(ReviewBinaryCard, { props: { item: binaryItem() }, global: globalOpts });
+    await flushPromises();
+    expect(w.find(".rs-bin-img").attributes("src")).toBe(
+      "http://backend.test/pictures/10.jpg?token=t",
+    );
+    expect(w.findAll(".rs-thumb-img").map((img) => img.attributes("src"))).toEqual([
+      "http://backend.test/pictures/thumbnails/11.webp?v=b&token=t",
+      "http://backend.test/pictures/thumbnails/12.webp?token=t",
+      "http://backend.test/pictures/thumbnails/13.webp?token=t",
+    ]);
   });
 });
 
@@ -304,6 +367,17 @@ describe("ReviewPairCard", () => {
     expect(w.find(".rs-lock-badge").exists()).toBe(false);
   });
 
+  it("asks for no thumbnail of a missing twin", async () => {
+    apiClient.post.mockClear();
+    mount(ReviewPairCard, {
+      props: { item: pairItem({ twin_picture_id: null, twin_ext: null }) },
+      global: globalOpts,
+    });
+    await flushPromises();
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    expect(apiClient.post.mock.calls[0][1]).toEqual({ ids: [20] });
+  });
+
   it("takes a pane's thumbnail from the batch read", async () => {
     apiClient.post.mockResolvedValue({
       data: {
@@ -322,6 +396,23 @@ describe("ReviewPairCard", () => {
     await suspect.trigger("error");
     expect(suspect.attributes("src")).toBe(
       "http://backend.test/pictures/thumbnails/20.webp?v=a",
+    );
+  });
+
+  it("puts the share token on both panes' URLs", async () => {
+    appendShareToken.mockImplementation(withToken);
+    apiClient.post.mockResolvedValue({
+      data: { 21: { thumbnail: "/pictures/thumbnails/21.webp?v=b" } },
+    });
+    const w = mount(ReviewPairCard, {
+      props: { item: pairItem({ twin_ext: null }) },
+      global: globalOpts,
+    });
+    await flushPromises();
+    const [suspect, twin] = w.findAll(".rs-pair-img");
+    expect(suspect.attributes("src")).toBe("http://backend.test/pictures/20.jpg?token=t");
+    expect(twin.attributes("src")).toBe(
+      "http://backend.test/pictures/thumbnails/21.webp?v=b&token=t",
     );
   });
 });

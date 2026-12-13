@@ -157,8 +157,8 @@ const props = defineProps({
   widths: { type: Array, default: () => [] },
   hidden: { type: Boolean, default: false },
   readOnly: { type: Boolean, default: false },
-  // Ids Ctrl/Cmd-clicked, in the order picked: what the right-click menu
-  // acts on when it is opened on one of them.
+  // Ids Ctrl/Cmd- or Shift-clicked, in the order picked: what the right-click
+  // menu acts on when it is opened on one of them.
   pickedIds: { type: Array, default: () => [] },
 });
 
@@ -169,6 +169,7 @@ const emit = defineEmits([
   "visible-range",
   "stack-move",
   "pick",
+  "pick-range",
   "context-menu",
 ]);
 
@@ -182,9 +183,11 @@ function pickNumber(item) {
   return at === -1 ? "" : String(at + 1);
 }
 
-// Ctrl or Cmd picks a thumb; a plain click goes to it.
+// Ctrl or Cmd picks a thumb, Shift picks the run up to it; a plain click goes
+// to it.
 function onThumbClick(item, event) {
-  if (event.ctrlKey || event.metaKey) emit("pick", item);
+  if (event.shiftKey) emit("pick-range", item);
+  else if (event.ctrlKey || event.metaKey) emit("pick", item);
   else emit("select", item.index);
 }
 

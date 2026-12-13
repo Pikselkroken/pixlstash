@@ -1014,7 +1014,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/v1/pictures/{id}.{ext}"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/{id}/metadata"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/{id}/character_likeness"): RoutePolicy(
-        _PIC, id_param="id"
+        _PIC,
+        id_param="id",
+        character_query_params=("reference_character_id", "character_id"),
     ),
     ("GET", "/api/v1/pictures/{id}/detections"): RoutePolicy(_PIC, id_param="id"),
     ("GET", "/api/v1/pictures/{id}/faces"): RoutePolicy(_PIC, id_param="id"),
@@ -1274,6 +1276,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     ("GET", "/api/v1/pictures/{id}/tags"): RoutePolicy(_PIC, id_param="id"),
     ("DELETE", "/api/v1/pictures/{id}/tags/{tag_id}"): RoutePolicy(_PIC, id_param="id"),
     ("POST", "/api/v1/pictures/{id}/tags/remove_all"): RoutePolicy(_PIC, id_param="id"),
+    ("POST", "/api/v1/pictures/tags/bulk_add"): RoutePolicy(
+        _PIC, body_ids="picture_ids"
+    ),
     ("POST", "/api/v1/pictures/tags/bulk_remove"): RoutePolicy(
         _PIC, body_ids="picture_ids"
     ),
@@ -2633,6 +2638,11 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         id_param="picture_id",
     ),
     ("POST", "/api/v1/pictures/{picture_id}/skin-detail/face-map"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    # Returns the original's id only when that picture is in the token's scope too.
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/original"): RoutePolicy(
         _PIC,
         id_param="picture_id",
     ),
