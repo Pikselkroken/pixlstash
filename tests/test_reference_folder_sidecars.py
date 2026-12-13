@@ -2807,6 +2807,47 @@ def test_a_relocation_between_drives_removes_a_folder_only_once_its_copy_is_on_d
         assert removed.get(sub) is True
 
 
+@pytest.mark.parametrize("folder", [False, _FAILED_FOLDER_FLUSH])
+def test_a_failed_flush_keeps_a_copy_whose_source_went(
+    server, tmp_path, monkeypatch, folder
+):
+    """Another program removes the picture once the move has copied its bytes
+    to another drive, and then the copy's flush, or its folder's, fails. The
+    move fails, and the copy, the one left of the picture, stays."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy, real_fsync = getattr(shutil, _COPY_BYTES), os.fsync
+
+    def remove_the_source_after_its_bytes(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        os.remove(src)
+        return copied
+
+    def refuse_the_flush(fd):
+        # The folder's flush fails once the copy has the picture's name.
+        is_folder = stat.S_ISDIR(os.fstat(fd).st_mode)
+        if is_folder == folder and (not folder or "cat.png" in os.listdir(fd)):
+            raise OSError(errno.EIO, "the disk refused the flush")
+        real_fsync(fd)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, remove_the_source_after_its_bytes)
+    monkeypatch.setattr(os, "fsync", refuse_the_flush)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), list(_contents(dest_dir).values())) == (
+        {},
+        [picture],
+    )
+
+
 def test_reference_folder_file_operations_reject_read_tokens(server, tmp_path):
     owner_client = _login_client(server)
     token_client = TestClient(server.api)

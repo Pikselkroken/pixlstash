@@ -527,12 +527,16 @@ def create_router(server) -> APIRouter:
                         " keeps its bytes without them.",
                         source,
                     )
-            # A symlink is copied as the link, which cannot be opened to flush.
-            if not os.path.islink(staged):
-                _flush_copy(staged)
         except Exception:
             discard_partial(staged)
             raise
+        # A symlink is copied as the link, which cannot be opened to flush.
+        if not os.path.islink(staged):
+            try:
+                _flush_copy(staged)
+            except OSError:
+                _discard_copy(source, staged, copied)
+                raise
         return staged, copied
 
     def _discard_copy(source: str, staged: str, copied: tuple | None) -> None:
@@ -605,7 +609,15 @@ def create_router(server) -> APIRouter:
             # journal orders the writes of two drives.
             _fsync_directory(os.path.dirname(destination))
         except OSError:
-            unlink_source(destination, published)
+            if file_signature(source) == copied:
+                unlink_source(destination, published)
+            else:
+                logger.warning(
+                    "Kept %s, the only copy left of %s: that file was gone or"
+                    " replaced once it was copied.",
+                    destination,
+                    source,
+                )
             raise
         if unlink_source(source, copied):
             return
