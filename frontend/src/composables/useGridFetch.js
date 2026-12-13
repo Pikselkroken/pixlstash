@@ -1662,12 +1662,15 @@ export function useGridFetch(
         // A removal on the server while a batch was read, before the grid
         // applied it, lands that batch's rows a cell off: a picture shows
         // twice, or the stream ends short. The pill offers the reload; it needs
-        // ids, so a short end alone gives the rows read after the shift.
-        if (shownTwice.size) {
-          wsStore.addSortChangedExternalIds([...shownTwice]);
-        } else if (trimmed) {
-          wsStore.addSortChangedExternalIds(shortBatchIds);
+        // ids, so a short end alone gives the rows read after the shift, or the
+        // last row shown when that batch brought none.
+        let driftIds = [...shownTwice];
+        if (!driftIds.length && trimmed) {
+          driftIds = shortBatchIds.length
+            ? shortBatchIds
+            : allGridImages.value.slice(-1).map((img) => img.id);
         }
+        wsStore.addSortChangedExternalIds(driftIds);
         fetchPhaseTimings.postProcessMs = Math.max(
           0,
           getNowMs() - postProcessStartedAt,

@@ -316,6 +316,23 @@ describe("useGridFetch streaming path", () => {
     expect(useWsStore().sortChangedExternalIds).toEqual([21, 22, 23]);
   });
 
+  it("raises the refresh pill when the batch that comes back short brings no row", async () => {
+    // One picture goes on the server after the first batch: the batch at 200
+    // then finds nothing, and the grid keeps 200 cells that may be stale.
+    getPictureCount.mockResolvedValue({ count: 201 });
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+      const pictures = Array.from({ length: 200 }, (_, i) => ({ id: i + 1 }))
+        .slice(offset, offset + batchLimit);
+      return Promise.resolve({ pictures });
+    });
+    const { grid, refs } = makeHarness();
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(refs.allGridImages.value).toHaveLength(200);
+    expect(useWsStore().sortChangedExternalIds).toEqual([200]);
+  });
+
   it("raises no refresh pill when the stream fills every cell once", async () => {
     // The first batch asks for more rows than a small view has.
     getPictureCount.mockResolvedValue({ count: 3 });
