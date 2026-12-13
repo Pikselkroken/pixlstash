@@ -53,13 +53,26 @@ def glue(name: str, n: int) -> str:
     return f"{name} is the person in <Picture {n}>."
 
 
+def _lower_first(text: str) -> str:
+    """*text* with its first letter lower case, unless its first word is an
+    acronym ("LED strip top" stays as it is)."""
+    first = text.split(" ", 1)[0]
+    if len(first) > 1 and first.isupper():
+        return text
+    return text[0].lower() + text[1:]
+
+
+def _upper_first(text: str) -> str:
+    return text[0].upper() + text[1:] if text else text
+
+
 def clause(name: str, outfit: str) -> str:
     """'<name> wears <outfit>.', the outfit's first letter lower case; empty
     for a person with no outfit text."""
     text = (outfit or "").strip().rstrip(".")
     if not text:
         return ""
-    return f"{name} wears {text[0].lower()}{text[1:]}."
+    return f"{name} wears {_lower_first(text)}."
 
 
 def _and(names: list[str]) -> str:
@@ -85,7 +98,7 @@ def scene_words(
         if (setting.get(key) or "").strip()
     ]
     if conditions:
-        lines.append(f"{', '.join(conditions).capitalize()}.")
+        lines.append(f"{_upper_first(', '.join(conditions))}.")
     happening = (setting.get("happening") or "").strip().rstrip(".")
     if happening:
         lines.append(f"Around them: {happening}.")

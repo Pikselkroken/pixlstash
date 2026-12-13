@@ -235,6 +235,8 @@ def _remove_older_pins(folder: Path) -> None:
     for other in folder.parent.iterdir():
         if other == folder or not other.is_dir() or other.name.startswith("."):
             continue
+        if not (other / _COMPLETE).is_file():
+            continue  # not a finished pin set: another process's, half made
         try:
             shutil.rmtree(other)
             logger.info("Removed the older 3D figure packages in %s", other)

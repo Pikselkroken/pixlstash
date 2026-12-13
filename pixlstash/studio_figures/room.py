@@ -337,6 +337,9 @@ def camera(frame: Image.Image, steps: list[dict]) -> dict:
         rows = np.arange(h)[:, None] * np.ones((1, w))
         sel = floor & (rows > out["vp_y"] + 0.04 * h)
         est = Z[sel] * (rows[sel] - out["vp_y"]) / fpx
+        est = est[np.isfinite(est)]
+        if est.size < 10:  # the defaults below, as for a Depth Pro failure
+            raise ValueError(f"only {est.size} usable floor pixels for the eye height")
         eye = float(np.median(est))
         q1, q3 = np.percentile(est, [25, 75])
         out.update(f_px=fpx, eye_m=eye, depth_m=Z.astype(np.float32))

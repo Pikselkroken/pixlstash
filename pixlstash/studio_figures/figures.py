@@ -1094,7 +1094,7 @@ def build_figures(
             t0,
         )
         _step(steps, "5 colours", p["name"], "rule" if all(s == "rule" for _, s in col.values()) else "default",
-              ", ".join(f"{m} {c} ({s})" for m, (c, s) in col.items()), time.time())  # fmt: skip
+              ", ".join(f"{m} {c} ({s})" for m, (c, s) in col.items()), t0)  # fmt: skip
         if coat:
             coat_txt = (
                 f"upper garment {coat} -> {'coat skirt' if p['coat'] else 'no skirt'}"
@@ -1107,7 +1107,7 @@ def build_figures(
             p["name"],
             "rule" if coat else "default",
             coat_txt,
-            time.time(),
+            t0,
         )
     # steps 4 to 6: pose, dress, place and check, one person at a time (later people avoid earlier ones)
     room_ctx = None

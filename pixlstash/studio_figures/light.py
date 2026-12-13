@@ -36,6 +36,18 @@ logger = get_logger(__name__)
 
 SOFT_MAX = 0.35  # idea 18's contrast_log below this: soft light
 OUT = (2720, 1536)  # the floor is read at the Studio takes' size (idea 18's OUT)
+
+
+def floor_size(width: int, height: int) -> tuple[int, int]:
+    """The size the floor is read at: OUT's width, the frame's own shape.
+
+    Floor's one focal length serves both axes, so the frame is never
+    squeezed: a 16:9 frame reads at 2720 x 1530, within 0.4% of idea 18's
+    2720 x 1536.
+    """
+    return OUT[0], round(OUT[0] * height / width)
+
+
 LEG_M = 0.12  # the width of a thin standing thing, in metres (idea 18)
 RADII = np.linspace(0.04, 0.30, 14)
 ANG = np.deg2rad(np.arange(0, 360, 10))
@@ -204,8 +216,9 @@ def shadow_reading(frame: Image.Image, room: Room) -> dict:
     Returns:
         The reading, with bases (the number of feet found), contrast_log and the lobe values.
     """
-    im = frame.convert("RGB").resize(OUT, Image.LANCZOS)
-    geo = Floor(room)
+    size = floor_size(*frame.size)
+    im = frame.convert("RGB").resize(size, Image.LANCZOS)
+    geo = Floor(room, size)
     floor = np.isin(parse(im, ADE_MODEL), ADE_FLOOR)
     logy = np.log(lum(im) + 1e-3)
     s = shading(logy, floor, geo)

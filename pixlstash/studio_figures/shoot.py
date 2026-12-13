@@ -151,7 +151,10 @@ def start(
         except Exception as exc:
             logger.exception("The 3D figure shoot of scene %s stopped", plan.scene_id)
             _update(
-                job_id, state="failed", error=str(getattr(exc, "detail", None) or exc)
+                job_id,
+                state="failed",
+                step="Failed",
+                error=str(getattr(exc, "detail", None) or exc),
             )
         finally:
             _one_at_a_time.release()

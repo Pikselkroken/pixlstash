@@ -160,6 +160,9 @@ def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", "/somewhere")
     monkeypatch.setenv("PIXLSTASH_TEST_TOKEN", "test-token")
     (tmp_path / "olderpins").mkdir()
+    (tmp_path / "olderpins" / ".complete").write_text("done")
+    # Another process's pin set, still being made: never swept.
+    (tmp_path / "halfmade").mkdir()
     folder = tmp_path / "newpins"
     assert extra._pip_install(folder) is None
     for flag in ("--no-deps", "--only-binary=:all:", "--require-hashes", "--target"):
@@ -167,7 +170,7 @@ def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
     assert "PYTHONPATH" not in seen["env"] and "PIXLSTASH_TEST_TOKEN" not in seen["env"]
     assert (folder / ".complete").is_file() and (folder / "anny").is_dir()
     assert not (tmp_path / "olderpins").exists()
-    assert [p.name for p in tmp_path.iterdir()] == ["newpins"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["halfmade", "newpins"]
 
     monkeypatch.setattr(
         extra.subprocess,
@@ -238,3 +241,18 @@ def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_p
     assert shoot._face_reference(shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])) == b
     with pytest.raises(RuntimeError, match="No face was found in any of Ann"):
         shoot._face_reference(shoot.CastPlan("Ann", [a], [0, 0, 1, 1]))
+
+
+def test_an_acronym_keeps_its_capitals_in_the_words():
+    assert prompt.clause("Ann", "LED strip top") == "Ann wears LED strip top."
+    assert prompt.clause("Ann", "Denim jacket") == "Ann wears denim jacket."
+    assert prompt.scene_words(["Ann"], "", {}, {"time": "LED-lit evening"}) == (
+        "Ann. LED-lit evening."
+    )
+
+
+def test_the_floor_is_read_at_the_frame_s_own_shape():
+    from pixlstash.studio_figures import light
+
+    assert light.floor_size(2560, 1440) == (2720, 1530)
+    assert light.floor_size(1200, 1200) == (2720, 2720)

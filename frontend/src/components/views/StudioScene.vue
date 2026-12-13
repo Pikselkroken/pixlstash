@@ -1982,6 +1982,13 @@ async function readFigures() {
     }
   } catch (e) {
     console.warn("Couldn't read whether the 3D figure packages are installed", e);
+    // Ask again while nothing has been read yet (Shoot is off with no hint),
+    // or an install or an untracked shoot may still be going.
+    const waiting =
+      !figures.value ||
+      figures.value.installing ||
+      (figures.value.running && figureJob.value?.state !== "running");
+    if (waiting) installTimer = setTimeout(readFigures, POLL_MS);
   }
 }
 watch(figuresRoute, (on) => on && readFigures(), { immediate: true });
@@ -2039,6 +2046,7 @@ async function followFigureShoot(jobId) {
     if (e?.response?.status === 404) {
       figureJob.value = null;
       shootError.value = "The server restarted during the 3D figure shoot. Please shoot again.";
+      readFigures();
       return;
     }
     console.warn("Couldn't read how the 3D figure shoot is going", jobId, e);
@@ -2046,6 +2054,8 @@ async function followFigureShoot(jobId) {
     if (figureReadFailures >= FIGURE_READ_TRIES) {
       figureJob.value = null;
       shootError.value = "Lost track of the 3D figure shoot. Its picture joins the takes if it finishes.";
+      // Status polling takes over: it reloads the scene when the shoot ends.
+      readFigures();
       return;
     }
     figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
