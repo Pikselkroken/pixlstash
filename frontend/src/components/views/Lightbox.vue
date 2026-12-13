@@ -2221,7 +2221,8 @@ function setLightboxImageById(nextId) {
  * `initialImageId` move found nothing and did nothing. Its grid row is read by
  * id and slotted in after the picture the run started from, so next/prev and
  * the filmstrip agree with what is on screen; then the grid is told, so the
- * URL follows. A run's own result comes through here too (`showRunResult`),
+ * URL follows. Its stack is re-read too, so every member's count and place
+ * match what the run left (the stack chip hides while they disagree). A run's own result comes through here too (`showRunResult`),
  * which first checks the reader is still on the picture it was made from.
  */
 async function showEditResult(id, sourceId) {
@@ -2266,6 +2267,13 @@ async function showEditResult(id, sourceId) {
   }
   setLightboxImageById(idKey);
   void ensureLightboxFilmstripForImage();
+  // Stacking the result moved the rest of its stack too: the picture it was
+  // made from into a new stack, or every member to a new count and place.
+  // The snapshot still holds those rows as they were, and the stack chip
+  // stays hidden while its count and the members it finds disagree. Re-read
+  // the stack and place every member, as for a stack change from elsewhere.
+  // Always: a row already in the snapshot may predate the stacking.
+  void placeStackChangeFromElsewhere([idKey]);
   if (beforeSrc) {
     compare.value = { resultId: idKey, beforeSrc, beforeId: String(sourceId) };
     comparePosition.value = 50;
@@ -6048,6 +6056,9 @@ let stackChangeRead = 0;
  *
  * Only the newest read is applied, and it reads every picture still waiting,
  * so a slow read can neither undo a newer change nor lose an older one.
+ *
+ * A result shown here that stacked itself with its original (showEditResult)
+ * goes through this too: the server moved the other members, not this window.
  *
  * @param {Array<number|string>} pictureIds - every picture the change moved.
  */
