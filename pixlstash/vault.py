@@ -89,10 +89,7 @@ from pixlstash.services.managed_model_store import (
     find_download_folder,
     refused_by_path_rules,
 )
-from pixlstash.services.model_shelf_service import (
-    fetch_attachments,
-    replace_attachments_in_session,
-)
+from pixlstash.services.model_shelf_service import replace_attachments_in_session
 from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME
@@ -135,8 +132,11 @@ def _move_trained_attachment(
     """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
     Every other attachment each model carries is kept: each write is a full
-    replacement, so it is built from what the model holds now. A run of neither
-    a set nor a character attaches nothing.
+    replacement, so it is built from what the model holds now. The reads and
+    the writes are one writer task, so no other attachment write lands between
+    them. A write that names a set or character gone from the vault is refused,
+    and the refusal undoes the others. A run of neither a set nor a character
+    attaches nothing.
 
     Returns:
         Each model written, and whether it held the run's set or character
@@ -145,33 +145,34 @@ def _move_trained_attachment(
     entity = _trained_entity(run)
     if entity is None:
         return []
-    writes, before = [], []
-    held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
-    kept = [(a["entity_type"], a["entity_id"]) for a in held]
-    if entity not in kept:
-        writes.append((new_sha, kept + [entity]))
-        before.append((new_sha, False))
-    for old_sha in old_shas:
-        held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
-        kept = [(a["entity_type"], a["entity_id"]) for a in held]
-        if entity in kept:
-            writes.append((old_sha, [e for e in kept if e != entity]))
-            before.append((old_sha, True))
-    _write_attachments(vault, writes)
-    return before
 
+    def write(session: Session) -> list[tuple[str, bool]]:
+        def held_by(sha256: str) -> list[tuple[str, int]]:
+            return [
+                tuple(row)
+                for row in session.exec(
+                    select(
+                        AdapterAttachment.entity_type, AdapterAttachment.entity_id
+                    ).where(AdapterAttachment.adapter_sha256 == sha256)
+                ).all()
+            ]
 
-def _write_attachments(vault, writes: list[tuple[str, list[tuple[str, int]]]]) -> None:
-    """Give each model in *writes* its attachments, in one transaction: a write
-    that names a set or character gone from the vault is refused, and the
-    refusal undoes the others."""
-
-    def write(session: Session) -> None:
+        writes, before = [], []
+        kept = held_by(new_sha)
+        if entity not in kept:
+            writes.append((new_sha, kept + [entity]))
+            before.append((new_sha, False))
+        for old_sha in old_shas:
+            kept = held_by(old_sha)
+            if entity in kept:
+                writes.append((old_sha, [e for e in kept if e != entity]))
+                before.append((old_sha, True))
         for sha256, wanted in writes:
             replace_attachments_in_session(session, sha256, wanted)
         session.commit()
+        return before
 
-    vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+    return vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
 
 
 def _put_back_trained_attachment(
