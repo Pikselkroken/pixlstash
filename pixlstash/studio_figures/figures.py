@@ -976,7 +976,9 @@ def _step(
         seconds=round(time.time() - t0, 2),
     )
     steps.append(rec)
-    logger.info("[%s] %s: %s (%s s) %s", name, item, status, rec["seconds"], detail)
+    # Not the detail or the person's name: a detail can carry InsightFace's
+    # estimated sex and ages, which stay in the step record and off the log.
+    logger.info("Figure step %s: %s (%s s)", name, status, rec["seconds"])
 
 
 def _camera(room: Room) -> _Camera:

@@ -174,7 +174,8 @@ def _update(job_id: str, **changes) -> None:
 
 
 def _note(job_id: str, text: str) -> None:
-    logger.info("3D figure shoot %s: %s", job_id, text)
+    # The note names people; it reaches the owner through the job, not the log.
+    logger.info("3D figure shoot %s added a note", job_id)
     with _jobs_lock:
         if job_id in _jobs:
             _jobs[job_id]["notes"] = [*_jobs[job_id]["notes"], text]
@@ -483,7 +484,7 @@ def _face_reference(member: CastPlan) -> Path:
         try:
             swap.head_picture(path)
         except ValueError as exc:
-            logger.info("Skipping %s's reference %s: %s", member.name, path, exc)
+            logger.info("Skipping reference picture %s: %s", path, exc)
             continue
         return path
     raise RuntimeError(
