@@ -815,20 +815,18 @@
             zoomAnnouncement
           }}</span>
 
-          <!-- Both hints stand down while a receipt is up: they are ambient
-               teaching with no deadline, the receipt is feedback on a committed
-               action that expires. "Click or Space to show controls" under an
-               Undo button is worse than redundant, because that click is not
-               the click the user wants. They return when the receipt retires. -->
+          <!-- Both hints (this one and the chrome hint under the filmstrip)
+               stand down while a receipt is up: they are ambient teaching with
+               no deadline, the receipt is feedback on a committed action that
+               expires. "Click or Space to show controls" beside an Undo button
+               is worse than redundant, because that click is not the click the
+               user wants. They return when the receipt retires. -->
           <div
             v-if="swipeHintVisible && !hasReceipt"
             class="lightbox-swipe-hint"
           >
             <v-icon size="18">mdi-swap-horizontal</v-icon>
             <span>Swipe to navigate</span>
-          </div>
-          <div v-if="chromeHidden && !hasReceipt" class="lightbox-chrome-hint">
-            <span>Click or <kbd>Space</kbd> to show controls</span>
           </div>
         </div>
 
@@ -1050,6 +1048,11 @@
           />
         </template>
       </LightboxFilmstrip>
+      <!-- In the hidden filmstrip's place: the band keeps its room, so the
+           picture never moves when the chrome goes. -->
+      <div v-if="chromeHidden && !hasReceipt" class="lightbox-chrome-hint">
+        <span>Click or <kbd>Space</kbd> to show controls</span>
+      </div>
       </div>
       <!-- The shared inspector (shell contract rule 8), in its lightbox
            variant: dark in both themes. It stands where the right rail stands,
@@ -1463,6 +1466,7 @@ import {
 } from "../../api/characters";
 import {
   createStack,
+  getStack,
   listStackPictures,
   setStackOrder,
 } from "../../api/stacks";
@@ -1616,6 +1620,9 @@ const props = defineProps({
   orientationUpdate: { type: Object, default: () => ({}) },
   // Signals a "Detect faces again" landed for the named pictures (`faces`).
   facesUpdate: { type: Object, default: () => ({}) },
+  // Signals pictures were stacked, merged or unstacked in another tab or
+  // window (`stack_id`).
+  stackUpdate: { type: Object, default: () => ({}) },
   // Signals the live stream reopened, so any of the signals above may have
   // been missed.
   resync: { type: Object, default: () => ({}) },
@@ -1660,6 +1667,7 @@ const {
   textUpdate,
   orientationUpdate,
   facesUpdate,
+  stackUpdate,
   resync,
   showStacks,
   showProblemIcon,
@@ -3532,8 +3540,25 @@ watch(
     if (!open.value || !entry) return;
     if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
     deletedHere.pop();
-    frozenAllImages.value = entry.images;
-    lightboxExpandedStackMembers.value = entry.members;
+    // The order from before the delete, with each picture that stayed as it
+    // is now: a rating or heart given since then is kept.
+    const byId = (list) =>
+      new Map((list ?? []).map((item) => [String(item?.id), item]));
+    const rows = byId(lightboxImages.value);
+    frozenAllImages.value = entry.images.map(
+      (item) => rows.get(String(item?.id)) ?? item,
+    );
+    const nextMembers = new Map();
+    for (const [stackId, members] of entry.members) {
+      const now = byId(lightboxExpandedStackMembers.value.get(stackId)?.images);
+      nextMembers.set(stackId, {
+        ...members,
+        images: (members?.images ?? []).map(
+          (m) => now.get(String(m?.id)) ?? m,
+        ),
+      });
+    }
+    lightboxExpandedStackMembers.value = nextMembers;
     const signatures = new Map(lightboxStackSignatures.value);
     for (const key of signatures.keys()) {
       signatures.set(key, getLightboxStackSignature(key));
@@ -3705,8 +3730,10 @@ function handleKeydown(e) {
     }
   }
 
-  // When chrome is hidden, only Space and Escape reveal it - other keys still
-  // navigate/act but don't bring the chrome back.
+  // With the chrome hidden, Space and Escape only bring it back and the arrows
+  // step without it. Every other key is a hotkey: the chrome comes back first,
+  // then the key does its job below (T, E, S, a digit...). A key held with
+  // Ctrl, Alt or Meta is the browser's or the system's and leaves it hidden.
   if (chromeHidden.value) {
     if (e.key === " " || e.key === "Spacebar") {
       e.preventDefault();
@@ -3735,27 +3762,11 @@ function handleKeydown(e) {
       else showNextImage();
       return;
     }
-    // Escape reveals chrome (and closes draw mode if active)
     if (e.key === "Escape") {
       handleUserActivity();
       return;
     }
-    // T reveals chrome, opens the sidebar, and starts tag entry
-    if (e.key === "t" || e.key === "T") {
-      e.preventDefault();
-      handleUserActivity();
-      if (!isReadOnly.value) beginTagEntry();
-      return;
-    }
-    // E: the Edit tab, the hidden chip's key. On that tab already, E is the
-    // Eraser, which waits for the chrome like the other tool keys.
-    if (isEditKey(e) && editTabOffered.value) {
-      e.preventDefault();
-      openEditTab();
-      return;
-    }
-    // All other keys: ignore while chrome is hidden
-    return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
   }
 
   handleUserActivity();
@@ -4206,10 +4217,11 @@ function handleLightboxClick(event) {
     handleUserActivity();
     return;
   }
-  // The Edit tab's tools live in the chrome. While they are out, any click
-  // that gets past the paint input layer (a press with no tool held, a stroke
-  // the layer did not take) must not hide the toolbox mid-edit; Space still can.
-  if (paintActive.value) {
+  // The Edit tab's tools live in the chrome. While a tool is in hand, a click
+  // that gets past the paint input layer (a stroke the layer did not take)
+  // must not hide the toolbox mid-edit; Space still can. With no tool held a
+  // click hides the chrome as on any other tab (#3776).
+  if (paintActive.value && paint.tool.value) {
     handleUserActivity();
     return;
   }
@@ -4395,10 +4407,11 @@ function handleMediaDragStart(event) {
 }
 
 /** The canvas wheel. Ctrl/Meta+wheel always zooms (a trackpad pinch arrives
- * as Ctrl+wheel), Shift+wheel always browses, painting always zooms, and the
- * plain wheel follows the user's "Mouse wheel in the viewer" setting. Zoom is
- * the shared continuous cursor-anchored model: exponential in the normalized
- * delta, the point under the pointer stays put, wheel-out clamps at fit. */
+ * as Ctrl+wheel), Shift+wheel or Alt+wheel always browses, painting always
+ * zooms, and the plain wheel follows the user's "Mouse wheel in the viewer"
+ * setting. Zoom is the shared continuous cursor-anchored model: exponential in
+ * the normalized delta, the point under the pointer stays put, wheel-out
+ * clamps at fit. */
 function onCanvasWheel(event) {
   if (!open.value) return;
   handleUserActivity();
@@ -4406,6 +4419,7 @@ function onCanvasWheel(event) {
     !event.ctrlKey &&
     !event.metaKey &&
     (event.shiftKey ||
+      event.altKey ||
       (!paintActive.value && userPrefsStore.viewerWheelAction === "browse"));
   if (browse) {
     wheelBrowse(event);
@@ -5942,23 +5956,46 @@ function placeNewLightboxStack(stack) {
     ? stack.picture_ids.map(String)
     : [];
   if (stack?.id == null || memberIds.length < 2) return;
-  const stackId = String(stack.id);
   const count = memberIds.length;
-  const placeById = new Map(
-    memberIds.map((id, position) => [
-      id,
-      {
-        stack_id: stack.id,
-        stackId: stack.id,
-        stack_position: position,
-        stackPosition: position,
-        stack_count: count,
-        stackCount: count,
-      },
-    ]),
+  placeLightboxStackMembers(
+    new Map(
+      memberIds.map((id, position) => [
+        id,
+        stackPlace(stack.id, position, count),
+      ]),
+    ),
   );
-  // Stacks merged into this one leave their cached members behind.
-  const touched = new Set([stackId]);
+  // A read of a change from elsewhere still out may predate this stack: read
+  // again, after it.
+  if (stackChangesWaiting.size) void placeStackChangeFromElsewhere([]);
+}
+
+/** A picture's stack fields, in both spellings; a null stack unstacks it. */
+function stackPlace(stackId, position, count) {
+  return {
+    stack_id: stackId,
+    stackId,
+    stack_position: position,
+    stackPosition: position,
+    stack_count: count,
+    stackCount: count,
+  };
+}
+
+/**
+ * Give pictures their new stack places in the frozen snapshot and on screen.
+ *
+ * @param {Map<string, Object>} placeById - picture id to its `stackPlace`.
+ */
+function placeLightboxStackMembers(placeById) {
+  // The stacks pictures went into, each with a member to read its count from.
+  const memberByStack = new Map();
+  for (const [id, where] of placeById) {
+    const stackId = getPictureStackId(where);
+    if (stackId && !memberByStack.has(stackId)) memberByStack.set(stackId, id);
+  }
+  // Stacks merged into these, or left, leave their cached members behind.
+  const touched = new Set(memberByStack.keys());
   const place = (item) => {
     const where = placeById.get(String(item?.id));
     if (!where) return item;
@@ -5969,7 +6006,11 @@ function placeNewLightboxStack(stack) {
   const frozen = frozenAllImages.value;
   if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(place);
   const shown = placeById.get(String(image.value?.id));
-  if (shown) Object.assign(image.value, shown);
+  if (shown) {
+    const before = getPictureStackId(image.value);
+    if (before) touched.add(before);
+    Object.assign(image.value, shown);
+  }
   const nextMembers = new Map(lightboxExpandedStackMembers.value);
   for (const key of touched) nextMembers.delete(key);
   lightboxExpandedStackMembers.value = nextMembers;
@@ -5980,14 +6021,91 @@ function placeNewLightboxStack(stack) {
     signatures.set(key, getLightboxStackSignature(key));
   }
   lightboxStackSignatures.value = signatures;
-  if (lightboxExpandedStackIds.value.has(stackId)) {
+  for (const [stackId, memberId] of memberByStack) {
+    if (!lightboxExpandedStackIds.value.has(stackId)) continue;
     void ensureLightboxStackMembersLoaded(
       stackId,
-      allImageById.value.get(memberIds[0]) ?? null,
+      allImageById.value.get(memberId) ?? null,
       { force: true },
     );
   }
   void ensureLightboxFilmstripForImage();
+}
+
+// Held pictures named by stack changes from elsewhere and not yet placed, and
+// the newest read of them (see placeStackChangeFromElsewhere).
+const stackChangesWaiting = new Set();
+let stackChangeRead = 0;
+
+/**
+ * Fold a stack change made in another tab or window (#3773): the grid in the
+ * main window while this is the detached Lightbox, or the other way round.
+ * Like a stack made here, it cannot wait for close: the detached window's
+ * Lightbox never closes while the reader works in the grid. The event names
+ * the pictures, not their stacks, so the ones this Lightbox holds are re-read
+ * for their stack, and each stack for its members in order and its count
+ * (a `fields=grid` row carries no count).
+ *
+ * Only the newest read is applied, and it reads every picture still waiting,
+ * so a slow read can neither undo a newer change nor lose an older one.
+ *
+ * @param {Array<number|string>} pictureIds - every picture the change moved.
+ */
+async function placeStackChangeFromElsewhere(pictureIds) {
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  if (image.value?.id != null) held.add(String(image.value.id));
+  for (const id of pictureIds ?? []) {
+    if (held.has(String(id))) stackChangesWaiting.add(String(id));
+  }
+  const ids = [...stackChangesWaiting];
+  if (!ids.length) return;
+  const read = ++stackChangeRead;
+  const placeById = new Map();
+  try {
+    const rows = await listPicturesByIds(ids, { fields: "grid" });
+    const stackIds = new Set();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row?.id == null) continue;
+      const stackId = getPictureStackId(row);
+      if (stackId) stackIds.add(stackId);
+      else placeById.set(String(row.id), stackPlace(null, null, null));
+    }
+    // Each stack on its own: one merged away meanwhile (a 404) costs only its
+    // own pictures, and the change that removed it sends its own event.
+    const stacks = await Promise.all(
+      [...stackIds].map((stackId) =>
+        getStack(stackId).catch((err) => {
+          console.error(
+            `Could not re-read stack ${stackId} after a stack change elsewhere; its pictures keep their old stack in the filmstrip`,
+            err,
+          );
+          return null;
+        }),
+      ),
+    );
+    for (const stack of stacks) {
+      if (!stack) continue;
+      const memberIds = Array.isArray(stack?.picture_ids)
+        ? stack.picture_ids
+        : [];
+      memberIds.forEach((id, position) => {
+        placeById.set(
+          String(id),
+          stackPlace(stack.id ?? stack.stack_id, position, memberIds.length),
+        );
+      });
+    }
+  } catch (err) {
+    console.error(
+      `Could not re-read pictures ${ids.join(", ")} after a stack change elsewhere; the filmstrip keeps their old stacks until the next change or close`,
+      err,
+    );
+    return;
+  }
+  // Overtaken by a newer read, which covers these pictures too.
+  if (read !== stackChangeRead) return;
+  stackChangesWaiting.clear();
+  if (open.value && placeById.size) placeLightboxStackMembers(placeById);
 }
 
 // The picks leave the picks as the grid removes them (`removePictures`): a
@@ -6232,8 +6350,8 @@ function onTouchEnd(event) {
       handleUserActivity();
       return;
     }
-    // As a click: the Edit tab keeps its chrome.
-    if (chromeHidden.value || paintActive.value) {
+    // As a click: the Edit tab keeps its chrome while a tool is in hand.
+    if (chromeHidden.value || (paintActive.value && paint.tool.value)) {
       handleUserActivity();
     } else {
       chromeHidden.value = true;
@@ -6799,6 +6917,17 @@ onPictureSignal(facesUpdate, "named", fetchFaceBboxes);
 // macrotask, and Vue drains the pre-flush queue on the microtask between them.
 onPictureSignal(orientationUpdate, "named", (id) => {
   void refreshAfterTurn(id);
+});
+
+// Stacked, merged or unstacked in another tab or window. Every picture the
+// strip holds counts, not only the one on screen.
+let lastStackUpdateKey = 0;
+watch(stackUpdate, (payload) => {
+  const key = payload?.key || 0;
+  if (!key || key === lastStackUpdateKey) return;
+  lastStackUpdateKey = key;
+  if (!open.value) return;
+  void placeStackChangeFromElsewhere(payload.pictureIds);
 });
 
 // The live stream reopened without replaying what it missed, which can be any

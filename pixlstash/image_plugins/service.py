@@ -70,9 +70,7 @@ def _load_input_images(
             raise ValueError(f"Picture not found: {picture_id}")
         if not pic.file_path:
             raise ValueError(f"Picture missing file path: {picture_id}")
-        resolved_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        resolved_path = server.vault.library_picture_path(pic.file_path)
         if not resolved_path or not os.path.isfile(resolved_path):
             raise ValueError(f"Picture file missing: {picture_id}")
         frame = ImageUtils.load_image_or_video(resolved_path)
