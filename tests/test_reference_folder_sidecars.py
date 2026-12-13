@@ -2848,6 +2848,44 @@ def test_a_failed_flush_keeps_a_copy_whose_source_went(
     )
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.getuid() == 0,
+    reason="Windows modes have no read bit, and root opens any file",
+)
+def test_a_move_between_drives_flushes_a_copy_its_owner_cannot_read(
+    server, tmp_path, monkeypatch
+):
+    """A picture another account owns can be readable through its group alone
+    (mode 0o040). Its copy on another drive keeps that mode but belongs to the
+    server's account, which then cannot read it. The copy is still flushed and
+    the picture moves, with its mode."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copystat = shutil.copystat
+
+    def as_a_group_readable_file_of_another_account(src, dst, **kwargs):
+        real_copystat(src, dst, **kwargs)
+        os.chmod(dst, 0o040)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, "copystat", as_a_group_readable_file_of_another_account)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    moved = os.path.join(dest_dir, "cat.png")
+    assert (os.listdir(source_dir), os.listdir(dest_dir)) == ([], ["cat.png"])
+    assert stat.S_IMODE(os.stat(moved).st_mode) == 0o040
+    assert _picture(server, pic_id).file_path == moved
+    os.chmod(moved, 0o644)
+    assert _contents(dest_dir) == {"cat.png": picture}
+
+
 def test_reference_folder_file_operations_reject_read_tokens(server, tmp_path):
     owner_client = _login_client(server)
     token_client = TestClient(server.api)

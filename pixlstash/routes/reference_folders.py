@@ -120,9 +120,10 @@ def _validate_sidecar_suffix(suffix: str) -> None:
 def _flush_copy(path: str) -> None:
     """Flush the copy at *path* and its folder to disk, as a move between
     drives must before it removes the source. The flush opens the copy for
-    writing, so a read-only copy is made writable for it."""
+    reading and writing, so the copy is made readable and writable by its
+    owner for it."""
     mode = os.stat(path).st_mode
-    os.chmod(path, mode | stat.S_IWRITE)
+    os.chmod(path, mode | stat.S_IREAD | stat.S_IWRITE)
     _fsync_file_and_parent(path)
     os.chmod(path, mode)
 
