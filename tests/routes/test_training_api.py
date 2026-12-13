@@ -33,6 +33,7 @@ import psutil
 import pytest
 from fastapi.testclient import TestClient
 
+from pixlstash import vault as vault_module
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import Tenant, arbiter
@@ -41,7 +42,7 @@ from pixlstash.routes.training import _redact_host_paths
 from pixlstash.training import preset_updates, presets
 from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 from pixlstash.server import Server
-from pixlstash.services import comfyui_service
+from pixlstash.services import comfyui_service, stack_detector
 from pixlstash.services.model_shelf_service import fetch_attachments
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
@@ -956,6 +957,25 @@ def test_live_view_shows_the_cover_of_the_stack_its_run_made():
         _teardown(temp_dir, server)
 
 
+def _stack_run_models(server, job_id, steps):
+    """Shelve *job_id*'s models, one per ``(step, sha256)`` in *steps*, as one
+    stack whose cover is the first; returns the stack's id."""
+    with server.vault.hub.transaction() as conn:
+        stack_id = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('my_run', '2026-10-26T00:00:00+00:00', "
+            "'2026-10-26T00:00:00+00:00')"
+        ).lastrowid
+        for position, (step, sha) in enumerate(steps):
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id, training_step, stack_id, stack_position) "
+                "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                (sha, job_id, step, stack_id, position),
+            )
+    return stack_id
+
+
 @pytest.mark.parametrize("stale", ["picked", "cover"])
 def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(stale):
     """A step of the run still carries a set deleted since, so the move is
@@ -968,19 +988,7 @@ def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(stale):
         deleted = _make_picture_set(owner, name="Deleted since")
         job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
         cover, picked = "a1" * 32, "b2" * 32
-        with server.vault.hub.transaction() as conn:
-            stack_id = conn.execute(
-                "INSERT INTO adapter_stack (name, created_at, updated_at) "
-                "VALUES ('my_run', '2026-10-26T00:00:00+00:00', "
-                "'2026-10-26T00:00:00+00:00')"
-            ).lastrowid
-            for position, (step, sha) in enumerate([(750, cover), (1000, picked)]):
-                conn.execute(
-                    "INSERT INTO model (file_kind, kind, sha256, provenance, "
-                    "training_run_id, training_step, stack_id, stack_position) "
-                    "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
-                    (sha, job_id, step, stack_id, position),
-                )
+        stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
         ours, gone = ({"entity_type": "set", "entity_id": i} for i in (set_id, deleted))
         held = {cover: [ours], picked: []}
         held[picked if stale == "picked" else cover].append(gone)
@@ -1002,6 +1010,35 @@ def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(stale):
             )["sha256"]
             == cover
         )
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_cover_pick_whose_stack_breaks_up_meanwhile_keeps_the_runs_set(
+    monkeypatch,
+):
+    """Another request breaks the stack up after the run's set moved to the
+    step picked and before the cover moves, so the cover is refused: the set
+    goes back to the LoRA it was on."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+        ours = [{"entity_type": "set", "entity_id": set_id}]
+        r = owner.put(f"/adapters/{cover}/attachments", json=ours)
+        assert r.status_code == 200, r.text
+
+        def unstack_first(hub, stack_id, model_id):
+            stack_detector.unstack(hub, stack_id)
+            return stack_detector.set_cover(hub, stack_id, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", unstack_first)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert fetch_attachments(server.vault) == {cover: ours}
     finally:
         _teardown(temp_dir, server)
 
