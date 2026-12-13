@@ -48,7 +48,7 @@ from pixlstash.services.model_shelf_service import fetch_attachments
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
-from tests.utils import ReadRecorder, write_safetensors
+from tests.utils import ReadRecorder, SaysWhenWaitedOn, write_safetensors
 
 
 # ---------------------------------------------------------------------------
@@ -1138,6 +1138,149 @@ def test_a_cover_pick_made_during_another_leaves_the_runs_set_on_a_step():
         assert second["r"].status_code == 200, second["r"].text
         held = fetch_attachments(server.vault)
         assert (held.get(cover, []), held.get(picked, [])) == ([], [ours])
+    finally:
+        _teardown(temp_dir, server)
+
+
+def _meanwhile(monkeypatch, owner, job_id, step):
+    """Patch the cover lock; return a function that starts a pick of *step*
+    from another thread and returns once that pick has answered or waits for
+    the lock, and the list the answer goes in."""
+    go_on, answers, picks = threading.Event(), [], []
+    monkeypatch.setattr(vault_module, "_TRAINED_COVER_LOCK", SaysWhenWaitedOn(go_on))
+
+    def pick():
+        answers.append(owner.put(f"/training/jobs/{job_id}/cover", json={"step": step}))
+        go_on.set()
+
+    def start():
+        picks.append(threading.Thread(target=pick))
+        picks[0].start()
+        assert go_on.wait(timeout=60)
+
+    return start, answers, picks
+
+
+def _two_step_run(owner, server, temp_dir, on_cover=()):
+    """A run trained for a set, shelved as steps 750 (the cover, carrying the
+    run's set and *on_cover*) and 1000; returns the job, the set's attachment,
+    the stack and both shas."""
+    set_id = _make_picture_set(owner, name="Trained for")
+    job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+    cover, picked = "a1" * 32, "b2" * 32
+    stack_id = _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+    ours = {"entity_type": "set", "entity_id": set_id}
+    for sha, attachments in ((cover, [ours, *on_cover]), (picked, [])):
+        r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+        assert r.status_code == 200, r.text
+    return job_id, ours, stack_id, cover, picked
+
+
+@pytest.mark.parametrize(
+    "second, fail, answers",
+    [(750, False, [200, 200]), (1000, True, [500, 200])],
+    ids=["another_step", "after_a_failed_cover_move"],
+)
+def test_two_cover_picks_at_once_leave_the_runs_set_on_the_cover(
+    monkeypatch, second, fail, answers
+):
+    """One tab picks step 1000; between its LoRA move and its cover move,
+    another picks step *second*. With *fail*, the first pick's cover move then
+    fails. The second pick waits for the first, so the run's set ends on the
+    LoRA that ends as the cover."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        job_id, ours, stack_id, cover, picked = _two_step_run(owner, server, temp_dir)
+        start, answered, picks = _meanwhile(monkeypatch, owner, job_id, second)
+        real_set_cover = vault_module.set_cover
+
+        def set_cover_meanwhile(hub, stack, model_id):
+            if not picks:
+                start()
+                if fail:
+                    _hub_locked(hub, stack, model_id)
+            return real_set_cover(hub, stack, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", set_cover_meanwhile)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+        picks[0].join()
+
+        assert [r.status_code, answered[0].status_code] == answers, answered[0].text
+        lora = {750: cover, 1000: picked}[second]
+        assert (
+            server.vault.hub.fetchone(
+                "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+                (stack_id,),
+            )["sha256"],
+            fetch_attachments(server.vault),
+        ) == (lora, {lora: [ours]})
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_cover_pick_during_the_runs_import_leaves_its_set_on_one_step(monkeypatch):
+    """The run's import has read its stack's cover when the owner picks the
+    other step. The pick waits for the import to attach the cover, then moves
+    the set, so the set ends on the step picked alone."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        job_id, job_uuid, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        stack_id = _stack_run_models(server, job_id, [(1000, cover), (750, picked)])
+        for sha in (cover, picked):
+            r = owner.put(f"/adapters/{sha}/attachments", json=[])
+            assert r.status_code == 200, r.text
+        start, answered, picks = _meanwhile(monkeypatch, owner, job_id, 750)
+        real_get_run, importer = (
+            training_runs.get_run_by_uuid,
+            threading.current_thread(),
+        )
+
+        def get_run_meanwhile(hub, run_uuid):
+            run = real_get_run(hub, run_uuid)
+            if not picks and threading.current_thread() is importer:
+                start()
+            return run
+
+        monkeypatch.setattr(training_runs, "get_run_by_uuid", get_run_meanwhile)
+        info = {"id": job_id, "uuid": job_uuid, "name": "my_run", "set_id": set_id}
+        vault_module._settle_trained_cover(server.vault, info, stack_id)
+        picks[0].join()
+
+        assert answered[0].status_code == 200, answered[0].text
+        assert fetch_attachments(server.vault) == {
+            picked: [{"entity_type": "set", "entity_id": set_id}]
+        }
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_failed_cover_pick_puts_the_set_back_beside_one_deleted_meanwhile(
+    monkeypatch,
+):
+    """The cover also carries a second set, which another request deletes
+    while the cover move waits on the hub; the cover move then fails. The run's
+    set still goes back to the cover, beside the deleted set's row."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        other_id = _make_picture_set(owner, name="Deleted meanwhile")
+        other = {"entity_type": "set", "entity_id": other_id}
+        job_id, ours, _, cover, picked = _two_step_run(
+            owner, server, temp_dir, on_cover=[other]
+        )
+        deletes = []
+
+        def deleted_then_locked(hub, stack_id, model_id):
+            deletes.append(owner.delete(f"/picture_sets/{other_id}").status_code)
+            _hub_locked(hub, stack_id, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", deleted_then_locked)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert deletes == [200]
+        assert fetch_attachments(server.vault) == {cover: [other, ours]}
     finally:
         _teardown(temp_dir, server)
 

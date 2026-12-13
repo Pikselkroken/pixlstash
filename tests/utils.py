@@ -870,3 +870,21 @@ class ReadRecorder:
 
     def idle(self):
         return self._read(True)
+
+
+class SaysWhenWaitedOn:
+    """A lock that sets *waited* when an acquire has to wait for it, so a test
+    that patches it over a module's lock can go on once another thread is held
+    there."""
+
+    def __init__(self, waited: threading.Event):
+        self._lock = threading.Lock()
+        self._waited = waited
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self._waited.set()
+            self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
