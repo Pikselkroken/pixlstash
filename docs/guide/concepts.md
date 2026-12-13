@@ -63,15 +63,19 @@ file.
   the same rig (`npm run screenshots:guide -- -g "guide task"`) by running the
   task's own wizard over Demo Data: it does each ringed step but the last the
   way its words say, then shoots the last ringed control with its ring, the
-  card hidden. Where that ring spans the screen (every picture, every row), its
+  card hidden. The frame is at least 480 by 300 of the 1600 by 1000 window,
+  centred on the ring, so two controls in one corner make two pictures; two
+  tasks should not end on the same control. Where that ring spans the screen (every picture, every row), its
   open gesture (a double- or right-click) is done too and the shot is what it
   opens. A task whose steps ring nothing but open a Settings pane is shot as
   that pane. A task the walk cannot reach (a step that needs a selection, a
   greyed task, a task that only names a workspace) gets no figure and reads as
   text alone. Otherwise the last ringed control is never clicked, and nothing
-  the walk does creates or changes anything.
-- **Unstable** marks a concept or task whose controls may still move. Pass 2
-  and the capture rig must not freeze screenshots of it until it ships.
+  the walk does creates or changes anything. A task whose screen needs content
+  Demo Data lacks gets it first, in the rig's throwaway copy of the library
+  (Skin detail: a set with a freckle and a blemish layer).
+- **Unstable** marks a concept or task whose controls may still move. It is
+  shot like any other, so its shots are retaken with every run of the rig.
 - **Startup** marks the six concepts in the welcome carousel, plus
   *Import pictures*, which the welcome offers on an empty library with
   Generate with ComfyUI (in both). **New** marks a
@@ -131,6 +135,12 @@ that owns it, and opens that concept's matching task.
 | Train a LoRA from a person or a set | Consistent characters › Train a LoRA | 2.0 |
 | Workflows as cards you can run | Workflows › Workflow cards | 2.0 |
 | A Models workspace with sets and folders | Models › Model shelf | 2.0 |
+| The Lightbox on a second display | Browse & inspect › Lightbox on a second display | next |
+| Set tabs on your pictures | Sets & projects › Set tabs | next |
+| Detail face: redraw a face sharper | Edit a picture › Detail face | next |
+| Skin detail that stays in place on every picture | Edit a picture › Skin detail | next |
+| Choose the workflows each edit menu offers | Workflows › Choose what each menu offers | next |
+| Filter by date | Filters & smart sets › Filter by date | next |
 | Search by colour | Search › Colour search | next |
 | Smart sets | Filters & smart sets › Save as smart set | next |
 | Video frames in the lightbox | Browse & inspect › Video storyboard | next |
@@ -158,6 +168,7 @@ Drop files, watch a folder, or add a folder you already keep pictures in.
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Drop files | drag files onto the window or the grid | `frontend/src/components/views/ImageGrid.vue`, `frontend/src/composables/useWindowFileImport.js` | none | files mid-drag over the grid, the overlay lit |
+| Fill an empty library | empty library › *Copy in pictures…* / *Copy in folder…* / *Use existing folder…* | `frontend/src/components/views/LibraryEmptyState.vue` | none | none: an empty library is not shot |
 | Import into a project | sidebar footer **Import** (reads "Import to <project>" in a project) › *Import photos* › *Import to* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/PhotosImportDialog.vue` | none | the Import photos dialog with a project chosen in *Import to* |
 | Watched import folders | Settings › Libraries & imports › Import folders › *Add import folder…* | `frontend/src/components/settings/ImportFoldersSection.vue` | none | the Import folders list with one folder being watched |
 | Caption files beside your pictures | *Add a library* preview step › *Caption files beside your pictures*; later Settings › Libraries & imports › library ⋯ › *Caption files…* | `frontend/src/components/folders/FolderMappingPreviewStep.vue`, `frontend/src/components/settings/LibraryCaptionsDialog.vue` | none | the caption card with one pattern set to Tags and one to Description |
@@ -171,7 +182,7 @@ Keep several libraries apart and switch between them from the title bar.
 - **Goal:** Get pictures in · **Workspace:** title bar, Settings
 - **Needs:** none
 - **Startup:** no · **New:** no
-- **Search terms:** library, libraries, catalog, catalogue, vault, database, separate library, second library, multiple libraries, switch library, profile, storage, storage location, drive, disk, disk space, free space, full disk, external drive, NAS, data folder, where are my files, location on disk, library stats, insights, overview, about
+- **Search terms:** library, libraries, catalog, catalogue, vault, database, separate library, second library, multiple libraries, switch library, profile, storage, storage location, drive, disk, disk space, free space, full disk, external drive, NAS, data folder, where are my files, location on disk, library stats, insights, overview, about, downgrade, older version, previous version, go back a version, 2.0.4
 - **Illustration:** the open title-bar library picker, three libraries with their free-space bars.
 
 | Task | Entry point | File | Needs | Illustration |
@@ -180,6 +191,7 @@ Keep several libraries apart and switch between them from the title bar.
 | Manage libraries | library picker › *Manage libraries…* | `frontend/src/components/settings/LibrariesSection.vue` | none | Settings › Libraries & imports with a row's ⋯ menu open |
 | Drive usage | the fill bar under the library name; "<size> free" on each picker row | `frontend/src/components/TitleBarLibraryPicker.vue` | none | the title bar close up, the fill bar and the picker's free-space figures |
 | About your library | right-click *All media* › *About your library* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/views/LibraryInsights.vue` | picture | the About your library page with its findings |
+| Open in an older version | Settings › Libraries & imports › *Go back to v2.0.4* › *Downgrade to v2.0.4* | `frontend/src/components/settings/LibraryDowngradeSection.vue` | none | the Go back to v2.0.4 section with its button |
 
 ## Find
 
@@ -189,8 +201,8 @@ Move through the grid, open a picture large, zoom, compare and score it.
 
 - **Goal:** Find · **Workspace:** Media
 - **Needs:** picture
-- **Startup:** no · **New:** yes (three workspaces; video frames)
-- **Search terms:** browse, view, look, gallery, grid, thumbnails, thumbnail size, contact sheet, justified, masonry, square, layout, lightbox, viewer, full screen, fullscreen, preview, large view, magnify, zoom in, pan, 100 %, pixel peep, side by side, A/B, before and after, compare, filmstrip, carousel, slideshow, next picture, video, frames, storyboard, scrub, rating, rate, stars, star rating, favourite, favorite, like, heart, best, pick, shortcuts, hotkeys, keybindings, keys, keyboard
+- **Startup:** no · **New:** yes (three workspaces; video frames; the Lightbox on a second display)
+- **Search terms:** browse, view, look, gallery, grid, thumbnails, thumbnail size, contact sheet, justified, masonry, square, layout, lightbox, viewer, full screen, fullscreen, preview, large view, magnify, zoom in, pan, 100 %, pixel peep, side by side, A/B, before and after, compare, filmstrip, carousel, slideshow, next picture, video, frames, storyboard, scrub, rating, rate, stars, star rating, favourite, favorite, like, heart, best, pick, shortcuts, hotkeys, keybindings, keys, keyboard, second display, second monitor, second screen, detach, pop out, own window, extract frame, frame grab, still from video, font size, text size, bigger text, larger text
 - **Illustration:** the lightbox open over the grid, filmstrip along the bottom, stars in the details panel.
 
 | Task | Entry point | File | Needs | Illustration |
@@ -199,10 +211,13 @@ Move through the grid, open a picture large, zoom, compare and score it.
 | Open in the lightbox | double-click a thumbnail | `frontend/src/components/views/ImageGrid.vue`, `frontend/src/components/views/Lightbox.vue` | picture | a landscape open in the lightbox inside the shell |
 | Zoom | lightbox toolbar magnifier "%" (Z, or the wheel) | `frontend/src/components/views/Lightbox.vue` | picture | the lightbox at 100 % on a detail |
 | Compare | select two pictures › right-click › *Compare* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | 2 pictures | two near-identical shots split in compare |
-| Filmstrip | the strip along the lightbox's bottom | `frontend/src/components/views/LightboxFilmstrip.vue` | 2 pictures | the filmstrip with two pictures Ctrl-picked |
+| Filmstrip | the strip along the lightbox's bottom; Ctrl- or Shift-click thumbs, then right-click one (delete, save, compare, stack) | `frontend/src/components/views/LightboxFilmstrip.vue` | 2 pictures | the filmstrip with two pictures Ctrl-picked |
+| Lightbox on a second display | title bar *Detach Lightbox* while a picture is open; *Attach* puts it back | `frontend/src/components/TitleBar.vue` | picture | the title bar's Detach Lightbox over an open picture |
 | Video storyboard | lightbox on a video › band switch › *Frames of this clip* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/widgets/VideoStoryboard.vue` | video | a clip's eleven frames under the player |
+| Extract a frame | lightbox on a video › right-click › *Extract frame to picture* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | video | none: text alone |
 | Favourites and stars | thumbnail hover stars and heart; sidebar *Favourites* | `frontend/src/components/widgets/StarRatingOverlay.vue`, `frontend/src/components/panels/SideBar.vue` | picture | a thumbnail with its hover stars, four lit, heart filled |
 | Keyboard shortcuts | `?` or the floating `?` button | `frontend/src/components/widgets/ShortcutsDialog.vue` | none | the Keyboard shortcuts dialog |
+| Font size | Settings › Appearance › *Font size* (Small, Medium, Large) | `frontend/src/components/settings/AppearanceSection.vue` | none | the Appearance pane with Font size |
 
 ### Search
 
@@ -227,13 +242,14 @@ Narrow the grid by tag, score or size, and save it as a set that keeps itself cu
 
 - **Goal:** Find · **Workspace:** Media
 - **Needs:** picture
-- **Startup:** no · **New:** yes (smart sets)
-- **Search terms:** filter, filters, narrow, refine, facets, criteria, conditions, rules, query builder, score, rating filter, minimum stars, resolution, size, dimensions, megapixels, orientation, landscape, portrait, square, aspect ratio, format, file type, PNG, JPEG, WebP, video only, date, sort, order, arrange, newest, oldest, smart album, smart collection, smart folder, saved search, saved filter, dynamic set, live set, auto-updating set, rule-based set, virtual folder
-- **Illustration:** the active-filter strip (score ≥ 4, a tag, landscape) with *Save as smart set…* under the pointer.
+- **Startup:** no · **New:** yes (smart sets; filter by date)
+- **Search terms:** filter, filters, narrow, refine, facets, criteria, conditions, rules, query builder, score, rating filter, minimum stars, resolution, size, dimensions, megapixels, orientation, landscape, portrait, square, aspect ratio, format, file type, PNG, JPEG, WebP, video only, date, date range, from date, between dates, made on, taken on, day, sort, order, arrange, newest, oldest, smart album, smart collection, smart folder, saved search, saved filter, dynamic set, live set, auto-updating set, rule-based set, virtual folder
+- **Illustration:** the filter strip (images, has face) with *Save as smart set…* under the pointer.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Filter the grid | toolbar *Filter* | `frontend/src/components/panels/Toolbar.vue`, `frontend/src/components/panels/FilterMenu.vue` | picture | the Filter menu open with a score range set |
+| Filter by date | toolbar *Filter* › *Date* (From, To or both) | `frontend/src/components/panels/FilterMenu.vue` | picture | the toolbar's Filter button |
 | Sort | toolbar sort split button (labels from `pixlstash/db_models/picture.py`) | `frontend/src/components/panels/Toolbar.vue` | picture | the sort menu open, *Smart Score* highlighted |
 | Save as smart set | filter strip › *Save as smart set…* | `frontend/src/components/panels/FilterStrip.vue` | picture | the *New smart set* dialog over the filtered grid |
 
@@ -245,7 +261,7 @@ Sort by likeness, search with a picture, and let a face find more of a person.
 - **Needs:** picture
 - **Startup:** yes (slide 2, *Suggest more pictures*) · **New:** yes (faces and reference cluster)
 - **Search terms:** similar, similarity, lookalike, look-alike, alike, related, more like this, visually similar, reverse image search, search by image, image search, query by example, find matches, face recognition, facial recognition, face detection, face match, same person, who is this, identify, recognise, recognize, cluster, clustering, group faces, unknown faces, unnamed faces, suggest, suggestions, likeness, resemblance, embedding, nearest neighbours
-- **Illustration:** one person's thumbnail beside a grid of library pictures that look like them (*Suggest more pictures*).
+- **Illustration:** *Suggest more pictures* of Beth: library pictures that look like her, with *Assign to Beth*.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -265,7 +281,7 @@ Name the people in your pictures, then find and generate them by name.
 - **Goal:** Organise · **Workspace:** Media
 - **Needs:** none ("Create a person" needs nothing)
 - **Startup:** no · **New:** no
-- **Search terms:** people, person, persons, character, characters, OC, original character, persona, subject, identity, who, face, faces, name, name a face, label a face, tag a person, assign, unassign, face box, bounding box, draw box, missed face, add face, family, friends, avatar, profile picture, cover picture, thumbnail, portrait
+- **Search terms:** people, person, persons, character, characters, OC, original character, persona, subject, identity, who, face, faces, name, name a face, label a face, tag a person, assign, unassign, face box, bounding box, draw box, missed face, add face, family, friends, avatar, profile picture, cover picture, thumbnail, portrait, anime faces, cartoon faces, drawn faces
 - **Illustration:** the sidebar People list with four people and the *+* button lit.
 
 | Task | Entry point | File | Needs | Illustration |
@@ -281,14 +297,15 @@ Gather pictures into sets, nest and lock them, and scope the library to a projec
 
 - **Goal:** Organise · **Workspace:** Media
 - **Needs:** picture
-- **Startup:** no · **New:** no
-- **Search terms:** set, sets, album, albums, collection, collections, folder, folders, gallery, group, board, moodboard, mood board, selection, shortlist, project, projects, client, job, scope, nested, subfolder, sub-set, hierarchy, tree, lock, protect, read-only, freeze, icon, colour, color, label, combine, merge sets, union, overlap, intersection, difference, organise, organize, sort into, file away, categorise, categorize
-- **Illustration:** the sidebar Sets list with a nested set open and one set locked.
+- **Startup:** no · **New:** yes (set tabs)
+- **Search terms:** set, sets, album, albums, collection, collections, folder, folders, gallery, group, board, moodboard, mood board, selection, shortlist, project, projects, client, job, scope, nested, subfolder, sub-set, hierarchy, tree, lock, protect, read-only, freeze, icon, colour, color, label, combine, merge sets, union, overlap, intersection, difference, organise, organize, sort into, file away, categorise, categorize, set tabs, tabs, drag set onto picture
+- **Illustration:** two sets picked in the sidebar, the pictures they share on the grid.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Make a set | sidebar *Sets* › *+* (*Create new set*) | `frontend/src/components/panels/SideBar.vue` | picture | a new set in the sidebar, pictures being dropped onto it |
 | Nest sets | right-click a set › *New set inside "<set>"…* | `frontend/src/components/panels/SideBar.vue` | set | a set holding two sets, three levels at most |
+| Set tabs | the tabs on a card's right edge; toolbar *View* › *Overlays* › *Sets* turns them on or off | `frontend/src/components/widgets/SetTabs.vue`, `frontend/src/components/panels/Toolbar.vue` | set | the View panel with Overlays |
 | Lock a set | right-click a set › *Lock set* | `frontend/src/components/panels/SideBar.vue` | set | a locked set's padlock and its frozen pictures |
 | Icon and colour | right-click a set › *Icon* / *Color* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/editors/PictureSetEditor.vue` | set | sets with their own icons and colours |
 | Combine sets | Ctrl-click two sets › mode above the grid: Union / Overlap / Difference / Unique | `frontend/src/components/views/ImageGrid.vue` | 2 sets | two sets selected, *Overlap* chosen, the grid showing the shared pictures |
@@ -323,13 +340,14 @@ Fold near-identical pictures into stacks and clear the Duplicates queue.
 - **Goal:** Review · **Workspace:** Media
 - **Needs:** picture
 - **Startup:** no · **New:** no
-- **Search terms:** stack, stacks, stacking, group, bundle, burst, variants, variations, versions, collapse, fold, duplicate, duplicates, dupes, dedupe, dedup, de-duplicate, near-duplicate, near duplicate, copies, identical, same picture twice, clean up duplicates, cover, top picture, representative, keep best, pick best, perceptual hash
-- **Illustration:** the Duplicates queue with a group of near-identical shots and *Keep cover only*.
+- **Search terms:** stack, stacks, stacking, group, bundle, burst, variants, variations, versions, collapse, fold, duplicate, duplicates, dupes, dedupe, dedup, de-duplicate, near-duplicate, near duplicate, copies, identical, same picture twice, clean up duplicates, cover, top picture, representative, keep best, pick best, perceptual hash, stack tab, cover order, best first
+- **Illustration:** the grid filtered to stacked pictures, each card with its stack badge.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| Stack pictures | select pictures › right-click › *Stack* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | 2 pictures | a stack's badge on its cover, the members fanned |
-| Choose the cover | right-click in an open stack › *Edit stack* › *Make cover* | `frontend/src/components/widgets/EditStackMenu.vue` | stack | the Edit stack menu with *Make cover* |
+| Stack pictures | select pictures › right-click › *Stack*; or pick thumbs in the lightbox filmstrip › right-click › *Stack* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | 2 pictures | a stack's tab on its cover, the members fanned |
+| Choose the cover | right-click in an open stack › *Edit stack* › *Make cover*; or heart a picture in the stack | `frontend/src/components/widgets/EditStackMenu.vue` | stack | the Edit stack menu with *Make cover* |
+| How a new stack picks its cover | Settings › Stacks › *Stack covers* | `frontend/src/components/settings/StacksSection.vue` | none | the Stack covers order |
 | Duplicates queue | sidebar *Review* › *Duplicates* | `frontend/src/components/views/DuplicateQueue.vue` | duplicates | the queue with its first group open |
 | Keep cover only | right-click a stack › *Edit stack* › *Keep cover only* | `frontend/src/components/widgets/EditStackMenu.vue` | stack | the confirm naming how many pictures go to the Scrapheap |
 
@@ -360,14 +378,14 @@ Connect ComfyUI and make new pictures from a template or from pictures you like.
 - **Goal:** Generate · **Workspace:** Workflows
 - **Needs:** none (without ComfyUI the first task is *Connect ComfyUI*)
 - **Startup:** yes (slide 3, *Make more like these*; and on an empty library) · **New:** no
-- **Search terms:** generate, generation, create, make, render, new picture, AI art, AI image, image generation, txt2img, text to image, img2img, image to image, prompt, prompting, Stable Diffusion, SD, SDXL, Flux, diffusion, ComfyUI, Comfy, connect, connection, server, host, URL, address, remote GPU, second GPU, batch, variations, more like this, same style, template, starter workflow, blank, from scratch, queue, open in ComfyUI, send to ComfyUI
-- **Illustration:** the *Make more like these* dialog over three selected pictures.
+- **Search terms:** generate, generation, create, make, render, new picture, AI art, AI image, image generation, txt2img, text to image, img2img, image to image, prompt, prompting, Stable Diffusion, SD, SDXL, Flux, diffusion, ComfyUI, Comfy, connect, connection, server, host, URL, address, remote GPU, second GPU, batch, variations, more like this, same style, template, starter workflow, blank, from scratch, queue, open in ComfyUI, send to ComfyUI, Lightning, speed LoRA, fast, few steps, missing model, model not found, replacement model
+- **Illustration:** the *Generate* menu over three selected pictures, with *Make more like these…*.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Connect ComfyUI | Settings › ComfyUI; the Workflows sidebar's *Set up ComfyUI* row | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/panels/WorkflowsComfyuiSlot.vue` | none | "Where is ComfyUI running?" with a connection answering |
 | Add a template | Workflows sidebar › *Templates* › a card › *Add to my workflows* | `frontend/src/components/panels/WorkflowsSidebar.vue`, `frontend/src/components/panels/TemplateInspector.vue` | none | the Templates grid with one template's inspector open |
-| Run a workflow | Workflows › a card › *Run…* (R); or right-click pictures › *Generate* › *Run a workflow on these…* | `frontend/src/components/panels/WorkflowTab.vue`, `frontend/src/components/io/RunDialog.vue` | none | the Run popup with count and seed set |
+| Run a workflow | Workflows › a card › *Run…* (R); or right-click pictures › *Generate* › *Run a workflow on these…*; a missing model offers your own of the same family; *Lightning* for speed-LoRA workflows | `frontend/src/components/panels/WorkflowTab.vue`, `frontend/src/components/io/RunDialog.vue` | none | the Run popup with count and seed set |
 | Blank picture | Run popup › *Blank picture* | `frontend/src/components/io/RunDialog.vue` | none | the Run popup with *Blank picture* ticked |
 | Make more like these | right-click pictures › *Generate* › *Make more like these…* | `frontend/src/components/widgets/ImageGridContextMenu.vue`, `frontend/src/components/io/MakeMoreDialog.vue` | picture | the dialog with its source pictures in a row |
 | Several ComfyUI connections | Settings › ComfyUI › *Connections* › *Add connection* | `frontend/src/components/settings/ComfyuiHostSection.vue`, `frontend/src/components/settings/ComfyuiConnectionsTable.vue` | none | two connections, *Run on* set to the second |
@@ -415,13 +433,14 @@ Keep ComfyUI workflows as cards, swap their models and expose what you change.
 
 - **Goal:** Generate · **Workspace:** Workflows
 - **Needs:** own workflow
-- **Startup:** no · **New:** yes (workflows as cards)
-- **Search terms:** workflow, workflows, graph, node graph, nodes, pipeline, ComfyUI workflow, JSON, workflow file, API format, import workflow, load workflow, add workflow, cards, inspector, parameters, inputs, expose, knobs, controls, sliders, swap model, change checkpoint, change LoRA, missing models, red nodes, broken workflow, fix workflow, replace model, versions, version history, revert, roll back, save over, save as new, workflow sets, organise workflows
+- **Startup:** no · **New:** yes (workflows as cards; choose what each menu offers)
+- **Search terms:** workflow, workflows, graph, node graph, nodes, pipeline, ComfyUI workflow, JSON, workflow file, API format, import workflow, load workflow, add workflow, cards, inspector, parameters, inputs, expose, knobs, controls, sliders, swap model, change checkpoint, change LoRA, missing models, red nodes, broken workflow, fix workflow, replace model, versions, version history, revert, roll back, save over, save as new, workflow sets, organise workflows, operations, menu, menu order, default workflow, which workflows, face detailer, inpaint menu, outpaint menu, image to image menu, sheet menu
 - **Illustration:** the Workflows grid with one card selected and its inspector showing Checkpoint, LoRA and version.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Workflow cards | title bar *Workflows* | `frontend/src/components/views/WorkflowsView.vue`, `frontend/src/components/widgets/WorkflowCard.vue` | own workflow | the card grid with covers from its pictures |
+| Choose what each menu offers | Workflows sidebar › *Operations* › a menu (Character sheet, Object sheet, Image to Image, Inpaint, Outpaint, Face detailer) | `frontend/src/components/panels/WorkflowsSidebar.vue`, `frontend/src/components/panels/OperationWorkflowsPanel.vue` | none | the Operations rows in the sidebar |
 | Add a workflow file | drop a `.json` on the Workflows view; sidebar *Add workflow* | `frontend/src/components/views/WorkflowsView.vue`, `frontend/src/components/panels/WorkflowsSidebar.vue` | none | a workflow file mid-drop on the grid |
 | Swap models and LoRAs | inspector › *Change model set…*; LoRAs › *Edit LoRAs* | `frontend/src/components/panels/WorkflowUseSetMenu.vue`, `frontend/src/components/panels/WorkflowTab.vue` | own workflow | the LoRA editor with two LoRAs and their strengths |
 | Expose a parameter | inspector › Parameters › *Edit parameters* › *Expose a parameter…* | `frontend/src/components/panels/WorkflowParamsDialog.vue` | own workflow | the picker with one input chosen |
@@ -437,7 +456,7 @@ Make a ComfyUI workflow of your own that PixlStash can run, edit pictures with a
 - **Needs:** none (a reference: what to build in ComfyUI needs nothing in the library)
 - **Startup:** no · **New:** no
 - **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, API format, export
-- **Illustration:** the Workflows grid with an Inpaint and an Outpaint card side by side.
+- **Illustration:** a workflow's menu, with *Convert to Inpainting workflow* and *Convert to Outpainting workflow*.
 
 Every task is text alone: its steps are done in ComfyUI, so they ring nothing
 and get no figure. Each one states the rule the code applies, so a change to
@@ -465,7 +484,7 @@ the rule changes the task:
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| What every workflow needs | ComfyUI, then the Workflows grid | `pixlstash/services/workflow_io.py` | none | none: text alone |
+| What every workflow needs | ComfyUI, then the Workflows grid; tick your own sheet, image-to-image, inpaint, outpaint or face detailer workflow under *Operations* | `pixlstash/services/workflow_io.py`, `frontend/src/components/panels/OperationWorkflowsPanel.vue` | none | the Operations rows in the sidebar |
 | Image to image | lightbox › *Edit*, with nothing marked | `frontend/src/components/views/LightboxEditPanel.vue` | none | none: text alone |
 | Inpaint | lightbox › *Edit* › *Mark where*, then an Inpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone |
 | Outpaint (Extend) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone (**unstable**) |
@@ -482,39 +501,42 @@ Dress your cast, draw locations and props, and stage scenes. **Unstable.**
 - **Needs:** person (a scene can be made with nothing, but the Studio's core is its cast)
 - **Startup:** yes (slide 6) · **New:** yes (the Studio; outfit, location and prop sheets)
 - **Search terms:** studio, scene, scenes, stage, staging, compose, composition, director, storyboard, shoot, shot, takes, cast, casting, actors, characters, wardrobe, outfit, outfits, costume, clothes, clothing, dress, dress up, outfit sheet, location, locations, background, backdrop, environment, setting, place, angles, camera angle, viewpoint, props, objects, items, prop sheet, comic, story, visual novel, consistent scene
-- **Illustration (unstable):** a scene's stage: two of the cast placed on a location's picture, the Takes strip below.
+- **Illustration:** a scene open in the Studio: its cast and props on the location, the takes in the sidebar.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| Open the Studio | title bar *Studio*; sidebar Scenes, Favourites, Cast, Locations, Props | `frontend/src/components/TitleBar.vue`, `frontend/src/components/panels/StudioSidebar.vue` | none | the Studio sidebar with a project picked (**unstable**) |
-| Make a scene | Studio sidebar › *New scene* › *Make scene* | `frontend/src/components/views/StudioView.vue` | none | the New scene dialog with a name and a location (**unstable**) |
+| Open the Studio | title bar *Studio*; sidebar Scenes, Favourites, Cast, Locations, Props | `frontend/src/components/TitleBar.vue`, `frontend/src/components/panels/StudioSidebar.vue` | none | *Studio* in the title bar (**unstable**) |
+| Generate a new person | Studio › *Cast* › *Generate new person* card; the Cast menu › *Generate new person…*; a person's screen › *New character sheet…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/panels/StudioSidebar.vue`, `frontend/src/components/io/CharacterSheetsDialog.vue` | none | the Generate new person card after the cast (**unstable**) |
+| Make a scene | Studio sidebar › *Scene* › *Make scene* | `frontend/src/components/views/StudioView.vue` | none | the New scene dialog, *Make scene* ringed (**unstable**) |
 | Cast and wardrobe | Studio › *Cast* › a person › *Wardrobe* › *New outfit…*; or right-click a person in Media › *Draw outfit sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/panels/SideBar.vue` | person | a person's wardrobe, each outfit drawn from four angles (**unstable**) |
-| Locations | Studio › *Locations* › *Add a set…* or *New sheets…*; or right-click the Media *Sets* heading › *Draw location sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | a location's Wide, Reverse, Left and Right views (**unstable**) |
-| More angles | Studio › a location › *More angles…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/LocationAnglesDialog.vue` | location | new views of one place from one of its pictures (**unstable**) |
-| Props | Studio › *Props* › *Add a set…* or *New sheets…*; or the Media *Sets* heading › *Draw prop sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | one prop from Front, ¾, Side and Back (**unstable**) |
-| Stage a scene | a scene › drag the cast and props from the shelf onto the location, then place them (drag, or the arrow keys); *Outfit*, *Pose*, *Likeness by* per person | `frontend/src/components/views/StudioScene.vue` | scene | the stage with each person's mark and the inspector showing Wearing and Doing (**unstable**) |
-| Shoot takes | a scene › *Shoot* (stills or a clip); *Make a clip from this take* | `frontend/src/components/views/StudioScene.vue` | scene | the Takes strip with three stills and a clip (**unstable**) |
+| Locations | Studio › *Locations* › *Draw location sheets…* or *Add a set…*; or right-click the Media *Sets* heading › *Draw location sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | *Draw location sheets…* over the Locations, each drawn from four views (**unstable**) |
+| More angles | Studio › a location › *More angles…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/LocationAnglesDialog.vue` | location | *More angles…* on a location's page (**unstable**) |
+| Props | Studio › *Props* › *Draw prop sheets…* or *Add a set…*; or the Media *Sets* heading › *Draw prop sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | *Draw prop sheets…* over the Props, each drawn from Front, ¾, Side and Back (**unstable**) |
+| Stage a scene | a scene › drag the cast and props from the shelf onto the location, then place them (drag, or the arrow keys); *Outfit*, *Pose*, *Likeness by* per person | `frontend/src/components/views/StudioScene.vue` | scene | the shelf of cast and props under the stage (**unstable**) |
+| Shoot takes | a scene › *Shoot* (stills); selected stills' menu › *Finish: match the people's colour to the room…* (Saturation match, Skin detail) | `frontend/src/components/views/StudioScene.vue`, `frontend/src/components/io/StudioFinishDialog.vue` | scene | *Shoot* in the scene's inspector (**unstable**) |
 
 ## Edit
 
 ### Edit a picture
 
-Crop, inpaint, extend, upscale or cut out objects without leaving the lightbox.
+Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving the lightbox.
 
 - **Goal:** Edit · **Workspace:** Media (lightbox)
 - **Needs:** picture
-- **Startup:** yes (slide 4, Extend) · **New:** yes (Extend)
-- **Search terms:** edit, editing, editor, crop, cropping, trim, rotate, straighten, flip, inpaint, inpainting, fix, repair, retouch, touch up, remove object, erase, replace, fill, generative fill, mask, masking, brush, outpaint, outpainting, extend, expand, uncrop, zoom out, widen, bigger canvas, upscale, upscaling, enlarge, upsize, super resolution, enhance, increase resolution, filters, adjust, brightness, contrast, blur, sharpen, greyscale, grayscale, sepia, invert, effects, segment, segmentation, detect objects, object detection, open with, external editor, Photoshop, GIMP, Krita
+- **Startup:** yes (slide 4, Extend) · **New:** yes (Extend; Detail face; Skin detail)
+- **Search terms:** edit, editing, editor, crop, cropping, trim, rotate, straighten, flip, inpaint, inpainting, fix, repair, retouch, touch up, remove object, erase, replace, fill, generative fill, mask, masking, brush, outpaint, outpainting, extend, expand, uncrop, zoom out, widen, bigger canvas, upscale, upscaling, enlarge, upsize, super resolution, enhance, increase resolution, filters, adjust, brightness, contrast, blur, sharpen, greyscale, grayscale, sepia, invert, effects, segment, segmentation, detect objects, object detection, open with, external editor, Photoshop, GIMP, Krita, detail face, face detailer, fix face, sharpen face, redraw face, skin, skin detail, freckles, moles, blemishes, camera filter, film grain, lens flare, chromatic aberration, saturation match, tone down colour
 - **Illustration:** the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
 | Crop and rotate | lightbox › *Edit* › *Quick changes* › *Crop* (C) / *Rotate* | `frontend/src/components/views/Lightbox.vue` | picture | a crop frame on a landscape |
 | Inpaint | lightbox › *Edit* › *Mark where* (wand, rectangle, lasso, brush), then an Inpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue` | picture | a lasso selection round an object, an Inpaint workflow chosen |
-| Extend (outpaint) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue` | picture, outpaint workflow | a landscape's edges dragged outwards, the new border dashed (**unstable**) |
+| Extend (outpaint) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow (Qwen-Image 2.1 Outpaint and FLUX.1 Fill Outpaint are built in) | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue` | picture, outpaint workflow | a landscape's edges dragged outwards, the new border dashed (**unstable**) |
 | Make an Outpaint workflow | Workflows › right-click a workflow › *Convert to Outpainting workflow* | `frontend/src/components/panels/WorkflowSelectionBar.vue` | own workflow | the menu item on a workflow card (**unstable**) |
 | Upscale | lightbox › *Edit* › *Quick changes* › *Upscale…* | `frontend/src/components/views/Lightbox.vue` | picture | the upscale choice with the size before and after |
-| Filters | lightbox › *Edit* › *Quick changes* › *Filters…* | `frontend/src/components/views/Lightbox.vue` | picture | a filter with its parameters and the result |
+| Detail face | lightbox › *Edit* › *Quick changes* › *Detail face*, click a face › *Detail face…* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/io/RunDialog.vue` | face | the Detail face button in the Edit tab |
+| Skin detail | lightbox › *Edit* › *Skin detail* › a set or *New set…*, then *Add layer* (moles, freckles or blemishes; each layer has a visibility slider, an eye and *Edit*) | `frontend/src/components/skinDetail/SkinDetailSection.vue`, `frontend/src/components/skinDetail/SkinDetailLayerEditor.vue` | person with pictures | the Skin detail section in the Edit tab: a set with its freckle and blemish layers |
+| Filters | lightbox › *Edit* › *Quick changes* › *Filters…* (Camera Filter, Saturation Match and more) | `frontend/src/components/views/Lightbox.vue` | picture | a filter with its parameters and the result |
 | Segment | right-click › *Analyse* › *Segment* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | picture | a picture with its detected objects boxed |
 | Open with | right-click › *Open with* › an app | `frontend/src/components/widgets/OpenWithMenu.vue` | picture | the Open with submenu naming an image editor |
 
@@ -527,12 +549,12 @@ Draw character sheets, build a training set and train a LoRA of one person.
 - **Goal:** Train · **Workspace:** Media → Models
 - **Needs:** person (no pictures needed: sheets can be drawn from words)
 - **Startup:** yes (slide 5) · **New:** yes (train a LoRA from a person or a set)
-- **Search terms:** consistent character, character consistency, same face, keep a face, same person every time, LoRA training, train, training, fine-tune, finetune, custom model, my own LoRA, character LoRA, face LoRA, person LoRA, dataset, training set, training data, training captions, character sheet, reference sheet, turnaround, model sheet, front side back, poses, AI-toolkit, ai-toolkit, musubi, kohya, steps, epochs, checkpoints, train longer, continue training, resume training, runs, training progress, use LoRA, create with LoRA, trigger word
-- **Illustration:** a character sheet (front, ¾, side, back) beside the Train dialog.
+- **Search terms:** consistent character, character consistency, same face, keep a face, same person every time, LoRA training, train, training, fine-tune, finetune, custom model, my own LoRA, character LoRA, face LoRA, person LoRA, dataset, training set, training data, training captions, character sheet, reference sheet, turnaround, model sheet, front side back, poses, AI-toolkit, ai-toolkit, musubi, kohya, steps, epochs, checkpoints, train longer, continue training, resume training, runs, training progress, use LoRA, create with LoRA, trigger word, style, anime, cartoon, 3D render, claymation, Ideogram, MiniMax
+- **Illustration:** one of William's character sheets in the lightbox: his face from four angles, and full length from the front and the side.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| Character sheets | right-click a person › *Generate character sheets…* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetsDialog.vue` | person | a sheet of four angles, the kept one marked |
+| Character sheets | right-click a person › *Generate character sheets…*, with a *Style* (Photo, 3D render, Anime, Cartoon, Claymation, Custom) | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetsDialog.vue` | person | a sheet of four angles, the kept one marked |
 | Create a training set | right-click a person › *Create a training set…* | `frontend/src/components/views/TrainingSetBuild.vue` | person with pictures | the training-set builder with suggested pictures |
 | Train a LoRA | right-click a person or set › *Train LoRA…* | `frontend/src/components/io/TrainLoraDialog.vue` | person with pictures | the Train dialog doing the sums |
 | Training runs | title bar *Models* › sidebar *Training runs* | `frontend/src/components/panels/ModelsSideBar.vue`, `frontend/src/components/views/TrainingRuns.vue` | training run | a run's previews improving step by step |
@@ -565,12 +587,12 @@ Send a read-only link to a picture, set, person or project, and revoke it later.
 - **Goal:** Share & connect · **Workspace:** Media, Settings
 - **Needs:** picture
 - **Startup:** no · **New:** no
-- **Search terms:** share, sharing, link, share link, public link, send, send to a friend, show someone, client, gallery link, read-only, view-only, guest, embed, watermark, watermarking, signature, revoke, unshare, stop sharing, remove share, remote access, access from phone, access from anywhere, outside my network, internet, remote, port
+- **Search terms:** share, sharing, link, share link, public link, send, send to a friend, show someone, client, gallery link, read-only, view-only, guest, embed, watermark, watermarking, signature, revoke, unshare, stop sharing, remove share, remote access, access from phone, access from anywhere, outside my network, internet, remote, port, metadata, strip metadata, remove EXIF, GPS, location, privacy
 - **Illustration:** the Share dialog for a set, read-only, *Embed watermark* ticked, `example.com` link.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| Share a picture | right-click one picture › *Share image* | `frontend/src/components/widgets/ImageGridContextMenu.vue`, `frontend/src/components/io/ShareDialog.vue` | picture | the Share dialog with its link |
+| Share a picture | right-click one picture › *Share image*; *Remove location and generation data* is ticked by default | `frontend/src/components/widgets/ImageGridContextMenu.vue`, `frontend/src/components/io/ShareDialog.vue` | picture | the Share dialog with its link |
 | Share a set, person or project | right-click it in the sidebar › *Share "<name>"* | `frontend/src/components/panels/SideBar.vue` | set, person or picture | the sidebar menu with the Share item |
 | Watermark | Share dialog › *Embed watermark*; Settings › Privacy & sharing › Watermark | `frontend/src/components/io/ShareDialog.vue`, `frontend/src/components/settings/SharingSection.vue` | picture | a shared picture with the watermark in its corner |
 | Remove shares | right-click a shared item › *Remove all shares* | `frontend/src/components/widgets/ImageGridContextMenu.vue`, `frontend/src/components/panels/SideBar.vue` | shared | the menu item on a shared set |
