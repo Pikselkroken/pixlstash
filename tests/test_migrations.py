@@ -2274,6 +2274,34 @@ def test_a_newer_vault_opens_on_a_full_volume(monkeypatch):
         VaultDatabase(db_path).close()
 
 
+def test_a_vault_without_a_version_table_needs_room_too(monkeypatch):
+    """A database without an Alembic version table is stamped and upgraded
+    through every migration, so it needs the same free space first."""
+    from pixlstash.database import VaultDatabase
+    from pixlstash.startup_checks import StartupCheckError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        shutil.copyfile(_E2E_FIXTURE, db_path)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("DROP TABLE alembic_version")
+            conn.commit()
+        size = os.path.getsize(db_path)
+        needed = size + size // 2
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: shutil._ntuple_diskusage(total=1, used=1, free=needed - 1),
+        )
+
+        with pytest.raises(
+            StartupCheckError, match=f"requires >= {math.ceil(needed / 2**20)} MB"
+        ):
+            VaultDatabase(db_path)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            assert not _has_table(conn, "alembic_version")
+
+
 def test_a_library_carrying_dangling_rows_still_opens():
     """Orphan rows that predate the run must not stop a library opening.
 
