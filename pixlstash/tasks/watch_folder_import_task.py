@@ -470,6 +470,15 @@ class WatchFolderImportTask(BaseTask):
                             session.add(Tag(picture_id=pic.id, tag=tag_str))
                     else:
                         session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
+                fresh_ids = {id(pic) for pic in fresh}
+                for pic in pictures:
+                    sidecar_tags = getattr(pic, "_sidecar_tags", None)
+                    if sidecar_tags and id(pic) not in fresh_ids:
+                        # Adopted: the scan's row could not see the sidecar,
+                        # which stays in the watch folder.
+                        import_dedup_service.add_caption_tags(
+                            session, pic.id, sidecar_tags
+                        )
                 session.commit()
                 # Saved: a failure from here on must not remove their files.
                 self._unsaved = []

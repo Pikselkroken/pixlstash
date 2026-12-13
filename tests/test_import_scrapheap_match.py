@@ -1055,6 +1055,8 @@ def test_adopted_row_takes_the_staged_sidecar_captions(owner_server, monkeypatch
         lambda s: set(s.exec(select(Tag.tag).where(Tag.picture_id == scanned[0])))
     )
     assert tags == {"hat", "sky"}, tags
+    stored = srv.vault.db.run_task(lambda s: s.get(Picture, scanned[0]))
+    assert stored.original_file_name == "a.png"
 
 
 def _tags_of(srv, picture_ids):

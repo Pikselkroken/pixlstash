@@ -6732,7 +6732,10 @@ and updates `file_path` on the existing row instead.
   one-shot, watch folder, image plugin, ComfyUI) goes through
   `import_dedup_service.insert_or_adopt_in_session`, which re-checks the paths
   the same way: a file the scan indexed first keeps the scan's row, and the
-  import adopts that row's id for its project, set and character.
+  import adopts that row's id for its project, set and character, and gives it
+  the name, date, captions, source folder and workflow id the import read (a
+  description already on the picture is kept, and a picture in a locked set
+  keeps its own captions).
   Removals are only ever believed for a subtree the walk actually read: a
   directory it could not list, a directory symlink it would not follow, a pruned
   folder and another reference folder's root all go into `unscanned_roots`, and

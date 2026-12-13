@@ -14,13 +14,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.server import Server
 from pixlstash.task_runner import TaskRunner
 from pixlstash.work_planner import WorkPlanner
 from pixlstash.db_models.import_folder import ImportFolder
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.tasks import (
     TaskType,
     missing_watch_folder_import_finder,
@@ -948,6 +951,146 @@ def test_a_copy_the_library_scan_indexed_before_the_save_is_one_picture(
 
     assert indexed, "the import never reached its save"
     assert [pic.file_path for pic in pictures] == indexed
+
+
+@pytest.mark.parametrize("scan_row", ["plain", "locked", "described"])
+def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
+    tmp_path, monkeypatch, scan_row
+):
+    """The scan cannot read the watched file's name, sidecars, source folder or
+    workflow id from the library copy. Wrong if the picture that keeps the
+    scan's row does not get them from the import (its captions, description
+    and sidecars only when no locked set freezes them), if a description
+    written on that row before the save is replaced, if it loses the
+    thumbnail and crop the scan measured, or if a picture saved fresh beside
+    it does not keep its own values."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    workflow_hex = "0123456789abcdef" * 2
+    name = f"first__wf_{workflow_hex}.png"
+    stem = os.path.splitext(name)[0]
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / name)
+    (watch / f"{stem}_tags.txt").write_text("hat, sky")
+    (watch / f"{stem}_description.txt").write_text("A calm lake at dawn.")
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(watch / "second.png")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+    scan_measured = {
+        "thumbnail_width": 111,
+        "thumbnail_height": 222,
+        "square_crop_x": 1,
+        "square_crop_y": 2,
+        "square_crop_side": 3,
+    }
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+        fresh_measured = {}
+
+        def the_scan_indexes_the_first_copy(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copies = {pic.original_file_name: pic for pic in args[0]}
+                copy = copies[name]
+                fresh_measured.update(
+                    {c: getattr(copies["second.png"], c) for c in scan_measured}
+                )
+
+                # The row the library scan writes for a settled file in the root.
+                def index_as_the_scan_does(session):
+                    row = Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        size_bytes=copy.size_bytes,
+                        original_file_name=os.path.basename(copy.file_path),
+                        imported_at=datetime.now(timezone.utc),
+                        **scan_measured,
+                    )
+                    session.add(row)
+                    session.flush()
+                    session.add(Tag(picture_id=row.id, tag=TAG_PENDING_SENTINEL))
+                    if scan_row == "described":
+                        # Typed on the scan's row while the import was running.
+                        row.description = "Typed by the owner."
+                    if scan_row == "locked":
+                        picture_set = PictureSet(name="frozen", locked=True)
+                        session.add(picture_set)
+                        session.flush()
+                        session.add(
+                            PictureSetMember(set_id=picture_set.id, picture_id=row.id)
+                        )
+                    session.commit()
+
+                real_run_task(index_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_the_first_copy)
+            task.run()
+
+        def read(session):
+            return {
+                pic.file_path: {
+                    **{c: getattr(pic, c) for c in scan_measured},
+                    "original_file_name": pic.original_file_name,
+                    "description": pic.description,
+                    "tags_file": pic.tags_file and os.path.basename(pic.tags_file),
+                    "description_file": pic.description_file
+                    and os.path.basename(pic.description_file),
+                    "import_source_folder": pic.import_source_folder,
+                    "run_workflow_id": pic.run_workflow_id,
+                    "tags": set(
+                        session.exec(select(Tag.tag).where(Tag.picture_id == pic.id))
+                    ),
+                }
+                for pic in Picture.find(session)
+            }
+
+        stored = db.run_task(read)
+
+    assert indexed, "the import never reached its save"
+    adopted = stored.pop(indexed[0])
+    [fresh] = stored.values()
+    if scan_row == "locked":
+        labels = {
+            "tags": {TAG_PENDING_SENTINEL},
+            "description": None,
+            "tags_file": None,
+            "description_file": None,
+        }
+    elif scan_row == "described":
+        labels = {
+            "tags": {"hat", "sky"},
+            "description": "Typed by the owner.",
+            "tags_file": f"{stem}_tags.txt",
+            "description_file": None,
+        }
+    else:
+        labels = {
+            "tags": {"hat", "sky"},
+            "description": "A calm lake at dawn.",
+            "tags_file": f"{stem}_tags.txt",
+            "description_file": f"{stem}_description.txt",
+        }
+    assert adopted == {
+        **labels,
+        "original_file_name": name,
+        "import_source_folder": str(watch),
+        "run_workflow_id": f"manual:{workflow_hex}",
+        **scan_measured,
+    }
+    assert fresh["tags"] == {TAG_PENDING_SENTINEL}
+    assert fresh["original_file_name"] == "second.png"
+    assert fresh["import_source_folder"] == str(watch)
+    assert {c: fresh[c] for c in scan_measured} == fresh_measured
 
 
 def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeypatch):

@@ -6,3 +6,5 @@
   entries in the library when the folder's scan found the new file before the
   edit was saved.
 - Fixed: an import could change the tags of a picture in a locked set.
+- Fixed: a picture the library's scan found before an import saved it now gets
+  the import's file name, date, captions and description.
