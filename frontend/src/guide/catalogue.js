@@ -546,7 +546,7 @@ export const CONCEPTS = [
       "saved search", "saved filter", "dynamic set", "live set", "auto-updating set",
       "rule-based set", "virtual folder",
     ],
-    illustration: "the active-filter strip (score ≥ 4, a tag, landscape) with *Save as smart set…* under the pointer.",
+    illustration: "the filter strip (images, has face) with Save as smart set… under the pointer.",
     tasks: [
       {
         id: "filter-grid",
@@ -618,7 +618,7 @@ export const CONCEPTS = [
       "recognize", "cluster", "clustering", "group faces", "unknown faces", "unnamed faces",
       "suggest", "suggestions", "likeness", "resemblance", "embedding", "nearest neighbours",
     ],
-    illustration: "one person's thumbnail beside a grid of library pictures that look like them (*Suggest more pictures*).",
+    illustration: "Suggest more pictures of Beth: library pictures that look like her, with Assign to Beth.",
     tasks: [
       {
         id: "reverse-image-search",
@@ -785,7 +785,7 @@ export const CONCEPTS = [
       "sort into", "file away", "categorise", "categorize", "set tabs", "tabs",
       "drag set onto picture",
     ],
-    illustration: "the sidebar Sets list with a nested set open and one set locked.",
+    illustration: "two sets picked in the sidebar, the pictures they share on the grid.",
     tasks: [
       {
         id: "make-set",
@@ -1001,7 +1001,7 @@ export const CONCEPTS = [
       "same picture twice", "clean up duplicates", "cover", "top picture", "representative",
       "keep best", "pick best", "perceptual hash", "stack tab", "cover order", "best first",
     ],
-    illustration: "the Duplicates queue with a group of near-identical shots and *Keep cover only*.",
+    illustration: "the grid filtered to stacked pictures, each card with its stack badge.",
     tasks: [
       {
         id: "stack-pictures",
@@ -1171,7 +1171,7 @@ export const CONCEPTS = [
       "blank", "from scratch", "queue", "open in ComfyUI", "send to ComfyUI", "Lightning",
       "speed LoRA", "fast", "few steps", "missing model", "model not found", "replacement model",
     ],
-    illustration: "the *Make more like these* dialog over three selected pictures.",
+    illustration: "the Generate menu over three selected pictures, with Make more like these….",
     tasks: [
       {
         id: "connect-comfyui",
@@ -1561,7 +1561,7 @@ export const CONCEPTS = [
       "outfit sheet", "location sheet", "prop sheet", "item sheet", "Studio workflow",
       "API format", "export",
     ],
-    illustration: "the Workflows grid with an Inpaint and an Outpaint card side by side.",
+    illustration: "a workflow's menu, with Convert to Inpainting workflow and Convert to Outpainting workflow.",
     tasks: [
       {
         id: "every-workflow",
@@ -1697,7 +1697,7 @@ export const CONCEPTS = [
       "place", "angles", "camera angle", "viewpoint", "props", "objects", "items", "prop sheet",
       "comic", "story", "visual novel", "consistent scene",
     ],
-    illustration: "a scene's stage: two of the cast placed on a location's picture, the Takes strip below.",
+    illustration: "a scene open in the Studio: its cast and props on the location, the takes in the sidebar.",
     tasks: [
       {
         id: "open-studio",
@@ -1718,7 +1718,8 @@ export const CONCEPTS = [
         needs: [],
         unstable: true,
         steps: [
-          { go: "/studio", say: "Open All people in the Studio sidebar, then click the Generate new person card at the end." },
+          { go: "/studio", target: '[data-testid="studio-row-cast"]', say: "Click Cast in the Studio sidebar." },
+          { target: '[data-testid="studio-generate-person"]', say: "Click the Generate new person card after the people." },
           { say: "Name and describe the person, then draw their sheets. Back takes you to the details again." },
         ],
       },
@@ -1730,8 +1731,8 @@ export const CONCEPTS = [
         needs: [],
         unstable: true,
         steps: [
-          { go: "/studio", say: "In the Studio sidebar, click New scene." },
-          { say: "Name the scene, choose a location, and click Make scene." },
+          { go: "/studio", target: '[data-testid="studio-new-scene"]', say: "Click Scene at the foot of the Studio sidebar." },
+          { target: '[data-testid="studio-new-create"]', say: "Name the scene, choose a location, and click Make scene." },
         ],
       },
       {
@@ -1754,8 +1755,8 @@ export const CONCEPTS = [
         needs: [],
         unstable: true,
         steps: [
-          { go: "/", say: "Right-click the Sets heading in the sidebar." },
-          { target: '[data-guide="studio.location-sheets"]', say: "Choose Draw location sheets…." },
+          { go: "/studio", target: '[data-testid="studio-row-locations"]', say: "Click Locations in the Studio sidebar." },
+          { target: '[data-testid="studio-draw-sheets"]', say: "Click Draw location sheets…, or Add a set… to use a set of pictures you already have." },
         ],
       },
       {
@@ -1766,8 +1767,9 @@ export const CONCEPTS = [
         needs: ["location"],
         unstable: true,
         steps: [
-          { go: "/studio", say: "Open a location in Studio." },
-          { say: "Click More angles…." },
+          { go: "/studio", target: '[data-testid="studio-row-locations"]', say: "Click Locations in the Studio sidebar." },
+          { target: '[data-testid^="studio-card-location-"]', say: "Double-click a location." },
+          { target: '[data-testid="studio-more-angles"]', say: "Click More angles…." },
         ],
       },
       {
@@ -1778,8 +1780,8 @@ export const CONCEPTS = [
         needs: [],
         unstable: true,
         steps: [
-          { go: "/", say: "Right-click the Sets heading in the sidebar." },
-          { target: '[data-guide="studio.props"]', say: "Choose Draw prop sheets…." },
+          { go: "/studio", target: '[data-testid="studio-row-props"]', say: "Click Props in the Studio sidebar." },
+          { target: '[data-testid="studio-draw-sheets"]', say: "Click Draw prop sheets…, or Add a set… to use a set of pictures you already have." },
         ],
       },
       {
@@ -1790,8 +1792,9 @@ export const CONCEPTS = [
         needs: ["scene"],
         unstable: true,
         steps: [
-          { go: "/studio", say: "Open a scene." },
-          { say: "Drag each person onto the location, or use the arrow keys, then set their outfit and pose." },
+          { go: "/studio", target: '[data-testid^="studio-card-scene-"]', say: "Double-click a scene." },
+          { target: '[data-testid="scene-shelf"]', say: "Drag people and props from the shelf onto the location. Move them by dragging, or with the arrow keys." },
+          { say: "Click a person on the stage to set their outfit and pose." },
         ],
       },
       {
@@ -1802,7 +1805,8 @@ export const CONCEPTS = [
         needs: ["scene"],
         unstable: true,
         steps: [
-          { go: "/studio", target: '[data-testid="scene-shoot"]', say: "Open a scene and click Shoot." },
+          { go: "/studio", target: '[data-testid^="studio-card-scene-"]', say: "Double-click a scene." },
+          { target: '[data-testid="scene-shoot"]', say: "Click Shoot." },
           { say: "To finish still takes, select them and choose Finish: match the people's colour to the room… from their menu. Pick Saturation match or Skin detail. The result is filed beside the take it came from." },
         ],
       },
@@ -1927,8 +1931,10 @@ export const CONCEPTS = [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Click a person in the sidebar." },
           { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures. Skin detail works on the people whose faces are named on it." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-testid="skin-detail"]', say: "Under Skin detail, click New set… for the person, then Add layer for moles, freckles or blemishes." },
-          { say: "Set each layer's strength and check the preview, then press Apply." },
+          { target: '[data-testid="skin-detail"]', say: "Under Skin detail, pick one of the person's sets, or click New set… to start one. Then click Add layer." },
+          { say: "There are three kinds of layer. Moles: click the face on this picture to place each mole, and set its size. Freckles: a new map, with sliders for Amount, Nose, Size, Unevenness and Colour. Blemishes: set the Count and the Light angle, or click Reshuffle to place them again." },
+          { say: "Each layer has a slider for how much of it shows, and an eye that hides it while you compare. Click Edit to change a layer. Add layer › From other sets puts a layer you already made into this set too." },
+          { say: "The picture shows a preview as you go. Press Apply to keep it." },
           { say: "Applying again starts from the original and replaces the earlier result, which goes to the Scrapheap. Layers already on the picture are left out, unless you tick Draw it again (or Draw them again)." },
         ],
       },
@@ -1996,7 +2002,7 @@ export const CONCEPTS = [
       "trigger word", "style", "anime", "cartoon", "3D render", "claymation", "Ideogram",
       "MiniMax",
     ],
-    illustration: "a character sheet (front, ¾, side, back) beside the Train dialog.",
+    illustration: "one of William's character sheets in the lightbox: his face from four angles, and full length from the front and the side.",
     tasks: [
       {
         id: "character-sheets",

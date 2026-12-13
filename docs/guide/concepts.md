@@ -69,9 +69,11 @@ file.
   that pane. A task the walk cannot reach (a step that needs a selection, a
   greyed task, a task that only names a workspace) gets no figure and reads as
   text alone. Otherwise the last ringed control is never clicked, and nothing
-  the walk does creates or changes anything.
-- **Unstable** marks a concept or task whose controls may still move. Pass 2
-  and the capture rig must not freeze screenshots of it until it ships.
+  the walk does creates or changes anything. A task whose screen needs content
+  Demo Data lacks gets it first, in the rig's throwaway copy of the library
+  (Skin detail: a set with a freckle and a blemish layer).
+- **Unstable** marks a concept or task whose controls may still move. It is
+  shot like any other, so its shots are retaken with every run of the rig.
 - **Startup** marks the six concepts in the welcome carousel, plus
   *Import pictures*, which the welcome offers on an empty library with
   Generate with ComfyUI (in both). **New** marks a
@@ -240,7 +242,7 @@ Narrow the grid by tag, score or size, and save it as a set that keeps itself cu
 - **Needs:** picture
 - **Startup:** no · **New:** yes (smart sets; filter by date)
 - **Search terms:** filter, filters, narrow, refine, facets, criteria, conditions, rules, query builder, score, rating filter, minimum stars, resolution, size, dimensions, megapixels, orientation, landscape, portrait, square, aspect ratio, format, file type, PNG, JPEG, WebP, video only, date, date range, from date, between dates, made on, taken on, day, sort, order, arrange, newest, oldest, smart album, smart collection, smart folder, saved search, saved filter, dynamic set, live set, auto-updating set, rule-based set, virtual folder
-- **Illustration:** the active-filter strip (score ≥ 4, a tag, landscape) with *Save as smart set…* under the pointer.
+- **Illustration:** the filter strip (images, has face) with *Save as smart set…* under the pointer.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -257,7 +259,7 @@ Sort by likeness, search with a picture, and let a face find more of a person.
 - **Needs:** picture
 - **Startup:** yes (slide 2, *Suggest more pictures*) · **New:** yes (faces and reference cluster)
 - **Search terms:** similar, similarity, lookalike, look-alike, alike, related, more like this, visually similar, reverse image search, search by image, image search, query by example, find matches, face recognition, facial recognition, face detection, face match, same person, who is this, identify, recognise, recognize, cluster, clustering, group faces, unknown faces, unnamed faces, suggest, suggestions, likeness, resemblance, embedding, nearest neighbours
-- **Illustration:** one person's thumbnail beside a grid of library pictures that look like them (*Suggest more pictures*).
+- **Illustration:** *Suggest more pictures* of Beth: library pictures that look like her, with *Assign to Beth*.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -295,7 +297,7 @@ Gather pictures into sets, nest and lock them, and scope the library to a projec
 - **Needs:** picture
 - **Startup:** no · **New:** yes (set tabs)
 - **Search terms:** set, sets, album, albums, collection, collections, folder, folders, gallery, group, board, moodboard, mood board, selection, shortlist, project, projects, client, job, scope, nested, subfolder, sub-set, hierarchy, tree, lock, protect, read-only, freeze, icon, colour, color, label, combine, merge sets, union, overlap, intersection, difference, organise, organize, sort into, file away, categorise, categorize, set tabs, tabs, drag set onto picture
-- **Illustration:** the sidebar Sets list with a nested set open and one set locked.
+- **Illustration:** two sets picked in the sidebar, the pictures they share on the grid.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -337,7 +339,7 @@ Fold near-identical pictures into stacks and clear the Duplicates queue.
 - **Needs:** picture
 - **Startup:** no · **New:** no
 - **Search terms:** stack, stacks, stacking, group, bundle, burst, variants, variations, versions, collapse, fold, duplicate, duplicates, dupes, dedupe, dedup, de-duplicate, near-duplicate, near duplicate, copies, identical, same picture twice, clean up duplicates, cover, top picture, representative, keep best, pick best, perceptual hash, stack tab, cover order, best first
-- **Illustration:** the Duplicates queue with a group of near-identical shots and *Keep cover only*.
+- **Illustration:** the grid filtered to stacked pictures, each card with its stack badge.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -375,7 +377,7 @@ Connect ComfyUI and make new pictures from a template or from pictures you like.
 - **Needs:** none (without ComfyUI the first task is *Connect ComfyUI*)
 - **Startup:** yes (slide 3, *Make more like these*; and on an empty library) · **New:** no
 - **Search terms:** generate, generation, create, make, render, new picture, AI art, AI image, image generation, txt2img, text to image, img2img, image to image, prompt, prompting, Stable Diffusion, SD, SDXL, Flux, diffusion, ComfyUI, Comfy, connect, connection, server, host, URL, address, remote GPU, second GPU, batch, variations, more like this, same style, template, starter workflow, blank, from scratch, queue, open in ComfyUI, send to ComfyUI, Lightning, speed LoRA, fast, few steps, missing model, model not found, replacement model
-- **Illustration:** the *Make more like these* dialog over three selected pictures.
+- **Illustration:** the *Generate* menu over three selected pictures, with *Make more like these…*.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
@@ -452,7 +454,7 @@ Make a ComfyUI workflow of your own that PixlStash can run, edit pictures with a
 - **Needs:** none (a reference: what to build in ComfyUI needs nothing in the library)
 - **Startup:** no · **New:** no
 - **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, API format, export
-- **Illustration:** the Workflows grid with an Inpaint and an Outpaint card side by side.
+- **Illustration:** a workflow's menu, with *Convert to Inpainting workflow* and *Convert to Outpainting workflow*.
 
 Every task is text alone: its steps are done in ComfyUI, so they ring nothing
 and get no figure. Each one states the rule the code applies, so a change to
@@ -497,19 +499,19 @@ Dress your cast, draw locations and props, and stage scenes. **Unstable.**
 - **Needs:** person (a scene can be made with nothing, but the Studio's core is its cast)
 - **Startup:** yes (slide 6) · **New:** yes (the Studio; outfit, location and prop sheets)
 - **Search terms:** studio, scene, scenes, stage, staging, compose, composition, director, storyboard, shoot, shot, takes, cast, casting, actors, characters, wardrobe, outfit, outfits, costume, clothes, clothing, dress, dress up, outfit sheet, location, locations, background, backdrop, environment, setting, place, angles, camera angle, viewpoint, props, objects, items, prop sheet, comic, story, visual novel, consistent scene
-- **Illustration (unstable):** a scene's stage: two of the cast placed on a location's picture, the Takes strip below.
+- **Illustration:** a scene open in the Studio: its cast and props on the location, the takes in the sidebar.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|
-| Open the Studio | title bar *Studio*; sidebar Scenes, Favourites, Cast, Locations, Props | `frontend/src/components/TitleBar.vue`, `frontend/src/components/panels/StudioSidebar.vue` | none | the Studio sidebar with a project picked (**unstable**) |
-| Generate a new person | Studio › All people › *Generate new person* card; the Cast menu › *Generate new person…*; a person's screen › *New character sheet…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/panels/StudioSidebar.vue`, `frontend/src/components/io/CharacterSheetsDialog.vue` | none | none (**unstable**) |
-| Make a scene | Studio sidebar › *New scene* › *Make scene* | `frontend/src/components/views/StudioView.vue` | none | the New scene dialog with a name and a location (**unstable**) |
+| Open the Studio | title bar *Studio*; sidebar Scenes, Favourites, Cast, Locations, Props | `frontend/src/components/TitleBar.vue`, `frontend/src/components/panels/StudioSidebar.vue` | none | *Studio* in the title bar (**unstable**) |
+| Generate a new person | Studio › *Cast* › *Generate new person* card; the Cast menu › *Generate new person…*; a person's screen › *New character sheet…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/panels/StudioSidebar.vue`, `frontend/src/components/io/CharacterSheetsDialog.vue` | none | the Generate new person card after the cast (**unstable**) |
+| Make a scene | Studio sidebar › *Scene* › *Make scene* | `frontend/src/components/views/StudioView.vue` | none | the New scene dialog, *Make scene* ringed (**unstable**) |
 | Cast and wardrobe | Studio › *Cast* › a person › *Wardrobe* › *New outfit…*; or right-click a person in Media › *Draw outfit sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/panels/SideBar.vue` | person | a person's wardrobe, each outfit drawn from four angles (**unstable**) |
-| Locations | Studio › *Locations* › *Add a set…* or *New sheets…*; or right-click the Media *Sets* heading › *Draw location sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | a location's Wide, Reverse, Left and Right views (**unstable**) |
-| More angles | Studio › a location › *More angles…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/LocationAnglesDialog.vue` | location | new views of one place from one of its pictures (**unstable**) |
-| Props | Studio › *Props* › *Add a set…* or *New sheets…*; or the Media *Sets* heading › *Draw prop sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | one prop from Front, ¾, Side and Back (**unstable**) |
-| Stage a scene | a scene › drag the cast and props from the shelf onto the location, then place them (drag, or the arrow keys); *Outfit*, *Pose*, *Likeness by* per person | `frontend/src/components/views/StudioScene.vue` | scene | the stage with each person's mark and the inspector showing Wearing and Doing (**unstable**) |
-| Shoot takes | a scene › *Shoot* (stills); selected stills' menu › *Finish: match the people's colour to the room…* (Saturation match, Skin detail) | `frontend/src/components/views/StudioScene.vue`, `frontend/src/components/io/StudioFinishDialog.vue` | scene | the Takes strip with three stills (**unstable**) |
+| Locations | Studio › *Locations* › *Draw location sheets…* or *Add a set…*; or right-click the Media *Sets* heading › *Draw location sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | *Draw location sheets…* over the Locations, each drawn from four views (**unstable**) |
+| More angles | Studio › a location › *More angles…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/LocationAnglesDialog.vue` | location | *More angles…* on a location's page (**unstable**) |
+| Props | Studio › *Props* › *Draw prop sheets…* or *Add a set…*; or the Media *Sets* heading › *Draw prop sheets…* | `frontend/src/components/views/StudioView.vue`, `frontend/src/components/views/StudioItem.vue` | none | *Draw prop sheets…* over the Props, each drawn from Front, ¾, Side and Back (**unstable**) |
+| Stage a scene | a scene › drag the cast and props from the shelf onto the location, then place them (drag, or the arrow keys); *Outfit*, *Pose*, *Likeness by* per person | `frontend/src/components/views/StudioScene.vue` | scene | the shelf of cast and props under the stage (**unstable**) |
+| Shoot takes | a scene › *Shoot* (stills); selected stills' menu › *Finish: match the people's colour to the room…* (Saturation match, Skin detail) | `frontend/src/components/views/StudioScene.vue`, `frontend/src/components/io/StudioFinishDialog.vue` | scene | *Shoot* in the scene's inspector (**unstable**) |
 
 ## Edit
 
@@ -531,7 +533,7 @@ Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving
 | Make an Outpaint workflow | Workflows › right-click a workflow › *Convert to Outpainting workflow* | `frontend/src/components/panels/WorkflowSelectionBar.vue` | own workflow | the menu item on a workflow card (**unstable**) |
 | Upscale | lightbox › *Edit* › *Quick changes* › *Upscale…* | `frontend/src/components/views/Lightbox.vue` | picture | the upscale choice with the size before and after |
 | Detail face | lightbox › *Edit* › *Quick changes* › *Detail face*, click a face › *Detail face…* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/io/RunDialog.vue` | face | the Detail face button in the Edit tab |
-| Skin detail | lightbox › *Edit* › *Skin detail* › *New set…*, then *Add layer* | `frontend/src/components/skinDetail/SkinDetailSection.vue` | person with pictures | the Skin detail section in the Edit tab |
+| Skin detail | lightbox › *Edit* › *Skin detail* › a set or *New set…*, then *Add layer* (moles, freckles or blemishes; each layer has a visibility slider, an eye and *Edit*) | `frontend/src/components/skinDetail/SkinDetailSection.vue`, `frontend/src/components/skinDetail/SkinDetailLayerEditor.vue` | person with pictures | the Skin detail section in the Edit tab: a set with its freckle and blemish layers |
 | Filters | lightbox › *Edit* › *Quick changes* › *Filters…* (Camera Filter, Saturation Match and more) | `frontend/src/components/views/Lightbox.vue` | picture | a filter with its parameters and the result |
 | Segment | right-click › *Analyse* › *Segment* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | picture | a picture with its detected objects boxed |
 | Open with | right-click › *Open with* › an app | `frontend/src/components/widgets/OpenWithMenu.vue` | picture | the Open with submenu naming an image editor |
@@ -546,7 +548,7 @@ Draw character sheets, build a training set and train a LoRA of one person.
 - **Needs:** person (no pictures needed: sheets can be drawn from words)
 - **Startup:** yes (slide 5) · **New:** yes (train a LoRA from a person or a set)
 - **Search terms:** consistent character, character consistency, same face, keep a face, same person every time, LoRA training, train, training, fine-tune, finetune, custom model, my own LoRA, character LoRA, face LoRA, person LoRA, dataset, training set, training data, training captions, character sheet, reference sheet, turnaround, model sheet, front side back, poses, AI-toolkit, ai-toolkit, musubi, kohya, steps, epochs, checkpoints, train longer, continue training, resume training, runs, training progress, use LoRA, create with LoRA, trigger word, style, anime, cartoon, 3D render, claymation, Ideogram, MiniMax
-- **Illustration:** a character sheet (front, ¾, side, back) beside the Train dialog.
+- **Illustration:** one of William's character sheets in the lightbox: his face from four angles, and full length from the front and the side.
 
 | Task | Entry point | File | Needs | Illustration |
 |---|---|---|---|---|

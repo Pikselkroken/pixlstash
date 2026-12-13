@@ -2,8 +2,8 @@
 // frontend/src/assets/guide/<concept-id>.jpg, and one per task for the
 // Documentation view, written to src/assets/guide/tasks/<concept>/<task>.jpg. Real screenshots of the desktop
 // app over the demo-data library, through the same fixture and scene helpers as
-// capture.spec.js. Concepts `new` and `studio` have no shot by design, and the
-// Extend task and Studio are never shot (unstable).
+// capture.spec.js. Concept `new` has no shot of its own: it is a mosaic of the
+// headlines' shots.
 //
 // Run (from frontend/; needs demo-data at the repo root, see the report):
 //   npm run screenshots:guide
@@ -222,6 +222,22 @@ async function maskText(page, scope, pattern, replacement) {
   )
 }
 
+/** Pick one option of each [kind, option] in the toolbar's Filters menu, then close it. */
+async function pickFilters(page, picks) {
+  const menu = page.locator('.fm-root')
+  for (const [kind, option] of picks) {
+    if (!(await menu.isVisible())) await page.getByRole('button', { name: 'Filters', exact: true }).click()
+    const row = menu.locator('.fm-row', { hasText: kind }).first()
+    if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
+    await page.locator('.fm-sub-slot').getByRole('radio', { name: new RegExp(`^${option}\\b`) }).click()
+  }
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+}
+
+// One of William's character sheets in Demo Data's Scrapheap (5280x3168).
+const WILLIAM_SHEET = 3040
+
 /** Open a scene from scenes.js and return what it framed. */
 async function reuse(id, ctx) {
   const scene = scenes.find((s) => s.id === id)
@@ -285,6 +301,93 @@ const CONCEPTS = {
   // Find: the lightbox over the grid, with the filmstrip and the stars.
   'browse-inspect': async (ctx) => {
     await reuse('lightbox', ctx)
+    return null
+  },
+
+  // Find: the filter strip (images with a face) with Save as smart set… under the pointer.
+  'filters-smart-sets': async ({ grid, page }) => {
+    await readyGrid(grid)
+    await pickFilters(page, [['Media', 'Images'], ['Faces', 'Has face']])
+    await page.getByTestId('save-smart-set').hover()
+    await grid.waitForThumbnailLoaded()
+    await page.waitForTimeout(900)
+    return null
+  },
+
+  // Organise: two sets picked in the sidebar, combined on the grid.
+  'sets-projects': async (ctx) => {
+    await reuse('set-operations', ctx)
+    return null
+  },
+
+  // Organise: the grid filtered to stacked pictures, each card with its stack badge.
+  // (The Duplicates queue is empty until a scan of the copied library ends.)
+  'stacks-duplicates': async ({ grid, page }) => {
+    await readyGrid(grid)
+    await pickFilters(page, [['Stacks', 'Stacked']])
+    await grid.waitForThumbnailLoaded()
+    await page.waitForTimeout(900)
+    return null
+  },
+
+  // Find: Suggest more pictures of a person, the grid of look-alikes.
+  'similar-faces': async (ctx) => {
+    const { grid, sidebar, page } = ctx
+    await readyGrid(grid)
+    // Beth has few pictures of her own, so many look-alikes to suggest.
+    await sidebar.characterItems.filter({ hasText: 'Beth' }).first().click({ button: 'right' })
+    await page.locator('[data-guide="similar-faces.suggest-pictures"]').click()
+    await page.waitForTimeout(1500)
+    await grid.waitForThumbnailLoaded()
+    await page.waitForTimeout(900)
+    return null
+  },
+
+  // Generate: the Generate menu over three selected pictures, Make more like these… in it.
+  // (The dialog itself says "cannot run" here: the fake ComfyUI has none of their models.)
+  'generate-comfyui': async ({ grid, page }) => {
+    await readyGrid(grid)
+    await selectFirst(grid, 3)
+    await grid.thumbnails.first().click({ button: 'right' })
+    await page.locator('[data-group="generate"] > button').first().click()
+    const item = page.locator('[data-guide="generate-comfyui.make-more"]')
+    await expect(item).toBeVisible()
+    await item.hover()
+    await page.waitForTimeout(600)
+    return frameAround([grid.thumbnails.first(), page.locator('[role="menu"]:visible').first(), item], 32)
+  },
+
+  // Generate: a workflow's menu with Convert to Inpainting and Outpainting workflow.
+  'build-workflows': async ({ page }) => {
+    await page.goto('/workflows')
+    const card = page.locator('.wf-card').first()
+    await expect(card).toBeVisible()
+    await card.click({ button: 'right' })
+    const menu = page.getByTestId('wf-verbs')
+    await expect(menu).toBeVisible()
+    await page.waitForTimeout(600)
+    return frameAround([card, menu], 24)
+  },
+
+  // Generate: one of William's character sheets, open from the Scrapheap where
+  // drawn sheets are kept: his face from four angles, full length front and side.
+  'consistent-characters': async (ctx) => {
+    const { grid, page } = ctx
+    await page.goto('/scrapheap')
+    await grid.waitForThumbnailLoaded()
+    await openPicture(ctx, WILLIAM_SHEET)
+    await page.waitForTimeout(1200)
+    await settleImages(page)
+    return null
+  },
+
+  // Generate: a scene open in the Studio, its cast on the location.
+  studio: async ({ page }) => {
+    await page.goto('/studio')
+    await page.locator('[data-testid^="studio-card-scene-"]').filter({ hasText: 'Winchester' }).first().dblclick()
+    await expect(page.getByTestId('scene-stage')).toBeVisible()
+    await page.waitForTimeout(1200)
+    await settleImages(page)
     return null
   },
 
@@ -534,6 +637,28 @@ const NO_FIGURE = {
   'models/downloads-folder': "the Model folders pane lists the capture machine's own model caches and their sizes",
 }
 
+// What a task's shot needs the library to hold first. The work dir is a copy
+// made for this run (serve_e2e_backend.py), so nothing here reaches demo-data.
+const PREPARE = {
+  // A set with layers, so the figure shows them: the first person in the
+  // sidebar is the one the walk opens.
+  'edit-picture/skin-detail': async (page, api) => {
+    const row = page.locator('[data-tour-row^="character:"]').first()
+    await expect(row).toBeVisible()
+    const id = (await row.getAttribute('data-tour-row')).split(':')[1]
+    const url = `/api/v1/characters/${id}/skin-detail`
+    const skin = await (await api.get(url)).json()
+    if (skin.sets.length) return
+    const made = await api.post(`${url}/sets`, { data: { name: 'Everyday' } })
+    expect(made.ok(), `could not make a skin detail set: ${made.status()}`).toBe(true)
+    const set = await made.json()
+    for (const kind of ['freckles', 'blemishes']) {
+      const layer = await api.post(`${url}/layers`, { data: { kind, set_id: set.id, seed: 7 } })
+      expect(layer.ok(), `could not make a ${kind} layer: ${layer.status()}`).toBe(true)
+    }
+  },
+}
+
 /** The gesture a step's words ask for. */
 function gestureOf(say) {
   if (/right-click/i.test(say)) return 'right'
@@ -738,16 +863,14 @@ test.describe('guide task illustrations', () => {
   const python = JSON.parse(readFileSync(WORK_INFO, 'utf8')).python
 
   for (const concept of CATALOGUE) {
-    // Unstable controls may still move: never frozen into a shot (concepts.md).
-    if (concept.unstable) continue
     for (const task of concept.tasks) {
-      if (task.unstable) continue
       test(`guide task: ${concept.id}/${task.id}`, async ({ page, apiContext }) => {
         await primeLibrary(apiContext)
         await freshUiState(page)
         await page.goto('/')
         const name = `tasks/${concept.id}/${task.id}`
         const why = NO_FIGURE[`${concept.id}/${task.id}`]
+        await PREPARE[`${concept.id}/${task.id}`]?.(page, apiContext)
         const clip = why ?? (await walkTask(page, concept, task))
         if (typeof clip === 'string') {
           // A stale figure would show a screen the task no longer reaches.
