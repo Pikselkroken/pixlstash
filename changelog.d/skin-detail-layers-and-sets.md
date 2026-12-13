@@ -11,3 +11,7 @@
   detail made, starts from the original and replaces the earlier result. The
   earlier result goes to the Scrapheap. So a layer you hide or change is gone
   from, or changed on, the new picture.
+- Blemishes now follow the light in the picture. Their highlight sits on the
+  lit side, a little above each mark, and marks in shadow show only a soft
+  brown shadow. A Light angle slider in the blemish layer's editor sets how far
+  above the side the light comes from.

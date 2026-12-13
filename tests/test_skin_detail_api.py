@@ -654,6 +654,73 @@ def test_a_previewed_blemish_count_is_placed_as_a_save_places_it(env, monkeypatc
     assert {(m["u"], m["v"]) for m in moles} <= {(m["u"], m["v"]) for m in avoid}
 
 
+def test_the_blemish_light_angle_is_served_saved_and_previewed(env):
+    """A new blemish layer has the light rule at the default angle; one stored before the rule shows none and
+    takes today's rule when its angle is saved. Angles past the limits and on other kinds are refused."""
+    assert env.client.get(_url(env.Birch)).json()["limits"]["blemishes"] == {
+        "light_angle": [0.0, 40.0, 20.0]
+    }
+    r = env.client.post(
+        _url(env.Birch, "/layers"), json={"kind": "blemishes", "count": 2, "seed": 7}
+    )
+    assert r.status_code == 201, r.text
+    lid = r.json()["id"]
+    assert r.json()["light_angle"] == 20.0
+
+    def stored(session):
+        return json.loads(session.get(SkinDetailLayer, lid).layer_json)
+
+    def make_old(session):
+        row = session.get(SkinDetailLayer, lid)
+        layer = json.loads(row.layer_json)
+        del layer["draw"]["light"]
+        row.layer_json = json.dumps(layer)
+        session.add(row)
+        session.commit()
+
+    env.server.vault.db.run_task(make_old)
+    view = next(
+        x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
+    )
+    assert view["light_angle"] is None
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{lid}"), json={"light_angle": 8, "count": 2}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["light_angle"] == 8.0
+    assert env.server.vault.db.run_task(stored)["draw"]["light"] == dict(
+        default_rule("blemishes")["light"], lift_deg=8.0
+    )
+    for bad in (-1, 40.5):
+        r = env.client.patch(
+            _url(env.Birch, f"/layers/{lid}"), json={"light_angle": bad}
+        )
+        assert r.status_code == 422, (bad, r.text)
+    moles = _make_moles(env, env.Birch, env.picture)
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{moles['id']}"), json={"light_angle": 10}
+    )
+    assert r.status_code == 422, r.text
+    mine = _make_set(env, env.Birch, "Lit blemishes")
+    env.client.patch(
+        _url(env.Birch, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": lid, "strength": 1.0}]},
+    )
+    ok = _preview(
+        env,
+        env.Birch,
+        {"set_id": mine["id"], "layers": {str(lid): {"light_angle": 30}}},
+    )
+    assert ok.status_code == 200, ok.text
+    far = _preview(
+        env,
+        env.Birch,
+        {"set_id": mine["id"], "layers": {str(lid): {"light_angle": 50}}},
+    )
+    assert far.status_code == 422, far.text
+    assert env.server.vault.db.run_task(stored)["draw"]["light"]["lift_deg"] == 8.0
+
+
 def test_unusable_mole_numbers_names_and_colours_are_refused_in_plain_words(env):
     r = env.client.post(
         _url(env.Alder, "/layers"),

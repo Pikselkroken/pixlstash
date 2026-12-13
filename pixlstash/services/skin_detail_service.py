@@ -39,12 +39,15 @@ from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
+    BLEMISH_LIMITS,
     FRECKLE_LIMITS,
     MAX_BLEMISHES,
     MAX_MOLES,
     STRENGTH_LIMITS,
     freckle_dials,
     freckle_swatches,
+    light_angle,
+    set_light_angle,
 )
 from pixlstash.utils import insightface_landmarks as IL
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -165,6 +168,7 @@ def limits() -> dict[str, Any]:
     return {
         "strength": {k: list(v) for k, v in STRENGTH_LIMITS.items()},
         "freckles": {k: list(v) for k, v in FRECKLE_LIMITS.items()},
+        "blemishes": {k: list(v) for k, v in BLEMISH_LIMITS.items()},
         "max_moles": MAX_MOLES,
         "max_blemishes": MAX_BLEMISHES,
         "blemish_count": [0, MAX_BLEMISHES, BLEMISH_COUNT_DEFAULT],
@@ -197,6 +201,8 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
             dict(b, part=_part(b["u"], b["v"])) for b in layer["blemishes"]
         ]
         out["seed"] = layer.get("seed")
+        # None on a layer saved before the light rule: it takes the rule when its Light angle is next saved.
+        out["light_angle"] = light_angle(layer)
     return out
 
 
@@ -537,14 +543,15 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
 def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
 
-    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles) or ``count``
-    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would). ValueError for a setting the
+    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles), or ``count``
+    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would) and ``light_angle``
+    (blemishes, BLEMISH_LIMITS; a layer saved before the light rule takes today's rule). ValueError for a setting the
     layer's kind does not have, or one outside its limits."""
     kind = layer["kind"]
     allowed = {
         "freckles": set(FRECKLE_LIMITS),
         "moles": {"moles"},
-        "blemishes": {"count"},
+        "blemishes": {"count", *BLEMISH_LIMITS},
     }
     wrong = sorted(set(draft) - allowed[kind])
     if wrong:
@@ -560,6 +567,8 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
             )
             for i, m in enumerate(draft["moles"])
         ]
+    if "light_angle" in draft:
+        set_light_angle(out, draft["light_angle"])
     if "count" in draft:
         out["blemishes"] = B.place_blemishes(
             int(layer["seed"]), int(draft["count"]), avoid
