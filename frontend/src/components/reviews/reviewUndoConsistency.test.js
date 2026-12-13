@@ -21,6 +21,7 @@ import { nextTick, h } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
+  appendShareToken: (url) => url,
   onSessionReset: () => () => {},
   sessionContext: { value: null },
   apiClient: {
@@ -29,6 +30,7 @@ vi.mock("../../utils/apiClient", () => ({
     delete: vi.fn().mockResolvedValue({ data: {} }),
   },
   isReadOnly: { value: false },
+  appendShareToken: (url) => url,
 }));
 
 import ReviewSessionView from "./ReviewSessionView.vue";

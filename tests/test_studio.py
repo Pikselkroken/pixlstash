@@ -1600,7 +1600,7 @@ def test_a_describer_that_fails_is_a_refusal_not_a_crash(tmp_path):
 
     server = SimpleNamespace(
         vault=SimpleNamespace(
-            image_root=str(tmp_path),
+            library_picture_path=lambda stored: str(tmp_path / stored),
             db=SimpleNamespace(
                 run_immediate_read_task=lambda _fn, ids: [
                     SimpleNamespace(id=ids[0], file_path="wide.png")

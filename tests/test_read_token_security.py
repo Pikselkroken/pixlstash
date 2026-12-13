@@ -13,6 +13,9 @@ Coverage
 7. Global rate limiter blocks the unauthenticated login path after _LIMIT hits.
 8. All picture data uploaded before token issuance survives every attack attempt
    intact (scores, filenames).
+9. A request body over the server-wide limit is refused with 413 before the
+   route reads it all, on the login page and the read-safe POSTs alike; the
+   import and search uploads that bound their own bodies are left to them.
 
 Environment sharing
 -------------------
@@ -77,6 +80,7 @@ from sqlmodel import Session, delete, select, update
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
+import pixlstash.routes._helpers as helpers_module
 import pixlstash.routes.picture_sets as picture_sets_module
 import pixlstash.routes.pictures._listing as listing_module
 import pixlstash.utils.rate_limiter as rl_module
@@ -104,11 +108,11 @@ from pixlstash.services.workflow_hash import asset_reference, normalized_filenam
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
 from pixlstash.utils.service.picture_stats import clear_stats_cache
 from tests.authz_guard import assert_real_route
-from tests.test_scrapheap_retention import _sqlite_variable_limit
 from tests.utils import (
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
+    sqlite_variable_limit,
     upload_pictures_and_wait,
 )
 from tests.workflow_graphs import make_graph
@@ -2461,7 +2465,7 @@ class TestResourceScopedReadTokenIsolation:
             raise_server_exceptions=False,
             cookies=env.owner_client.cookies,
         )
-        with _sqlite_variable_limit(env.server):
+        with sqlite_variable_limit(env.server):
             projects, people = [
                 owner.post(f"{API}/{kind}/membership", json={"picture_ids": selection})
                 for kind in ("projects", "characters")
@@ -3325,10 +3329,17 @@ class TestResourceScopedReadTokenIsolation:
         and GPU-free; the out-of-scope (negative) path is rejected by
         ``enforce_picture_scope`` before any ML/DB work runs.
         """
-        # A reference character is required by the endpoint's query.
+        # A reference character is required by the endpoint's query. Its face
+        # on pic_a puts it inside the set-A token's character scope.
         r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
         assert r.status_code == 200, r.text
         ref_char_id = r.json()["character"]["id"]
+
+        def _seed(session: Session):
+            session.add(Face(picture_id=env.pic_a, character_id=ref_char_id))
+            session.commit()
+
+        env.server.vault.db.run_task(_seed)
 
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {env.token_a}"}
@@ -3378,6 +3389,167 @@ class TestResourceScopedReadTokenIsolation:
         assert body["picture_id"] == env.pic_a
         assert "ready" in body, (
             f"character_likeness response missing 'ready' flag: {body}"
+        )
+
+    def test_scoped_token_cannot_score_against_a_person_outside_its_scope(self, env):
+        """GET /pictures/{id}/character_likeness refuses a reference person
+        the token cannot see, on every ``character_id`` branch, and still
+        scores against one it can.
+
+        A set token's people are those with a face in the set: ``Ref`` has a
+        face on pic_a (set A), ``Other`` only on pic_b (set B). A person id
+        that does not exist is refused like ``Other``, so the 403 does not say
+        whether an id exists.
+        """
+
+        def _seed(session: Session):
+            ref = Character(name="Ref")
+            other = Character(name="Other")
+            session.add_all([ref, other])
+            session.flush()
+            face = Face(picture_id=env.pic_a, character_id=ref.id)
+            session.add(face)
+            session.add(Face(picture_id=env.pic_b, character_id=other.id))
+            session.commit()
+            return int(ref.id), int(other.id), int(face.id)
+
+        ref_id, other_id, face_id = env.server.vault.db.run_task(_seed)
+        path = f"{API}/pictures/{env.pic_a}/character_likeness"
+        assert_real_route(
+            env.server.api,
+            "GET",
+            path,
+            template=f"{API}/pictures/{{id}}/character_likeness",
+        )
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+
+        def score(http, person_id, character_id=None, **kwargs):
+            params = {"reference_character_id": str(person_id)}
+            if character_id is not None:
+                params["character_id"] = character_id
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    lambda session, character_id, max_refs=10: [],
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    lambda reference_faces, candidate_faces: {face_id: 0.75},
+                ),
+            ):
+                return http.get(path, params=params, **kwargs)
+
+        missing_id = other_id + 1000
+        for character_id in (None, "ALL", "UNASSIGNED", str(ref_id)):
+            for person_id in (other_id, missing_id):
+                r = score(client, person_id, character_id, headers=hdr)
+                assert r.status_code == 403, (
+                    f"set-A token scored pic_a against person {person_id} "
+                    f"(character_id={character_id}): {r.status_code} {r.text}"
+                )
+
+        # The owner may score against Other, so the refusal is the token's.
+        r = score(env.owner_client, other_id)
+        assert r.status_code == 200, r.text
+        assert r.json()["character_likeness"] == 0.75, r.json()
+
+        r = score(client, ref_id, headers=hdr)
+        assert r.status_code == 200, (
+            f"set-A token wrongly refused a person in its scope: {r.text}"
+        )
+        assert r.json()["character_likeness"] == 0.75, r.json()
+
+    def test_character_likeness_filter_counts_only_a_tokens_people_and_sets(self, env):
+        """The ``character_id`` filter of GET /pictures/{id}/character_likeness
+        tells a project token nothing about people and sets outside its
+        project. ``pic_a`` is in the project, in set A and has a face named
+        Other; neither is in the project. Naming Other is refused (it would
+        say whether ``pic_a`` has a face named Other), and UNASSIGNED does not
+        count set A or Other, so Other's face is scored as unassigned. Once
+        both join the project the token may name Other and they count, as they
+        always do for the owner."""
+
+        def _seed(session: Session):
+            ref = Character(name="Ref")
+            other = Character(name="Other")
+            session.add_all([ref, other])
+            session.flush()
+            face = Face(picture_id=env.pic_a, character_id=other.id)
+            session.add(face)
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=ref.id, project_id=env.project)
+            )
+            session.commit()
+            return int(ref.id), int(other.id), int(face.id)
+
+        ref_id, other_id, face_id = env.server.vault.db.run_task(_seed)
+        project_token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        path = f"{API}/pictures/{env.pic_a}/character_likeness"
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {project_token}"}
+
+        def score(http, character_id, **kwargs):
+            params = {
+                "reference_character_id": str(ref_id),
+                "character_id": character_id,
+            }
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    lambda session, character_id, max_refs=10: [],
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    lambda reference_faces, candidate_faces: {face_id: 0.75},
+                ),
+            ):
+                r = http.get(path, params=params, **kwargs)
+            return r.status_code, r.json()
+
+        status, body = score(client, str(other_id), headers=hdr)
+        assert status == 403, f"project token named Other: {status} {body}"
+        status, body = score(client, "UNASSIGNED", headers=hdr)
+        unassigned = (status, body.get("eligible"), body.get("character_likeness"))
+        assert unassigned == (200, True, 0.75), (
+            "project token: set A or Other filed pic_a, or Other's face "
+            f"was left out: {status} {body}"
+        )
+        for keyword in ("ALL", ""):
+            status, body = score(client, keyword, headers=hdr)
+            assert status == 200, f"{keyword!r}: {status} {body}"
+        assert score(env.owner_client, str(other_id))[1]["eligible"] is True
+        assert score(env.owner_client, "UNASSIGNED")[1]["eligible"] is False
+
+        def _link_to_project(session):
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=other_id, project_id=env.project)
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_link_to_project)
+        status, body = score(client, str(other_id), headers=hdr)
+        assert (status, body.get("character_likeness")) == (200, 0.75), (
+            f"project token refused a person in its project: {status} {body}"
+        )
+        status, body = score(client, "UNASSIGNED", headers=hdr)
+        assert (status, body.get("eligible")) == (200, False), (
+            f"project token: its own set and person do not file pic_a: {body}"
         )
 
     def test_scoped_token_cannot_read_stack_outside_scope(self, env):
@@ -4622,7 +4794,7 @@ class TestResourceScopedReadTokenIsolation:
         paths = ("/pictures/comfyui_models", "/pictures/comfyui_loras", "/tags")
         env.server.vault.db.run_task(_fill_set_a)
         try:
-            with _sqlite_variable_limit(env.server):
+            with sqlite_variable_limit(env.server):
                 answers = {
                     name: [client.get(f"{API}{path}") for path in paths]
                     for name, client in (("link", link), ("owner", env.owner_client))
@@ -6080,3 +6252,197 @@ class TestDataIntegrityUnderAttack(_SharedPictureLibrary):
         _assert_pictures_intact(
             library_env.owner_client, library_env.picture_ids, library_env.scores
         )
+
+
+# ---------------------------------------------------------------------------
+# 9. Request bodies over the server-wide limit
+# ---------------------------------------------------------------------------
+
+# Small enough that a test body passes it with a few kilobytes, so the shared
+# server is never asked to read 128 MiB.
+_TEST_BODY_LIMIT = 4096
+
+
+def _chunks(body: bytes, size: int = 1024):
+    """Yield *body* in pieces so the client sends it with no Content-Length."""
+    for start in range(0, len(body), size):
+        yield body[start : start + size]
+
+
+def _multipart_file(size: int) -> dict:
+    return {"file": ("big.png", b"\0" * size, "image/png")}
+
+
+class TestRequestBodyLimit(_SharedPictureLibrary):
+    """A body over ``REQUEST_BODY_MAX_BYTES`` gets 413 whoever sends it.
+
+    ``/login`` needs no credential and a share link's READ token may POST the
+    read-safe paths, so the limit holds for both.
+    The limit is lowered for each test; the routes left to their own caps are
+    shown reading a body past it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _small_limit(self, monkeypatch):
+        monkeypatch.setattr(helpers_module, "REQUEST_BODY_MAX_BYTES", _TEST_BODY_LIMIT)
+
+    def test_login_refuses_a_body_over_the_limit(self, library_env):
+        client = TestClient(library_env.server.api)
+        body = {"username": "owner", "password": "x" * (_TEST_BODY_LIMIT + 1)}
+
+        r = client.post(f"{API}/login", json=body)
+        assert r.status_code == 413, r.text
+
+        # No Content-Length: the bytes are counted as they arrive.
+        r = client.post(
+            f"{API}/login",
+            content=_chunks(json.dumps(body).encode()),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+
+        r = client.post(
+            f"{API}/login",
+            json={"username": "owner", "password": "example-owner-password"},
+        )
+        assert r.status_code == 200, r.text
+
+    def test_a_read_token_post_over_the_limit_is_refused(self, library_env):
+        client = bearer_client(library_env.server, library_env.read_token)
+        path = f"{API}/pictures/tags/summary"
+        padded = library_env.picture_ids * _TEST_BODY_LIMIT
+        assert len(json.dumps({"picture_ids": padded})) > _TEST_BODY_LIMIT
+
+        r = client.post(path, json={"picture_ids": padded})
+        assert r.status_code == 413, r.text
+
+        r = client.post(path, json={"picture_ids": library_env.picture_ids})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == len(library_env.picture_ids)
+
+    def test_routes_with_their_own_caps_read_past_the_limit(self, library_env):
+        """FastAPI parses a form or file body in full before it validates the
+        fields or runs the handler, so each answer here comes after the whole
+        body was read."""
+        owner = library_env.owner_client
+        api = library_env.server.api
+        big = _multipart_file(_TEST_BODY_LIMIT * 4)
+
+        path = f"{API}/pictures/import"
+        assert_real_route(api, "POST", path, template=path)
+        r = owner.post(path, files=big, data={"project_id": "not-a-number"})
+        assert r.status_code == 422, r.text
+
+        path = f"{API}/pictures/import/staging/test-missing/files"
+        assert_real_route(
+            api,
+            "POST",
+            path,
+            template=f"{API}/pictures/import/staging/{{staging_id}}/files",
+        )
+        r = owner.post(path, files=big)
+        assert r.status_code == 404, r.text
+
+        path = f"{API}/pictures/face-search"
+        assert_real_route(api, "POST", path, template=path)
+        r = bearer_client(library_env.server, library_env.read_token).post(
+            path,
+            params={"source_character_id": 0},
+            files={"files": big["file"]},
+        )
+        assert r.status_code == 422, r.text
+
+    def test_a_route_beside_the_exempt_ones_is_still_limited(self, library_env):
+        path = f"{API}/pictures/import/staging"
+        assert_real_route(library_env.server.api, "POST", path, template=path)
+        # A project id no int parses, so without the limit this is a 422 and
+        # opens no session.
+        r = library_env.owner_client.post(
+            path, json={"project_id": "x" * (_TEST_BODY_LIMIT + 1)}
+        )
+        assert r.status_code == 413, r.text
+
+    def test_a_declared_body_over_the_limit_stops_before_the_route(self, library_env):
+        """The picture PATCH applies its query string whatever its body holds."""
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": library_env.scores[str(pid)] % 5 + 1},
+            json={"padding": "x" * _TEST_BODY_LIMIT},
+        )
+        assert r.status_code == 413, r.text
+        _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)
+
+    def test_a_chunked_body_over_the_limit_leaves_the_picture_unchanged(
+        self, library_env
+    ):
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        body = json.dumps({"padding": "x" * _TEST_BODY_LIMIT}).encode()
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": library_env.scores[str(pid)] % 5 + 1},
+            content=_chunks(body),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+        _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)
+
+    def test_a_picture_patch_whose_body_is_not_json_applies_its_query(
+        self, library_env
+    ):
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        original = library_env.scores[str(pid)]
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": original % 5 + 1},
+            content=b"{not json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 200, r.text
+        patched = {**library_env.scores, str(pid): original % 5 + 1}
+        _assert_pictures_intact(owner, library_env.picture_ids, patched)
+        r = owner.patch(f"{API}/pictures/{pid}", params={"score": original})
+        assert r.status_code == 200, r.text
+
+    def test_project_attachments_are_limited_by_their_own_setting(
+        self, library_env, monkeypatch
+    ):
+        attachment_bytes = 4 * _TEST_BODY_LIMIT
+        monkeypatch.setitem(
+            library_env.server._server_config,
+            "max_attachment_size_mb",
+            attachment_bytes / (1024 * 1024),
+        )
+        path = f"{API}/projects/999999/attachments"
+        assert_real_route(
+            library_env.server.api,
+            "POST",
+            path,
+            template=f"{API}/projects/{{project_id}}/attachments",
+        )
+        owner = library_env.owner_client
+
+        # Over the server-wide limit, under the setting: the route reads the
+        # file, checks its size and answers for the missing project.
+        r = owner.post(path, files=_multipart_file(2 * _TEST_BODY_LIMIT))
+        assert r.status_code == 404, r.text
+
+        r = owner.post(
+            path,
+            files=_multipart_file(
+                attachment_bytes + helpers_module._MULTIPART_OVERHEAD_BYTES
+            ),
+        )
+        assert r.status_code == 413, r.text
+        assert r.text == "Content Too Large"
+
+        # Only a project id the route accepts gets the setting's allowance.
+        r = owner.post(
+            f"{API}/projects/abc/attachments",
+            files=_multipart_file(2 * _TEST_BODY_LIMIT),
+        )
+        assert r.status_code == 413, r.text
+        assert r.text == "Content Too Large"
