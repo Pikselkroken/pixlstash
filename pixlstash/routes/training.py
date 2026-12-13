@@ -2555,6 +2555,7 @@ def create_router(server) -> APIRouter:
             zip_path,
             media_type="application/zip",
             filename=f"{stem}_dataset.zip",
+            headers={"X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(os.remove, zip_path),
         )
 

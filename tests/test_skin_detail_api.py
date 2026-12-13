@@ -561,6 +561,7 @@ def test_a_preview_is_a_jpeg_and_saves_nothing(env):
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "image/jpeg"
     assert r.headers["x-skin-detail-drawn"] in {"0", "1"}
+    assert r.headers["x-content-type-options"] == "nosniff"
     decoded = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
     assert decoded is not None and decoded.shape[:2] == (420, 420)
     assert len(env.client.get(_url(env.Alder)).json()["layers"]) == before

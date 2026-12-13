@@ -103,6 +103,7 @@ def test_pictures_export_produces_valid_zip():
 
         resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
         assert resp.status_code == 200
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
         buf = BytesIO(resp.content)
         assert zipfile.is_zipfile(buf)
@@ -159,6 +160,7 @@ def test_project_export_produces_valid_zip():
         resp = client.get(f"/projects/{project_id}/export")
         assert resp.status_code == 200
         assert "zip" in resp.headers.get("content-type", "").lower()
+        assert resp.headers["x-content-type-options"] == "nosniff"
 
         buf = BytesIO(resp.content)
         with zipfile.ZipFile(buf) as zf:

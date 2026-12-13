@@ -1803,7 +1803,11 @@ def create_router(server) -> APIRouter:
                 )
                 buf = BytesIO()
                 crop.save(buf, **save_kwargs)
-                return Response(content=buf.getvalue(), media_type="image/webp")
+                return Response(
+                    content=buf.getvalue(),
+                    media_type="image/webp",
+                    headers={"X-Content-Type-Options": "nosniff"},
+                )
         try:
             if field == "project_id":
                 # The stored scalar names the character's *primary* project,

@@ -1397,7 +1397,11 @@ def create_router(server) -> APIRouter:
 
             buf = BytesIO()
             final_img.save(buf, format="PNG")
-            return Response(content=buf.getvalue(), media_type="image/png")
+            return Response(
+                content=buf.getvalue(),
+                media_type="image/png",
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
 
     @router.get(
         "/picture_sets/{id}",
