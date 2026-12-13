@@ -10,6 +10,7 @@ import { useGridFetch } from "./useGridFetch.js";
 import { useSearchStore } from "../stores/useSearchStore.js";
 import { useNoticeStore } from "../stores/useNoticeStore.js";
 import { useOperationStore } from "../stores/useOperationStore.js";
+import { useWsStore } from "../stores/useWsStore.js";
 import { SCRAPHEAP_PICTURES_ID } from "../stores/useViewStore.js";
 import { filterChips } from "../utils/filterChips.js";
 import {
@@ -311,6 +312,21 @@ describe("useGridFetch streaming path", () => {
     // trimmed length.
     expect(refs.visibleEnd.value).toBe(3);
     expect(refs.lastFetchedGridImages.value).toHaveLength(3);
+    // The shorter grid may be missing pictures: the refresh pill says so.
+    expect(useWsStore().sortChangedExternalIds).toEqual([21, 22, 23]);
+  });
+
+  it("raises no refresh pill when the stream fills every cell once", async () => {
+    // The first batch asks for more rows than a small view has.
+    getPictureCount.mockResolvedValue({ count: 3 });
+    streamPictures.mockResolvedValue({
+      pictures: [{ id: 21 }, { id: 22 }, { id: 23 }],
+    });
+    const { grid } = makeHarness();
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
   });
 
   it("fails the load when the early tail batch fails, rather than showing a shorter grid", async () => {
@@ -931,6 +947,28 @@ describe("useGridFetch: the fetched rows stay in step with a streaming grid", ()
       expect(refs.allGridImages.value.map((row) => row.id)).toEqual(server);
     },
   );
+
+  it("raises the refresh pill for a picture a delete the grid has not applied yet shows twice", async () => {
+    // The server deletes picture 3 as the batch at 5,200 is read, before the
+    // grid hears of it: every later row lands one cell early, and the last
+    // background row, 11,801, is also the early tail's first.
+    const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
+    let server = all;
+    streamPictures.mockImplementation((_query, { offset, batchLimit }) => {
+      if (offset === 5200) server = all.filter((id) => id !== 3);
+      const pictures = server
+        .slice(offset, offset + batchLimit)
+        .map((id) => ({ id }));
+      return Promise.resolve({ pictures });
+    });
+    const { grid, refs } = makeHarness();
+
+    await grid.fetchAllGridImages({ force: true });
+
+    const ids = refs.allGridImages.value.map((row) => row.id);
+    expect(ids.filter((id) => id === 11_801)).toHaveLength(2);
+    expect(useWsStore().sortChangedExternalIds).toEqual([11_801]);
+  });
 
   // A move to the Scrapheap takes picture 3 out of the server's list at once,
   // while the grid keeps its tile, ghosted, until the undo window closes.
