@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  FIGURES_SCENE_WORKFLOW,
+  isFiguresWorkflow,
   isSceneClipCandidate,
   isSceneStillWorkflow,
   isSceneWorkflow,
@@ -38,6 +40,18 @@ describe("the workflows a scene offers", () => {
     expect(isSceneWorkflow(card({ name: "Krea 2 Scene (PixlStash)", built_in: true }))).toBe(true);
     expect(isSceneWorkflow(card({ name: "Krea 2 Scene (PixlStash)" }))).toBe(false);
     expect(isSceneWorkflow(card({ name: "MiniMax H3 Image Sheet (PixlStash)", built_in: true }))).toBe(false);
+  });
+
+  it("offers the built-in 3D figures workflow whatever its card says, never the head swap", () => {
+    const figures = card({ name: FIGURES_SCENE_WORKFLOW, built_in: true, type: null, reference_inputs: 0 });
+    expect(isFiguresWorkflow(figures)).toBe(true);
+    expect(isSceneStillWorkflow(figures)).toBe(true);
+    expect(isSceneStillWorkflow({ ...figures, hidden: true })).toBe(false);
+    // A copy the owner saved is an ordinary workflow, run as one.
+    expect(isFiguresWorkflow({ ...figures, built_in: false })).toBe(false);
+    expect(isSceneStillWorkflow(card({ name: "Qwen-Image 2.1 Head Swap (PixlStash)", built_in: true }))).toBe(
+      false,
+    );
   });
 
   it("ranks MiniMax's scene workflow first, then the other scene workflows", () => {

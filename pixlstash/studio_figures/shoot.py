@@ -1,0 +1,480 @@
+"""One 3D-figure shoot of a Studio scene, run as a background job.
+
+The chain (the research's ideas 117 and 151):
+
+1. Read the room once per location frame (``room``), cached on disk: the
+   Depth Pro pass takes minutes on the CPU.
+2. Build each cast member's 3D figure on their box's feet spot (``figures``).
+3. Draw the depth guide in the render's own framing; measure the light.
+4. Build the words by fixed code (``prompt``).
+5. Render with the *Qwen-Image 2.1 3D Figures Scene* workflow.
+6. Swap each person's head (*Qwen-Image 2.1 Head Swap*) and paste it back.
+7. Add the location's own fine texture (``grain``).
+8. Import the finished picture and file it as one of the scene's takes.
+
+The graphs are submitted straight to the owner's ComfyUI and waited on, as
+``prompt_llm`` does, so the in-between pictures (the raw render, the swap
+crops) never reach the library: only the finished picture does. The shelf
+loaders are swapped into both workflows by the route before the job starts.
+
+One shoot runs at a time: the room and figure models are large and run on the
+CPU. Jobs are kept in memory, so a restart forgets them (the picture of a
+finished one stays a take).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import math
+import secrets
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from platformdirs import user_cache_dir
+
+from pixlstash.db_models import Picture
+from pixlstash.db_models.studio import Scene, SceneTake
+from pixlstash.event_types import EventType
+from pixlstash.image_plugins.service import _import_output_images
+from pixlstash.pixl_logging import get_logger
+from pixlstash.services import studio, studio_db
+from pixlstash.services.comfyui_service import (
+    _download_comfyui_image,
+    _extract_history_entry,
+    _extract_history_status_and_error,
+    _fetch_comfyui_history,
+    _submit_comfyui_prompt,
+    _upload_image_to_comfyui,
+)
+from pixlstash.services.workflow_composition import aspect_crop
+from pixlstash.studio_figures import extra, figures, grain, graphs, light, prompt, swap
+from pixlstash.studio_figures import room as room_mod
+
+logger = get_logger(__name__)
+
+# The longest side the room is read at: the research's location frames were
+# 2560 px wide.
+ROOM_SIDE = 2560
+# The render's long side, as the research's 1920 x 1088 canvas.
+CANVAS_LONG = 1920
+WAIT_SECONDS = 3600
+POLL_SECONDS = 2.0
+# Finished jobs kept for the Studio to read back.
+KEEP_JOBS = 20
+
+
+@dataclass
+class CastPlan:
+    """One cast member as the shoot needs them."""
+
+    name: str
+    reference_paths: list[Path]  # their reference pictures, best face first
+    box: list[float]  # [x, y, w, h], fractions of the frame
+    outfit: str = ""
+    looks: str = ""
+    doing: str = ""
+
+
+@dataclass
+class Plan:
+    """What a shoot reads from the scene, gathered before it starts."""
+
+    scene_id: int
+    location_path: Path
+    where: str
+    aspect: str | None
+    setting: dict
+    cast: list[CastPlan]
+    seed: int = field(default_factory=lambda: secrets.randbelow(2**31))
+
+
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+_one_at_a_time = threading.Lock()
+
+
+class Busy(RuntimeError):
+    """Another 3D-figure shoot is running."""
+
+
+def job(job_id: str) -> dict | None:
+    """A copy of the job's state, or None for an id this server does not know."""
+    with _jobs_lock:
+        found = _jobs.get(job_id)
+        return dict(found) if found else None
+
+
+def running() -> bool:
+    return _one_at_a_time.locked()
+
+
+def start(
+    server, plan: Plan, comfyui_url: str, render_base: dict, swap_base: dict
+) -> str:
+    """Start the shoot in the background and return its job id.
+
+    Raises:
+        Busy: a shoot is running already.
+    """
+    if not _one_at_a_time.acquire(blocking=False):
+        raise Busy("A 3D figure shoot is already running. Wait for it to finish.")
+    job_id = secrets.token_hex(8)
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "job_id": job_id,
+            "scene_id": plan.scene_id,
+            "state": "running",
+            "step": "Starting",
+            "error": None,
+            "picture_id": None,
+            "notes": [],
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        for old in [k for k, v in _jobs.items() if v["state"] != "running"][
+            :-KEEP_JOBS
+        ]:
+            _jobs.pop(old, None)
+
+    def run() -> None:
+        try:
+            picture_id = _shoot(
+                job_id, server, plan, comfyui_url, render_base, swap_base
+            )
+            _update(job_id, state="done", step="Done", picture_id=picture_id)
+        except Exception as exc:
+            logger.exception("The 3D figure shoot of scene %s stopped", plan.scene_id)
+            _update(
+                job_id, state="failed", error=str(getattr(exc, "detail", None) or exc)
+            )
+        finally:
+            _one_at_a_time.release()
+
+    threading.Thread(target=run, name=f"studio-figures-{job_id}", daemon=True).start()
+    return job_id
+
+
+def _update(job_id: str, **changes) -> None:
+    with _jobs_lock:
+        if job_id in _jobs:
+            _jobs[job_id].update(changes)
+
+
+def _note(job_id: str, text: str) -> None:
+    logger.info("3D figure shoot %s: %s", job_id, text)
+    with _jobs_lock:
+        if job_id in _jobs:
+            _jobs[job_id]["notes"] = [*_jobs[job_id]["notes"], text]
+
+
+class NotReady(ValueError):
+    """The scene cannot be shot this way yet; the message says what to do."""
+
+
+def plan_scene(session, vault, scene: Scene) -> Plan:
+    """What a shoot of *scene* reads, from the library.
+
+    Raises:
+        NotReady: no location picture, no cast, someone with no box on the
+            stage, or someone with no reference picture.
+    """
+    camera = scene.camera or {}
+    location = studio.item(session, scene.location_set_id)
+    view = max(0, int(camera.get("view") or 0))
+    picture_id = studio._pick(location.picture_ids, view) if location else None
+    if picture_id is None:
+        raise NotReady("Pick a location with a picture first.")
+    location_path = _file(session, vault, picture_id)
+    if location_path is None:
+        raise NotReady("The location picture's file is not on disk.")
+    cast: list[CastPlan] = []
+    for member in scene.cast or []:
+        who = studio.person(session, member.get("character_id"))
+        if who is None:
+            continue
+        box = studio.frame_box(member.get("box"))
+        if box is None:
+            raise NotReady(
+                f"Place {who.name} on the stage first: every person needs a box."
+            )
+        paths = [
+            p for p in (_file(session, vault, pid) for pid in who.reference_ids) if p
+        ]
+        if not paths:
+            raise NotReady(f"{who.name} has no reference picture to take a face from.")
+        outfit = studio.item(session, member.get("outfit_set_id"))
+        cast.append(
+            CastPlan(
+                name=who.name,
+                reference_paths=paths,
+                box=box,
+                outfit=(outfit.description or outfit.name) if outfit else "",
+                looks=who.description,
+                doing=(member.get("doing") or "").strip(),
+            )
+        )
+    if not cast:
+        raise NotReady("Add someone to the cast first.")
+    return Plan(
+        scene_id=scene.id,
+        location_path=location_path,
+        where=location.description or location.name,
+        aspect=camera.get("aspect") or None,
+        setting=dict(scene.setting or {}),
+        cast=cast,
+    )
+
+
+def _file(session, vault, picture_id: int) -> Path | None:
+    """The picture's file on disk, or None (logged) when it is not there."""
+    picture = session.get(Picture, picture_id)
+    path = (
+        vault.library_picture_path(picture.file_path)
+        if picture and not picture.deleted
+        else None
+    )
+    if not path or not Path(path).is_file():
+        logger.warning(
+            "Picture %s has no file on disk for a 3D figure shoot (%r)",
+            picture_id,
+            path,
+        )
+        return None
+    return Path(path)
+
+
+def frame_of(path: Path, aspect: str | None) -> Image.Image:
+    """The location picture as the shot frames it: upright, cut to the
+    camera's aspect, its long side at most ROOM_SIDE."""
+    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    if aspect:
+        w, h, x, y = aspect_crop(im.size, aspect)
+        im = im.crop((x, y, x + w, y + h))
+    scale = ROOM_SIDE / max(im.size)
+    if scale < 1:
+        im = im.resize(
+            (round(im.width * scale), round(im.height * scale)), Image.LANCZOS
+        )
+    return im
+
+
+def canvas_size(width: int, height: int) -> tuple[int, int]:
+    """The render's canvas for a frame: its shape, the long side 1920, sides
+    multiples of 16 (1920 x 1088 for a 16:9 frame, as the research)."""
+    if width >= height:
+        return CANVAS_LONG, max(16, round(CANVAS_LONG * height / width / 16) * 16)
+    return max(16, round(CANVAS_LONG * width / height / 16) * 16), CANVAS_LONG
+
+
+def room_cache_path(frame: Image.Image) -> Path:
+    digest = hashlib.sha256(frame.tobytes() + repr(frame.size).encode()).hexdigest()[
+        :24
+    ]
+    return Path(user_cache_dir("pixlstash"), "studio-figures", "rooms", f"{digest}.npz")
+
+
+def _png(im: Image.Image) -> bytes:
+    out = io.BytesIO()
+    im.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _run_graph(comfyui_url: str, graph: dict, what: str) -> Image.Image:
+    """Submit *graph*, wait for it, and return its first picture."""
+    prompt_id = _submit_comfyui_prompt(comfyui_url, graph).get("prompt_id")
+    if not prompt_id:
+        raise RuntimeError(f"ComfyUI did not take the {what}.")
+    deadline = time.monotonic() + WAIT_SECONDS
+    while time.monotonic() < deadline:
+        history = _fetch_comfyui_history(comfyui_url, prompt_id)
+        status, error = _extract_history_status_and_error(history, prompt_id)
+        if error or status in {"error", "interrupted"}:
+            raise RuntimeError(f"The {what} failed in ComfyUI: {error or status}")
+        entry = _extract_history_entry(history, prompt_id)
+        if status == "success" or entry.get("outputs"):
+            for output in (entry.get("outputs") or {}).values():
+                for image in (output or {}).get("images") or []:
+                    data, _ext = _download_comfyui_image(comfyui_url, image)
+                    return Image.open(io.BytesIO(data)).convert("RGB")
+            raise RuntimeError(f"The {what} finished without a picture.")
+        time.sleep(POLL_SECONDS)
+    raise RuntimeError(f"The {what} took longer than {WAIT_SECONDS // 60} minutes.")
+
+
+def _shoot(
+    job_id: str,
+    server,
+    plan: Plan,
+    comfyui_url: str,
+    render_base: dict,
+    swap_base: dict,
+) -> int:
+    # The body model's packages are imported by `figures` when it first
+    # builds, so they need to be on the path by then.
+    if not extra.activate():
+        raise RuntimeError("The 3D figure packages are not installed.")
+
+    _update(job_id, step="Reading the room")
+    frame = frame_of(plan.location_path, plan.aspect)
+    cached = room_cache_path(frame)
+    room = room_mod.load_room(cached) if cached.is_file() else None
+    if room is None:
+        room = room_mod.read_room(frame)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        room_mod.save_room(room, cached)
+    for step in room.steps:
+        if step.get("status") in ("default", "failed"):
+            _note(
+                job_id,
+                f"Room: {step.get('step')} used a default ({step.get('detail')}).",
+            )
+    if not (math.isfinite(room.floor_a) and math.isfinite(room.floor_b)):
+        raise RuntimeError(
+            "No floor was found in the location picture, so the figures have "
+            "nothing to stand on. Pick a view that shows the floor."
+        )
+
+    _update(job_id, step="Building the 3D figures")
+    fw, fh = frame.size
+    cast = [
+        figures.CastMember(
+            name=m.name,
+            reference_paths=m.reference_paths,
+            cx_px=(m.box[0] + m.box[2] / 2) * fw,
+            feet_px=(m.box[1] + m.box[3]) * fh,
+        )
+        for m in plan.cast
+    ]
+    built, steps = figures.build_figures(room, cast)
+    for fig in built:
+        moved = float(fig.meta.get("moved_m") or 0)
+        if moved > 0:
+            _note(job_id, f"{fig.name} was moved {moved:.1f} m to stand on free floor.")
+    for step in steps:
+        if step.get("status") == "failed":
+            _note(
+                job_id,
+                f"{step.get('item')}: {step.get('step')} failed ({step.get('detail')}).",
+            )
+
+    _update(job_id, step="Drawing the depth guide")
+    size = canvas_size(fw, fh)
+    guide = figures.depth_guide(room, built, size)
+    sentence, _reading = light.light_sentence(frame, guide.boxes, room)
+    people = [
+        prompt.Person(name=m.name, outfit=m.outfit, looks=m.looks) for m in plan.cast
+    ]
+    scene_words = prompt.scene_words(
+        [m.name for m in plan.cast],
+        plan.where,
+        {m.name: m.doing for m in plan.cast},
+        plan.setting,
+    )
+    words = prompt.texts(scene_words, people, sentence)
+    canvas = frame.resize(size, Image.LANCZOS)
+
+    with tempfile.TemporaryDirectory(prefix="pixlstash-figures-") as tmp:
+        folder = Path(tmp)
+
+        def upload(im: Image.Image, what: str) -> str:
+            path = folder / f"pixlstash-figures-{job_id}-{what}.png"
+            im.save(path)
+            return _upload_image_to_comfyui(comfyui_url, str(path), path.name)
+
+        heads = []
+        for i, m in enumerate(plan.cast):
+            heads.append(upload(swap.head_picture(m.reference_paths[0]), f"head{i}"))
+        graph = graphs.render_graph(
+            render_base,
+            canvas=upload(canvas, "canvas"),
+            guide=upload(guide.image, "guide"),
+            heads=heads,
+            words=words,
+            boxes=guide.boxes,
+            size=size,
+            seed=plan.seed,
+        )
+        _update(job_id, step="Rendering with Qwen-Image 2.1")
+        render = _run_graph(comfyui_url, graph, "render")
+        if render.size != size:
+            render = render.resize(size, Image.LANCZOS)
+
+        swaps = []
+        for i, (m, person) in enumerate(zip(plan.cast, people)):
+            _update(job_id, step=f"Swapping {m.name}'s head")
+            face = swap.face_in(render, swap.figure_det(guide.boxes[i]))
+            if face is None:
+                _note(
+                    job_id,
+                    f"No face was found for {m.name} in the render, so their head was not swapped.",
+                )
+                continue
+            crop = swap.crop_box(face, *size)
+            ref = swap.head_picture(m.reference_paths[0], swap.REF_SIDE)
+            graph = graphs.swap_graph(
+                swap_base,
+                crop=upload(swap.close_crop(render, crop), f"crop{i}"),
+                ref=upload(ref, f"ref{i}"),
+                words=prompt.head_swap_words(person),
+                seed=plan.seed,
+            )
+            swaps.append(
+                (face, crop, _run_graph(comfyui_url, graph, f"head swap of {m.name}"))
+            )
+    finished = swap.paste(render, swaps)
+
+    _update(job_id, step="Adding the location's grain")
+    try:
+        spec = grain.spectrum(frame)
+    except ValueError as exc:
+        logger.warning("No grain measured on %s: %s", plan.location_path, exc)
+        _note(
+            job_id,
+            "The location has no plain area to measure its grain, so none was added.",
+        )
+    else:
+        finished = grain.add_grain(finished, spec, seed=plan.seed)
+
+    _update(job_id, step="Saving the picture")
+    return _file_take(server, plan.scene_id, _png(finished))
+
+
+def _file_take(server, scene_id: int, data: bytes) -> int:
+    """Import the finished picture and make it one of the scene's takes."""
+    new_ids, _dupes, output_ids = _import_output_images(server, [(data, ".png")])
+    if not output_ids:
+        raise RuntimeError("The finished picture could not be imported.")
+    picture_id = output_ids[0]
+
+    def write(session) -> None:
+        scene = session.get(Scene, scene_id)
+        if scene is None:
+            logger.warning(
+                "Scene %s was deleted while it was shot; picture %s stays in the "
+                "library without it.",
+                scene_id,
+                picture_id,
+            )
+            return
+        session.add(SceneTake(scene_id=scene_id, picture_id=picture_id, kind="still"))
+        scene.updated_at = datetime.now(timezone.utc)
+        session.add(scene)
+        session.commit()
+
+    studio_db.run_write(server.vault, write)
+    if new_ids:
+        server.vault.notify(
+            EventType.PICTURE_IMPORTED,
+            {
+                "ids": new_ids,
+                "source": "ui",
+                "origin_client_id": None,
+                "change_kind": "added",
+            },
+        )
+    return picture_id

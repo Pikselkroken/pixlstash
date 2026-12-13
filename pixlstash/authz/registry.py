@@ -1671,6 +1671,22 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Star a Studio item; PUT blocked for READ tokens; owner only",
     ),
+    ("GET", "/api/v1/studio/figures"): RoutePolicy(
+        _OWNER,
+        justification="Whether the 3D-figure route's packages are installed; owner only. Under READ_BLOCKED_GET_PREFIXES too",
+    ),
+    ("POST", "/api/v1/studio/figures/install"): RoutePolicy(
+        _LOCAL,
+        justification="Runs pip on this host to install the 3D-figure route's pinned packages: host capability, local owner only (§16.3)",
+    ),
+    ("POST", "/api/v1/studio/scenes/{scene_id}/figure-shoot"): RoutePolicy(
+        _OWNER,
+        justification="Shoot a scene with the 3D-figure route on the owner's ComfyUI; POST blocked for READ tokens; owner only",
+    ),
+    ("GET", "/api/v1/studio/figure-shoots/{job_id}"): RoutePolicy(
+        _OWNER,
+        justification="How a 3D-figure shoot is going; owner only. Under READ_BLOCKED_GET_PREFIXES too",
+    ),
     # ── picture_sets.py ─────────────────────────────────────────────────────
     ("GET", "/api/v1/picture_sets"): _LIST_AWARE,
     ("GET", "/api/v1/picture_sets/locked-members"): _LIST_AWARE,

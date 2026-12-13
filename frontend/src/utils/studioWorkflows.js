@@ -18,6 +18,7 @@ export const STUDIO_PIPELINE_WORKFLOWS = new Set([
   "MiniMax H3 Image Sheet from Reference (PixlStash)",
   "MiniMax H3 Image Inpaint (PixlStash)",
   "MiniMax H3 Image T2I (PixlStash)",
+  "Qwen-Image 2.1 Head Swap (PixlStash)",
 ]);
 
 const IMAGE_TYPES = new Set(["img2img", "txt2img"]);
@@ -52,8 +53,18 @@ function offerable(card) {
   );
 }
 
+/** The built-in workflow that shoots a still through the 3D-figure route:
+ * the server builds a figure of each person, renders over their depth and
+ * swaps the heads (`POST /studio/scenes/{id}/figure-shoot`). */
+export const FIGURES_SCENE_WORKFLOW = "Qwen-Image 2.1 3D Figures Scene (PixlStash)";
+
+export function isFiguresWorkflow(card) {
+  return !!card?.built_in && card.name === FIGURES_SCENE_WORKFLOW;
+}
+
 /** A workflow a scene's still can be shot with. */
 export function isSceneStillWorkflow(card) {
+  if (isFiguresWorkflow(card)) return offerable(card);
   return offerable(card) && IMAGE_TYPES.has(card.type) && (card.reference_inputs || 0) > 0;
 }
 

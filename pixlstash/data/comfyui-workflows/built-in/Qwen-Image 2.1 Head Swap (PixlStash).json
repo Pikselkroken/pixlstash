@@ -1,0 +1,178 @@
+{
+ "q_unet": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  },
+  "_meta": {
+   "title": "UNETLoader"
+  }
+ },
+ "q_clip": {
+  "class_type": "PixlStashCLIPLoader",
+  "inputs": {
+   "clip_sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f",
+   "type": "qwen_image"
+  },
+  "_meta": {
+   "title": "CLIPLoader"
+  }
+ },
+ "q_vae": {
+  "class_type": "PixlStashVAELoader",
+  "inputs": {
+   "vae_sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"
+  },
+  "_meta": {
+   "title": "VAELoader"
+  }
+ },
+ "q_lora": {
+  "class_type": "PixlStashAdapterLoader",
+  "inputs": {
+   "adapter_kind": "— Any —",
+   "base_model": "(loading…)",
+   "adapter_sha256": "d1d748d5601077f3b6d05766f6823510e901970d916afa404a97e85dc92fa88e",
+   "strength_model": 1.0,
+   "strength_clip": 1.0,
+   "model": [
+    "q_unet",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "LoraLoaderModelOnly"
+  }
+ },
+ "q_cache": {
+  "class_type": "QwenImage21Cache",
+  "inputs": {
+   "model": [
+    "q_lora",
+    0
+   ],
+   "device": "auto",
+   "dtype": "int8"
+  },
+  "_meta": {
+   "title": "QwenImage21Cache"
+  }
+ },
+ "crop": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example.png"
+  },
+  "_meta": {
+   "title": "Head to replace (a close crop)"
+  }
+ },
+ "ref": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "example.png"
+  },
+  "_meta": {
+   "title": "New head"
+  }
+ },
+ "enc": {
+  "class_type": "TextEncodeQwenImage21",
+  "inputs": {
+   "clip": [
+    "q_clip",
+    0
+   ],
+   "prompt": "head_swap: start with <image1> as the base image, keeping its lighting, environment, and background. remove the head from <image1> completely and replace it with the head from <image2>, strictly preserving the hair, eye color, nose structure from <image2>. copy the direction of the eye, head rotation, micro expressions from <image1>, high quality, sharp details, 4k",
+   "negative_prompt": "",
+   "resolution": 0,
+   "vae": [
+    "q_vae",
+    0
+   ],
+   "images.image_1": [
+    "crop",
+    0
+   ],
+   "images.image_2": [
+    "ref",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "Prompt"
+  }
+ },
+ "ks": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "q_cache",
+    0
+   ],
+   "seed": 11,
+   "steps": 25,
+   "cfg": 1,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "positive": [
+    "enc",
+    0
+   ],
+   "negative": [
+    "enc",
+    1
+   ],
+   "latent_image": [
+    "enc",
+    2
+   ],
+   "denoise": 1.0
+  },
+  "_meta": {
+   "title": "KSampler"
+  }
+ },
+ "dec": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "ks",
+    0
+   ],
+   "vae": [
+    "q_vae",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "VAEDecode"
+  }
+ },
+ "rgb": {
+  "class_type": "SplitImageWithAlpha",
+  "inputs": {
+   "image": [
+    "dec",
+    0
+   ]
+  },
+  "_meta": {
+   "title": "SplitImageWithAlpha"
+  }
+ },
+ "save": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "rgb",
+    0
+   ],
+   "filename_prefix": "HeadSwap-QwenImage21"
+  },
+  "_meta": {
+   "title": "SaveImage"
+  }
+ }
+}

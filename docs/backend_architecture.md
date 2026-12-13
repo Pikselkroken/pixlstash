@@ -939,6 +939,9 @@ Public guest scoring and shared-link endpoints.
 | PATCH  | /api/v1/stacks/{stack_id}/order                                               | stacks          | Reorder stack                                                 |
 | GET    | /api/v1/stacks/{stack_id}/pictures                                            | stacks          | List pictures in stack                                        |
 | PUT    | /api/v1/studio/favourites                                                     | studio          | Star or unstar a Studio item                                  |
+| GET    | /api/v1/studio/figure-shoots/{job_id}                                         | workflows       | How a 3D-figure shoot is going                                |
+| GET    | /api/v1/studio/figures                                                        | workflows       | Whether the Studio's 3D-figure route can shoot                |
+| POST   | /api/v1/studio/figures/install                                                | workflows       | Install the Studio's 3D-figure packages                       |
 | PUT    | /api/v1/studio/items/{set_id}                                                 | studio          | Use a picture set in the Studio                               |
 | DELETE | /api/v1/studio/items/{set_id}                                                 | studio          | Stop using a picture set in the Studio                        |
 | GET    | /api/v1/studio/overview                                                       | studio          | Everything the Studio lists                                   |
@@ -946,6 +949,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/studio/scenes/{scene_id}                                              | studio          | One scene and its takes                                       |
 | PATCH  | /api/v1/studio/scenes/{scene_id}                                              | studio          | Change a scene                                                |
 | DELETE | /api/v1/studio/scenes/{scene_id}                                              | studio          | Delete a scene                                                |
+| POST   | /api/v1/studio/scenes/{scene_id}/figure-shoot                                 | workflows       | Shoot a scene with the 3D-figure route                        |
 | POST   | /api/v1/studio/scenes/{scene_id}/runs                                         | studio          | Follow a scene's shoots                                       |
 | POST   | /api/v1/studio/scenes/{scene_id}/shot                                         | studio          | Write one shot of a scene                                     |
 | POST   | /api/v1/studio/scenes/{scene_id}/takes                                        | studio          | File finished pictures as a scene's takes                     |
@@ -14980,6 +14984,34 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+- **The 3D-figure route** (`pixlstash/studio_figures/`, the research
+  notebook's ideas 117 and 151). `POST /studio/scenes/{id}/figure-shoot`
+  plans the scene in the request (`shoot.plan_scene`: the location's view
+  picture, each cast member's box, reference pictures, outfit text and what
+  they are doing; 422 names what is missing), swaps the shelf loaders into the
+  two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Head Swap*,
+  so the routes live in `routes/workflows.py` for that helper), and starts
+  one background job (`shoot.start`, one at a time, kept in memory). The job:
+  the location frame cut to `camera.aspect`, long side 2560; the room read
+  once per frame and cached under the user cache dir (`room`: vanishing-point
+  horizon, ADE20K floor, Depth Pro focal and camera height, Depth-Anything
+  floor line); an Anny figure per person on their box's feet spot, height by
+  InsightFace gender, fitted to RTMW keypoints, turned to the nearest person,
+  moved off furniture (`figures`); the unpadded depth guide at the canvas
+  (1920 on the long side); the light sentence from the photo (`light`); the
+  words by fixed code (`prompt`); the render (`graphs.render_graph`: a head
+  picture and a region per person for the first 2 of 25 steps); a head swap
+  per person, the face found by InsightFace in the top of the person's figure
+  box rather than the research's YOLO box, pasted through a soft ellipse
+  (`swap`); the location's own fine-texture spectrum as grain (`grain`). Both
+  graphs are submitted straight to ComfyUI and waited on, as `prompt_llm`
+  does, with `PreviewImage` outputs, so only the finished picture is imported
+  (`_import_output_images`) and filed as a still take. Everything but the
+  renders runs on the CPU. The body model's packages (anny, roma, trimesh,
+  warp-lang, rtmlib) are not dependencies: `POST /studio/figures/install`
+  (`LOCAL_OWNER_ONLY`) pip-installs them, wheels only, hash-pinned,
+  `--no-deps`, into a folder per pin set under the user data dir, which
+  `extra.activate` puts last on `sys.path`.
 - **No Workbench.** The Workbench (a set per project that takes landed on)
   was taken out. A library that had one keeps it as a plain picture set; its
   `studio_item` row of kind `workbench` is read by nothing, since the
