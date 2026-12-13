@@ -5,6 +5,7 @@ vault is opened as it is, without migrating, when this build knows that floor,
 and refused as before when it does not (pixlstash/schema_compat.py).
 """
 
+import ast
 import contextlib
 import re
 import shutil
@@ -139,10 +140,40 @@ def test_a_newer_snapshot_with_a_known_floor_needs_no_upgrade(vault):
     assert not _snapshot_schema_is_current(str(vault))
 
 
-def _upgrade_body(path: Path) -> str:
+def _forward_source(path: Path) -> str:
+    """The migration's source without its ``downgrade()``: the upgrade and
+    every helper it may call, wherever in the file they are."""
     text = path.read_text(encoding="utf-8")
-    match = re.search(r"^def upgrade\(\).*?(?=^def |\Z)", text, re.M | re.S)
-    return match.group(0) if match else ""
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.FunctionDef) and node.name == "downgrade":
+            lines = text.splitlines(keepends=True)
+            return "".join(lines[: node.lineno - 1] + lines[node.end_lineno :])
+    return text
+
+
+def _not_null_columns_without_default(source: str) -> list[str]:
+    """``op.add_column`` calls adding a NOT NULL column with no server default:
+    an older build's INSERT, which never names the column, would fail."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_column"
+        ):
+            continue
+        for column in node.args[1:2]:
+            if not isinstance(column, ast.Call):
+                continue
+            keywords = {kw.arg: kw.value for kw in column.keywords}
+            nullable = keywords.get("nullable")
+            if (
+                isinstance(nullable, ast.Constant)
+                and nullable.value is False
+                and "server_default" not in keywords
+            ):
+                found.append(ast.unparse(column))
+    return found
 
 
 # Calls that drop, rename or alter something an older build may still read.
@@ -152,8 +183,8 @@ _BREAKING = re.compile(
     re.IGNORECASE,
 )
 
-# A migration above the floor that matches _BREAKING and still keeps older
-# builds working, with the reason. Empty until one needs it.
+# A migration above the floor that the checks below flag and that still keeps
+# older builds working, with the reason. Empty until one needs it.
 _ALLOWED: dict[str, str] = {}
 
 
@@ -166,13 +197,20 @@ def test_no_migration_above_the_floor_breaks_an_older_build():
     drop, rename or alter something raises SCHEMA_FLOOR to its own revision,
     so the builds it breaks refuse the library instead of misreading it."""
     floor_number = schema_compat.SCHEMA_FLOOR.split("_", 1)[0]
+    revisions = {path.stem for path in MIGRATIONS.glob("[0-9]*.py")}
+    assert set(_ALLOWED) <= revisions, "an _ALLOWED entry names no migration"
     offenders = []
     for path in sorted(MIGRATIONS.glob("[0-9]*.py")):
         if path.stem.split("_", 1)[0] <= floor_number or path.stem in _ALLOWED:
             continue
-        found = _BREAKING.search(_upgrade_body(path))
+        source = _forward_source(path)
+        found = _BREAKING.search(source)
         if found:
             offenders.append(f"{path.name}: {found.group(0)}")
+        offenders.extend(
+            f"{path.name}: NOT NULL without a server default: {column}"
+            for column in _not_null_columns_without_default(source)
+        )
     assert not offenders, (
         "These migrations break builds older than them; raise SCHEMA_FLOOR in "
         f"pixlstash/schema_compat.py to the newest of them: {offenders}"
