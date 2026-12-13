@@ -268,7 +268,13 @@ def test_every_workflow_declares_itself_dev(path):
                 )
 
 
-def test_the_docker_smoke_declares_the_container_and_still_checks_detection():
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [("docker-build.yml", "build"), ("docker-publish.yml", "build-cpu")],
+)
+def test_the_docker_smoke_declares_the_container_and_still_checks_detection(
+    workflow, job
+):
     """The smoked container is ours too, and docker detection stays covered.
 
     A container does not inherit the runner's environment, so the workflow's
@@ -276,9 +282,10 @@ def test_the_docker_smoke_declares_the_container_and_still_checks_detection():
     real docker install. The declaration then hides ``running_in_docker()``
     from ``/version``, the only place a real container's detection used to be
     observed, so the smoke must re-run detection inside the container with the
-    declaration blanked and expect ``docker``.
+    declaration blanked and expect ``docker``. docker-publish.yml starts the
+    CPU image the same way before it pushes it.
     """
-    docker = _job("docker-build.yml", "build")
+    docker = _job(workflow, job)
     run_steps = "\n".join(
         step.get("run", "")
         for step in (docker.get("steps") or [])
@@ -288,16 +295,16 @@ def test_the_docker_smoke_declares_the_container_and_still_checks_detection():
         "pixlstash:ci-smoke"
     )[0]
     assert f"-e {Server.DEV_MACHINE_ENV_VAR} " in docker_run, (
-        "docker-build.yml no longer forwards the dev marker into the container"
+        f"{workflow} no longer forwards the dev marker into the container"
     )
     assert 'install_type" != "dev"' in run_steps, (
-        "docker-build.yml's smoke no longer asserts the container reports dev"
+        f"{workflow}'s smoke no longer asserts the container reports dev"
     )
     assert f"docker exec -e {Server.DEV_MACHINE_ENV_VAR}= " in run_steps, (
-        "docker-build.yml no longer re-runs detection with the marker blanked"
+        f"{workflow} no longer re-runs detection with the marker blanked"
     )
     assert '"$detected" != "docker"' in run_steps, (
-        "docker-build.yml no longer asserts undeclared detection gives docker; "
+        f"{workflow} no longer asserts undeclared detection gives docker; "
         "running_in_docker() has no real-container coverage without it"
     )
 
