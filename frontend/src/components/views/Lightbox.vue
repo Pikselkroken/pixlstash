@@ -362,17 +362,26 @@
             <div ref="mediaInnerRef" class="lightbox-media-inner">
               <template v-if="image">
                 <template v-if="isSupportedVideoFile(getLightboxFormat(image))">
+                  <img
+                    v-if="heldImageSrc && !videoError"
+                    :src="heldImageSrc"
+                    alt=""
+                    aria-hidden="true"
+                    class="lightbox-img"
+                  />
                   <video
                     v-if="!videoError"
                     ref="videoRef"
                     :src="videoSrc"
                     class="lightbox-video"
+                    :class="{ 'lightbox-video--held': heldImageSrc }"
                     controls
                     preload="metadata"
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @loadedmetadata="updateLightboxDims"
+                    @loadeddata="releaseVideoHold"
                     @error="handleVideoError"
                   ></video>
                   <!-- One box for every way a refused clip goes (#2807): a
@@ -5107,11 +5116,31 @@ const LIGHTBOX_SWAP_WAIT_MS = 2000;
 // after a video, a broken or half-loaded picture) there is nothing to hold, so
 // the new URL goes in at once and streams in as before.
 const shownImageSrc = ref("");
+// Picture to video: the picture stays up, the video hidden behind it, until
+// the video has its first frame (`loadeddata`), fails, or the ceiling passes.
+const heldImageSrc = ref("");
+let videoHoldTimer = null;
+function releaseVideoHold() {
+  clearTimeout(videoHoldTimer);
+  videoHoldTimer = null;
+  if (!heldImageSrc.value) return;
+  heldImageSrc.value = "";
+  // The video was measured hidden; measure it where it now stands.
+  scheduleLightboxDimsUpdate();
+}
 watch(
   fullImageSrc,
   (src) => {
     const el = imgRef.value;
-    if (!src || !el?.complete || !el.naturalWidth) {
+    const decoded = Boolean(el?.complete && el.naturalWidth);
+    if (!src && decoded && videoSrc.value) {
+      clearTimeout(videoHoldTimer);
+      heldImageSrc.value = el.getAttribute("src");
+      videoHoldTimer = setTimeout(releaseVideoHold, LIGHTBOX_SWAP_WAIT_MS);
+    } else if (src) {
+      releaseVideoHold();
+    }
+    if (!src || !decoded) {
       shownImageSrc.value = src;
       return;
     }
@@ -5125,7 +5154,9 @@ watch(
 );
 // Closed during a hold: the next open must not mount the outgoing URL.
 watch(open, (isOpen) => {
-  if (!isOpen) shownImageSrc.value = fullImageSrc.value;
+  if (isOpen) return;
+  shownImageSrc.value = fullImageSrc.value;
+  releaseVideoHold();
 });
 
 /** The <img> only once it shows the open picture, never the outgoing one. */
@@ -6189,7 +6220,7 @@ function updateLightboxDims() {
     lightboxDims.value.naturalHeight = img.naturalHeight;
     lightboxDims.value.offsetX = img.offsetLeft || 0;
     lightboxDims.value.offsetY = img.offsetTop || 0;
-  } else if (videoRef.value) {
+  } else if (videoRef.value && !heldImageSrc.value) {
     const rect = videoRef.value.getBoundingClientRect();
     const width = videoRef.value.clientWidth || rect.width || 1;
     const height = videoRef.value.clientHeight || rect.height || 1;
@@ -6265,6 +6296,7 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
+  releaseVideoHold();
   videoError.value = err ?? { code, message: msg };
   if (code === 4 && !videoCopy.value) void askForCopy(false);
 }

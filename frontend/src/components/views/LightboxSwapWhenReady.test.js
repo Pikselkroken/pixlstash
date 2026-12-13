@@ -82,6 +82,7 @@ async function openOn7() {
         { id: 7, format: "jpg", tags: [] },
         { id: 8, format: "jpg", tags: [] },
         { id: 9, format: "jpg", tags: [] },
+        { id: 10, format: "mp4", tags: [] },
       ],
       backendUrl: "http://test",
     },
@@ -142,5 +143,21 @@ describe("stepping to the next picture in the lightbox", () => {
 
     await finishProbes(URL_9);
     expect(shownSrc(wrapper)).toBe(URL_9);
+  });
+
+  it("keeps the picture up until a video has its first frame", async () => {
+    const wrapper = await openOn7();
+    await wrapper.setProps({ initialImageId: 10 });
+    await flush();
+
+    // The video loads hidden behind the outgoing picture.
+    const video = wrapper.find("video.lightbox-video");
+    expect(video.exists()).toBe(true);
+    expect(video.classes()).toContain("lightbox-video--held");
+    expect(shownSrc(wrapper)).toBe(URL_7);
+
+    await video.trigger("loadeddata");
+    expect(wrapper.find("img.lightbox-img").exists()).toBe(false);
+    expect(video.classes()).not.toContain("lightbox-video--held");
   });
 });

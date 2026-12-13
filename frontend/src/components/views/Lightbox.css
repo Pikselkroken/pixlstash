@@ -552,6 +552,13 @@
   border-radius: var(--radius-lg);
 }
 
+/* Behind the outgoing picture until its first frame (#3774): out of the flow,
+   so the picture keeps its place, and still loading. */
+.lightbox-video--held {
+  position: absolute;
+  visibility: hidden;
+}
+
 .lightbox-video-error {
   display: flex;
   flex-direction: column;
