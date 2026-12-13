@@ -1202,15 +1202,15 @@ def prevalidate_opened_library(connection, library: Library) -> None:
     known = known_vault_revisions()
     unknown = [rev for rev in _opened_revision_rows(connection) if rev not in known]
     if unknown:
-        # A newer build's vault is still usable here when this build knows the
-        # floor that build left behind (schema_compat).
+        # A newer build's vault is still usable here when that build knew all
+        # of this one's revisions and left a floor this one knows (schema_compat).
         try:
-            floor = schema_compat.read_floor(connection)
+            blocking = schema_compat.blocking_revisions(connection, known)
         except Exception as exc:
             raise HubBootstrapError(
                 f"Could not read the library's schema floor: {exc}"
             ) from exc
-        if floor in known:
+        if not blocking:
             return
         raise HubBootstrapError(
             newer_library_message(

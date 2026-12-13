@@ -1,12 +1,14 @@
 """A library opened by a newer PixlStash stays usable by this one.
 
-A build writes its schema floor into every vault it migrates. A later build's
-vault is opened as it is, without migrating, when this build knows that floor,
-and refused as before when it does not (pixlstash/schema_compat.py).
+A build writes its schema floor, and every revision it knows, into each vault
+it migrates. A later build's vault is opened as it is, without migrating, when
+this build knows that floor and the writer knew all of this build's revisions.
+Otherwise it is refused as before (pixlstash/schema_compat.py).
 """
 
 import ast
 import contextlib
+import json
 import re
 import shutil
 import sqlite3
@@ -24,6 +26,7 @@ from pixlstash.services.library_switch_service import (
 )
 from pixlstash.services.restore.schema_upgrade import (
     _alembic_head_revisions,
+    _alembic_known_revisions,
     _snapshot_schema_is_current,
 )
 
@@ -46,8 +49,21 @@ def vault(migrated_vault, tmp_path):
     return path
 
 
-def _stamp(path, revision, floor=schema_compat.SCHEMA_FLOOR):
-    """Make *path* look like a vault a newer build left at *revision*."""
+UNKNOWN_FLOOR = "9998_a_floor_this_build_never_saw"
+
+
+def _stamp(path, revision, floor=schema_compat.SCHEMA_FLOOR, writer="newer"):
+    """Make *path* look like a vault another build left at *revision*.
+
+    *writer* is that build: ``newer`` knew every revision this build has,
+    ``sibling`` lacks this build's head (a branch beside it), and
+    ``unrecorded`` left no list of what it knew.
+    """
+    ours = set(_alembic_known_revisions())
+    revisions = {
+        "newer": ours | {revision},
+        "sibling": (ours - set(_alembic_head_revisions())) | {revision},
+    }.get(writer)
     with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute("UPDATE alembic_version SET version_num = ?", (revision,))
         if floor is None:
@@ -56,6 +72,13 @@ def _stamp(path, revision, floor=schema_compat.SCHEMA_FLOOR):
             conn.execute(
                 "UPDATE schema_compat SET value = ? WHERE key = 'floor'", (floor,)
             )
+            if revisions is None:
+                conn.execute("DELETE FROM schema_compat WHERE key = 'revisions'")
+            else:
+                conn.execute(
+                    "UPDATE schema_compat SET value = ? WHERE key = 'revisions'",
+                    (json.dumps(sorted(revisions)),),
+                )
         conn.commit()
 
 
@@ -64,10 +87,26 @@ def _revision_and_floor(path):
         return schema_compat.library_revisions(conn), schema_compat.read_floor(conn)
 
 
-def test_migrating_a_vault_records_this_builds_floor(vault):
+def _compat_rows(path):
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        return dict(conn.execute("SELECT key, value FROM schema_compat").fetchall())
+
+
+# The ways a vault at an unknown revision must still be refused.
+REFUSED = [
+    pytest.param({"floor": UNKNOWN_FLOOR}, id="unknown-floor"),
+    pytest.param({"floor": None}, id="no-floor"),
+    pytest.param({"writer": "sibling"}, id="sibling-branch"),
+    pytest.param({"writer": "unrecorded"}, id="writer-revisions-unrecorded"),
+]
+
+
+def test_migrating_a_vault_records_this_builds_floor_and_revisions(vault):
     revisions, floor = _revision_and_floor(vault)
     assert revisions == sorted(_alembic_head_revisions())
     assert floor == schema_compat.SCHEMA_FLOOR
+    recorded = json.loads(_compat_rows(vault)["revisions"])
+    assert set(recorded) == set(_alembic_known_revisions())
 
 
 def test_opening_an_existing_vault_records_the_floor(vault):
@@ -90,9 +129,19 @@ def test_a_newer_vault_with_a_known_floor_opens_as_it_is(vault):
     assert _revision_and_floor(vault) == ([NEWER_REVISION], schema_compat.SCHEMA_FLOOR)
 
 
-@pytest.mark.parametrize("floor", ["9998_a_floor_this_build_never_saw", None])
-def test_a_newer_vault_without_a_floor_this_build_knows_is_refused(vault, floor):
-    _stamp(vault, NEWER_REVISION, floor=floor)
+def test_an_older_build_opening_a_newer_vault_leaves_a_trace(vault):
+    _stamp(vault, NEWER_REVISION)
+
+    VaultDatabase(str(vault)).close()
+
+    rows = _compat_rows(vault)
+    for head in _alembic_head_revisions():
+        assert f"older_open:{head}" in rows
+
+
+@pytest.mark.parametrize("case", REFUSED)
+def test_a_vault_this_build_cannot_safely_open_is_refused(vault, case):
+    _stamp(vault, NEWER_REVISION, **case)
 
     with pytest.raises(RuntimeError, match=NEWER_REVISION):
         VaultDatabase(str(vault))
@@ -100,16 +149,18 @@ def test_a_newer_vault_without_a_floor_this_build_knows_is_refused(vault, floor)
     assert _revision_and_floor(vault)[0] == [NEWER_REVISION]
 
 
-def test_the_switch_check_follows_the_floor(vault):
+@pytest.mark.parametrize("case", REFUSED)
+def test_the_switch_check_follows_the_floor(vault, case):
     assert_vault_not_newer(str(vault))
     _stamp(vault, NEWER_REVISION)
     assert_vault_not_newer(str(vault))
-    _stamp(vault, NEWER_REVISION, floor="9998_a_floor_this_build_never_saw")
+    _stamp(vault, NEWER_REVISION, **case)
     with pytest.raises(LibrarySwitchError, match="newer PixlStash"):
         assert_vault_not_newer(str(vault))
 
 
-def test_the_registered_library_check_follows_the_floor(vault):
+@pytest.mark.parametrize("case", REFUSED)
+def test_the_registered_library_check_follows_the_floor(vault, case):
     with contextlib.closing(sqlite3.connect(vault)) as conn:
         (observed,) = conn.execute(
             "SELECT library_uuid FROM library_settings LIMIT 1"
@@ -126,17 +177,18 @@ def test_the_registered_library_check_follows_the_floor(vault):
     with contextlib.closing(sqlite3.connect(vault)) as conn:
         prevalidate_opened_library(conn, library)
 
-    _stamp(vault, NEWER_REVISION, floor="9998_a_floor_this_build_never_saw")
+    _stamp(vault, NEWER_REVISION, **case)
     with contextlib.closing(sqlite3.connect(vault)) as conn:
         with pytest.raises(HubBootstrapError, match="newer PixlStash"):
             prevalidate_opened_library(conn, library)
 
 
-def test_a_newer_snapshot_with_a_known_floor_needs_no_upgrade(vault):
+@pytest.mark.parametrize("case", REFUSED)
+def test_a_newer_snapshot_with_a_known_floor_needs_no_upgrade(vault, case):
     _stamp(vault, NEWER_REVISION)
     assert _snapshot_schema_is_current(str(vault))
 
-    _stamp(vault, NEWER_REVISION, floor="9998_a_floor_this_build_never_saw")
+    _stamp(vault, NEWER_REVISION, **case)
     assert not _snapshot_schema_is_current(str(vault))
 
 

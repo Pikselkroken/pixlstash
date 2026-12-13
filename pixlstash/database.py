@@ -1064,6 +1064,8 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     # connection. Alembic must use it rather than reopening the path and giving
     # a replacement database migration authority.
     config.attributes["connection"] = connection
+    script = ScriptDirectory.from_config(config)
+    known = {rev.revision for rev in script.walk_revisions()}
 
     if db_exists:
         table_names = [
@@ -1072,33 +1074,31 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
             if not name.startswith("sqlite_")
         ]
         if "alembic_version" in table_names:
-            known = {
-                script.revision
-                for script in ScriptDirectory.from_config(config).walk_revisions()
-            }
             unknown = schema_compat.unknown_revisions(connection, known)
             if unknown:
-                # A newer build migrated this vault. Its floor says whether this
-                # build can still use it; either way nothing here may migrate or
-                # restamp it, or the newer build would run its migrations again.
-                floor = schema_compat.read_floor(connection)
-                if floor not in known:
+                # Another build migrated this vault. Nothing here may migrate or
+                # restamp it, or that build would run its migrations again. It
+                # opens as it is only if that build was newer than this one and
+                # left a floor this one knows (schema_compat).
+                if schema_compat.blocking_revisions(connection, known):
                     raise RuntimeError(
                         f"The library at {db_path} is at schema revision "
                         f"{', '.join(unknown)}, which this version of PixlStash "
-                        f"does not know (floor {floor or 'not recorded'})."
+                        "cannot open: it was written by a version that is not "
+                        "simply newer than this one, or that changed the "
+                        "library in a way this one cannot read."
                     )
                 logger.info(
-                    "Library %s is at %s, newer than this build; its floor %s is "
-                    "known, so it is opened as it is, without migrating.",
+                    "Library %s is at %s, newer than this build; it is opened as "
+                    "it is, without migrating.",
                     db_path,
                     ", ".join(unknown),
-                    floor,
                 )
+                schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
             command.upgrade(config, "head")
-            schema_compat.write_floor(connection)
+            schema_compat.write_floor(connection, known)
             # Alembic is running on our already-open, security-validated
             # SQLAlchemy connection. Introspection above may have started
             # an implicit SQLAlchemy 2.x transaction before Alembic enters
@@ -1113,12 +1113,12 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
             )
             command.stamp(config, "0001_baseline")
             command.upgrade(config, "head")
-            schema_compat.write_floor(connection)
+            schema_compat.write_floor(connection, known)
             connection.commit()
             return
 
     command.upgrade(config, "head")
-    schema_compat.write_floor(connection)
+    schema_compat.write_floor(connection, known)
     connection.commit()
 
 

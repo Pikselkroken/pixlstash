@@ -2579,13 +2579,24 @@ A build no longer refuses every vault whose revision it does not know.
 `pixlstash/schema_compat.py` holds `SCHEMA_FLOOR`: the oldest revision whose
 code can still use a vault this build migrated. `database._run_migrations`
 writes it into the vault's `schema_compat` table (`key`/`value`, `WITHOUT
-ROWID`, created outside Alembic) after every upgrade to head. A build that
-finds an unknown revision reads that floor:
+ROWID`, created outside Alembic) after every upgrade to head, in the same
+transaction as the migrations. Beside it, `revisions` holds a JSON array of
+every revision the writing build knew. A build that finds an unknown revision
+reads both:
 
-- **Known floor:** the vault opens as it is. No migration runs and nothing is
-  restamped, so the newer build later finds it exactly as it left it.
-- **Unknown or missing floor:** refused as before, with "last opened by a newer
-  PixlStash".
+- **Known floor, and the writer knew every revision this build knows:** the
+  vault was written by a newer build. It opens as it is. No migration runs and
+  nothing is restamped, so the newer build later finds it as it left it. The
+  older build leaves `older_open:<its head>` with the time. Nothing reads that
+  yet: it lets a later build find rows an older one wrote after the newer
+  build's one-off backfills had run.
+- **Anything else** is refused as before, with "last opened by a newer
+  PixlStash". That includes a sibling: a branch, a renamed release-candidate
+  migration or a hotfix that added a migration this build lacks. Its vault
+  would otherwise open without this build's own migration.
+
+These three keys are what v2.1.0, the first build with the floor, reads and
+writes. A later build may add keys, but must keep these meaning the same.
 
 The "missing revision, stamp head" fallbacks are gone. They wrote this build's
 head over a newer one, which would have made the newer build run its own

@@ -5,8 +5,17 @@ not know, so a library opened once by a newer version is lost to every older
 one. From here on, a build opens such a vault as long as it knows the vault's
 **floor**: the oldest revision whose code can still use the file. A build
 writes its :data:`SCHEMA_FLOOR` into the vault's ``schema_compat`` table each
-time it migrates the vault to its head. A build that finds a newer vault whose
-floor it knows opens it as it is, and runs no migration on it.
+time it migrates the vault to its head, with every revision that build knows.
+A build that finds a vault at a revision it does not know opens it as it is,
+and runs no migration on it, only when it knows the floor **and** the writer
+knew every revision this build has. The second condition is what tells "a newer
+build" from "a sibling": a branch, a renamed release-candidate migration or a
+hotfix that added a migration this build lacks. A sibling's vault is refused,
+as before, rather than opened without this build's own migration.
+
+An older build that opens a newer vault leaves ``older_open:<its head>`` in the
+same table, with the time. Nothing reads it yet: it lets a later build find
+rows an older one wrote after the newer build's one-off backfills had run.
 
 The floor only holds while migrations stay additive: a new column is nullable
 or has a server default, a new foreign key cascades or sets null, a new table
@@ -22,6 +31,8 @@ grows only by tables and columns that older builds ignore (``hub/schema.py``).
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from typing import Iterable, Optional
 
 # The newest migration a build older than it cannot follow: 0164 changed what a
@@ -30,6 +41,9 @@ SCHEMA_FLOOR = "0164_turn_segment_boxes_upright"
 
 _TABLE = "schema_compat"
 _FLOOR_KEY = "floor"
+# A JSON array: every revision the build that wrote the floor knew.
+_REVISIONS_KEY = "revisions"
+_OLDER_OPEN_PREFIX = "older_open:"
 
 
 def _execute(conn, sql: str, params: tuple = ()):
@@ -56,14 +70,28 @@ def library_revisions(conn) -> list[str]:
     return [row[0] for row in rows if row[0]]
 
 
-def read_floor(conn) -> Optional[str]:
-    """The floor a build left in the vault, or None when none has."""
+def _read(conn, key: str) -> Optional[str]:
     if not _has_table(conn, _TABLE):
         return None
-    row = _execute(
-        conn, f"SELECT value FROM {_TABLE} WHERE key = ?", (_FLOOR_KEY,)
-    ).fetchone()
+    row = _execute(conn, f"SELECT value FROM {_TABLE} WHERE key = ?", (key,)).fetchone()
     return row[0] if row else None
+
+
+def read_floor(conn) -> Optional[str]:
+    """The floor a build left in the vault, or None when none has."""
+    return _read(conn, _FLOOR_KEY)
+
+
+def _writer_revisions(conn) -> frozenset[str]:
+    """Every revision the build that wrote the floor knew; empty if unrecorded."""
+    value = _read(conn, _REVISIONS_KEY)
+    try:
+        revisions = json.loads(value) if value else []
+    except ValueError:
+        return frozenset()
+    if not isinstance(revisions, list):
+        return frozenset()
+    return frozenset(rev for rev in revisions if isinstance(rev, str))
 
 
 def unknown_revisions(conn, known: Iterable[str]) -> list[str]:
@@ -75,18 +103,20 @@ def unknown_revisions(conn, known: Iterable[str]) -> list[str]:
 def blocking_revisions(conn, known: Iterable[str]) -> list[str]:
     """The vault's revisions that stop this build opening it, or [] if none do.
 
-    A revision this build does not know is no obstacle when this build knows
-    the floor that the newer build left behind.
+    A revision this build does not know is no obstacle when the vault was
+    written by a newer build: one that knew every revision this build knows,
+    and left a floor this build knows too.
     """
     known = set(known)
     unknown = unknown_revisions(conn, known)
-    if unknown and read_floor(conn) in known:
+    if unknown and read_floor(conn) in known and known <= _writer_revisions(conn):
         return []
     return unknown
 
 
-def write_floor(conn) -> None:
-    """Record this build's floor in a vault it has just migrated to its head."""
+def write_floor(conn, known: Iterable[str]) -> None:
+    """Record this build's floor and every revision it knows (*known*) in a
+    vault it has just migrated to its head."""
     # WITHOUT ROWID: a rowid table without AUTOINCREMENT would fail the check
     # 0156 put on every vault table, and a key/value table needs no rowid.
     _execute(
@@ -100,3 +130,21 @@ def write_floor(conn) -> None:
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (_FLOOR_KEY, SCHEMA_FLOOR),
     )
+    _execute(
+        conn,
+        f"INSERT INTO {_TABLE} (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (_REVISIONS_KEY, json.dumps(sorted(known))),
+    )
+
+
+def record_older_open(conn, heads: Iterable[str]) -> None:
+    """Leave a mark that a build at *heads* opened this newer vault, and when."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for head in heads:
+        _execute(
+            conn,
+            f"INSERT INTO {_TABLE} (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (f"{_OLDER_OPEN_PREFIX}{head}", now),
+        )
