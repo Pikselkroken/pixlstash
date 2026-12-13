@@ -311,13 +311,15 @@ const CONCEPTS = {
     await page.getByTestId('save-smart-set').hover()
     await grid.waitForThumbnailLoaded()
     await page.waitForTimeout(900)
-    return null
+    return frameFeature([page.getByTestId('save-smart-set'), page.locator('.filter-strip-count')])
   },
 
   // Organise: two sets picked in the sidebar, combined on the grid.
   'sets-projects': async (ctx) => {
+    const { grid, sidebar } = ctx
     await reuse('set-operations', ctx)
-    return null
+    // The two sets picked in the sidebar, and the bar that combines them.
+    return frameFeature([sidebar.setItems.filter({ hasText: 'Website' }), grid.multiSelectMode], 900)
   },
 
   // Organise: the grid filtered to stacked pictures, each card with its stack badge.
@@ -327,7 +329,7 @@ const CONCEPTS = {
     await pickFilters(page, [['Stacks', 'Stacked']])
     await grid.waitForThumbnailLoaded()
     await page.waitForTimeout(900)
-    return null
+    return frameFeature([page.locator('.filter-chip'), grid.thumbnails.nth(4)])
   },
 
   // Find: Suggest more pictures of a person, the grid of look-alikes.
@@ -340,7 +342,11 @@ const CONCEPTS = {
     await page.waitForTimeout(1500)
     await grid.waitForThumbnailLoaded()
     await page.waitForTimeout(900)
-    return null
+    // The bar under the grid: how many look alike, and Assign to Beth.
+    // (.search-result-bar is display: contents, so the pill holding it is framed.)
+    const bar = page.locator('.grid-action-pill').filter({ hasText: 'Assign' }).first()
+    await expect(bar).toBeVisible()
+    return frameFeature([bar], 960)
   },
 
   // Generate: the Generate menu over three selected pictures, Make more like these… in it.
@@ -378,7 +384,7 @@ const CONCEPTS = {
     await openPicture(ctx, WILLIAM_SHEET)
     await page.waitForTimeout(1200)
     await settleImages(page)
-    return null
+    return frameFeature([ctx.lightbox.mainImage], 900)
   },
 
   // Generate: a scene open in the Studio, its cast on the location.
@@ -388,7 +394,7 @@ const CONCEPTS = {
     await expect(page.getByTestId('scene-stage')).toBeVisible()
     await page.waitForTimeout(1200)
     await settleImages(page)
-    return null
+    return frameFeature([page.getByTestId('scene-stage')], 900)
   },
 
   // Find: the search field with a blue swatch picked.
@@ -758,15 +764,32 @@ async function maskPrivate(page) {
   })
 }
 
-/** A 16:10 frame around the ring with room for its surroundings. */
-function frameAroundRing(box) {
-  const MIN_W = 720
-  const MIN_H = MIN_W / RATIO
+/**
+ * A 16:10 frame around `box`, at least `minWidth` CSS px wide, with room for its
+ * surroundings. Small enough that two controls in the same corner of the window
+ * (a sidebar row, a title-bar menu) make two different pictures.
+ */
+function frameAroundRing(box, minWidth = 480) {
   const cx = box.x + box.width / 2
   const cy = box.y + box.height / 2
-  const w = Math.max(box.width + 160, MIN_W)
-  const h = Math.max(box.height + 100, MIN_H)
+  const w = Math.max(box.width + 160, minWidth)
+  const h = Math.max(box.height + 100, minWidth / RATIO)
   return frameFromBoxes([{ x: cx - w / 2, y: cy - h / 2, width: w, height: h }], 0)
+}
+
+/** The same frame around every visible `locators`' boxes together: a card's feature. */
+async function frameFeature(locators, minWidth = 800) {
+  const boxes = []
+  for (const locator of locators) {
+    const box = await locator.first().boundingBox()
+    if (box) boxes.push(box)
+  }
+  expect(boxes.length, 'nothing to frame').toBeGreaterThan(0)
+  const x1 = Math.min(...boxes.map((b) => b.x))
+  const y1 = Math.min(...boxes.map((b) => b.y))
+  const x2 = Math.max(...boxes.map((b) => b.x + b.width))
+  const y2 = Math.max(...boxes.map((b) => b.y + b.height))
+  return frameAroundRing({ x: x1, y: y1, width: x2 - x1, height: y2 - y1 }, minWidth)
 }
 
 /** Hide the wizard, let the screen settle, and frame what is open: a menu, Settings, or all of it. */

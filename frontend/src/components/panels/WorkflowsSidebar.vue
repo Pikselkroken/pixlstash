@@ -356,6 +356,7 @@ function pickFacet(key, id, event) {
         :key="option.id"
         type="button"
         class="sidebar-list-item"
+        data-guide="workflows.types"
         :class="{ active: option.lit }"
         :aria-current="option.lit ? 'page' : undefined"
         @click="pickFacet('type', option.id, $event)"

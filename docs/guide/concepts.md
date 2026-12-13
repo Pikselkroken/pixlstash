@@ -63,7 +63,9 @@ file.
   the same rig (`npm run screenshots:guide -- -g "guide task"`) by running the
   task's own wizard over Demo Data: it does each ringed step but the last the
   way its words say, then shoots the last ringed control with its ring, the
-  card hidden. Where that ring spans the screen (every picture, every row), its
+  card hidden. The frame is at least 480 by 300 of the 1600 by 1000 window,
+  centred on the ring, so two controls in one corner make two pictures; two
+  tasks should not end on the same control. Where that ring spans the screen (every picture, every row), its
   open gesture (a double- or right-click) is done too and the shot is what it
   opens. A task whose steps ring nothing but open a Settings pane is shot as
   that pane. A task the walk cannot reach (a step that needs a selection, a

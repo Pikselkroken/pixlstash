@@ -1230,6 +1230,7 @@
                   variant="ghost"
                   on-dark
                   icon-left="crop"
+                  data-guide="edit-picture.crop"
                   :tooltip="
                     paint.hasSelection.value
                       ? 'Crop to a new picture, starting around the selection (C)'
@@ -1279,6 +1280,7 @@
                     <AppButton
                       v-bind="filterMenuProps"
                       class="lightbox-comfy-activator"
+                      data-guide="edit-picture.filters"
                       size="sm"
                       variant="ghost"
                       on-dark

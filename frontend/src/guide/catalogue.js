@@ -568,7 +568,8 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { go: "/", target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter in the toolbar, then choose Date." },
+          { go: "/", target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter in the toolbar." },
+          { target: '.fm-row[data-kind="date"]', say: "Choose Date." },
           { say: "Set From, To or both. Both days count, and a smart set saved from the view keeps the range." },
         ],
       },
@@ -654,7 +655,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Open a person from the sidebar." },
-          { target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button, then choose Similarity to… and the person." },
+          { target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button." },
+          { target: '[data-testid="sort-CHARACTER_LIKENESS"]', say: "Choose Similarity to…, then the person." },
         ],
       },
       {
@@ -690,7 +692,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Open a person from the sidebar." },
-          { target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter and move the Likeness slider." },
+          { target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter." },
+          { target: '.fm-row[data-kind="likeness"]', say: "Choose Likeness and move its slider." },
         ],
       },
     ],
@@ -822,7 +825,7 @@ export const CONCEPTS = [
           { go: "/", say: "Rest the pointer on a card's tabs to see each set's name. Click a tab to open its set." },
           { say: "Drag a set from the sidebar, or a tab from another card, onto a picture to add the picture to that set." },
           { target: '[data-guide="browse-inspect.grid-layouts"]', say: "To turn the tabs off, click View in the toolbar." },
-          { target: ".gb-view-panel", say: "Under Overlays, click Sets." },
+          { target: '.gb-view-panel [title="Sets"]', say: "Under Overlays, click Sets." },
         ],
       },
       {
@@ -917,7 +920,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture to open it." },
-          { say: "In the Tags section, click Add a tag, or press T, then type the tag." },
+          { target: ".lightbox-sidebar .rail-tags__input", say: "In the Tags section, click Add a tag, or press T, then type the tag." },
         ],
       },
       {
@@ -1129,7 +1132,8 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { go: "/", target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button and choose Smart Score." },
+          { go: "/", target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button." },
+          { target: '[data-testid="sort-SMART_SCORE"]', say: "Choose Smart Score." },
           { say: "For odd tags, open Review, then Tags, then Health, then Anomalies." },
         ],
       },
@@ -1390,7 +1394,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture made in ComfyUI." },
-          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab and click Run…." },
+          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab." },
+          { target: '.lightbox-sidebar .recipe-run', say: "Click Run…." },
         ],
       },
       {
@@ -1402,7 +1407,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture made in ComfyUI." },
-          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab and click Save as recipe." },
+          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab." },
+          { target: '[data-guide="recipes.save-as-recipe"]', say: "Click Save as recipe." },
         ],
       },
       {
@@ -1575,8 +1581,8 @@ export const CONCEPTS = [
           { say: "Give it one positive prompt. When two samplers read different prompts, PixlStash cannot tell which to write and leaves both alone." },
           { say: "Load each picture with Load Image: every one is a picture input PixlStash fills from your library. A text-to-image workflow has none." },
           { say: "A bypassed or muted node counts as removed, with everything wired through it: a prompt that reaches the sampler through a bypassed node is not found." },
-          { go: "/workflows", say: "Save it in ComfyUI and drop the .json on the Workflows grid. Its card names the kind PixlStash read from it, and Run… says what is missing." },
-          { go: "/workflows", target: '[data-guide="workflows.operations"]', say: "A sheet, image-to-image, inpaint, outpaint or face detailer workflow of your own shows in its menu only once you tick it: click that menu under Operations in the sidebar." },
+          { go: "/workflows", target: '[data-guide="workflows.types"]', say: "Save it in ComfyUI and drop the .json on the Workflows grid. Its card names the kind PixlStash read from it, the Type list in the sidebar counts it, and Run… says what is missing." },
+          { go: "/workflows", say: "A sheet, image-to-image, inpaint, outpaint or face detailer workflow of your own shows in its menu only once you tick it: click that menu under Operations in the sidebar." },
         ],
       },
       {
@@ -1851,7 +1857,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.quick-changes"]', say: "Click Rotate left or Rotate right to turn the picture. To crop, click Crop, set the frame on the picture, then press Crop to a new picture." },
+          { target: '[data-guide="edit-picture.crop"]', say: "Click Rotate left or Rotate right, under Quick changes, to turn the picture. To crop, click Crop, set the frame on the picture, then press Crop to a new picture." },
         ],
       },
       {
@@ -1877,7 +1883,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.mark-where"]', say: "Under Mark where, choose Extend (X) and drag the edges outwards." },
+          { target: '[aria-label="Mark tools"] [aria-label="Extend (X)"]', say: "Under Mark where, choose Extend (X) and drag the edges outwards." },
         ],
       },
       {
@@ -1948,7 +1954,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.quick-changes"]', say: "Click Filters… and choose a filter." },
+          { target: '[data-guide="edit-picture.filters"]', say: "Click Filters… and choose a filter." },
         ],
       },
       {
@@ -1972,7 +1978,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Right-click a picture." },
-          { say: "Choose Open with, then the app to open it in." },
+          { target: '[data-group="open-with"] > button', say: "Choose Open with, then the app to open it in." },
         ],
       },
     ],
@@ -2393,7 +2399,7 @@ export const CONCEPTS = [
         needs: ["snapshot"],
         unstable: false,
         steps: [
-          { go: "settings:recovery", say: "Under Snapshots, choose a snapshot to preview its restore." },
+          { go: "settings:recovery", target: ".snapshots-section", say: "Under Snapshots, choose a snapshot to preview its restore." },
         ],
       },
       {
@@ -2404,7 +2410,7 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { go: "settings:recovery", say: "Open Ghosts to list the missing pictures and models." },
+          { go: "settings:recovery", target: '[data-guide="undo-recovery.ghosts"]', say: "Open Ghosts to list the missing pictures and models." },
         ],
       },
     ],
