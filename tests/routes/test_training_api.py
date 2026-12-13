@@ -1014,12 +1014,24 @@ def test_a_refused_cover_pick_leaves_the_runs_set_on_its_lora(stale):
         _teardown(temp_dir, server)
 
 
-def test_a_cover_pick_whose_stack_breaks_up_meanwhile_keeps_the_runs_set(
-    monkeypatch,
+def _unstack_first(hub, stack_id, model_id):
+    stack_detector.unstack(hub, stack_id)
+    return stack_detector.set_cover(hub, stack_id, model_id)
+
+
+def _hub_locked(hub, stack_id, model_id):
+    raise sqlite3.OperationalError("database is locked")
+
+
+@pytest.mark.parametrize(
+    "failing_set_cover", [_unstack_first, _hub_locked], ids=["unstacked", "hub_locked"]
+)
+def test_a_cover_pick_whose_cover_move_fails_keeps_the_runs_set(
+    monkeypatch, failing_set_cover
 ):
-    """Another request breaks the stack up after the run's set moved to the
-    step picked and before the cover moves, so the cover is refused: the set
-    goes back to the LoRA it was on."""
+    """The run's set moved to the step picked, then the cover cannot move:
+    another request broke the stack up meanwhile, or the hub stayed locked.
+    The set goes back to the LoRA it was on."""
     temp_dir, owner, server, read_token = _setup()
     try:
         set_id = _make_picture_set(owner, name="Trained for")
@@ -1030,15 +1042,44 @@ def test_a_cover_pick_whose_stack_breaks_up_meanwhile_keeps_the_runs_set(
         r = owner.put(f"/adapters/{cover}/attachments", json=ours)
         assert r.status_code == 200, r.text
 
-        def unstack_first(hub, stack_id, model_id):
-            stack_detector.unstack(hub, stack_id)
-            return stack_detector.set_cover(hub, stack_id, model_id)
-
-        monkeypatch.setattr(vault_module, "set_cover", unstack_first)
+        monkeypatch.setattr(vault_module, "set_cover", failing_set_cover)
         r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
 
         assert r.status_code == 500, r.text
         assert fetch_attachments(server.vault) == {cover: ours}
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_failed_cover_pick_keeps_an_attachment_made_meanwhile(monkeypatch):
+    """While the cover move waits on the hub, another request gives the step
+    picked a second set; the cover then fails. The run's set goes back to the
+    LoRA it was on, and the second set stays where it was put."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner, name="Trained for")
+        other_id = _make_picture_set(owner, name="Added meanwhile")
+        job_id, _, _, _ = _live_run(server, temp_dir, set_id=set_id)
+        cover, picked = "a1" * 32, "b2" * 32
+        _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
+        ours, other = (
+            {"entity_type": "set", "entity_id": i} for i in (set_id, other_id)
+        )
+        r = owner.put(f"/adapters/{cover}/attachments", json=[ours])
+        assert r.status_code == 200, r.text
+        edits = []
+
+        def edited_then_locked(hub, stack_id, model_id):
+            r = owner.put(f"/adapters/{picked}/attachments", json=[ours, other])
+            edits.append(r.status_code)
+            _hub_locked(hub, stack_id, model_id)
+
+        monkeypatch.setattr(vault_module, "set_cover", edited_then_locked)
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
+
+        assert r.status_code == 500, r.text
+        assert edits == [200]
+        assert fetch_attachments(server.vault) == {cover: [ours], picked: [other]}
     finally:
         _teardown(temp_dir, server)
 
