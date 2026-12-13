@@ -12,7 +12,6 @@ not apply), and until it succeeds nothing has been given up.
 import contextlib
 import json
 import os
-import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -1405,7 +1404,7 @@ class TestTheOneTimeSetAndPersonLinkReset:
 
 
 class TestDowngradingToTheLastRelease:
-    """Dev and rc builds take the open library down for the last release."""
+    """Every build after 2.0.4 takes the open library down for 2.0.4."""
 
     @pytest.mark.parametrize(
         ("version", "expected"),
@@ -1414,15 +1413,15 @@ class TestDowngradingToTheLastRelease:
             ("2.1.0-dev.4", LAST_RELEASE),
             ("2.1.0.dev4", LAST_RELEASE),
             ("9.0.0rc1", LAST_RELEASE),
+            ("2.1.0", LAST_RELEASE),
+            ("2.0.5", LAST_RELEASE),
             (LAST_RELEASE, None),
             (f"{LAST_RELEASE}rc1", None),
-            ("9.0.0", None),
+            ("2.0.3", None),
             ("unknown", None),
         ],
     )
-    def test_only_a_dev_or_rc_build_after_the_release_offers_it(
-        self, version, expected
-    ):
+    def test_every_build_after_the_release_offers_it(self, version, expected):
         assert downgrade_target(version) == expected
 
     def test_the_release_revision_is_an_ancestor_of_head(self):
@@ -1431,19 +1430,6 @@ class TestDowngradingToTheLastRelease:
         ancestors = {rev.revision for rev in script.walk_revisions()}
         assert LAST_RELEASE_REVISION in ancestors
         assert LAST_RELEASE_REVISION not in script.get_heads()
-
-    def test_the_last_release_is_the_supported_minor(self):
-        """A release bot rewrites SECURITY.md's supported row; this then fails
-        until LAST_RELEASE and its revision are moved on with it. A stale
-        value would offer a downgrade below a release that shipped."""
-        security = Path(__file__).resolve().parent.parent / "SECURITY.md"
-        supported = re.search(
-            r"^\| (\d+\.\d+)\.x +\| :white_check_mark: +\|$",
-            security.read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-        assert supported is not None, "SECURITY.md has no supported row"
-        assert LAST_RELEASE.rsplit(".", 1)[0] == supported.group(1)
 
     def test_a_failed_downgrade_reopens_the_library(self, server, monkeypatch):
         def broken(vault_path):

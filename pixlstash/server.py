@@ -319,9 +319,9 @@ class VersionResponse(BaseModel):
     downgrade_to: str | None = Field(
         default=None,
         description=(
-            "Dev and rc builds only: the last release, which "
-            "`POST /libraries/active/downgrade` takes the open library down "
-            "to. Null on a final release."
+            "The release `POST /libraries/active/downgrade` takes the open "
+            "library down to: 2.0.4, on every build after it. Null on 2.0.4 "
+            "itself."
         ),
         examples=["2.0.4"],
     )

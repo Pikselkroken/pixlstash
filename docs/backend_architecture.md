@@ -725,7 +725,7 @@ Public guest scoring and shared-link endpoints.
 | GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                     |
 | POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                 |
 | POST   | /api/v1/libraries/active                                                      | libraries       | Switch the active library                                     |
-| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to the last release                |
+| POST   | /api/v1/libraries/active/downgrade                                            | libraries       | Downgrade the open library to 2.0.4                           |
 | GET    | /api/v1/libraries/inspect                                                     | libraries       | Ask what a folder is                                          |
 | PATCH  | /api/v1/libraries/{library_uuid}                                              | libraries       | Rename a library                                              |
 | DELETE | /api/v1/libraries/{library_uuid}                                              | libraries       | Stop using a library                                          |
@@ -5661,14 +5661,15 @@ coherence. A recovery failure poisons the handles, enters terminal
 `UNAVAILABLE`, returns 503 before auth, closes sockets, and signals every
 retained listener to exit; it can never republish `READY` around a mixed tuple.
 
-### Downgrading the library for the last release
+### Downgrading the library to 2.0.4
 
-Dev and rc builds offer to take the open library back down to the last final
-release, so that release opens it again instead of refusing it as "last opened
-by a newer PixlStash". `services/library_downgrade.py` holds `LAST_RELEASE` and
-`LAST_RELEASE_REVISION` (the vault head at that release's tag): **update both
-when a release ships.** `GET /version` reports `downgrade_to` only for a dev or
-rc build of a later version, and the title bar shows its button from that.
+Every build after 2.0.4 offers to take the open library back down to 2.0.4, so
+that release opens it again instead of refusing it as "last opened by a newer
+PixlStash". The target is fixed: `services/library_downgrade.py` holds
+`LAST_RELEASE` (2.0.4) and `LAST_RELEASE_REVISION` (the vault head at its tag).
+Later releases are meant to open newer libraries as they are, so they are never
+a target. `GET /version` reports `downgrade_to` on every build after 2.0.4, and
+the user settings show the control from that.
 
 `POST /libraries/active/downgrade` runs
 `LibrarySwitchService.downgrade_active_library`: it takes the switch lock,
@@ -5680,8 +5681,10 @@ and undo the downgrade. It is not shut down, because the desktop shell reports a
 backend that exits as a crash. A failed downgrade reopens the library, which
 upgrades whatever was left back to head; if that reopen fails too, the server
 shuts down as a failed switch does. Only the active library is downgraded, and
-the next start of a dev build upgrades it again. `test_library_switch.py` fails
-when `SECURITY.md`'s supported minor moves past `LAST_RELEASE`.
+the next start of a newer build upgrades it again. That round trip only works
+if each migration's `downgrade()` leaves what its `upgrade()` expects to find:
+0164's turns the Segment boxes back to the file's frame, or the next upgrade
+would turn them twice.
 
 ### The library lifecycle over HTTP
 
