@@ -118,11 +118,6 @@ YIELD_WAIT_S = 2.0
 #: while a training run has the card (#2557).
 CUDA_SUSPEND_TASK = "SuspendCuda"
 
-#: One cover pick of a trained run at a time, the import's included: a pick
-#: moves the LoRA attachment in the vault and the cover in the hub, and no
-#: transaction spans the two databases.
-_TRAINED_COVER_LOCK = threading.Lock()
-
 
 def _trained_entity(run: dict) -> Optional[tuple[str, int]]:
     """The attachment a trained run's LoRA carries: the run's character, else
@@ -258,69 +253,62 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
         The cover's ``sha256``, or None when the run has no model to attach.
     """
     hub = vault._hub
-    with _TRAINED_COVER_LOCK:
-        members = hub.fetchall(
-            "SELECT id, training_step, stack_position FROM model WHERE stack_id = ? "
-            "ORDER BY stack_position",
-            (stack_id,),
+    members = hub.fetchall(
+        "SELECT id, training_step, stack_position FROM model WHERE stack_id = ? "
+        "ORDER BY stack_position",
+        (stack_id,),
+    )
+    cover = next((m for m in members if m["stack_position"] == 0), None)
+    # The row is read again: the one the worker claimed predates a step chosen
+    # in the live view.
+    run = training_runs.get_run_by_uuid(hub, info["uuid"]) if info.get("uuid") else None
+    chosen = run.get("cover_step") if run else None
+    if chosen is not None:
+        final_step = run.get("total_steps")
+        picked = next(
+            (
+                m
+                for m in members
+                if m["training_step"] == chosen
+                or (m["training_step"] is None and chosen == final_step)
+            ),
+            None,
         )
-        cover = next((m for m in members if m["stack_position"] == 0), None)
-        # The row is read again: the one the worker claimed predates a step chosen
-        # in the live view.
-        run = (
-            training_runs.get_run_by_uuid(hub, info["uuid"])
-            if info.get("uuid")
-            else None
+        if picked is None:
+            # The final's step: the final kept another stack, and is the
+            # cover `_uncovered_run_lora` finds below.
+            if chosen != final_step:
+                logger.warning(
+                    "Step %s chosen as the cover of %s has no imported checkpoint "
+                    "(pruned by the trainer?); the final stays the cover.",
+                    chosen,
+                    info.get("name"),
+                )
+        elif cover is None or picked["id"] != cover["id"]:
+            set_cover(hub, stack_id, picked["id"])
+            cover = picked
+    if cover is None:
+        cover = _uncovered_run_lora(hub, info["id"])
+    if cover is None:
+        logger.warning(
+            "The cover of %s did not import; no LoRA is attached to the job's "
+            "character or set.",
+            info.get("name"),
         )
-        chosen = run.get("cover_step") if run else None
-        if chosen is not None:
-            final_step = run.get("total_steps")
-            picked = next(
-                (
-                    m
-                    for m in members
-                    if m["training_step"] == chosen
-                    or (m["training_step"] is None and chosen == final_step)
-                ),
-                None,
-            )
-            if picked is None:
-                # The final's step: the final kept another stack, and is the
-                # cover `_uncovered_run_lora` finds below.
-                if chosen != final_step:
-                    logger.warning(
-                        "Step %s chosen as the cover of %s has no imported checkpoint "
-                        "(pruned by the trainer?); the final stays the cover.",
-                        chosen,
-                        info.get("name"),
-                    )
-            elif cover is None or picked["id"] != cover["id"]:
-                set_cover(hub, stack_id, picked["id"])
-                cover = picked
-        if cover is None:
-            cover = _uncovered_run_lora(hub, info["id"])
-        if cover is None:
-            logger.warning(
-                "The cover of %s did not import; no LoRA is attached to the job's "
-                "character or set.",
-                info.get("name"),
-            )
-            return None
-        cover_row = hub.fetchone(
-            "SELECT sha256 FROM model WHERE id = ?", (cover["id"],)
+        return None
+    cover_row = hub.fetchone("SELECT sha256 FROM model WHERE id = ?", (cover["id"],))
+    if cover_row is None:
+        # The files have landed, so do not fail the run for a row that vanished
+        # after the import: the cover just has no hash to attach.
+        logger.warning(
+            "Cover model %s of %s landed but its row is gone; its hash is not "
+            "attached to the job's character or set.",
+            cover["id"],
+            info.get("name"),
         )
-        if cover_row is None:
-            # The files have landed, so do not fail the run for a row that vanished
-            # after the import: the cover just has no hash to attach.
-            logger.warning(
-                "Cover model %s of %s landed but its row is gone; its hash is not "
-                "attached to the job's character or set.",
-                cover["id"],
-                info.get("name"),
-            )
-            return None
-        _move_trained_attachment(vault, info, (), cover_row["sha256"])
-        return cover_row["sha256"]
+        return None
+    _move_trained_attachment(vault, info, (), cover_row["sha256"])
+    return cover_row["sha256"]
 
 
 class Vault:
@@ -1845,22 +1833,21 @@ class Vault:
             raise LookupError(f"No checkpoint of this run was kept at step {step}.")
         # The attachment before the cover, so a refused move leaves the cover
         # where it was too.
-        with _TRAINED_COVER_LOCK:
-            before = []
-            if target["sha256"]:
-                # Every other model of the run, not the cover of the target's
-                # stack: a final already on the shelf keeps the stack it was in.
-                others = {row["sha256"] for row in rows} - {target["sha256"], None}
-                before = _move_trained_attachment(self, run, others, target["sha256"])
-            try:
-                set_cover(hub, target["stack_id"], target["id"])
-            except Exception:
-                # set_cover commits nothing when it raises: refused because the
-                # model left its stack after the read above (another request
-                # unstacked or released it), or the hub stayed locked. The run's
-                # set or character goes back to the models that held it.
-                _put_back_trained_attachment(self, run, before)
-                raise
+        before = []
+        if target["sha256"]:
+            # Every other model of the run, not the cover of the target's
+            # stack: a final already on the shelf keeps the stack it was in.
+            others = {row["sha256"] for row in rows} - {target["sha256"], None}
+            before = _move_trained_attachment(self, run, others, target["sha256"])
+        try:
+            set_cover(hub, target["stack_id"], target["id"])
+        except Exception:
+            # set_cover commits nothing when it raises: refused because the
+            # model left its stack after the read above (another request
+            # unstacked or released it), or the hub stayed locked. The run's
+            # set or character goes back to the models that held it.
+            _put_back_trained_attachment(self, run, before)
+            raise
         return True
 
     def _request_training_gpu(
