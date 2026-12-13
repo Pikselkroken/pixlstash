@@ -138,6 +138,31 @@ def _copy_and_flush(source: str, destination: str) -> None:
     _flush_copy(destination)
 
 
+def _move_and_flush(source: str, destination: str) -> None:
+    """``shutil.move``, with a folder's copy on another drive on disk before
+    the folder goes. ``shutil.move`` removes the folder as soon as it is
+    copied, and ``_copy_and_flush`` flushes each file and the folder holding
+    it, but not the names of the folders themselves."""
+    if os.path.islink(source) or not os.path.isdir(source):
+        shutil.move(source, destination, copy_function=_copy_and_flush)
+        return
+    try:
+        os.rename(source, destination)
+        return
+    except OSError as exc:
+        logger.debug(
+            "Could not rename %s to %s (%s); copying it instead.",
+            source,
+            destination,
+            exc,
+        )
+    shutil.copytree(source, destination, symlinks=True, copy_function=_copy_and_flush)
+    for folder, _subfolders, _files in os.walk(destination):
+        _fsync_directory(folder)
+    _fsync_directory(os.path.dirname(destination))
+    shutil.rmtree(source)
+
+
 def _rollback_relocation(
     rollback_moves: list[tuple[str, str]],
     destination_existed: bool,
@@ -160,7 +185,7 @@ def _rollback_relocation(
     for destination, source in reversed(rollback_moves):
         if os.path.exists(destination):
             try:
-                shutil.move(destination, source, copy_function=_copy_and_flush)
+                _move_and_flush(destination, source)
             except Exception as exc:
                 logger.warning(
                     "Failed to roll back relocation move %s: %s",
@@ -1348,6 +1373,8 @@ def create_router(server) -> APIRouter:
         else:
             try:
                 os.makedirs(new_root, exist_ok=False)
+                # Its name has to be on disk before any source goes.
+                _fsync_directory(os.path.dirname(new_root))
             except Exception as exc:
                 raise HTTPException(
                     status_code=500,
@@ -1371,7 +1398,7 @@ def create_router(server) -> APIRouter:
                         status_code=409,
                         detail=f"Destination already contains: {name}",
                     )
-                shutil.move(source, destination, copy_function=_copy_and_flush)
+                _move_and_flush(source, destination)
                 rollback_moves.append((destination, source))
                 moved_entry_count += 1
 

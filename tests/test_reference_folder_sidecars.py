@@ -2632,30 +2632,37 @@ def _moves_across_drives(monkeypatch, root, moves, fail_folder_flush_with=None):
     Returns a dict that gets an entry for each path in ``moves`` when it is
     removed: whether its copy, at ``moves[path]``, was on disk by then. That
     is, every file in the copy was flushed and, except on Windows, which does
-    not flush folders, its name was in the last flush of its folder. A flush is
-    matched to a file by inode while the file lives, since a removed file's
-    inode number can come back on a new file. A rename within the folder, as a
-    move takes a source aside to remove it, counts as a removal. Flushing the
-    folder of ``fail_folder_flush_with`` while that name is in it raises."""
+    not flush folders, every name in the copy, its own included, was in the
+    last flush of its folder, as was the name of each folder above it that
+    did not exist yet. A flush is matched to a file by inode while the file
+    lives, since a removed file's inode number can come back on a new file. A
+    rename within the folder, as a move takes a source aside to remove it,
+    counts as a removal. Flushing the folder of ``fail_folder_flush_with``
+    while that name is in it raises."""
     removed = {}
     flushed_files = set()
     folder_flushes = {}
+    existing = {folder for folder, _subfolders, _files in os.walk(root)}
     rename, replace, link = os.rename, os.replace, os.link
     fsync, unlink, rmtree = os.fsync, os.unlink, shutil.rmtree
 
     def identity(info):
         return info.st_dev, info.st_ino
 
+    def named(path):
+        if os.name == "nt":
+            return True
+        folder = os.path.dirname(path)
+        names = folder_flushes.get(identity(os.stat(folder)), ())
+        return os.path.basename(path) in names and (folder in existing or named(folder))
+
     def on_disk(path):
         if os.path.isdir(path):
-            return all(on_disk(os.path.join(path, name)) for name in os.listdir(path))
+            contents = (os.path.join(path, name) for name in os.listdir(path))
+            return all(on_disk(content) for content in contents) and named(path)
         if not os.path.lexists(path):
             return False
-        folder = identity(os.stat(os.path.dirname(path)))
-        named = os.name == "nt" or os.path.basename(path) in folder_flushes.get(
-            folder, ()
-        )
-        return identity(os.lstat(path)) in flushed_files and named
+        return identity(os.lstat(path)) in flushed_files and named(path)
 
     def note_removal(path):
         path = os.fspath(path)
@@ -2776,18 +2783,19 @@ def test_a_relocation_between_drives_removes_a_folder_only_once_its_copy_is_on_d
     server, tmp_path, monkeypatch, flush_fails
 ):
     """Between two drives a relocation copies each subfolder and removes it.
-    Wrong if the subfolder is removed before the copies in it are on disk, or
+    Wrong if the subfolder is removed before its copy is on disk, with the
+    names of the folders in it and of the new folder the relocation made, or
     if a failed flush removes it."""
     monkeypatch.setattr(server, "running_in_docker", lambda: False)
     client = _login_client(server)
     old_root = tmp_path / "old"
     new_root = tmp_path / "new"
-    (old_root / "sub").mkdir(parents=True)
+    (old_root / "sub" / "deep").mkdir(parents=True)
     folder_id = _make_folder(server, str(old_root))
-    img = _make_image(str(old_root / "sub"), "bird.png")
+    img = _make_image(str(old_root / "sub" / "deep"), "bird.png")
     _index_picture(server, folder_id, img)
     sub = str(old_root / "sub")
-    copy = str(new_root / "sub" / "bird.png")
+    copy = str(new_root / "sub" / "deep" / "bird.png")
     removed = _moves_across_drives(
         monkeypatch,
         tmp_path,
@@ -2805,6 +2813,41 @@ def test_a_relocation_between_drives_removes_a_folder_only_once_its_copy_is_on_d
         assert os.path.isfile(img)
     else:
         assert removed.get(sub) is True
+
+
+def test_a_failed_relocation_between_drives_moves_a_folder_back_once_it_is_on_disk(
+    server, tmp_path, monkeypatch
+):
+    """A relocation whose database step fails moves each folder back, which
+    between two drives copies it back and removes the new one. Wrong if the
+    new one is removed before the copy back is on disk."""
+    monkeypatch.setattr(server, "running_in_docker", lambda: False)
+    client = _login_client(server)
+    old_root = tmp_path / "old"
+    new_root = tmp_path / "new"
+    (old_root / "sub" / "deep").mkdir(parents=True)
+    folder_id = _make_folder(server, str(old_root))
+    img = _make_image(str(old_root / "sub" / "deep"), "bird.png")
+    _index_picture(server, folder_id, img)
+    sub, moved = str(old_root / "sub"), str(new_root / "sub")
+    removed = _moves_across_drives(monkeypatch, tmp_path, {sub: moved, moved: sub})
+    original_run_task = server.vault.db.run_task
+
+    def failing_run_task(func, *args, **kwargs):
+        if getattr(func, "__name__", "") == "apply_relocation":
+            raise RuntimeError("the database step failed")
+        return original_run_task(func, *args, **kwargs)
+
+    monkeypatch.setattr(server.vault.db, "run_task", failing_run_task)
+
+    resp = client.post(
+        f"/reference-folders/{folder_id}/relocate",
+        json={"destination_folder": str(new_root)},
+    )
+
+    assert resp.status_code == 500
+    assert os.path.isfile(img)
+    assert removed.get(moved) is True
 
 
 @pytest.mark.parametrize("folder", [False, _FAILED_FOLDER_FLUSH])
