@@ -1663,14 +1663,19 @@ export function useGridFetch(
         // applied it, lands that batch's rows a cell off: a picture shows
         // twice, or the stream ends short. The pill offers the reload; it needs
         // ids, so a short end alone gives the rows read after the shift, or the
-        // last row shown when that batch brought none.
+        // last row shown when that batch brought none. Under an open lightbox
+        // the reload waits for its close instead, as every pill does.
         let driftIds = [...shownTwice];
         if (!driftIds.length && trimmed) {
           driftIds = shortBatchIds.length
             ? shortBatchIds
             : allGridImages.value.slice(-1).map((img) => img.id);
         }
-        wsStore.addSortChangedExternalIds(driftIds);
+        if (driftIds.length && lightboxOpen.value) {
+          pendingLightboxGridRefresh.value = true;
+        } else {
+          wsStore.addSortChangedExternalIds(driftIds);
+        }
         fetchPhaseTimings.postProcessMs = Math.max(
           0,
           getNowMs() - postProcessStartedAt,

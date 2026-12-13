@@ -333,6 +333,20 @@ describe("useGridFetch streaming path", () => {
     expect(useWsStore().sortChangedExternalIds).toEqual([200]);
   });
 
+  it("leaves a short stream's reload to the lightbox's close, with no pill", async () => {
+    // The lightbox opened over the first load (from the URL, or mid-stream).
+    getPictureCount.mockResolvedValue({ count: 5 });
+    streamPictures.mockResolvedValue({
+      pictures: [{ id: 21 }, { id: 22 }, { id: 23 }],
+    });
+    const { grid, refs } = makeHarness({ lightboxOpen: true });
+
+    await grid.fetchAllGridImages({ force: true });
+
+    expect(useWsStore().sortChangedExternalIds).toEqual([]);
+    expect(refs.pendingLightboxGridRefresh.value).toBe(true);
+  });
+
   it("raises no refresh pill when the stream fills every cell once", async () => {
     // The first batch asks for more rows than a small view has.
     getPictureCount.mockResolvedValue({ count: 3 });
