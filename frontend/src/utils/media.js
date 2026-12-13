@@ -201,15 +201,18 @@ const _UNREADABLE_EXAMPLES = 5;
 
 /**
  * The path a dropped file had inside the drop, such as `/holiday/x.png`, or
- * `""` for a file that did not come from a folder walk (a file picker, or a
- * browser without the entries API). The import sends it with the file so a
- * caption only tags the picture in its own folder.
+ * the path a folder picker gave it inside the picked folder, written the same
+ * way. `""` for any other file (a file picker, or a browser without the
+ * entries API). The import sends it with the file so a caption only tags the
+ * picture in its own folder.
  *
  * @param {File} file
  * @returns {string}
  */
 export function importRelativePath(file) {
-  return (file && _dropPaths.get(file)) || "";
+  if (!file) return "";
+  const picked = file.webkitRelativePath ? `/${file.webkitRelativePath}` : "";
+  return _dropPaths.get(file) || picked;
 }
 
 function _fileDedupKey(file) {
