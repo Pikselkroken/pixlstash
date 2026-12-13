@@ -22,7 +22,9 @@ artifact we host. Instead:
    and Linux it also passes a pipe as file descriptor 3 and sets
    `PIXLSTASH_DESKTOP_SHELL_FD=3` (empty on Windows). Nothing is sent over the
    pipe. However the shell ends, a crash included, the kernel closes it, and the
-   backend then stops (`pixlstash/listeners.py`).
+   backend then stops (`pixlstash/listeners.py`). Windows gets no pipe; there
+   the shell sets `PIXLSTASH_DESKTOP_SHELL_PID` to its own process id, and the
+   backend stops when that process ends.
 3. The main window injects that token as the `session_id` cookie and loads the
    server URL — opening **straight into the library, no login prompt**. This is
    instant: no download on first run (Macs are GPU-accelerated immediately).

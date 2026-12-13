@@ -1162,6 +1162,7 @@ jobs:
             tests/test_library_layout.py \
             tests/test_reference_folder_sidecars.py \
             tests/test_server.py \
+            tests/test_server_external_listener.py \
             tests/test_authentication.py \
             tests/test_rate_limiter.py \
             tests/test_picture_sets.py \
