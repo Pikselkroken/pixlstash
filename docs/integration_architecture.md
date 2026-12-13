@@ -2401,7 +2401,13 @@ already on the picture (comma-separated, empty for none).
 **A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
 skin-detail result for the picture it was drawn on before it runs, and the new
 result replaces the original's earlier results: they go to the Scrapheap (one
-undoable move), named in the answer's `replaced_picture_ids`. The preview and
+undoable move), named in the answer's `replaced_picture_ids`. An open
+lightbox drops those from its stack after it has moved to the new result, or
+declined to (`ImageGrid.runPluginWithParameters` → `Lightbox.removePictures`,
+which records the drop like a delete made there, so an undo puts it back). A
+scrapheaped result keeps its `stack_id`, but no stack read lists or counts it:
+`GET /stacks/{id}` and `GET /pictures/{id}/stack` name live members only, as
+`GET /stacks/{id}/pictures` does. The preview and
 the face map draw the picture in their path, so the client asks
 `…/skin-detail/original` first and sends them the original.
 

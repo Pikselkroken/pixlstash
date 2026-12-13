@@ -2127,6 +2127,8 @@ async function runPluginWithParameters(
     const createdIds = Array.isArray(res?.created_picture_ids)
       ? res.created_picture_ids
       : [];
+    // The lightbox's move to the new picture, if it makes one.
+    let shown = null;
     // A deterministic filter re-run produces a byte-identical output, which the
     // importer correctly refuses as a duplicate. Nothing is created and nothing
     // moves on screen, so without this the run is indistinguishable from one
@@ -2163,7 +2165,7 @@ async function runPluginWithParameters(
         const newest = newIds[newIds.length - 1];
         if (lightboxOpen.value && compare) {
           // Taken only while the reader is still on the source picture.
-          lightboxRef.value?.showRunResult?.(
+          shown = lightboxRef.value?.showRunResult?.(
             newest,
             shownId ?? pictureIds[0],
             null,
@@ -2171,9 +2173,28 @@ async function runPluginWithParameters(
         } else if (lightboxOpen.value) {
           // Through the lightbox, not the URL alone: the new picture is in
           // neither of its lists yet, and a bare move would find nothing.
-          lightboxRef.value?.showPicture?.(newest);
+          shown = lightboxRef.value?.showPicture?.(newest);
         }
       }
+    }
+    // Skin detail sends the results it replaced to the Scrapheap. The open
+    // lightbox still holds them as stack members, which hides its stack
+    // arrows while the stack's count disagrees. Dropped after the lightbox
+    // has moved to the new picture (or declined to), so dropping the one on
+    // screen does not step away from it first.
+    const replacedIds = Array.isArray(res?.replaced_picture_ids)
+      ? res.replaced_picture_ids
+      : [];
+    if (lightboxOpen.value && replacedIds.length) {
+      void Promise.resolve(shown)
+        .catch((err) =>
+          console.warn(`Could not show the new picture ${createdIds}:`, err),
+        )
+        .then(() => {
+          if (lightboxOpen.value) {
+            lightboxRef.value?.removePictures?.(replacedIds);
+          }
+        });
     }
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();

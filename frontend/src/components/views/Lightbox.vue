@@ -2294,7 +2294,7 @@ function showRunResult(id, sourceId, stackId) {
   const onSource = String(shown.id) === String(sourceId);
   const inItsStack =
     stackId != null && String(getPictureStackId(shown) ?? "") === String(stackId);
-  if (onSource || inItsStack) void showEditResult(id, sourceId);
+  if (onSource || inItsStack) return showEditResult(id, sourceId);
 }
 
 const emit = defineEmits([
