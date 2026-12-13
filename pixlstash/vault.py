@@ -78,7 +78,7 @@ from pixlstash.services.snapshot_service import SnapshotService
 from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
-from pixlstash.services.stack_detector import set_cover
+from pixlstash.services.stack_detector import StackRefused, set_cover
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -120,32 +120,44 @@ CUDA_SUSPEND_TASK = "SuspendCuda"
 
 def _move_trained_attachment(
     vault, run: dict, old_shas: Collection[str], new_sha: str
-) -> None:
+) -> list[tuple[str, list[tuple[str, int]]]]:
     """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
     Every other attachment each model carries is kept: each write is a full
     replacement, so it is built from what the model holds now. A run of neither
     a set nor a character attaches nothing.
+
+    Returns:
+        Each model written with the attachments it held before, for
+        `_write_attachments` to put back.
     """
     if run.get("character_id") is not None:
         entity = (ENTITY_CHARACTER, run["character_id"])
     elif run.get("set_id") is not None:
         entity = (ENTITY_SET, run["set_id"])
     else:
-        return
-    writes = []
+        return []
+    writes, before = [], []
     held = fetch_attachments(vault, sha256=new_sha).get(new_sha, [])
     kept = [(a["entity_type"], a["entity_id"]) for a in held]
     if entity not in kept:
         writes.append((new_sha, kept + [entity]))
+        before.append((new_sha, kept))
     for old_sha in old_shas:
         held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
         kept = [(a["entity_type"], a["entity_id"]) for a in held]
         if entity in kept:
             writes.append((old_sha, [e for e in kept if e != entity]))
+            before.append((old_sha, kept))
+    _write_attachments(vault, writes)
+    return before
 
-    # One transaction for every model: a write that names a set or character
-    # gone from the vault is refused, and the refusal must undo the others.
+
+def _write_attachments(vault, writes: list[tuple[str, list[tuple[str, int]]]]) -> None:
+    """Give each model in *writes* its attachments, in one transaction: a write
+    that names a set or character gone from the vault is refused, and the
+    refusal undoes the others."""
+
     def write(session: Session) -> None:
         for sha256, wanted in writes:
             replace_attachments_in_session(session, sha256, wanted)
@@ -163,12 +175,20 @@ def _cover_run_model(vault, run: dict, rows, target) -> list[int]:
     """
     # The attachment before the cover, so a refused move leaves the cover
     # where it was too.
+    before = []
     if target["sha256"]:
         # Every other model of the run, not the cover of the target's
         # stack: a final already on the shelf keeps the stack it was in.
         others = {row["sha256"] for row in rows} - {target["sha256"], None}
-        _move_trained_attachment(vault, run, others, target["sha256"])
-    return set_cover(vault._hub, target["stack_id"], target["id"])
+        before = _move_trained_attachment(vault, run, others, target["sha256"])
+    try:
+        return set_cover(vault._hub, target["stack_id"], target["id"])
+    except StackRefused:
+        # The model left its stack after the caller read it (another request
+        # unstacked or released it): each model the move wrote gets back
+        # what it held.
+        _write_attachments(vault, before)
+        raise
 
 
 def _uncovered_run_lora(hub, run_id: int):
