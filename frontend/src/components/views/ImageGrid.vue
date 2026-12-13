@@ -7832,11 +7832,12 @@ function _resetGridState({ keepSelection = false } = {}) {
 const SORT_ONLY_WATCH_INDICES = [10, 11, 12];
 
 /**
- * Drop selected pictures the rebuilt grid does not show, such as members of
- * a stack the reset closed. An action on the selection must not reach a
- * picture the user cannot see.
+ * After a new sort (#3823): drop selected pictures the rebuilt grid does not
+ * show, such as members of a stack the reset closed, so an action on the
+ * selection never reaches a picture the user cannot see. Then bring the
+ * chosen picture into view at its new place, with the keyboard cursor on it.
  */
-function keepSelectionToShownCards() {
+function followSelectionAfterSort() {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -7848,6 +7849,21 @@ function keepSelectionToShownCards() {
   ) {
     lastSelectedImageId.value = null;
   }
+  if (!kept.length || lightboxOpen.value) return;
+  // The picture last clicked, else the first selected one in the new order.
+  const keptIds = new Set(kept.map(String));
+  const anchor = lastSelectedImageId.value;
+  const idx = allGridImages.value.findIndex((img) =>
+    anchor != null
+      ? String(img?.id) === String(anchor)
+      : keptIds.has(String(img?.id)),
+  );
+  if (idx < 0) return;
+  cursorIdx.value = idx;
+  void nextTick(() => {
+    scrollCursorIntoView(idx, { center: true });
+    recalculateVisibleRange();
+  });
 }
 
 watch(
@@ -7918,7 +7934,7 @@ watch(
         // A newer view change owns the grid now, and it prunes or clears the
         // selection itself.
         if (!result?.success || fetchKey !== buildGridFetchKey()) return;
-        keepSelectionToShownCards();
+        followSelectionAfterSort();
       });
     }
   },
