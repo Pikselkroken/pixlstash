@@ -23,6 +23,7 @@ from sqlalchemy import (
     update as sa_update,
 )
 
+from pixlstash.auth import token_covers_library
 from pixlstash.database import DBPriority, create_configured_engine
 from pixlstash.db_models import (
     DeletedFileLog,
@@ -119,9 +120,10 @@ class FullRestoreMixin:
         3. Scan snapshot Picture rows; collect missing-file IDs.
         4. Dispose the live engine, copy the snapshot over the live DB, and
            re-open it.
-        5. Clear every API token (see ``_clear_hub_api_tokens``) and the vault's
-           guest state (see ``_clear_guest_state``) - a restore always leaves the
-           vault with no tokens, whatever the snapshot held.
+        5. Revoke the API tokens that work in this library (see
+           ``_clear_hub_api_tokens``) and clear the vault's guest state (see
+           ``_clear_guest_state``) - a restore always leaves the vault with no
+           tokens, whatever the snapshot held.
         6. Delete rows whose files are missing and perform post-swap cleanup.
         7. Reset the in-memory authentication state the swap invalidated (see
            ``_reset_auth_state``); clients sign in again afterwards.
@@ -982,15 +984,25 @@ class FullRestoreMixin:
         )
 
     def _clear_hub_api_tokens(self) -> None:
-        """Revoke tokens in the identity hub; tokens no longer live in a vault."""
+        """Revoke the identity hub's tokens that work in the restored library.
+
+        Other libraries in the hub keep theirs.
+        """
         auth_service = getattr(self._vault, "auth_service", None)
         if auth_service is None:
             return
+        library_uuid = self._vault.library_uuid
 
         def clear(session: Session) -> int:
-            count = session.execute(sa_delete(UserToken)).rowcount
+            tokens = [
+                token
+                for token in session.exec(select(UserToken)).all()
+                if token_covers_library(token, library_uuid)
+            ]
+            for token in tokens:
+                session.delete(token)
             session.commit()
-            return count
+            return len(tokens)
 
         count = auth_service._db.run_task(clear, priority=0)
         logger.info(
