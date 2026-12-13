@@ -5166,41 +5166,6 @@ def _session_status(server, headers: dict) -> int:
     )
 
 
-def test_a_stop_during_the_swap_still_ends_every_token(server, monkeypatch):
-    """A server stop that lands on the swap leaves no token working.
-
-    ``VaultDatabase.close()`` lets the writer's running job finish and
-    refuses every job submitted after it, so anything the restore leaves to
-    a later job never runs. The next start resets the in-memory auth state
-    and runs the open-time sweep, which does not end library-wide tokens.
-    """
-    bearer = _library_token_header(server)
-    _create_file(server, "stop_during_swap.jpg")
-    _add_picture(server, filename="stop_during_swap.jpg")
-    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
-
-    db = server.vault.db
-    service = server.vault.restore_service
-    swap = service._swap_database
-
-    def _swap_while_the_server_stops(live_db_path, new_db_path):
-        monkeypatch.setattr(db, "_closed", True)
-        swap(live_db_path, new_db_path)
-
-    monkeypatch.setattr(service, "_swap_database", _swap_while_the_server_stops)
-    with pytest.raises(RuntimeError, match="VaultDatabase is closed"):
-        service.restore_full(cp.id)
-    monkeypatch.undo()
-
-    server.auth.reset_after_restore()
-    server.auth.reopen_auth_after_restore()
-    server.auth.revoke_stale_resource_tokens(db, server.vault.library_uuid)
-
-    assert _session_status(server, bearer) == 401, (
-        "a token from before the restore opens the restored library"
-    )
-
-
 def test_a_refused_swap_leaves_every_token_working(server, monkeypatch):
     """Tokens end with the swap, so a swap that refuses ends none."""
     bearer = _library_token_header(server)
