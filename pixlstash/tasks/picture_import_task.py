@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -15,12 +14,7 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_project import PictureProjectMember
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
-from pixlstash.db_models.tag import (
-    TAG_PENDING_SENTINEL,
-    TAG_SENTINEL_ESCAPE_CHAR,
-    TAG_SENTINEL_LIKE_PATTERN,
-    Tag,
-)
+from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -29,7 +23,7 @@ from pixlstash.services.project_membership_service import (
     picture_set_project_ids,
     reconcile_entity_projects_change,
 )
-from pixlstash.services.set_lock_service import locked_picture_ids, locked_set_ids
+from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -582,33 +576,15 @@ class PictureImportTask(BaseTask):
                 else:
                     session.add(Tag(picture_id=pic.id, tag=TAG_PENDING_SENTINEL))
             fresh_ids = {id(pic) for pic in fresh}
-            # A picture in a locked set keeps its tags, the sentinel included.
-            locked = locked_picture_ids(
-                session, [pic.id for pic in batch if id(pic) not in fresh_ids]
-            )
             for pic in batch:
-                if id(pic) in fresh_ids or pic.id is None or pic.id in locked:
+                if id(pic) in fresh_ids or pic.id is None:
                     continue
                 # Adopted: the scan's row already has the pending sentinel, but
                 # it could not see this import's sidecar, which sits in staging.
                 # Captions replace the sentinel, as on a fresh row.
                 tags = caption_tags(pic)
-                if not tags:
-                    continue
-                session.exec(
-                    delete(Tag).where(
-                        Tag.picture_id == pic.id,
-                        Tag.tag.like(
-                            TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
-                        ),
-                    )
-                )
-                existing = set(
-                    session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)).all()
-                )
-                for tag_str in tags:
-                    if tag_str not in existing:
-                        session.add(Tag(picture_id=pic.id, tag=tag_str))
+                if tags:
+                    import_dedup_service.add_caption_tags(session, pic.id, tags)
             session.commit()
             for pic in fresh:
                 session.refresh(pic)

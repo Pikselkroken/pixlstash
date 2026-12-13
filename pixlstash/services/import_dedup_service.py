@@ -58,11 +58,17 @@ import os
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Picture
+from pixlstash.db_models.tag import (
+    TAG_SENTINEL_ESCAPE_CHAR,
+    TAG_SENTINEL_LIKE_PATTERN,
+    Tag,
+)
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sql_chunking import chunked
 
@@ -381,6 +387,28 @@ def insert_or_adopt_in_session(
     session.add_all(fresh)
     session.flush()
     return fresh
+
+
+def add_caption_tags(session: Session, picture_id: int, tags: list[str]) -> None:
+    """Give an existing picture caption *tags* in place of its pending sentinel.
+
+    Tags the picture already has are not added again, and a picture in a
+    locked set keeps its tags. Uncommitted.
+    """
+    if locked_picture_ids(session, [picture_id]):
+        return
+    session.exec(
+        delete(Tag).where(
+            Tag.picture_id == picture_id,
+            Tag.tag.like(TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR),
+        )
+    )
+    existing = set(
+        session.exec(select(Tag.tag).where(Tag.picture_id == picture_id)).all()
+    )
+    for tag_str in tags:
+        if tag_str not in existing:
+            session.add(Tag(picture_id=picture_id, tag=tag_str))
 
 
 def save_full_shas(db, learned: LearnedShas) -> None:
