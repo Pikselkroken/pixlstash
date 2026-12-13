@@ -1040,8 +1040,9 @@ def test_a_cover_pick_whose_cover_move_fails_keeps_the_runs_set(
         cover, picked = "a1" * 32, "b2" * 32
         _stack_run_models(server, job_id, [(750, cover), (1000, picked)])
         ours = [{"entity_type": "set", "entity_id": set_id}]
-        r = owner.put(f"/adapters/{cover}/attachments", json=ours)
-        assert r.status_code == 200, r.text
+        for sha, attachments in ((cover, ours), (picked, [])):
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+            assert r.status_code == 200, r.text
 
         monkeypatch.setattr(vault_module, "set_cover", failing_set_cover)
         r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1000})
@@ -1066,8 +1067,9 @@ def test_a_failed_cover_pick_keeps_an_attachment_made_meanwhile(monkeypatch):
         ours, other = (
             {"entity_type": "set", "entity_id": i} for i in (set_id, other_id)
         )
-        r = owner.put(f"/adapters/{cover}/attachments", json=[ours])
-        assert r.status_code == 200, r.text
+        for sha, attachments in ((cover, [ours]), (picked, [])):
+            r = owner.put(f"/adapters/{sha}/attachments", json=attachments)
+            assert r.status_code == 200, r.text
         edits = []
 
         def edited_then_locked(hub, stack_id, model_id):
