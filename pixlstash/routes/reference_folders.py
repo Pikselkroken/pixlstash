@@ -122,6 +122,21 @@ def _flush_copy(path: str) -> None:
     drives must before it removes the source. The flush opens the copy for
     reading and writing, so the copy is made readable and writable by its
     owner for it."""
+    if hasattr(os, "O_NOFOLLOW"):
+        # Through a descriptor, so a link swapped in at the name never gets it.
+        # O_NONBLOCK: a read-only open waits forever on a named pipe there.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(fd).st_mode
+            os.fchmod(fd, mode | stat.S_IREAD | stat.S_IWRITE)
+            try:
+                _fsync_file_and_parent(path)
+            finally:
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+        return
+    # Windows has no O_NOFOLLOW; its chmod only sets the read-only attribute.
     mode = os.stat(path).st_mode
     os.chmod(path, mode | stat.S_IREAD | stat.S_IWRITE)
     try:

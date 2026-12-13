@@ -2904,13 +2904,13 @@ def test_a_failed_flush_keeps_a_copy_whose_source_went(
     os.name == "nt" or os.getuid() == 0,
     reason="Windows modes have no read bit, and root opens any file",
 )
-def test_a_move_between_drives_flushes_a_copy_its_owner_cannot_read(
+def test_a_move_between_drives_keeps_a_picture_whose_copy_its_owner_cannot_read(
     server, tmp_path, monkeypatch
 ):
     """A picture another account owns can be readable through its group alone
     (mode 0o040). Its copy on another drive keeps that mode but belongs to the
-    server's account, which then cannot read it. The copy is still flushed and
-    the picture moves, with its mode."""
+    server's account, which then cannot open it to flush it. The move fails
+    and the picture stays where it was."""
     client = _login_client(server)
     source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
         server, tmp_path
@@ -2928,14 +2928,50 @@ def test_a_move_between_drives_flushes_a_copy_its_owner_cannot_read(
         f"/reference-folders/{dest_folder_id}/move-pictures",
         json={"picture_ids": [pic_id]},
     )
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 500, resp.text
 
-    moved = os.path.join(dest_dir, "cat.png")
-    assert (os.listdir(source_dir), os.listdir(dest_dir)) == ([], ["cat.png"])
-    assert stat.S_IMODE(os.stat(moved).st_mode) == 0o040
-    assert _picture(server, pic_id).file_path == moved
-    os.chmod(moved, 0o644)
-    assert _contents(dest_dir) == {"cat.png": picture}
+    assert (_contents(source_dir), os.listdir(dest_dir)) == ({"cat.png": picture}, [])
+    assert _picture(server, pic_id).file_path == img
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows sets a copy's read-only attribute by name"
+)
+def test_a_link_put_at_the_name_of_a_copy_being_flushed_does_not_get_its_mode(
+    server, tmp_path, monkeypatch
+):
+    """Another account that can rename files in the destination puts a link at
+    the copy's name while the copy is flushed, to a file of the server's
+    account outside it. Wrong if that file gets the copy's mode, or if the
+    picture is lost."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    outside = tmp_path / "private" / "secret.key"
+    outside.parent.mkdir()
+    outside.write_bytes(b"secret")
+    outside.chmod(0o600)
+    real_open = os.open
+
+    def put_a_link_at_the_copy(path, flags, *args, **kwargs):
+        # Just before the flush opens the copy to write it to disk.
+        if flags & os.O_RDWR and str(path).endswith(".part"):
+            os.unlink(path)
+            os.symlink(outside, path)
+        return real_open(path, flags, *args, **kwargs)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(os, "open", put_a_link_at_the_copy)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+
+    assert stat.S_IMODE(os.stat(outside).st_mode) == 0o600
+    assert resp.status_code == 500, resp.text
+    assert _contents(source_dir) == {"cat.png": picture}
 
 
 def test_reference_folder_file_operations_reject_read_tokens(server, tmp_path):
