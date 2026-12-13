@@ -1363,9 +1363,15 @@ def test_a_watch_folder_that_leads_into_the_library_is_not_scanned(
 @pytest.fixture(scope="module")
 def listing_server():
     """One logged-in server for the tests that read the import folder list. In
-    its own folder, so the data folder does not contain the tests' folders."""
+    its own folder, so the data folder does not contain the tests' folders.
+
+    The watch-folder scan is taken out of the planner, which keeps running: the
+    scan keeps state by import folder id, and the tests add and remove those
+    rows."""
     with tempfile.TemporaryDirectory() as temp_dir:
         with Server(f"{temp_dir}/server-config.json") as server:
+            server.vault._planner_work_finders.pop(TaskType.WATCH_FOLDERS)
+            server.vault._work_planner.detach_finders([TaskType.WATCH_FOLDERS])
             with TestClient(server.api) as client:
                 response = client.post(
                     f"{API_PREFIX}/login",
@@ -1432,16 +1438,19 @@ def test_the_import_folder_list_says_why_the_scan_refuses_a_folder(
     server, _ = listing_server
     in_data = os.path.join(server.vault.image_root, "inbox")
     os.mkdir(in_data)
-    listed = _list_import_folders(
-        listing_server,
-        {
-            "blocked": str(blocked),
-            "in-data": in_data,
-            "plain": str(plain),
-            "outer": str(outer),
-            "inner": str(inner),
-        },
-    )
+    try:
+        listed = _list_import_folders(
+            listing_server,
+            {
+                "blocked": str(blocked),
+                "in-data": in_data,
+                "plain": str(plain),
+                "outer": str(outer),
+                "inner": str(inner),
+            },
+        )
+    finally:
+        os.rmdir(in_data)
 
     refused = {label: row.get("refused") for label, row in listed.items()}
     assert refused["blocked"] == (
