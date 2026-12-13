@@ -2980,7 +2980,11 @@ never on the read path:
   `tests/test_path_containment.py` in all three directions. Do not "fix"
   `path_is_within` to match: the read paths and the shelf's four sites want the
   lenient form its docstring promises. If the subfolder case must be allowed
-  again, relax it at this sink.
+  again, relax it at this sink. The route's own reads before the sink (the
+  orientation it fills in for a new row and the one it turns from) use the
+  path `Vault.library_picture_path` would give, against the library folders
+  read once before its database sessions: a picture outside them is skipped,
+  and a folder list that cannot be read answers 503.
 - **Sidecar write-backs** funnel through `caption_file_utils.writeback_path`,
   which only honours a recorded `tags_file`/`description_file` value that is
   exactly the image stem plus a safe suffix, so a fabricated column cannot
