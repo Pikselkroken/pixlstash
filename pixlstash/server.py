@@ -39,7 +39,7 @@ from pixlstash.db_models import (
 
 from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
@@ -116,6 +116,7 @@ from pixlstash.routes.characters_faces import (
 )
 from pixlstash.routes.picture_sets import create_router as create_picture_sets_router
 from pixlstash.routes.projects import create_router as create_projects_router
+from pixlstash.routes.projects import max_attachment_bytes
 from pixlstash.routes.tags import create_router as create_tags_router
 from pixlstash.routes.stacks import create_router as create_stacks_router
 from pixlstash.routes.dedup import create_router as create_dedup_router
@@ -200,7 +201,7 @@ from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
-from pixlstash.routes._helpers import SearchUploadLengthMiddleware
+from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
 from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
@@ -318,9 +319,9 @@ class VersionResponse(BaseModel):
     downgrade_to: str | None = Field(
         default=None,
         description=(
-            "Dev and rc builds only: the last release, which "
-            "`POST /libraries/active/downgrade` takes the open library down "
-            "to. Null on a final release."
+            "The release `POST /libraries/active/downgrade` takes the open "
+            "library down to: 2.0.4, on every build after it. Null on 2.0.4 "
+            "itself."
         ),
         examples=["2.0.4"],
     )
@@ -332,6 +333,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -946,6 +955,12 @@ class Server(
         if _lan_ip and _lan_ip not in ("127.0.0.1", "localhost"):
             _cors_hosts.append(re.escape(_lan_ip))
         self.allow_origin_regex = r"^https?\://(" + "|".join(_cors_hosts) + r")(:\d+)?$"
+        # Added first, so it sits inside every BaseHTTPMiddleware: their task
+        # group wraps the limit's 413 in an ExceptionGroup, which FastAPI
+        # 0.138 answers as a 400 body-parsing error.
+        self.api.add_middleware(
+            RequestBodyLimit, attachment_bytes=lambda: max_attachment_bytes(self)
+        )
         self.api.add_middleware(
             CORSMiddleware,
             allow_origins=self.allow_origins,
@@ -953,8 +968,12 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            # The skin-detail preview's counts, which the lightbox reads off the response.
-            expose_headers=["X-Skin-Detail-Drawn", "X-Skin-Detail-Skipped"],
+            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            expose_headers=[
+                "X-Skin-Detail-Drawn",
+                "X-Skin-Detail-Skipped",
+                "X-Skin-Detail-Applied",
+            ],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -1510,6 +1529,7 @@ class Server(
             forwarded_allow_ips=uvicorn_forwarded_allow_ips(
                 self._server_config.get("trusted_proxies") or []
             ),
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -2411,7 +2431,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

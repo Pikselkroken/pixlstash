@@ -116,7 +116,14 @@ def env():
                 pic_b=ids[1],
                 scoped=_fetch(
                     bare,
-                    mint(scope="READ", resource_type="picture", resource_id=ids[0]),
+                    # Scope is under test; a share link that removes generation
+                    # data is refused the recipe (#3143).
+                    mint(
+                        scope="READ",
+                        resource_type="picture",
+                        resource_id=ids[0],
+                        strip_metadata=False,
+                    ),
                 ),
                 owner=_fetch(bare, mint(scope="ALL")),
                 # What the read-only Connect dialog mints: unscoped READ.

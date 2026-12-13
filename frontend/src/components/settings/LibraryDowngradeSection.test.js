@@ -1,5 +1,6 @@
-// The dev-build Downgrade button: it asks first, and once the server has closed
-// the library it leaves a message nobody can dismiss.
+// Settings › Libraries' Downgrade control: shown only when the server names a
+// release, it asks first, and once the server has closed the library it leaves
+// a message nobody can dismiss.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -22,44 +23,64 @@ vi.mock("vuetify/components", () => ({
 }));
 
 const downgradeActiveLibrary = vi.fn();
-vi.mock("../api/libraries", () => ({
+const fetchDowngradeTarget = vi.fn();
+vi.mock("../../api/libraries", () => ({
   downgradeActiveLibrary: (...args) => downgradeActiveLibrary(...args),
+  fetchDowngradeTarget: (...args) => fetchDowngradeTarget(...args),
 }));
 
 const confirmMock = vi.fn();
-vi.mock("../composables/useConfirm", () => ({
+vi.mock("../../composables/useConfirm", () => ({
   useConfirm: () => ({ confirm: confirmMock }),
 }));
 
 const noticeError = vi.fn();
-vi.mock("../stores/useNoticeStore", () => ({
+vi.mock("../../stores/useNoticeStore", () => ({
   useNoticeStore: () => ({ error: noticeError }),
 }));
 
-import TitleBarDowngrade from "./TitleBarDowngrade.vue";
+import LibraryDowngradeSection from "./LibraryDowngradeSection.vue";
 
-function mountButton() {
-  return mount(TitleBarDowngrade, { props: { version: "2.0.4" } });
+async function mountSection(target = "2.0.4") {
+  fetchDowngradeTarget.mockResolvedValue(target);
+  const wrapper = mount(LibraryDowngradeSection);
+  await flushPromises();
+  return wrapper;
 }
 
-describe("TitleBarDowngrade", () => {
+describe("LibraryDowngradeSection", () => {
   beforeEach(() => {
     downgradeActiveLibrary.mockReset();
+    fetchDowngradeTarget.mockReset();
     confirmMock.mockReset();
     noticeError.mockReset();
   });
 
-  it("names the release it goes back to", () => {
-    const wrapper = mountButton();
-    expect(
-      wrapper.get('[data-testid="titlebar-downgrade"]').attributes("aria-label"),
-    ).toBe("Downgrade your library to v2.0.4");
+  it("names the release it goes back to", async () => {
+    const wrapper = await mountSection();
+    expect(wrapper.get('[data-testid="settings-downgrade"]').text()).toContain(
+      "Downgrade to v2.0.4",
+    );
+  });
+
+  it("shows nothing when the server names no release", async () => {
+    const wrapper = await mountSection("");
+    expect(wrapper.find('[data-testid="settings-downgrade"]').exists()).toBe(false);
+  });
+
+  it("shows nothing when the version cannot be read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    fetchDowngradeTarget.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(LibraryDowngradeSection);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="settings-downgrade"]').exists()).toBe(false);
+    warn.mockRestore();
   });
 
   it("does nothing when the question is cancelled", async () => {
     confirmMock.mockResolvedValue(false);
-    const wrapper = mountButton();
-    await wrapper.get('[data-testid="titlebar-downgrade"]').trigger("click");
+    const wrapper = await mountSection();
+    await wrapper.get('[data-testid="settings-downgrade"]').trigger("click");
     await flushPromises();
     expect(confirmMock.mock.calls[0][0].title).toContain("v2.0.4");
     expect(downgradeActiveLibrary).not.toHaveBeenCalled();
@@ -72,8 +93,8 @@ describe("TitleBarDowngrade", () => {
       version: "2.0.4",
       backup: "/home/me/pictures/vault.db.before-downgrade-to-2.0.4-x",
     });
-    const wrapper = mountButton();
-    await wrapper.get('[data-testid="titlebar-downgrade"]').trigger("click");
+    const wrapper = await mountSection();
+    await wrapper.get('[data-testid="settings-downgrade"]').trigger("click");
     await flushPromises();
     expect(downgradeActiveLibrary).toHaveBeenCalledTimes(1);
     const text = wrapper.get(".dialog-stub").text();
@@ -88,8 +109,8 @@ describe("TitleBarDowngrade", () => {
     downgradeActiveLibrary.mockRejectedValue({
       response: { data: { detail: "This library is busy" } },
     });
-    const wrapper = mountButton();
-    await wrapper.get('[data-testid="titlebar-downgrade"]').trigger("click");
+    const wrapper = await mountSection();
+    await wrapper.get('[data-testid="settings-downgrade"]').trigger("click");
     await flushPromises();
     expect(noticeError).toHaveBeenCalledWith("This library is busy");
     expect(wrapper.find(".dialog-stub").exists()).toBe(false);

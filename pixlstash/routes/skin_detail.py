@@ -35,11 +35,13 @@ from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     MAX_BLEMISHES,
     MAX_MOLES,
     default_rule,
+    set_light_angle,
 )
 
 logger = get_logger(__name__)
@@ -118,6 +120,7 @@ class LayerPatch(BaseModel):
     face_id: Optional[int] = None
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
     reshuffle: bool = False
+    light_angle: Optional[float] = None
 
 
 class LayerCopy(BaseModel):
@@ -150,6 +153,7 @@ class LayerDraft(BaseModel):
     colour: Optional[float] = None
     moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
+    light_angle: Optional[float] = None
 
 
 class PersonChoice(BaseModel):
@@ -160,6 +164,8 @@ class PersonChoice(BaseModel):
     layers: dict[str, LayerDraft] = Field(default_factory=dict)
     # Layers switched off for this preview (the eye in the layer row): not drawn, whatever their strength.
     hidden: list[str] = Field(default_factory=list)
+    # Draw the layers already on the picture again. Without it they are left out, as Apply leaves them out.
+    reapply: bool = False
 
 
 class PreviewBody(BaseModel):
@@ -197,8 +203,8 @@ class _Answer(BaseModel):
 
 
 class LayerOut(_Answer):
-    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes`` and ``seed`` on
-    blemishes."""
+    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes``,
+    ``seed`` and ``light_angle`` on blemishes."""
 
     id: int
     character_id: int
@@ -242,6 +248,11 @@ class FaceMapOut(_Answer):
     bbox: Optional[list[float]] = None
     to_picture: list[dict[str, Any]]
     to_map: list[dict[str, Any]]
+
+
+class OriginalOut(_Answer):
+    original_id: Optional[int] = None
+    format: Optional[str] = None
 
 
 def _answers(model, code=200) -> dict:
@@ -613,8 +624,12 @@ def create_router(server) -> APIRouter:
                 raise ValueError(
                     "Only a freckle layer has amount, nose, size, uneven and colour."
                 )
-            if (body.count is not None or body.reshuffle) and kind != "blemishes":
-                raise ValueError("Only a blemish layer has a count and reshuffles.")
+            if (
+                body.count is not None or body.reshuffle or body.light_angle is not None
+            ) and kind != "blemishes":
+                raise ValueError(
+                    "Only a blemish layer has a count, a light angle and reshuffles."
+                )
             moles = None
             if body.moles is not None:
                 moles = _mole_records(
@@ -637,7 +652,10 @@ def create_router(server) -> APIRouter:
                     layer["draw"].setdefault("dials", default_rule("freckles")["dials"])
                 elif row.kind == "moles" and moles is not None:
                     layer["moles"] = moles
-                elif row.kind == "blemishes" and (
+                if row.kind == "blemishes" and body.light_angle is not None:
+                    # A layer saved before the light rule takes today's rule from now on.
+                    set_light_angle(layer, body.light_angle)
+                if row.kind == "blemishes" and (
                     body.count is not None or body.reshuffle
                 ):
                     seed = _random_seed() if body.reshuffle else layer.get("seed")
@@ -801,6 +819,7 @@ def create_router(server) -> APIRouter:
                     for lid, draft in choice.layers.items()
                 },
                 "hidden": choice.hidden,
+                "reapply": choice.reapply,
             }
             # A blemish count is placed as a save would place it: away from the person's moles.
             if key in people and any(
@@ -811,7 +830,7 @@ def create_router(server) -> APIRouter:
                     lambda session, cid=int(key): S.person_moles(session, cid),
                 )
         try:
-            out, drawn, messages = S.draw_people(bgr, people, spec)
+            out, drawn, messages, _layer_ids = S.draw_people(bgr, people, spec)
         except ValueError as exc:
             raise _unprocessable(exc) from exc
         ok, jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 92])
@@ -825,6 +844,13 @@ def create_router(server) -> APIRouter:
             headers={
                 "X-Skin-Detail-Drawn": str(drawn),
                 "X-Skin-Detail-Skipped": str(len(messages)),
+                # The named people's layers already on the picture, drawn only with reapply.
+                "X-Skin-Detail-Applied": ",".join(
+                    str(lid)
+                    for key in spec
+                    if key in people
+                    for lid in people[key]["applied"]
+                ),
             },
         )
 
@@ -874,5 +900,18 @@ def create_router(server) -> APIRouter:
             "to_picture": to_picture,
             "to_map": to_map,
         }
+
+    @router.get(
+        "/pictures/{picture_id}/skin-detail/original",
+        summary="The picture a skin-detail result was drawn on",
+        responses=_answers(OriginalOut),
+    )
+    def original(request: Request, picture_id: int):
+        answer = S.original_view(server, picture_id)
+        # A scoped token sees the original only when that picture is in its scope too.
+        narrow_cross_object_ids(server, request, [answer], {"original_id": "picture"})
+        if answer["original_id"] is None:
+            answer["format"] = None
+        return answer
 
     return router

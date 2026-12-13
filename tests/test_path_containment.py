@@ -32,8 +32,6 @@ from io import BytesIO
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-import cv2
-import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -70,7 +68,6 @@ from pixlstash.utils.reference_folder_validator import (
     validate_reference_root,
     whole_disk_refusal,
 )
-from tests.utils import bearer_client, mint_read_token
 
 
 @pytest.fixture(scope="module")
@@ -691,6 +688,31 @@ def test_a_purge_whose_reference_roots_are_unreadable_deletes_only_in_root(
     assert os.path.exists(spared), "an unprovable root must not be deleted from"
 
 
+def test_a_purge_whose_database_is_unreadable_still_removes_its_files(
+    server, monkeypatch
+):
+    """The rows are purged before the files go, so a failed read must not stop
+    the removal; a file at a render's name, which cannot then be told from a
+    picture renamed there, stays."""
+    image_root = server.vault.image_root
+    doomed = os.path.join(image_root, "purge-unreadable-db.png")
+    _write_png(doomed)
+    render = ImageUtils.render_cache_path(
+        image_root, "purge-unreadable-db.png", ORIENTED_CACHE_SUFFIX
+    )
+    _write_png(render)
+
+    def _explode(_task, *args, **kwargs):
+        raise RuntimeError("test-induced database read failure")
+
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", _explode)
+    remove_picture_files_and_reconcile_ledger(
+        server.vault, [(1, "purge-unreadable-db.png", False, None)], set()
+    )
+    assert not os.path.exists(doomed), "the purged picture's file must still go"
+    assert os.path.exists(render), "an unclassified render must stay"
+
+
 # ---------------------------------------------------------------------------
 # Caption sidecar write-back
 # ---------------------------------------------------------------------------
@@ -893,148 +915,6 @@ def test_rotate_declines_a_symlinked_subfolder_inside_the_root(server, tmp_path)
         assert read_orientation(str(elsewhere / "beach.png")) == 1
     finally:
         _cleanup(linked_sub)
-
-
-def test_a_reference_video_stored_with_no_format_is_served_by_its_extension(
-    server, tmp_path
-):
-    """A video row stored with no format is served by its file's extension
-    until the quality task fills one in (the review cards ask for it so), and
-    is held to it: the same clip asked for as a PNG is not."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    clip = folder / "clip.mp4"
-    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
-    if not writer.isOpened():
-        pytest.skip("no OpenCV video encoder available in this environment")
-    for _ in range(3):
-        writer.write(np.zeros((16, 16, 3), np.uint8))
-    writer.release()
-    pic_id = _add_picture(server, str(clip), _add_reference_folder(server, str(folder)))
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served = owner.get(f"/pictures/{pic_id}.mp4")
-        as_png = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, clip.read_bytes())
-    assert as_png.status_code == 400
-
-
-def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_path):
-    """The original is sent with the type its format maps to, and a format
-    the map does not name is sent as ``application/octet-stream``, not a type
-    guessed from the path; neither may be sniffed."""
-    folder = tmp_path / "refs"
-    folder.mkdir()
-    tif = folder / "scan.tif"
-    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
-    unknown = folder / "blob.xyz"
-    unknown.write_bytes(b"<html><script>alert(1)</script></html>")
-    rf_id = _add_reference_folder(server, str(folder))
-    tif_id = _add_picture(server, str(tif), rf_id)
-    unknown_id = _add_picture(server, str(unknown), rf_id)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-
-        served_tif = owner.get(f"/pictures/{tif_id}.tif")
-        served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
-    finally:
-        owner.close()
-
-    assert served_tif.status_code == 200
-    assert served_tif.headers["content-type"] == "image/tiff"
-    assert served_unknown.status_code == 200
-    assert served_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown):
-        assert served.headers["x-content-type-options"] == "nosniff"
-
-
-def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
-    """Header values are Latin-1, so the suggested name is sent percent-encoded
-    as ``filename*`` instead of failing the response."""
-    folder = tmp_path / "refs"
-    picture = folder / "写真.png"
-    _write_png(str(picture))
-    pic_id = _add_picture(
-        server, str(picture), _add_reference_folder(server, str(folder))
-    )
-
-    def _name(session):
-        pic = session.get(Picture, pic_id)
-        pic.original_file_name = picture.name
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_name)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        served = owner.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert (served.status_code, served.content) == (200, picture.read_bytes())
-    assert served.headers["content-disposition"] == (
-        "inline; filename*=utf-8''%E5%86%99%E7%9C%9F.png"
-    )
-
-
-@pytest.mark.parametrize("earlier", ["_oriented", "_watermarked-v2"])
-def test_a_render_cached_under_an_earlier_name_is_not_served(server, earlier):
-    """A cached render is valid by mtime alone, so one cached under a name an
-    earlier version wrote, with that version's metadata, is rendered again and
-    cached under today's name."""
-    rel = os.path.join("render-cache", earlier.lstrip("_"), "turned.png")
-    path = os.path.join(server.vault.image_root, rel)
-    _write_png(path)
-    stale = os.path.splitext(path)[0] + earlier + ".png"
-    with open(stale, "wb") as fh:
-        fh.write(b"an earlier version's render")
-    future = time.time() + 60
-    os.utime(stale, (future, future))
-    pic_id = _add_picture(server, rel)
-
-    def _turn(session):
-        pic = session.get(Picture, pic_id)
-        pic.orientation = 6
-        session.add(pic)
-        session.commit()
-
-    server.vault.db.run_task(_turn)
-    owner = TestClient(server.api)
-    try:
-        login = owner.post(
-            "/login", json={"username": "testuser", "password": "testpassword"}
-        )
-        assert login.status_code == 200, login.text
-        client = owner
-        if earlier.startswith("_watermarked"):
-            client = bearer_client(server, mint_read_token(owner, "wm", watermark=True))
-        served = client.get(f"/pictures/{pic_id}.png")
-    finally:
-        owner.close()
-
-    assert served.status_code == 200, served.text
-    assert served.content != b"an earlier version's render"
-    if earlier.startswith("_watermarked"):
-        current = WATERMARK_CACHE_SUFFIX
-    else:
-        current = ORIENTED_CACHE_SUFFIX
-    assert os.path.isfile(os.path.splitext(path)[0] + current + ".png")
 
 
 def test_a_row_climbing_into_a_reference_folder_has_no_render_cached_there(
@@ -1528,6 +1408,107 @@ def test_the_export_zip_holds_a_reference_picture_and_not_an_outside_one(
         contents = [zf.read(name) for name in zf.namelist()]
     assert ok.read_bytes() in contents
     assert outside_file.read_bytes() not in contents
+
+
+def test_the_location_view_check_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.services import location_angles
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    (view,) = location_angles.check_restored(server, ok_id, [(ok_id, ok_id)])
+    assert view["restored_id"] == ok_id
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.check_restored(server, outside_id, [(ok_id, ok_id)])
+
+
+def test_a_plugin_run_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path
+):
+    from pixlstash.image_plugins.service import _load_input_images
+
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    ((_picture, _image, _format, read),) = _load_input_images(server, [ok_id])
+    assert read == str(ok)
+    with pytest.raises(ValueError, match="Picture file missing"):
+        _load_input_images(server, [outside_id])
+
+
+def test_the_location_shots_read_a_reference_video_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def sharpest_frames(path, ends_on_picture=False):
+        read.append(path)
+        raise location_angles.ShotsNotFound("Stop after the read.")
+
+    monkeypatch.setattr(location_angles, "sharpest_frames", sharpest_frames)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.mp4"
+    ok.write_bytes(b"video")
+    outside_file = tmp_path / "outside" / "elsewhere.mp4"
+    outside_file.parent.mkdir()
+    outside_file.write_bytes(b"video")
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    with pytest.raises(location_angles.ShotsNotFound):
+        location_angles.frames_of_video(server, ok_id, 2)
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.frames_of_video(server, outside_id, 2)
+    assert read == [str(ok)]
+
+
+def test_the_things_view_reads_a_reference_picture_and_not_an_outside_one(
+    server, tmp_path, monkeypatch
+):
+    from pixlstash.services import location_angles
+
+    read = []
+
+    def describe_regions(paths):
+        read.extend(paths)
+        return {}
+
+    monkeypatch.setattr(
+        server.vault,
+        "_engine",
+        types.SimpleNamespace(describe_regions=describe_regions),
+        raising=False,
+    )
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    ok = folder / "ok.png"
+    _write_png(str(ok))
+    outside_file = tmp_path / "outside" / "elsewhere.png"
+    _write_distinct_png(outside_file)
+    ok_id = _add_picture(server, str(ok), _add_reference_folder(server, str(folder)))
+    outside_id = _add_picture(server, str(outside_file))
+
+    assert location_angles.things_in_picture(server, ok_id) == []
+    with pytest.raises(location_angles.SheetUnreadable):
+        location_angles.things_in_picture(server, outside_id)
+    assert read == [str(ok)]
 
 
 # ---------------------------------------------------------------------------

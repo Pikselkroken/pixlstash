@@ -132,6 +132,11 @@ def create_router(server) -> APIRouter:
         expires_at: Optional[datetime] = None
         include_attachments: bool = False
         watermark: bool = True
+        # A new share link sends pictures without their metadata unless the
+        # owner unticks it (#3143). Left out, it is on for a READ token tied
+        # to a resource (a share link) and off for any other, such as an AI
+        # agent's read-only key. Kept only on a READ token.
+        strip_metadata: Optional[bool] = None
 
     # ── Response models ───────────────────────────────────────────────────────
     # All response models use extra="allow" so that no field is ever silently
@@ -358,6 +363,7 @@ def create_router(server) -> APIRouter:
         expires_at: Optional[datetime] = None
         include_attachments: bool
         watermark: bool
+        strip_metadata: bool = False
 
     class TokenListItemResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -373,6 +379,7 @@ def create_router(server) -> APIRouter:
         last_used_at: Optional[datetime] = None
         include_attachments: bool
         watermark: bool
+        strip_metadata: bool = False
         all_libraries: bool = False
         # Bound to one client address (the ComfyUI link key).
         source_bound: bool = False
@@ -389,6 +396,7 @@ def create_router(server) -> APIRouter:
         status: str
         id: int
         watermark: bool
+        strip_metadata: bool = False
 
     class WatermarkUploadResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -962,6 +970,7 @@ def create_router(server) -> APIRouter:
             expires_at=payload.expires_at,
             include_attachments=payload.include_attachments,
             watermark=payload.watermark,
+            strip_metadata=payload.strip_metadata,
         )
 
     @router.get(
@@ -983,16 +992,25 @@ def create_router(server) -> APIRouter:
         return server.auth.delete_token(request, token_id)
 
     class UpdateTokenRequest(BaseModel):
-        watermark: bool
+        watermark: Optional[bool] = None
+        strip_metadata: Optional[bool] = None
 
     @router.patch(
         "/users/me/token/{token_id}",
         summary="Update API token",
         response_model=PatchTokenResponse,
-        description="Updates mutable fields on a personal access token (currently: watermark).",
+        description=(
+            "Updates mutable fields on a personal access token: `watermark` and "
+            "`strip_metadata`. A field left out keeps its value."
+        ),
     )
     def patch_me_token(token_id: int, payload: UpdateTokenRequest, request: Request):
-        return server.auth.update_token(request, token_id, watermark=payload.watermark)
+        return server.auth.update_token(
+            request,
+            token_id,
+            watermark=payload.watermark,
+            strip_metadata=payload.strip_metadata,
+        )
 
     class TokenLibrariesRequest(BaseModel):
         all_libraries: bool

@@ -56,7 +56,8 @@ class SkinDetailPlugin(ImagePlugin):
                 "description": (
                     "JSON from the preview, keyed by person id: which set to draw "
                     "and any strengths to change. Empty draws each person's first "
-                    "set at its saved strengths."
+                    "set at its saved strengths. Layers already on the picture are "
+                    'left out unless a person\'s entry has "reapply": true.'
                 ),
             }
         ]
@@ -94,7 +95,11 @@ class SkinDetailPlugin(ImagePlugin):
                 outputs.append(image)
                 continue
             bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
-            out_bgr, drawn, messages = draw_people(bgr, context["people"], spec)
+            out_bgr, drawn, messages, layer_ids = draw_people(
+                bgr, context["people"], spec
+            )
+            # Read back by the plugin service, which records them on the output so a later run leaves them out.
+            context["drawn_layer_ids"] = layer_ids
             for message in messages:
                 self.report_error(error_callback, index=idx, message=message)
             logger.info(

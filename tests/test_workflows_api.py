@@ -1477,7 +1477,7 @@ def _extensions_answer(monkeypatch, answer, loader=None):
     ``GET /object_info/PixlStashCheckpointLoader`` (*loader*; ``{}``, no such
     class, by default)."""
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, allow_redirects=True, proxies=None):
         got = answer
         if "/object_info/" in url:
             got = {} if loader is None else loader
@@ -7528,6 +7528,26 @@ def test_a_cover_carries_the_stored_crop_rectangle_or_nothing(workflow_env):
             lambda session: write(session, dict.fromkeys(rectangle, None)),
             priority=DBPriority.IMMEDIATE,
         )
+
+
+def test_the_grid_names_the_workflow_each_retired_id_became(workflow_env):
+    """A tab whose socket was down missed the regroup's ``renamed`` map; the
+    grid it re-reads carries the same mapping, so its selection follows."""
+    hub = workflow_env.server.hub
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
+            "VALUES ('auto:test-retired', 'auto:test-heir')"
+        )
+    try:
+        grid = workflow_env.owner.get(f"{API}/workflows").json()
+        assert grid["successors"]["auto:test-retired"] == "auto:test-heir"
+    finally:
+        with hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workflow_id_successor "
+                "WHERE workflow_id = 'auto:test-retired'"
+            )
 
 
 def test_a_hidden_card_is_counted_never_listed_and_still_opens(workflow_env):

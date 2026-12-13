@@ -10,7 +10,10 @@ Three kinds of layer, each drawn alone on the untouched picture (the compositor 
   moles      user-placed moles (face-map centre and size in mm), drawn round on the posed 3D skin with an
              uneven outline and inside, a soft edge, a light-matched dome, the face's blur and a target
              colour more colourful than the skin.
-  blemishes  small marks stored like moles (faded spot, tiny red mark, healed mark), each with its own seed.
+  blemishes  small marks stored like moles (faded spot, tiny red mark, healed mark), each with its own seed. A raised
+             mark is lit from the picture's side, lifted a few degrees (the Light angle dial), and only where its
+             spot is lit; its bright side is faint and its dark side brown (the rule's ``light`` block; a layer
+             saved without the block draws as it did before it).
 
 Every drawing number a layer uses is read from the layer's ``draw`` entry, which is stored with it, so a
 saved layer keeps drawing the same pixels after the defaults here change.
@@ -159,7 +162,36 @@ BLEMISH_KINDS = {
         level=dict(k2=0.15, ragged=0.08, patchy=0.20),
     ),  # fmt: skip
 }
-BLEMISH_RULE = dict(MOLE_RULE, kinds=BLEMISH_KINDS)
+# How blemishes take the picture's light. A blemish layer saved without this block draws as it did before it.
+BLEMISH_LIGHT = dict(
+    # The fitted light's "from above" part is not real light: only its side part is kept, turned this many degrees
+    # upward (the Light angle dial). 0 is a level light.
+    lift_deg=20.0,
+    highlight=0.25,  # share of the bright side kept; the dark side stays whole
+    # The dark side's gain per channel (B, G, R) on min(T, 0): brown, like the skin's own shadow, not grey.
+    dark_k=[1.4868, 1.0822, 0.8166],
+    # The relief is blurred by up to relief_blur_max x the mark's radius where the skin around it is smooth: grain
+    # (std of L* minus its blur, in a ring round the mark, with the face scaled to grain_face_px wide) at or below
+    # grain[0] blurs fully, at or above grain[1] not at all.
+    grain=[0.7, 1.3],
+    grain_face_px=520.0,
+    grain_blur=2.0,
+    grain_ring=[1.5, 4.0],
+    relief_blur_max=0.5,
+    # Each mark of these kinds varies, seeded by its seed + seed_add: its size (x lognormal d_sd, clipped to d_mm),
+    # depth and tint (a* x a, b* + b) drawn evenly in their ranges, and its edge widened by edge.
+    soft=dict(
+        kinds=["red"],
+        seed_add=20,
+        d_sd=0.25,
+        d_mm=[2.0, 4.5],
+        drop=[0.45, 0.85],
+        a=[0.7, 1.1],
+        b=[-0.4, 0.3],
+        edge=2.0,
+    ),
+)
+BLEMISH_RULE = dict(MOLE_RULE, kinds=BLEMISH_KINDS, light=BLEMISH_LIGHT)
 RULES = {"freckles": FRECKLE_RULE, "moles": MOLE_RULE, "blemishes": BLEMISH_RULE}
 
 # Strength per kind when a set uses the layer: (lower, upper, default). A mole layer's strength is its
@@ -180,6 +212,8 @@ FRECKLE_LIMITS = {
 }
 # A freckle layer saved before a dial existed draws as that dial at this value: exactly as it did then.
 FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0}
+# The blemish layer's dial: the Light angle is its light rule's lift_deg (none on a layer saved before the rule).
+BLEMISH_LIMITS = {"light_angle": (0.0, 40.0, 20.0)}
 MAX_MOLES = 3
 MAX_BLEMISHES = 24
 
@@ -191,6 +225,19 @@ def default_rule(kind):
 def freckle_dials(layer):
     """A freckle layer's dials, with FRECKLE_LEGACY's value for one it was saved without (None if missing)."""
     return {k: layer.get(k, FRECKLE_LEGACY.get(k)) for k in FRECKLE_LIMITS}
+
+
+def light_angle(layer):
+    """A blemish layer's Light angle, or None for a layer saved before the light rule."""
+    rule = layer["draw"].get("light")
+    return None if rule is None else rule["lift_deg"]
+
+
+def set_light_angle(layer, angle):
+    """Set a blemish layer's Light angle, giving a layer saved before the light rule today's rule first."""
+    layer["draw"].setdefault("light", copy.deepcopy(BLEMISH_LIGHT))["lift_deg"] = float(
+        angle
+    )
 
 
 def dial_rule(r):
@@ -554,8 +601,8 @@ def vertex_normals(X):
     return n
 
 
-def light(img, face, r):
-    """The picture's light on the skin: luminance per unit of surface normal (b) and mean skin luminance."""
+def _skin_light(img, face, r):
+    """The picture's blurred luminance, and the normals and luminance at the face's visible skin vertices."""
     n = vertex_normals(face.X)
     vis = np.zeros(468, bool)
     vis[np.unique(G.TRIS[G.front_facing(face)])] = True
@@ -572,10 +619,96 @@ def light(img, face, r):
         luminance(img), (0, 0), max(face.width / r["light_blur_widths"], 1.0)
     )
     xy = ri[sel].astype(int)
-    v = lum[xy[:, 1], xy[:, 0]].astype(np.float64)
-    A = np.column_stack([np.ones(len(v)), n[sel]])
+    return lum, n[sel], lum[xy[:, 1], xy[:, 0]].astype(np.float64)
+
+
+def _fit_light(n, v):
+    A = np.column_stack([np.ones(len(v)), n])
     coef, *_ = np.linalg.lstsq(A, v, rcond=None)
     return coef[1:], float(v.mean())
+
+
+def light(img, face, r):
+    """The picture's light on the skin: luminance per unit of surface normal (b) and mean skin luminance."""
+    _, n, v = _skin_light(img, face, r)
+    return _fit_light(n, v)
+
+
+def lifted(b, deg):
+    """The fitted light b with its "from above" part replaced by its side part turned deg degrees upward (picture
+    y points down, so up is negative); the side part's strength is kept."""
+    b = np.asarray(b, np.float64).copy()
+    t = np.radians(deg)
+    bx = b[0]
+    b[0], b[1] = bx * np.cos(t), -abs(bx) * np.sin(t)
+    return b
+
+
+def lit_share(lum, x, y, lo, hi):
+    """How lit the skin at (x, y) is, 0..1, between the skin's 10th (lo) and 90th (hi) luminance percentiles; 0
+    off the picture."""
+    xi, yi = int(round(x)), int(round(y))
+    if not (0 <= yi < lum.shape[0] and 0 <= xi < lum.shape[1]):
+        return 0.0
+    return float(np.clip((lum[yi, xi] - lo) / max(hi - lo, 1e-6), 0.0, 1.0))
+
+
+def grain_at(img, x, y, rho, face_width, lt):
+    """The skin's grain round a mark at (x, y) of radius rho px: the std of L* minus its blur in a ring of
+    grain_ring radii, measured with the face scaled to grain_face_px wide. NaN when the ring is too small.
+
+    Read on a window round the mark's own pixel, so a whole-px shift of the picture gives the same number."""
+    s = lt["grain_face_px"] / max(face_width, 1e-6)
+    r0, r1 = lt["grain_ring"]
+    half = int(np.ceil((r1 * rho * s + 4 * lt["grain_blur"] + 2) / s))
+    xi, yi = int(round(x)), int(round(y))
+    H, W = img.shape[:2]
+    x0, y0 = max(xi - half, 0), max(yi - half, 0)
+    x1, y1 = min(xi + half + 1, W), min(yi + half + 1, H)
+    if x1 <= x0 or y1 <= y0:
+        return float("nan")
+    patch = cv2.resize(
+        img[y0:y1, x0:x1],
+        None,
+        fx=s,
+        fy=s,
+        interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC,
+    )
+    lstar = bgr_to_lab(patch)[..., 0].astype(np.float64)
+    hp = lstar - cv2.GaussianBlur(lstar, (0, 0), lt["grain_blur"])
+    yy, xx = np.mgrid[: hp.shape[0], : hp.shape[1]]
+    d = np.hypot(xx - ((x - x0 + 0.5) * s - 0.5), yy - ((y - y0 + 0.5) * s - 0.5))
+    ring = (d >= r0 * rho * s) & (d <= r1 * rho * s)
+    return float(np.std(hp[ring])) if ring.sum() > 8 else float("nan")
+
+
+def soft_variation(rec, kind, lt):
+    """(d_mm, drop factor, tint, edge factor) of one blemish of a kind the light rule varies, from its seed; None
+    for a kind it leaves as it is."""
+    p = lt["soft"]
+    if rec["kind"] not in p["kinds"]:
+        return None
+
+    def lerp(u, lo_hi):
+        return lo_hi[0] + u * (lo_hi[1] - lo_hi[0])
+
+    rng = np.random.default_rng(int(rec["seed"]) + p["seed_add"])
+    z, u1, u2, u3 = rng.standard_normal(), rng.random(), rng.random(), rng.random()
+    d = float(np.clip(rec["d_mm"] * np.exp(p["d_sd"] * z), *p["d_mm"]))
+    mode, t = kind["colour"]
+    tint = (
+        (t[0] * lerp(u2, p["a"]), t[1] + lerp(u3, p["b"])) if mode == "tint" else None
+    )
+    return d, lerp(u1, p["drop"]), tint, p["edge"]
+
+
+def relief_gain(T, dark_k):
+    """Per-pixel, per-channel multiplier for relief T: the bright side as it is, the dark side scaled per channel
+    by dark_k (B, G, R), floored at 0."""
+    k = np.asarray(dark_k, np.float32).reshape(1, 1, 3)
+    return np.maximum(
+        1.0 + np.maximum(T, 0.0)[..., None] + k * np.minimum(T, 0.0)[..., None], 0.0
+    )
 
 
 def mole_shape_record(mole_id, r):
@@ -789,41 +922,66 @@ def draw_moles(img, face, layer, darkness, s_face):
 
 
 def draw_blemishes(img, face, layer, strength, s_face):
-    """The blemish layer alone on the picture, and its cover."""
+    """The blemish layer alone on the picture, and its cover.
+
+    With the rule's ``light`` block, each mark's relief is lit by the fitted side light lifted by lift_deg and
+    scaled by how lit its spot is, softened on smooth skin, its bright side cut to a share and its dark side brown,
+    and strength fades the relief with the colour. A layer saved without the block draws as it did."""
     r = layer["draw"]
+    lt = r.get("light")
     recs = layer["blemishes"]
     zero = np.zeros(img.shape[:2], np.float32)
     if strength <= 0 or not recs:
         return img, zero, dict(blemishes_drawn=0)
-    b, mean = light(img, face, r)
+    lum, n, v = _skin_light(img, face, r)
+    b, mean = _fit_light(n, v)
+    var = [None] * len(recs)
+    if lt is not None:
+        b = lifted(b, lt["lift_deg"])
+        lo, hi = np.percentile(v, [10, 90])
+        var = [soft_variation(rec, r["kinds"][rec["kind"]], lt) for rec in recs]
+        recs = [rec if vv is None else dict(rec, d_mm=vv[0]) for rec, vv in zip(recs, var)]  # fmt: skip
     extra = float(np.sqrt(max(s_face**2 - r["psf_px"] ** 2, 0.0)))
     proj, skin_px = _skin_and_proj(recs, face, img.shape)
     drawn = []
-    for rec, pr in zip(recs, proj):
+    for rec, pr, vv in zip(recs, proj, var):
         k = r["kinds"][rec["kind"]]
+        f, tint, ef = (1.0, None, 1.0) if vv is None else vv[1:]
+        bm = b if lt is None else b * lit_share(lum, pr[0], pr[1], lo, hi)
         m = dict(u=rec["u"], v=rec["v"], d_mm=rec["d_mm"], rec=blemish_shape_record(rec, r),
-                 drop=k["drop"] * strength, height=k["height"], edge=r["edge"] * k["edge"])  # fmt: skip
+                 drop=k["drop"] * f * strength, height=k["height"], edge=r["edge"] * k["edge"] * ef)  # fmt: skip
         Di, Ti, seen = mark_layers(
-            [m], face, img.shape, b, mean, extra, r, [pr], skin_px
+            [m], face, img.shape, bm, mean, extra, r, [pr], skin_px
         )
-        if seen[0] and Di.max() > 0:
-            drawn.append((rec, Di, Ti))
+        if not (seen[0] and Di.max() > 0):
+            continue
+        if lt is not None:
+            rho = 0.5 * rec["d_mm"] * face.px_per_mm
+            if k["height"] > 0:  # a flat mark has no relief to soften
+                g = grain_at(img, pr[0], pr[1], rho, face.width, lt)
+                g0, g1 = lt["grain"]
+                rb = lt["relief_blur_max"] * float(np.clip((g1 - g) / (g1 - g0), 0, 1)) if np.isfinite(g) else 0.0  # fmt: skip
+                if rb > 0:
+                    Ti = cv2.GaussianBlur(Ti, (0, 0), rb * rho)
+            Ti = np.minimum(Ti, 0.0) + lt["highlight"] * np.maximum(Ti, 0.0)
+            Ti = (Ti * strength).astype(np.float32)
+        drawn.append((rec, Di, Ti, tint))
     Tt = np.zeros(img.shape[:2], np.float32)
     cover = np.zeros(img.shape[:2], np.float32)
-    for _, Di, Ti in drawn:
+    for _, Di, Ti, _ in drawn:
         Tt += Ti
         np.maximum(
             cover, np.clip(Di / max(0.5 * float(Di.max()), 1e-6), 0, 1), out=cover
         )
-    out = np.clip(
-        np.round(img.astype(np.float32) * (1.0 + Tt[..., None])), 0, 255
-    ).astype(np.uint8)
-    for rec, Di, _ in drawn:
-        mode, val = r["kinds"][rec["kind"]]["colour"]
-        tint = (
-            target_tint(img, Di, val, r["colour"]["red"])
-            if mode == "target"
-            else tuple(val)
-        )
+    gain = 1.0 + Tt[..., None] if lt is None else relief_gain(Tt, lt["dark_k"])
+    out = np.clip(np.round(img.astype(np.float32) * gain), 0, 255).astype(np.uint8)
+    for rec, Di, _, tint in drawn:
+        if tint is None:
+            mode, val = r["kinds"][rec["kind"]]["colour"]
+            tint = (
+                target_tint(img, Di, val, r["colour"]["red"])
+                if mode == "target"
+                else tuple(val)
+            )
         out = apply_drop(out, Di, tint, r["exponent"])
     return out, cover * (out != img).any(-1), dict(blemishes_drawn=len(drawn))

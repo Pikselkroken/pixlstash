@@ -106,8 +106,8 @@ describe("the Every library switch", () => {
     const wrapper = await table();
 
     expect(wrapper.find("thead").text()).not.toMatch(/every library/i);
-    // Only the watermark switch is left on each row.
-    expect(wrapper.findAll("tbody tr")[0].findAll('[role="switch"]')).toHaveLength(1);
+    // Only the watermark and strip-metadata switches are left on each row.
+    expect(wrapper.findAll("tbody tr")[0].findAll('[role="switch"]')).toHaveLength(2);
   });
 
   it("widens the token it is on, and shows it", async () => {

@@ -367,9 +367,18 @@ def test_the_lazy_engine_build_also_loads_the_copies_first(monkeypatch):
     assert stand_in._engine is engine
 
 
-def test_two_lazy_engine_builds_never_run_at_once(monkeypatch):
-    """Two imports on a vault without an engine both reach the lazy build. The
-    second waits for the first rather than loading the models beside it."""
+@pytest.mark.parametrize(
+    "build, args",
+    [
+        (Vault.ensure_ready, ()),
+        (Vault.get_worker_future, (TaskType.FACE_EXTRACTION, object, 1, "faces")),
+    ],
+    ids=["ensure_ready", "get_worker_future"],
+)
+def test_two_lazy_engine_builds_never_run_at_once(monkeypatch, build, args):
+    """Two imports on a vault without an engine both call ``ensure_ready``. The
+    second waits for the first rather than loading the models beside it.
+    ``get_worker_future`` builds the engine the same way."""
     stand_in, engine = _stand_in_vault(monkeypatch, [])
     stand_in._planner_watchers_lock = threading.Lock()
     stand_in._planner_watchers = {}
@@ -385,13 +394,7 @@ def test_two_lazy_engine_builds_never_run_at_once(monkeypatch):
         return engine
 
     stand_in._create_engine = create_engine
-    imports = [
-        threading.Thread(
-            target=Vault.get_worker_future,
-            args=(stand_in, TaskType.FACE_EXTRACTION, object, 1, "faces"),
-        )
-        for _ in range(2)
-    ]
+    imports = [threading.Thread(target=build, args=(stand_in, *args)) for _ in range(2)]
     for thread in imports:
         thread.start()
     for thread in imports:

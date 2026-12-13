@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
@@ -41,6 +42,7 @@ from pixlstash.hub.registry import (
     resolve_path,
     validate_vault_folder,
 )
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.hub.bootstrap import (
     known_vault_revisions,
@@ -53,8 +55,10 @@ from pixlstash.services.library_downgrade import (
 )
 from pixlstash.routes.pictures import clear_stats_cache
 from pixlstash.routes.pictures._anomaly import clear_anomaly_region_cache
+from pixlstash.routes.pictures._import import _STAGING_SESSION_TTL_S
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
 
 if TYPE_CHECKING:
@@ -83,6 +87,15 @@ class SwitchState(str, Enum):
 
 class LibrarySwitchError(LibraryError):
     """A switch was refused or failed, with the session left on its old library."""
+
+
+def _busy_error(busy: str) -> LibrarySwitchError:
+    """The refusal for a switch that *busy* work holds the library against."""
+    return LibrarySwitchError(
+        f"This library is busy: {busy}. Switching now would leave that work "
+        "writing into the other library, so it waits. Let it finish, or stop "
+        "it, then switch."
+    )
 
 
 def _bring_up(vault, label: str) -> None:
@@ -119,10 +132,12 @@ def assert_vault_not_newer(vault_path: str) -> None:
     a clean refusal. Checking first turns a potential corruption into a message.
 
     A vault with no ``alembic_version`` row is accepted: that is a brand-new
-    database about to be initialised, not a future one.
+    database about to be initialised, not a future one. So is a newer vault
+    whose floor this build knows: it opens as it is (:mod:`pixlstash.schema_compat`).
 
     Raises:
-        LibrarySwitchError: The vault names a revision this build does not have.
+        LibrarySwitchError: The vault names a revision this build does not have
+            and a floor it does not know, or it could not be read.
     """
     import sqlite3
 
@@ -134,15 +149,12 @@ def assert_vault_not_newer(vault_path: str) -> None:
         raise LibrarySwitchError(f"{vault_path} could not be opened: {exc}") from exc
 
     try:
-        rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
-    except sqlite3.Error:
-        # No alembic_version table: nothing to compare against.
-        return
+        unknown = schema_compat.blocking_revisions(conn, known_vault_revisions())
+    except sqlite3.Error as exc:
+        raise LibrarySwitchError(f"{vault_path} could not be read: {exc}") from exc
     finally:
         conn.close()
 
-    known = known_vault_revisions()
-    unknown = [row[0] for row in rows if row[0] and row[0] not in known]
     if unknown:
         raise LibrarySwitchError(
             newer_library_message(unknown, library=f"The library at {vault_path}")
@@ -265,6 +277,12 @@ class LibrarySwitchService:
             if target.is_active:
                 logger.info("Library %s is already active; nothing to do", target.name)
                 return target
+            # Asked before the drain: `begin_switch` turns every request away
+            # until the readers are gone, and the work named here holds its
+            # lease for minutes, so the wait could only end in this refusal.
+            busy = self._what_is_holding_the_library()
+            if busy:
+                raise _busy_error(busy)
             try:
                 self._server.library_coordinator.begin_switch()
             except RuntimeError as exc:
@@ -276,13 +294,14 @@ class LibrarySwitchService:
                 # sentence to hand the owner, so name the work instead.
                 busy = self._what_is_holding_the_library()
                 if busy:
-                    raise LibrarySwitchError(
-                        f"This library is busy: {busy}. Switching now would "
-                        "leave that work writing into the other library, so it "
-                        "waits. Let it finish, or stop it, then switch."
-                    ) from exc
+                    raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
             try:
+                # Asked again: an upload's first files may have been staged by
+                # a request the drain waited for, and the swap deletes them.
+                busy = self._what_is_holding_the_library()
+                if busy:
+                    raise _busy_error(busy)
                 return self._swap(target)
             except Exception:
                 if self._server.library_coordinator.state is SwitchState.SWITCHING:
@@ -349,16 +368,30 @@ class LibrarySwitchService:
         folder-mapping commit, a one-shot import and a committed upload import
         are the holders that keep a lease for minutes rather than milliseconds,
         so they are what an owner is actually waiting on when a switch refuses.
-        Returns ``None`` when nothing recognisable is running, and the caller
-        falls back to the coordinator's own words.
+        An upload with staged files holds no lease before its commit, but the
+        switch would delete those files with the old library's ``.staging``
+        folder, so it counts too until it is committed, cancelled or idle past
+        the reaper's limit. Returns ``None`` when nothing recognisable is
+        running, and the caller falls back to the coordinator's own words.
         """
         with self._server.folder_structure_commit_lock:
             commit = self._server.folder_structure_commit
             if commit and commit.get("status") in ("queued", "running"):
                 return "a folder mapping is still being organised"
         for task in list(getattr(self._server, "import_tasks", {}).values()):
-            if isinstance(task, dict) and task.get("status") == "in_progress":
+            # `library_uuid` is set once the import holds its read lease. A
+            # task marked in progress before that holds nothing yet, and the
+            # coordinator turns it away once the switch has begun.
+            if (
+                isinstance(task, dict)
+                and task.get("status") == "in_progress"
+                and task.get("library_uuid")
+            ):
                 return "an import is still running"
+        # An upload idle past the staging reaper's limit does not hold the
+        # library, and it is not evicted here: its next request may still be
+        # arriving, holding a lease, and the drain may refuse the switch.
+        now_ms = int(time.time() * 1000)
         for session in list(self._server.staging_sessions.values()):
             task = session.get("task")
             if task is not None and task.status in (
@@ -366,6 +399,13 @@ class LibrarySwitchService:
                 TaskStatus.RUNNING,
             ):
                 return "an import is still running"
+            if (
+                session.get("stage") == "staging"
+                and session.get("staged_files")
+                and now_ms - session["last_update_epoch_ms"]
+                <= _STAGING_SESSION_TTL_S * 1000
+            ):
+                return "pictures are still being uploaded"
         return None
 
     def _swap(self, target: Library) -> Library:
@@ -382,6 +422,8 @@ class LibrarySwitchService:
             target.name,
             resolved,
         )
+        # Before it opens, so no capture or restore here can be using its scratch.
+        sweep_snapshot_scratch(resolved)
 
         try:
             incoming = self._server.build_vault(resolved)

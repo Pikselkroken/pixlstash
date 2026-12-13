@@ -583,6 +583,57 @@ def test_a_full_card_on_a_video_is_never_recorded_as_no_faces(tmp_path, monkeypa
         task._extract_features([pic])
 
 
+def _still_task(tmp_path, monkeypatch):
+    """A FaceExtractionTask over one preloaded still; returns ``(task, detected)``.
+
+    *detected* records the size of every batch handed to
+    ``detect_faces_in_images``.
+    """
+    pic = SimpleNamespace(id=6, file_path="still.png", description="still")
+    task = FaceExtractionTask(
+        database=SimpleNamespace(
+            image_root=str(tmp_path), run_immediate_read_task=lambda _fetch: False
+        ),
+        engine=SimpleNamespace(
+            insightface_model_pack="buffalo_l", keep_models_in_memory=True
+        ),
+        pictures=[pic],
+    )
+    task._preloaded_images = {
+        str(tmp_path / "still.png"): (np.zeros((64, 64, 3), dtype=np.uint8), 1.0)
+    }
+    detected = []
+
+    def _detect(_app, images, **_kwargs):
+        detected.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_detect)
+    )
+    return task, detected
+
+
+def test_a_stop_during_model_init_skips_the_chunk_detection(tmp_path, monkeypatch):
+    """A process's first detection call can take a minute on a GPU, and the
+    picture loop discards its result once the task is stopped."""
+    task, detected = _still_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(task, "_init_insightface_app", task.on_cancel)
+
+    task._run_task()
+    assert detected == []
+
+
+def test_a_stop_before_the_first_chunk_skips_model_init(tmp_path, monkeypatch):
+    task, _ = _still_task(tmp_path, monkeypatch)
+    inits = []
+    monkeypatch.setattr(task, "_init_insightface_app", lambda: inits.append(1))
+    task.on_cancel()
+
+    task._run_task()
+    assert inits == []
+
+
 # ── an animated GIF is sampled like a clip (#1487) ─────────────────────────
 
 
@@ -945,7 +996,8 @@ def test_held_pictures_do_not_crowd_a_finder_window(
         *held, waiting = vault.db.run_task(seed)
         # Each mark logs a warning: up to 400 lines a case.
         caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
-        unplugged = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        unplugged = tmp_path.with_name(tmp_path.name + "-unplugged")
         for pid in held:
             assert vault.db.unprocessable_images.mark_unreachable(
                 pid, str(unplugged / f"{pid}.png")
@@ -991,14 +1043,15 @@ def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
         # A whole directory goes away, taking the first five pictures with it.
         # The window is suggested_task_size * (TAGGER_MAX_INFLIGHT + 1) = 4
         # rows, so they fill it completely and the sixth is never reached.
-        gone = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        gone = tmp_path.with_name(tmp_path.name + "-unplugged")
         gone.mkdir()
         for name in names[:-1]:
             (tmp_path / name).rename(gone / name)
 
         def repoint(session: Session):
             for pid, name in zip(ids[:-1], names[:-1]):
-                session.get(Picture, pid).file_path = f"unplugged/{name}"
+                session.get(Picture, pid).file_path = str(gone / name)
             session.commit()
 
         vault.db.run_task(repoint)

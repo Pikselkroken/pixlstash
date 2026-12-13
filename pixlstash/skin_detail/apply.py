@@ -30,6 +30,7 @@ from . import geometry as G
 from .colour import EPS, NoEdgesError, edge_sigma, lin64, srgb
 from .layers import (
     BLEMISH_KINDS,
+    BLEMISH_LIMITS,
     FRECKLE_LIMITS,
     KINDS,
     MAX_BLEMISHES,
@@ -41,6 +42,7 @@ from .layers import (
     default_rule,
     draw_moles,
     freckle_dials,
+    light_angle,
 )
 
 logger = logging.getLogger(__name__)
@@ -147,6 +149,9 @@ def check_layer(layer):
     if kind == "freckles" and isinstance(rule, dict) and "dials" not in rule:
         # Saved before the size, uneven and colour dials: those draw at FRECKLE_LEGACY with today's numbers.
         shape = {k: v for k, v in shape.items() if k != "dials"}
+    if kind == "blemishes" and isinstance(rule, dict) and "light" not in rule:
+        # Saved before the light rule: drawn as it was then.
+        shape = {k: v for k, v in shape.items() if k != "light"}
     if not _shaped_like(rule, shape):
         raise ValueError(
             f"{kind} layer's drawing rule is not shaped like the one this version draws with"
@@ -180,6 +185,10 @@ def check_layer(layer):
         for m in moles:
             _check_place(m, f"mole {m.get('id')}")
     else:
+        angle = light_angle(layer)
+        lo, hi, _ = BLEMISH_LIMITS["light_angle"]
+        if angle is not None and not lo <= angle <= hi:
+            raise ValueError(f"blemishes.light_angle = {angle!r} outside {lo}..{hi}")
         recs = layer.get("blemishes")
         if not isinstance(recs, list) or len(recs) > MAX_BLEMISHES:
             raise ValueError(

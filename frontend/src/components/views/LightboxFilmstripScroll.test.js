@@ -14,7 +14,8 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
-import { getStackColor } from "../../utils/utils.js";
+import { apiClient } from "../../utils/apiClient";
+import { applyStackBadgeTint, getStackColor } from "../../utils/utils.js";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -72,7 +73,7 @@ const PICTURES = Array.from({ length: 60 }, (_, i) => ({
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function openLightboxOn(id, allImages = PICTURES) {
+async function openLightboxOn(id, allImages = PICTURES, extraProps = {}) {
   setActivePinia(createPinia());
   reveal.mockClear();
   const wrapper = mount(Lightbox, {
@@ -84,6 +85,7 @@ async function openLightboxOn(id, allImages = PICTURES) {
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
       smartScoreUpdate: { key: 0, pictureIds: [] },
+      ...extraProps,
     },
     global: { stubs: STUBS },
   });
@@ -239,6 +241,28 @@ describe("Lightbox stack chip", () => {
     expect(chipText(wrapper)).toBe("3 of 3 in this stack");
   });
 
+  it("wears the grid's colour for the stack, not one of its own", async () => {
+    // The grid numbers stacks by where they appear, so stack 5 can be its
+    // second colour while the stack id alone would give the sixth.
+    const gridColor = getStackColor(1);
+    const wrapper = await openLightboxOn(2, STACK, {
+      stackColorFor: (item) => (item?.stack_id === 5 ? gridColor : null),
+    });
+    expect(wrapper.find(".lightbox-stack-chip").attributes("style")).toContain(
+      `--stack-chip-tint: ${gridColor}`,
+    );
+    await step(wrapper, 1);
+    await flush();
+    const member = strip(wrapper)
+      .props("items")
+      .find((item) => item.id === 3);
+    // The open band in the grid's mat colour, the glyph in its badge tint.
+    expect(member.stackTileStyle["--filmstrip-stack-bg"]).toBe(
+      "hsl(145 var(--stack-mat-saturation) var(--stack-mat-lightness))",
+    );
+    expect(member.stackIconStyle.color).toBe(applyStackBadgeTint(gridColor));
+  });
+
   const arrow = async (key) => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key }));
     await flush();
@@ -300,5 +324,77 @@ describe("Lightbox stack chip", () => {
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(4);
+  });
+});
+
+describe("Lightbox filmstrip thumbnails", () => {
+  // The server's answer to the batch read, at a version it can move.
+  let version;
+  const thumbsAnswer = async (url, body) => ({
+    data:
+      url === "/pictures/thumbnails"
+        ? Object.fromEntries(
+            body.ids.map((id) => [
+              id,
+              { thumbnail: `/pictures/thumbnails/${id}.webp?v=${version}` },
+            ]),
+          )
+        : {},
+  });
+  const thumbSrcs = (wrapper) =>
+    strip(wrapper)
+      .props("items")
+      .map((item) => item.thumbSrc);
+
+  afterEach(() => apiClient.post.mockReset());
+
+  it("takes a thumb the row came without from the batch read, again on each open", async () => {
+    version = "r1";
+    apiClient.post.mockImplementation(thumbsAnswer);
+    const wrapper = await openLightboxOn(1, [
+      { id: 1, tags: [], thumbnail: "/pictures/thumbnails/1.webp?v=g1" },
+      // Not drawn in the grid yet, so no thumbnail URL of its own.
+      { id: 2, tags: [] },
+    ]);
+    await flush();
+    expect(thumbSrcs(wrapper)).toEqual([
+      "http://test/pictures/thumbnails/1.webp?v=g1",
+      "http://test/pictures/thumbnails/2.webp?v=r1",
+    ]);
+    expect(apiClient.post).toHaveBeenCalledWith("/pictures/thumbnails", {
+      ids: ["2"],
+    });
+
+    // Rebuilt while the lightbox was closed: the next open shows the new one.
+    version = "r2";
+    await wrapper.setProps({ open: false });
+    await flush();
+    await wrapper.setProps({ open: true });
+    await flush();
+    await flush();
+    expect(thumbSrcs(wrapper)[1]).toBe(
+      "http://test/pictures/thumbnails/2.webp?v=r2",
+    );
+  });
+
+  it("reads a thumb again when the grid says it was rebuilt, without a close", async () => {
+    version = "r1";
+    apiClient.post.mockImplementation(thumbsAnswer);
+    const wrapper = await openLightboxOn(1, [
+      { id: 1, tags: [], thumbnail: "/pictures/thumbnails/1.webp?v=g1" },
+      { id: 2, tags: [] },
+    ]);
+    await flush();
+    expect(thumbSrcs(wrapper)[1]).toBe(
+      "http://test/pictures/thumbnails/2.webp?v=r1",
+    );
+
+    version = "r2";
+    wrapper.vm.forgetFilmstripThumbs([2]);
+    await flush();
+    await flush();
+    expect(thumbSrcs(wrapper)[1]).toBe(
+      "http://test/pictures/thumbnails/2.webp?v=r2",
+    );
   });
 });

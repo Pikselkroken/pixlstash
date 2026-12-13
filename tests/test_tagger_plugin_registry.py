@@ -3,10 +3,14 @@
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from pixlstash.db_models.tag_prediction import feeds_anomaly_score
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.inference.workflows.tagging import TaggingWorkflow
+from pixlstash.tagger_plugins import florence2
 from pixlstash.tagger_plugins.base import TaggerPlugin, TagResult
+from pixlstash.tagger_plugins.pixlstash_tagger import PixlStashTaggerPlugin
 from pixlstash.tagger_plugins.registry import TaggerPluginManager
 
 
@@ -309,3 +313,117 @@ def test_the_built_in_tagger_keeps_its_bare_version(monkeypatch):
     )
     assert workflow.active_model_version() == "v43"
     assert feeds_anomaly_score(workflow.active_model_version())
+
+
+class _WholePictureBoxProcessor:
+    """A Florence-2 processor stand-in: it records the size of each image it
+    is fed, reads no text, and detects one box over the whole picture at the
+    size it is told."""
+
+    tokenizer = SimpleNamespace(pad_token_id=0)
+
+    def __init__(self):
+        self.fed = []
+
+    def __call__(self, text, images, **_kwargs):
+        self.fed.extend(image.size for image in images)
+        return {"input_ids": None, "pixel_values": None}
+
+    def batch_decode(self, generated, **_kwargs):
+        return [""] * len(generated)
+
+    def post_process_generation(self, _text, task, image_size):
+        return {task: {"bboxes": [[0, 0, *image_size]], "labels": ["page"]}}
+
+
+def test_florence_detection_boxes_land_on_the_upright_picture(tmp_path):
+    """Detection reads a photo stored on its side upright, and measures its
+    boxes in the upright picture's pixels, as face boxes are."""
+    path = str(tmp_path / "sideways.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (2560, 1920), "white").save(path, quality=90, exif=exif)
+    florence = florence2.Florence2Service(device="cpu")
+    florence._processor = processor = _WholePictureBoxProcessor()
+    florence._model = SimpleNamespace(generate=lambda **_kwargs: [0])
+
+    boxes = florence.detect_objects([path])
+
+    assert (processor.fed, boxes) == (
+        [(768, 1024)],
+        {path: [("page", [0, 0, 1920, 2560], None)]},
+    )
+
+
+@pytest.fixture
+def sideways_photo(tmp_path):
+    """A photo stored 40x20 with EXIF orientation 6, so it is shown 20x40."""
+    path = str(tmp_path / "sideways.jpg")
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, shown portrait
+    Image.new("RGB", (40, 20), "black").save(path, quality=90, exif=exif)
+    return path
+
+
+def test_a_picture_tagged_outside_the_preload_is_turned_upright(sideways_photo):
+    """A picture the tag preload did not hold is loaded by the built-in
+    tagger's own fallback or the WD14 dataset; both turn a photo stored on its
+    side upright, as the preload does."""
+    path = sideways_photo
+    seen = []
+
+    def tag_items(items, **_kwargs):
+        seen.extend(image.size for _key, image in items)
+        return {}
+
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(
+            pixlstash_tagger_service=SimpleNamespace(
+                is_loaded=lambda: True, tag_items=tag_items, _image_size_full=448
+            )
+        ),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+
+    workflow._tag_images_custom([path])
+    prepped, _path = ImageLoadingDatasetPrepper([path])[0]
+
+    assert seen == [(20, 40)]
+    # A portrait picture is padded to a square at its sides, not above and below.
+    white = prepped == 255
+    assert white.all(axis=(0, 2)).any() and not white.all(axis=(1, 2)).any()
+
+
+def test_tag_scores_and_the_tagger_plugin_turn_a_picture_upright(sideways_photo):
+    """The tag score pass and the built-in tagger plugin load a picture the
+    preload did not hold themselves; both turn a photo stored on its side
+    upright, as the preload does."""
+    seen = []
+
+    def record(items, **_kwargs):
+        seen.extend(image.size for _key, image in items)
+        return {}
+
+    service = SimpleNamespace(
+        is_loaded=lambda: True,
+        score_items=record,
+        tag_and_score_items=lambda items, **_kwargs: (record(items), {}),
+        _image_size_full=448,
+    )
+    workflow = TaggingWorkflow(
+        engine=SimpleNamespace(
+            pixlstash_tagger_service=service,
+            wd14_service=None,
+            lifecycle=SimpleNamespace(ensure_tagging_ready=lambda *_args: True),
+        ),
+        use_wd14=False,
+        use_pixlstash_tagger=True,
+    )
+    plugin = PixlStashTaggerPlugin()
+    plugin.bind_service(service)
+
+    workflow.score_images_custom([sideways_photo])
+    plugin.tag_images([sideways_photo], {})
+
+    assert seen == [(20, 40), (20, 40)]

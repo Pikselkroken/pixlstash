@@ -2,6 +2,7 @@ import { onUnmounted, watch } from "vue";
 import {
   API_BASE_URL,
   appendShareToken,
+  bootEpoch,
   checkSession,
   isReadOnly,
   toBackendWebSocketUrl,
@@ -300,6 +301,7 @@ export function useUpdatesSocket({
       gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
+    refreshSetIds: (ids) => gridContainer.value?.refreshSetIds?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
@@ -385,6 +387,14 @@ export function useUpdatesSocket({
       if (payload?.type === "connected") {
         if (epoch === null) {
           epoch = payload.epoch;
+          // The session check before the tab's first reads saw another
+          // epoch: a library switch landed before this socket opened, so
+          // those reads may be the old library's.
+          const booted = bootEpoch();
+          if (booted !== null && booted !== payload.epoch) {
+            disconnectUpdatesSocket();
+            window.location.reload();
+          }
         } else if (payload.epoch !== epoch) {
           // A library switch or a full restore happened while the socket was
           // down, so every id this tab holds may be gone. The tab's own full
@@ -501,6 +511,21 @@ export function useUpdatesSocket({
           if (changedFields.includes("orientation")) {
             const nextKey = (wsStore.wsOrientationUpdate?.key || 0) + 1;
             wsStore.wsOrientationUpdate = { key: nextKey, pictureIds };
+          }
+          // Stacked, merged or unstacked in another tab or window: an open
+          // lightbox folds its filmstrip, which the grid's deferred re-read
+          // never reaches while it is up. Not for this tab's own change, which
+          // was folded where it was made, and not for background work, which
+          // the grid too keeps from moving cards under the reader.
+          if (
+            changedFields.includes("stack_id") &&
+            payload.source === "ui" &&
+            payload.origin_client_id !== wsStore.clientId
+          ) {
+            wsStore.wsStackUpdate = {
+              key: (wsStore.wsStackUpdate?.key || 0) + 1,
+              pictureIds,
+            };
           }
         }
         if (
@@ -828,7 +853,8 @@ export function useUpdatesSocket({
     tasksStore.nudge();
     movesStore.fetchPending();
     workflowsStore.onWorkflowsChanged({ reason: "recipes" });
-    if (modelShelfStore.loaded) modelShelfStore.fetchRows();
+    // As a scan does: a model that arrived while the socket was down is New.
+    if (modelShelfStore.loaded) modelShelfStore.fetchRows({ markNew: true });
     useWorkflowTemplatesStore().onModelsArrived();
     const modelFolders = useModelFoldersStore();
     if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
