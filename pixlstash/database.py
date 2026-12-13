@@ -1112,7 +1112,6 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     known = {rev.revision for rev in script.walk_revisions()}
 
     if db_exists:
-        _refuse_migration_without_room(connection, config, db_path)
         table_names = [
             name
             for name in sa_inspect(connection).get_table_names()
@@ -1142,6 +1141,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
                 schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
+            _refuse_migration_without_room(connection, config, db_path)
             command.upgrade(config, "head")
             schema_compat.write_floor(connection, known)
             # Alembic is running on our already-open, security-validated
@@ -1152,6 +1152,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
             connection.commit()
             return
         if table_names:
+            _refuse_migration_without_room(connection, config, db_path)
             logger.info(
                 "Existing database without Alembic version table detected; "
                 "stamping baseline and upgrading to head to apply missing columns."

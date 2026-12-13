@@ -2251,6 +2251,29 @@ def test_an_upgrade_counts_committed_pages_still_in_the_wal(monkeypatch):
                 VaultDatabase(db_path)
 
 
+def test_a_newer_vault_opens_on_a_full_volume(monkeypatch):
+    """A vault a newer build left at a revision this one does not know opens
+    as it is, without migrating (``schema_compat``), so the free space a
+    migration needs does not stop it."""
+    from pixlstash.database import VaultDatabase
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        VaultDatabase(db_path).close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '9999_from_a_newer_build'"
+            )
+            conn.commit()
+        monkeypatch.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: shutil._ntuple_diskusage(total=1, used=1, free=0),
+        )
+
+        VaultDatabase(db_path).close()
+
+
 def test_a_library_carrying_dangling_rows_still_opens():
     """Orphan rows that predate the run must not stop a library opening.
 
