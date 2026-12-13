@@ -495,11 +495,12 @@ def test_a_process_started_after_the_backend_is_not_taken_for_the_shell(
     later = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(later.pid))
     try:
-        with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        with caplog.at_level(logging.INFO, logger="pixlstash.listeners"):
             _run_desktop_listeners(monkeypatch)
     finally:
         later.kill()
         later.wait()
+    assert f"process id {later.pid} now belongs to a newer process" in caplog.text
     assert "The desktop shell has gone" in caplog.text
 
 

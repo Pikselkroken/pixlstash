@@ -65,6 +65,12 @@ def _stop_when_the_shell_process_exits(pid, loop, stop):
         shell = psutil.Process(pid)
         if shell.create_time() <= psutil.Process().create_time():
             shell.wait()
+        else:
+            logger.info(
+                "The desktop shell's process id %d now belongs to a newer "
+                "process, so the shell had already gone.",
+                pid,
+            )
     except psutil.NoSuchProcess:
         logger.info("The desktop shell (pid %d) had already gone.", pid)
     except psutil.Error as exc:
