@@ -965,6 +965,8 @@ class JoyCaptionPlugin(TaggerPlugin):
                 if len(batch_paths) >= tag_batch_size:
                     _flush_batch()
             except Exception as exc:
+                if is_vram_oom(exc):
+                    raise
                 logger.warning(
                     "[JoyCaption] Failed to load image %s: %s", path_str, exc
                 )

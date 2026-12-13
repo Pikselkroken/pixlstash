@@ -450,6 +450,25 @@ def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_is_raised(tmp_path):
         plugin.tag_images([picture], {})
 
 
+def test_a_joycaption_tag_batch_that_runs_out_of_gpu_memory_mid_pass_ends_it(
+    tmp_path,
+):
+    """A full batch's failure ends the pass, not a bigger batch with more pictures."""
+    plugin, picture = _joycaption_on_a_full_card(tmp_path)
+    batch_sizes = []
+    generate_captions_batch = plugin.service.generate_captions_batch
+
+    def counted(images, prompt, parameters):
+        batch_sizes.append(len(images))
+        return generate_captions_batch(images, prompt, parameters)
+
+    plugin.service.generate_captions_batch = counted
+
+    with pytest.raises(_FakeOom):
+        plugin.tag_images([picture] * 8, {"tag_batch_size": 4})
+    assert batch_sizes == [4]
+
+
 def test_a_joycaption_description_that_runs_out_of_gpu_memory_is_raised(tmp_path):
     """Raised, for the task runner to retry: as None it is saved as a blank."""
     plugin, picture = _joycaption_on_a_full_card(tmp_path)
