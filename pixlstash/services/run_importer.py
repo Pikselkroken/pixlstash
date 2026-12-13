@@ -59,6 +59,7 @@ from pixlstash.services.model_mover import (
     MoveRefused,
     copy_and_digest,
     discard_partial,
+    discard_publication,
     file_digest,
     file_signature,
     publish_no_clobber,
@@ -382,8 +383,13 @@ class RunImporter:
             # ComfyUI or a trainer is under no lock of ours. A symlink that
             # appeared at the name is refused too: publication never replaces an
             # existing name, whatever kind of thing is standing at it.
+            published = os.lstat(partial)
             publish_no_clobber(partial, target)
-            _fsync_directory(os.path.dirname(target))
+            try:
+                _fsync_directory(os.path.dirname(target))
+            except OSError:
+                discard_publication(target, published)
+                raise
         except (OSError, ValueError) as exc:
             discard_partial(partial)
             logger.error(

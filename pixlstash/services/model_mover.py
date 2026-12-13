@@ -571,6 +571,32 @@ def discard_partial(partial: str) -> None:
         )
 
 
+def discard_publication(destination_path: str, published: os.stat_result) -> None:
+    """Remove the copy this attempt published at *destination_path*, so a retry
+    finds the name free. Never raises, for the reason :func:`discard_partial`
+    gives.
+
+    *published* is the ``os.lstat`` of the partial copy taken before
+    :func:`publish_no_clobber` gave it the final name. A file at that name with
+    another device or inode is left alone. The compare and the unlink are two
+    steps, and a freed inode number can be reused, so a writer outside the shelf
+    lock that replaces the name meanwhile is not detected.
+    """
+    try:
+        found = os.lstat(destination_path)
+        if (found.st_dev, found.st_ino) == (published.st_dev, published.st_ino):
+            os.unlink(destination_path)
+    except FileNotFoundError:
+        logger.debug("No published copy at %s to discard.", destination_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not remove the copy published at %s: %s. No row names it, and "
+            "the next attempt at that name is refused until it is removed.",
+            destination_path,
+            exc,
+        )
+
+
 def discard_partial_tree(partial: str) -> None:
     """Remove a directory copy that never completed. Never raises.
 
@@ -1555,8 +1581,13 @@ class ModelMover:
                     f"registered as {move.sha256}; try again once its folder's "
                     "next scan has re-read it."
                 )
+            published = os.lstat(partial)
             publish_no_clobber(partial, move.destination_path)
-            _fsync_directory(os.path.dirname(move.destination_path))
+            try:
+                _fsync_directory(os.path.dirname(move.destination_path))
+            except OSError:
+                discard_publication(move.destination_path, published)
+                raise
         except OSError:
             discard_partial(partial)
             raise

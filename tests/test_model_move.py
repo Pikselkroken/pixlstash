@@ -24,6 +24,7 @@ standing up a server would cost 1.35 s and prove nothing extra. The route half
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
@@ -312,6 +313,28 @@ def test_the_copy_is_on_disk_before_the_source_is_unlinked(
     # temporary one.
     folder = os.stat(two_folders["destination_dir"])
     assert (folder.st_dev, folder.st_ino, True) in flushed_at_unlink
+
+
+def test_a_copy_whose_folder_cannot_be_flushed_leaves_the_name_free(
+    two_folders, cross_device, monkeypatch
+):
+    """The failed move keeps the source, and its copy does not refuse the retry."""
+
+    def refused(path):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+
+    monkeypatch.setattr(mover_module, "_fsync_directory", refused)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert os.path.exists(two_folders["source_path"])
+    assert not os.path.lexists(two_folders["destination_path"])
 
 
 def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(

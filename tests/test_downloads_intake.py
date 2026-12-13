@@ -110,10 +110,12 @@ def test_across_drives_it_is_copied_verified_and_only_then_removed(
 def test_across_drives_a_copy_whose_folder_cannot_be_flushed_keeps_the_download(
     hub, folders, monkeypatch
 ):
-    """The download goes only once the copy's name is on disk."""
-    downloads, _, _ = folders
+    """The download goes only once the copy's name is on disk, and a failed
+    attempt leaves that name free for the retry."""
+    downloads, default, _ = folders
     source = write_complete_adapter(downloads / "Unflushed.safetensors")
     monkeypatch.setattr(downloads_intake, "same_device", lambda *_: False)
+    flush = downloads_intake._fsync_directory
 
     def refused(path):
         raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
@@ -122,6 +124,10 @@ def test_across_drives_a_copy_whose_folder_cannot_be_flushed_keeps_the_download(
 
     assert take_in(hub, source) == (OUTCOME_RETRY, None)
     assert os.path.exists(source)
+    assert not os.path.lexists(default / "Unflushed.safetensors")
+
+    monkeypatch.setattr(downloads_intake, "_fsync_directory", flush)
+    assert take_in(hub, source)[0] == OUTCOME_MOVED
 
 
 def test_a_name_taken_in_the_default_folder_leaves_the_download_alone(hub, folders):
