@@ -104,6 +104,31 @@ class TestSwitching:
         server.library_switch.switch_to(original.uuid)
         assert server.vault.image_root == original.path
 
+    def test_a_library_a_newer_build_left_readable_opens_as_it_is(
+        self, server, tmp_path
+    ):
+        """A newer build's library whose floor this build knows is switched to,
+        and it is not migrated or restamped (pixlstash/schema_compat.py)."""
+        folder = str(tmp_path / "from-a-newer-build")
+        library = server.library_registry.create(folder, "Newer")
+        vault_path = os.path.join(folder, "vault.db")
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '9999_from_a_newer_build'"
+            )
+            conn.commit()
+        original = server.library_registry.active_library()
+        try:
+            active = server.library_switch.switch_to(library.uuid)
+            assert active.uuid == library.uuid
+            assert server.vault.image_root == folder
+        finally:
+            server.library_switch.switch_to(original.uuid)
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            assert conn.execute(
+                "SELECT version_num FROM alembic_version"
+            ).fetchall() == [("9999_from_a_newer_build",)]
+
     def test_the_auth_service_follows_the_vault(self, server, second_library):
         """Guest sessions are per-library, so auth's vault handle must move."""
         original = server.library_registry.active_library()
@@ -325,13 +350,20 @@ class TestFailingToSwitch:
             server.library_switch.switch_to(original.uuid)
 
     def test_a_vault_from_a_newer_build_is_refused(self, server, tmp_path):
-        """Better a clear message than this build migrating a future database."""
+        """Better a clear message than this build migrating a future database.
+
+        Refused because its floor is one this build does not know either; a
+        known floor would open it as it is (tests/test_schema_compat.py).
+        """
         folder = str(tmp_path / "from-the-future")
         library = server.library_registry.create(folder, "Future")
         before_vault = server.vault
 
         conn = sqlite3.connect(os.path.join(folder, "vault.db"))
         conn.execute("UPDATE alembic_version SET version_num = '9999_from_the_future'")
+        conn.execute(
+            "UPDATE schema_compat SET value = '9998_a_future_floor' WHERE key = 'floor'"
+        )
         conn.commit()
         conn.close()
 

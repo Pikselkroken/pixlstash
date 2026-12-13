@@ -2573,6 +2573,44 @@ Every vault table whose primary key is one integer column of its own is `AUTOINC
 
 ---
 
+### 12.4 Newer libraries: the schema floor
+
+A build no longer refuses every vault whose revision it does not know.
+`pixlstash/schema_compat.py` holds `SCHEMA_FLOOR`: the oldest revision whose
+code can still use a vault this build migrated. `database._run_migrations`
+writes it into the vault's `schema_compat` table (`key`/`value`, `WITHOUT
+ROWID`, created outside Alembic) after every upgrade to head. A build that
+finds an unknown revision reads that floor:
+
+- **Known floor:** the vault opens as it is. No migration runs and nothing is
+  restamped, so the newer build later finds it exactly as it left it.
+- **Unknown or missing floor:** refused as before, with "last opened by a newer
+  PixlStash".
+
+The "missing revision, stamp head" fallbacks are gone. They wrote this build's
+head over a newer one, which would have made the newer build run its own
+migrations a second time.
+
+The same check runs everywhere a vault's revision is read:
+`prevalidate_opened_library`, `assert_vault_not_newer` (switching),
+`_validate_vault_connection` (backup and restore of an archive) and the
+snapshot restore path. `_upgrade_snapshot_schema` uses a newer snapshot with a
+known floor without upgrading it, since Alembic cannot start from a revision
+it has never seen.
+
+**The rule this puts on every migration:** stay additive. A new column is
+nullable or has a server default, a new foreign key cascades or sets null, and
+nothing an older build reads is dropped, renamed or given a new meaning. A
+migration that has to break that raises `SCHEMA_FLOOR` to its own revision.
+`tests/test_schema_compat.py::test_no_migration_above_the_floor_breaks_an_older_build`
+fails on a drop, rename or alter above the floor. A change of meaning, such as
+0164 turning stored boxes, is not something a test can see: raise the floor
+by hand. The floor starts at 0164 for that reason. Builds from before this
+change ignore the floor and still refuse newer vaults.
+
+The hub keeps the same promise its own way: its schema stays at version 2 and
+only gains tables and columns older builds ignore (`hub/schema.py`).
+
 ## 13. Storage Architecture
 
 ### Image vault
