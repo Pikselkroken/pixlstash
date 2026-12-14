@@ -640,7 +640,16 @@ class PredicateFilter(BaseModel):
             return []
         if self.file_path_prefix.endswith(SUBTREE_SUFFIX):
             folder = self.file_path_prefix[: -len(SUBTREE_SUFFIX)]
-            return [under_folder_clause(target.file_path, folder)]
+            # Library rows are stored `/`-joined, but a row written by older
+            # code may carry `\` between its levels, so both spellings match.
+            # ponytail: a row stored absolute is counted by the tree and not
+            # matched here; add the root-joined spelling if such rows show up.
+            return [
+                or_(
+                    under_folder_clause(target.file_path, folder),
+                    under_folder_clause(target.file_path, folder.replace("/", "\\")),
+                )
+            ]
         # Either separator after the folder, compared case-sensitively: the
         # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:

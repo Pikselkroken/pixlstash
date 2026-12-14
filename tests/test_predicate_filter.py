@@ -640,11 +640,15 @@ def test_file_path_prefix_with_the_subtree_suffix_takes_sub_folders(session):
     # below it, even on the children-only default every listing uses.
     direct = _add_picture(session, file_path="Aphrodite/a.jpg")
     nested = _add_picture(session, file_path="Aphrodite/10_anime/b.jpg")
+    # A row written by older code on Windows, `\` between its levels.
+    windows = _add_picture(session, file_path="Aphrodite\\10_anime\\w\\e.jpg")
     _add_picture(session, file_path="Aphrodite2/c.jpg")  # sibling prefix excluded
     _add_picture(session, file_path="d.jpg")
 
     flt = PredicateFilter(file_path_prefix="Aphrodite/**")
-    _assert_matches_agrees(session, flt, {direct.id, nested.id})
+    _assert_matches_agrees(session, flt, {direct.id, nested.id, windows.id})
+    flt = PredicateFilter(file_path_prefix="Aphrodite/10_anime/**")
+    _assert_matches_agrees(session, flt, {nested.id, windows.id})
 
 
 def test_import_source_folder(session):

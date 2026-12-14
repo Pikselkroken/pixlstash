@@ -4529,7 +4529,8 @@ same refusal an out-of-tree absolute path has always got.
 route that reads `file_path_prefix`. Without it a folder filter shows only the
 folder's own files. The Media sidebar's Folders tree sends it for a plain
 folder (#3830): the path is relative to the library root, as library pictures
-are stored, and the row's count covers the whole sub-tree.
+are stored, and the row's count covers the whole sub-tree. Both separators
+match between levels, for rows older code wrote with `\`.
 
 **`?face=with_face|without_face`** is the face facet, additive like
 `?stack_state=` — an absent or unrecognised value leaves
