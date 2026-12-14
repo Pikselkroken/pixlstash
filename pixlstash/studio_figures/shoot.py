@@ -165,7 +165,9 @@ def start(
         ).start()
     except Exception:
         _one_at_a_time.release()
-        _update(job_id, state="failed", error="The shoot could not start.")
+        _update(
+            job_id, state="failed", step="Failed", error="The shoot could not start."
+        )
         raise
     return job_id
 

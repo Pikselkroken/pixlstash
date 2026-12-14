@@ -1,5 +1,6 @@
 """Fast checks for the Studio figure room, light and grain helpers. No model is downloaded here."""
 
+import cv2
 import numpy as np
 import pytest
 from PIL import Image
@@ -17,8 +18,6 @@ from pixlstash.studio_figures.room import (
 
 def _converging_lines_picture(vp, size=(640, 480)):
     """A grey picture with straight lines that all run to the point vp."""
-    import cv2
-
     img = np.full((size[1], size[0]), 128, np.uint8)
     for x0 in range(0, size[0], 80):
         cv2.line(img, (x0, size[1] - 1), (int(vp[0]), int(vp[1])), 0, 3)

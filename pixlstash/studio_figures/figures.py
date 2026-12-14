@@ -259,6 +259,10 @@ def _targets(p: dict, rest_v: np.ndarray, heads: np.ndarray):
         sel = (np.abs(rest_v[:, 2] - zp) < 0.02) & (
             np.abs(rest_v[:, 0] - s * 0.13) < 0.02
         )
+        if not sel.any():
+            # No hip surface there (a slim fit): leave the pocket out. The
+            # 'hang' arms below set these two targets anyway.
+            continue
         wr = np.array([s * 0.15, rest_v[sel, 1].min() + 0.03, zp])
         reach = 0.93 * (l_up + l_fo)
         if np.linalg.norm(wr - sh) > reach:
