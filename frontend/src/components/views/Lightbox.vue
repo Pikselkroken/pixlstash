@@ -430,6 +430,17 @@
                     </div>
                   </div>
                 </template>
+                <img
+                  v-else-if="deletePreview?.src && deletePreview.id === String(image.id)"
+                  :key="deletePreview.id"
+                  :src="deletePreview.src"
+                  :alt="image.description || 'Preview'"
+                  class="lightbox-img"
+                  style="width: 100%; height: 100%"
+                  aria-busy="true"
+                  draggable="false"
+                  @error="deletePreview = null"
+                />
                 <template v-else>
                   <img
                     v-if="fullImageSrc && !fullImageError"
@@ -2043,6 +2054,7 @@ const lightboxStackReloadToken = ref(0);
 const frozenAllImages = ref(null);
 // Pending id → the picture on screen when this gesture began, for Undo.
 const pendingDeletes = ref(new Map());
+const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
 // open, read the frozen snapshot; otherwise read live `allImages`.
@@ -3447,6 +3459,7 @@ let deletedHere = [];
 watch(open, () => {
   deletedHere = [];
   pendingDeletes.value = new Map();
+  deletePreview.value = null;
 });
 
 const ARRIVED_CLASSES = [
@@ -3504,13 +3517,24 @@ function previewDelete(ids) {
   // Keep the last picture up until we know whether to close.
   if (gone.has(currentId) && !target) return;
   const pending = pendingDeletes.value;
+  // Show the next thumb immediately. Keep full-size media and its controls
+  // for the committed step, so rapid deletes don't compete with original
+  // downloads and a preview is distinguishable from a completed move.
+  const id = target && String(target.id);
+  const src = target && filmstripCanvasData.value.items.find(
+    (item) => String(item.id) === id,
+  )?.thumbSrc;
   for (const id of gone) pending.set(id, currentId);
   if (target) {
+    deletePreview.value = src ? { id, src, from: currentId } : null;
     setLightboxImageById(target.id);
     playArrival(target.from);
     void ensureLightboxFilmstripForImage();
   }
   return () => {
+    if (target && deletePreview.value?.from === currentId) {
+      deletePreview.value = null;
+    }
     for (const id of gone) pending.delete(id);
   };
 }
