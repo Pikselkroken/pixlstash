@@ -1068,12 +1068,12 @@ def build_figures(
             steps, "4 stance", p["name"], st, det + "; arms 'hang' (stated default)", t0
         )
     # step 3: skeletons and the fit
-    fits: dict[str, dict] = {}
+    # Kept on each person, not by name: two cast members may share a name.
     for p in people:
         t0 = time.time()
         p["skels"] = {key: _skeleton(path) for key, path in p["paths"].items()}
-        fits[p["name"]], p["local_changes"] = _fit_person(p, p["skels"])
-        fp = fits[p["name"]]
+        p["fit"], p["local_changes"] = _fit_person(p, p["skels"])
+        fp = p["fit"]
         shown = {
             k: [q for q in COCO if b[q][2] >= T_KEYPOINT] for k, b in p["skels"].items()
         }
@@ -1131,7 +1131,7 @@ def build_figures(
     taken: list[np.ndarray] = []
     for p in people:
         t0 = time.time()
-        fp = fits[p["name"]]
+        fp = p["fit"]
         lc = _lc_kwargs(torch.tensor(p["local_changes"], dtype=torch.float64))
         ph, rest_h = _phenotype(p, lc)
         v, hb, resid = _pose(p, ph, lc)
