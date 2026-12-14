@@ -785,6 +785,18 @@ def _fit_person(p: dict, skels: dict[str, dict]):
     return rec, x
 
 
+def _stronger_coat(coat: dict | None, ext: float, cut: bool) -> bool:
+    """Whether a picture's coat measure (*ext* below the hips, *cut* by the
+    picture's edge) beats the one kept so far. A garment cut by the edge shows
+    no hem, so its length is only a floor: an uncut measure wins over it, and
+    between two of a kind the longer one wins (the research's rule)."""
+    if coat is None:
+        return True
+    if coat["cut_by_edge"] != cut:
+        return not cut
+    return ext > coat["below_hips"]
+
+
 def _read_reference(paths: dict[str, Path], skels: dict[str, dict]):
     """The colours (median RGB per material over all references) and the hair and coat measures from the parse."""
     px = {m: [] for m in MATERIALS}
@@ -860,7 +872,7 @@ def _read_reference(paths: dict[str, Path], skels: dict[str, dict]):
                 cut = (
                     np.nonzero(up)[0].max() >= im.height - 3
                 )  # the garment runs off the picture's bottom edge
-                if coat is None or ext > coat["below_hips"]:
+                if _stronger_coat(coat, float(ext), bool(cut)):
                     coat = dict(
                         picture=key, below_hips=float(ext), cut_by_edge=bool(cut)
                     )

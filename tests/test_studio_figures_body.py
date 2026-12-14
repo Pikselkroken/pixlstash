@@ -221,3 +221,14 @@ def test_check_spot_reports_the_floor_and_depth_tests_with_their_names():
     assert check["clear"]
     assert check["sole_floor"] == 1.0 and check["sole_depth"] == 1.0
     assert math.isfinite(check["gap_m"])
+
+
+def test_an_uncut_picture_s_coat_wins_over_a_cut_one():
+    cut = {"picture": "a", "below_hips": 0.9, "cut_by_edge": True}
+    whole = {"picture": "b", "below_hips": 0.4, "cut_by_edge": False}
+    assert F._stronger_coat(None, 0.1, True)
+    assert F._stronger_coat(cut, 0.4, False)  # shorter, but it shows the hem
+    assert not F._stronger_coat(whole, 0.9, True)
+    assert F._stronger_coat(whole, 0.5, False) and not F._stronger_coat(
+        whole, 0.3, False
+    )
