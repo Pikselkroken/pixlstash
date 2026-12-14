@@ -121,6 +121,7 @@ class LayerPatch(BaseModel):
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
     reshuffle: bool = False
     light_angle: Optional[float] = None
+    size_scale: Optional[float] = None
 
 
 class LayerCopy(BaseModel):
@@ -154,6 +155,7 @@ class LayerDraft(BaseModel):
     moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
     light_angle: Optional[float] = None
+    size_scale: Optional[float] = None
 
 
 class PersonChoice(BaseModel):
@@ -204,7 +206,7 @@ class _Answer(BaseModel):
 
 class LayerOut(_Answer):
     """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes``,
-    ``seed`` and ``light_angle`` on blemishes."""
+    ``seed``, ``size_scale`` and ``light_angle`` on blemishes."""
 
     id: int
     character_id: int
@@ -625,10 +627,13 @@ def create_router(server) -> APIRouter:
                     "Only a freckle layer has amount, nose, size, uneven and colour."
                 )
             if (
-                body.count is not None or body.reshuffle or body.light_angle is not None
+                body.count is not None
+                or body.reshuffle
+                or body.light_angle is not None
+                or body.size_scale is not None
             ) and kind != "blemishes":
                 raise ValueError(
-                    "Only a blemish layer has a count, a light angle and reshuffles."
+                    "Only a blemish layer has a count, a size scale, a light angle and reshuffles."
                 )
             moles = None
             if body.moles is not None:
@@ -652,11 +657,16 @@ def create_router(server) -> APIRouter:
                     layer["draw"].setdefault("dials", default_rule("freckles")["dials"])
                 elif row.kind == "moles" and moles is not None:
                     layer["moles"] = moles
+                if row.kind == "blemishes" and body.size_scale is not None:
+                    layer["size_scale"] = body.size_scale
                 if row.kind == "blemishes" and body.light_angle is not None:
                     # A layer saved before the light rule takes today's rule from now on.
                     set_light_angle(layer, body.light_angle)
                 if row.kind == "blemishes" and (
-                    body.count is not None or body.reshuffle
+                    body.reshuffle
+                    or (
+                        body.count is not None and body.count != len(layer["blemishes"])
+                    )
                 ):
                     seed = _random_seed() if body.reshuffle else layer.get("seed")
                     count = (

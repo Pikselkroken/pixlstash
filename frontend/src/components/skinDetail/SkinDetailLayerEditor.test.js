@@ -42,6 +42,22 @@ describe("SkinDetailLayerEditor", () => {
     expect(wrapper.emitted("save").at(-1)[0].body).toEqual({ count: 5 });
   });
 
+  it("previews and saves the blemish size with the count", async () => {
+    const limits = { ...LIMITS, blemish_count: [0, 40, 3], blemishes: { size_scale: [1, 1.75, 1] } };
+    const layer = { id: 8, name: "Blemishes", kind: "blemishes", set_ids: [1], blemishes: [], size_scale: 1.2 };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer, kind: "blemishes", characterId: 3, limits },
+    });
+    const size = wrapper.get('[data-testid="skin-layer-blemish-size"]');
+    expect(size.element.value).toBe("1.2");
+    await wrapper.get('[data-testid="skin-layer-count"]').setValue("40");
+    await size.setValue("1.75");
+    const body = { count: 40, size_scale: 1.75 };
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual(body);
+    await wrapper.get('[data-testid="skin-layer-save"]').trigger("click");
+    expect(wrapper.emitted("save").at(-1)[0].body).toEqual(body);
+  });
+
   // The Light angle opens at the layer's own value, or at the default for a layer saved before the dial,
   // and goes with the count on every draft and save.
   it("shows the blemish light angle and sends it with the count", async () => {
