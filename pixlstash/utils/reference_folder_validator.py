@@ -321,17 +321,24 @@ def reference_link_refusal(path: str, data_folders: Iterable[str]) -> str | None
 def open_reference_picture(path: str, data_folders: Iterable[str]) -> BinaryIO:
     """Open a reference picture to read, refused as :func:`reference_link_refusal` says.
 
-    The file is opened at the target that was checked (``open_within``), so a
-    link swapped in after the check fails the open instead of being read.
+    The handle is kept only if it is the file ``os.lstat`` found at the checked
+    target. ``open_within`` resolves the target again, so a link swapped in
+    after the check would otherwise be read where it leads.
 
     Raises:
-        OSError: The file is refused or cannot be opened.
+        OSError: The file is refused, changed after the check or cannot be
+            opened.
     """
     target = real_path(path)
     refusal = reference_link_refusal(target, data_folders)
     if refusal is not None:
         raise OSError(f"{path} is refused: {refusal}")
-    return open_within(target, os.path.dirname(target))
+    checked = os.lstat(target)
+    handle = open_within(target, os.path.dirname(target))
+    if not os.path.samestat(os.fstat(handle.fileno()), checked):
+        handle.close()
+        raise OSError(f"{path} changed after it was checked, so it was not read.")
+    return handle
 
 
 def data_folder_conflict_detail(
