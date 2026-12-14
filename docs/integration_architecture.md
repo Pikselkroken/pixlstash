@@ -4599,6 +4599,7 @@ never composes a prompt: it asks the scene for one.
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |
 | Follow | `POST /studio/scenes/{id}/runs` | the run keys the run answered with |
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |
+| 3D figures | `GET /studio/figures`, `POST /studio/figures/install` (loopback owner), `POST /studio/scenes/{id}/figure-shoot` → `{job_id}`, `GET /studio/figure-shoots/{job_id}` | when the picked still workflow is the built-in *Qwen-Image 2.1 3D Figures Scene*: the server runs the whole chain (`pixlstash/studio_figures/`) and files the one finished picture as a take; the client polls the job's `state`, `step`, `notes` and reloads the scene when it ends. 409 until installed or while a shoot runs; 422 names what the scene lacks |
 | Items | `PUT`/`DELETE /studio/items/{set_id}` | a set as an outfit, location or prop; the sheet dialog calls `PUT` for each set it makes |
 | Favourites | `PUT /studio/favourites` | `{kind, item_id, favourite}` |
 | New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt from the place, which the owner sees read-only and changes through the place before a draw or a redraw of the four |

@@ -18,6 +18,7 @@ from PIL import Image
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
+from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service, location_angles
 from pixlstash.services import studio as studio_service
@@ -32,6 +33,8 @@ from pixlstash.services.studio import (
     sheet_tile,
     sheet_tiles,
 )
+from pixlstash.studio_figures import extra as figure_extra
+from pixlstash.studio_figures import shoot as figure_shoot
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -1808,3 +1811,121 @@ def test_a_person_s_card_carries_their_slots_in_the_overview(env):
     assert row["headshot_ids"] == []
     assert row["body_ids"] == []
     assert row["picture_count"] == 0
+
+
+# ── the 3D-figure route (studio_figures) ────────────────────────────────────
+
+
+def _figure_scene(env, monkeypatch, *, boxed=True):
+    """A scene with a pictured location and one person whose reference is
+    that picture; their box only when *boxed*."""
+    client = env.client
+    path = os.path.join(env.temp_dir, f"figure-room-{uuid.uuid4().hex[:6]}.png")
+    Image.new("RGB", (160, 90), (90, 80, 70)).save(path)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", (os.path.basename(path), f.read(), "image/png"))]
+        )
+    picture_id = status["results"][0]["picture_id"]
+    location = _item(client, "location", description="a quiet office")
+    client.post(
+        f"{API_PREFIX}/picture_sets/{location}/members",
+        json={"picture_ids": [picture_id]},
+    )
+    person = _person(client)
+    monkeypatch.setattr(
+        studio_service,
+        "select_reference_faces_for_character",
+        lambda _s, _c: [SimpleNamespace(picture_id=picture_id)],
+    )
+    monkeypatch.setattr(figure_extra, "activate", lambda: True)
+    scene = client.post(
+        f"{API_PREFIX}/studio/scenes",
+        json={"name": _name("Figures"), "location_set_id": location},
+    ).json()
+    member = {"character_id": person, "doing": "reading a letter"}
+    if boxed:
+        member["box"] = [0.4, 0.2, 0.2, 0.7]
+    resp = client.patch(
+        f"{API_PREFIX}/studio/scenes/{scene['id']}", json={"cast": [member]}
+    )
+    assert resp.status_code == 200, resp.text
+    return scene["id"], picture_id
+
+
+def test_the_figure_route_says_whether_it_can_shoot_and_refuses_until_installed(
+    env, monkeypatch
+):
+    client = env.client
+    monkeypatch.setattr(figure_extra, "installed", lambda: False)
+    status = client.get(f"{API_PREFIX}/studio/figures")
+    assert status.status_code == 200, status.text
+    assert status.json() == {
+        "installed": False,
+        "installing": False,
+        "error": None,
+        "size_mb": figure_extra.INSTALL_SIZE_MB,
+        "running": False,
+    }
+    scene = client.post(f"{API_PREFIX}/studio/scenes", json={"name": _name("F")}).json()
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{scene['id']}/figure-shoot")
+    assert resp.status_code == 409, resp.text
+    assert "Install" in resp.json()["detail"]
+    resp = client.get(f"{API_PREFIX}/studio/figure-shoots/nope")
+    assert resp.status_code == 404, resp.text
+
+
+def test_the_figure_install_runs_for_the_owner_and_never_for_a_read_token(
+    env, monkeypatch
+):
+    started = []
+    monkeypatch.setattr(figure_extra, "start_install", lambda: started.append(1))
+    monkeypatch.setattr(figure_extra, "installed", lambda: False)
+    reader = bearer_client(env.server, mint_read_token(env.client, "figures"))
+    assert reader.get(f"{API_PREFIX}/studio/figures").status_code == 403
+    assert reader.post(f"{API_PREFIX}/studio/figures/install").status_code == 403
+    assert started == []
+    resp = env.client.post(f"{API_PREFIX}/studio/figures/install")
+    assert resp.status_code == 200, resp.text
+    assert started == [1]
+
+
+def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
+    client = env.client
+    scene_id, _picture = _figure_scene(env, monkeypatch, boxed=False)
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    assert resp.status_code == 422, resp.text
+    assert "on the stage first" in resp.json()["detail"]
+    empty = client.post(f"{API_PREFIX}/studio/scenes", json={"name": _name("F")}).json()
+    resp = client.post(f"{API_PREFIX}/studio/scenes/{empty['id']}/figure-shoot")
+    assert resp.status_code == 422, resp.text
+    assert "location" in resp.json()["detail"]
+    resp = client.post(f"{API_PREFIX}/studio/scenes/987654/figure-shoot")
+    assert resp.status_code == 404, resp.text
+
+
+def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
+    scene_id, picture_id = _figure_scene(env, monkeypatch)
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    started = {}
+
+    def start(server, plan, comfyui_url, render, swap):
+        started.update(plan=plan, render=render, swap=swap)
+        return "job-1"
+
+    monkeypatch.setattr(figure_shoot, "start", start)
+    resp = env.client.post(f"{API_PREFIX}/studio/scenes/{scene_id}/figure-shoot")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"job_id": "job-1"}
+    plan = started["plan"]
+    assert plan.scene_id == scene_id
+    assert plan.where == "a quiet office"
+    [member] = plan.cast
+    assert member.box == [0.4, 0.2, 0.2, 0.7]
+    assert member.doing == "reading a letter"
+    assert member.reference_paths and all(p.is_file() for p in member.reference_paths)
+    assert plan.location_path == member.reference_paths[0]
+    assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
+    assert started["swap"]["q_lora"]["class_type"] == "PixlStashAdapterLoader"

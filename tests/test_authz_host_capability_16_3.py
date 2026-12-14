@@ -103,6 +103,7 @@ _LOOPBACK_ROUTE_KEYS = {
     ("POST", "/api/v1/training/ai-toolkit/check"),
     ("PUT", "/api/v1/training/ai-toolkit/config"),
     ("POST", "/api/v1/libraries/active/downgrade"),
+    ("POST", "/api/v1/studio/figures/install"),
 }
 
 
@@ -591,6 +592,10 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     drives, mounted disks and home folders for the folder picker's rail, a
     smaller answer than ``GET /filesystem/browse`` gives about the same places.
     It takes no path and spawns nothing.
+    96 = 76 + 20 with ``POST /studio/figures/install``: it runs pip on this
+    machine to put third-party code (the Studio's 3D-figure packages, wheels
+    pinned by hash) on the server's own import path, ``POST
+    /comfyui/pack/install``'s class, so loopback only. It takes no input.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -604,7 +609,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
         if rp.policy is AccessPolicy.LOCAL_OWNER_ONLY
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
-    assert len(loopback) == 19, sorted(loopback)
+    assert len(loopback) == 20, sorted(loopback)
     assert len(local) == 76, sorted(local)
 
 

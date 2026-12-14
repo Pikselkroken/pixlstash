@@ -1,0 +1,279 @@
+"""The 3D-figure route's pure parts: words, graphs, swap geometry, install pins."""
+
+import subprocess
+import threading
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
+
+
+def test_the_words_are_the_three_parts_and_the_fixed_glue():
+    people = [
+        prompt.Person(
+            "Ann", "A light blue shirt with a dark blue bowtie.", "with glasses"
+        ),
+        prompt.Person("Ben", "A casual navy blazer"),
+    ]
+    scene = prompt.scene_words(
+        ["Ann", "Ben"],
+        "an office",
+        ["talking", ""],
+        {"time": "evening", "happening": "rain on the windows"},
+    )
+    assert scene == (
+        "Ann and Ben in an office. Ann, talking. Evening. "
+        "Around them: rain on the windows."
+    )
+    words = prompt.texts(scene, people, "The light comes from behind the people.")
+    assert words["main"] == (
+        f"{scene} Ann is the person in <Picture 2>. Ben is the person in "
+        "<Picture 3>. Ann wears a light blue shirt with a dark blue bowtie. "
+        "Ben wears a casual navy blazer. The light comes from behind the people."
+    )
+    assert words["background"].startswith(prompt.BACKGROUND)
+    # Each region's head is its own <Picture 2>.
+    assert words["person1"].startswith("Ben is the person in <Picture 2>.")
+    assert prompt.head_swap_words(people[0]) == prompt.HEAD_SWAP
+    assert prompt.head_swap_words(people[1]).endswith(prompt.NO_GLASSES)
+    assert prompt.clause("Ann", "") == ""
+
+
+def test_the_render_graph_has_a_region_per_person_for_the_first_two_steps():
+    base = graphs.template(graphs.RENDER)
+    words = {"main": "M", "background": "B", "person0": "P0", "person1": "P1"}
+    g = graphs.render_graph(
+        base,
+        canvas="c.png",
+        guide="g.png",
+        heads=["h0.png", "h1.png"],
+        words=words,
+        boxes=[[0.1, 0.2, 0.1, 0.5], [0.9, 0.1, 0.2, 0.9]],
+        size=(1920, 1088),
+        seed=7,
+    )
+    assert g["canvas"]["inputs"]["image"] == "c.png"
+    assert g["cn_image"]["inputs"]["image"] == "g.png"
+    assert g["q_enc"]["inputs"]["images.image_3"] == ["hs1", 0]
+    assert g["enc_p1"]["inputs"]["prompt"] == "P1"
+    assert g["enc_p1"]["inputs"]["images.image_2"] == ["hs1", 0]
+    # The box grows by 24 px and stays in the frame.
+    assert (
+        g["rm_p0"]["inputs"]["x"] == 192 - 24 and g["rm_p0"]["inputs"]["y"] == 218 - 24
+    )
+    assert g["rmb_p1"]["inputs"]["width"] == 1920 - (1728 - 24)
+    early, late = g["ks_early"]["inputs"], g["ks"]["inputs"]
+    assert (early["start_at_step"], early["end_at_step"]) == (0, 2)
+    assert early["positive"] == ["cc1", 0] and early["latent_image"] == ["enc_bg", 2]
+    assert late["latent_image"] == ["ks_early", 0] and late["add_noise"] == "disable"
+    assert late["start_at_step"] == 2 and early["noise_seed"] == late["noise_seed"] == 7
+    assert g["save"]["class_type"] == "PreviewImage"
+    assert "h0" in g and base["q_enc"]["inputs"]["prompt"] != "M"  # base untouched
+    with pytest.raises(ValueError):
+        graphs.render_graph(
+            base,
+            canvas="c",
+            guide="g",
+            heads=[],
+            words=words,
+            boxes=[],
+            size=(16, 16),
+            seed=1,
+        )
+
+
+def test_the_head_swap_graph_fills_its_two_pictures_and_words():
+    g = graphs.swap_graph(
+        graphs.template(graphs.HEAD_SWAP), crop="a.png", ref="b.png", words="W", seed=3
+    )
+    assert (
+        g["crop"]["inputs"]["image"] == "a.png"
+        and g["ref"]["inputs"]["image"] == "b.png"
+    )
+    assert g["enc"]["inputs"]["prompt"] == "W" and g["ks"]["inputs"]["seed"] == 3
+    assert g["save"]["class_type"] == "PreviewImage"
+
+
+def test_the_swap_crop_stays_in_the_picture_and_the_mask_is_soft():
+    face = [0.95, 0.02, 0.99, 0.08]
+    crop = swap.crop_box(face, 1920, 1088)
+    assert crop[2] <= 1920 and crop[1] >= 0 and crop[2] - crop[0] == crop[3] - crop[1]
+    mask = swap.blend_mask(face, 1920, 1088, crop)
+    assert mask.shape == (swap.SIDE, swap.SIDE)
+    assert mask.max() == pytest.approx(1.0, abs=1e-3) and mask.min() == 0
+    assert 0 < ((mask > 0) & (mask < 1)).mean()
+    det = swap.figure_det([0.5, 0.05, 0.6, 0.9])
+    assert det == pytest.approx([0.47, 0.0, 1.0, 0.95])
+    im = Image.new("RGB", (1920, 1088), (10, 20, 30))
+    out = np.asarray(
+        swap.paste(
+            im, [(face, crop, Image.new("RGB", (swap.SIDE, swap.SIDE), (250, 0, 0)))]
+        )
+    )
+    x0, y0, x1, y1 = crop
+    inside = out[y0:y1, x0:x1]
+    # The face's middle takes the swap; outside the crop nothing moves.
+    fx, fy = (
+        round((face[0] + face[2]) / 2 * 1920),
+        round((face[1] + face[3]) / 2 * 1088),
+    )
+    assert tuple(out[fy, fx]) == (250, 0, 0)
+    assert (inside[..., 0] > 10).any() and (inside[..., 0] == 10).any()
+    rest = out.copy()
+    rest[y0:y1, x0:x1] = (10, 20, 30)
+    assert (rest == (10, 20, 30)).all()
+
+
+def test_the_canvas_keeps_the_frame_s_shape_at_the_research_size():
+    assert shoot.canvas_size(2560, 1440) == (1920, 1088)
+    assert shoot.canvas_size(1440, 2560) == (1088, 1920)
+    w, h = shoot.canvas_size(1000, 1000)
+    assert w == h == 1920
+
+
+def test_the_install_is_hashed_wheels_into_a_folder_per_pin_set(monkeypatch, tmp_path):
+    lines = extra.requirements().splitlines()
+    assert len(lines) == len(extra.PACKAGES)
+    assert all("==" in line and "--hash=sha256:" in line for line in lines)
+    monkeypatch.setattr(extra, "target_dir", lambda: tmp_path / "pins")
+    monkeypatch.setattr(extra, "_in_app_env", lambda: False)
+    assert extra.activate() is False
+    (tmp_path / "pins").mkdir()
+    (tmp_path / "pins" / ".complete").write_text("done")
+    monkeypatch.setattr("sys.path", list(__import__("sys").path))
+    assert extra.activate() is True
+    assert str(tmp_path / "pins") == __import__("sys").path[-1]
+
+
+def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
+    seen = {}
+
+    def run(args, env, **_kw):
+        seen.update(args=args, env=env)
+        site = __import__("pathlib").Path(args[args.index("--target") + 1])
+        (site / "anny").mkdir(parents=True)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(extra.subprocess, "run", run)
+    monkeypatch.setenv("PYTHONPATH", "/somewhere")
+    monkeypatch.setenv("PIXLSTASH_TEST_TOKEN", "test-token")
+    (tmp_path / "olderpins").mkdir()
+    (tmp_path / "olderpins" / ".complete").write_text("done")
+    # Another process's pin set, still being made: never swept.
+    (tmp_path / "halfmade").mkdir()
+    # A live install's staging is kept; one older than any install can be is not.
+    (tmp_path / ".installing-live").mkdir()
+    old = tmp_path / ".installing-dead"
+    old.mkdir()
+    __import__("os").utime(old, (0, 0))
+    folder = tmp_path / "newpins"
+    assert extra._pip_install(folder) is None
+    for flag in ("--no-deps", "--only-binary=:all:", "--require-hashes", "--target"):
+        assert flag in seen["args"]
+    assert "PYTHONPATH" not in seen["env"] and "PIXLSTASH_TEST_TOKEN" not in seen["env"]
+    assert (folder / ".complete").is_file() and (folder / "anny").is_dir()
+    assert not (tmp_path / "olderpins").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        ".installing-live",
+        "halfmade",
+        "newpins",
+    ]
+
+    monkeypatch.setattr(
+        extra.subprocess,
+        "run",
+        lambda args, **_kw: subprocess.CompletedProcess(
+            args, 1, "", "ERROR: hash mismatch"
+        ),
+    )
+    assert (
+        extra._pip_install(tmp_path / "other")
+        == "The install failed: ERROR: hash mismatch"
+    )
+    assert not (tmp_path / "other").exists()
+
+
+def test_one_shoot_runs_at_a_time(monkeypatch):
+    go = threading.Event()
+    monkeypatch.setattr(shoot, "_shoot", lambda *a: go.wait(5) and 42)
+    plan = shoot.Plan(1, None, "", None, {}, [])
+    first = shoot.start(None, plan, "http://comfy.invalid", {}, {})
+    with pytest.raises(shoot.Busy):
+        shoot.start(None, plan, "http://comfy.invalid", {}, {})
+    assert shoot.running()
+    go.set()
+    for _ in range(100):
+        if not shoot.running():
+            break
+        threading.Event().wait(0.05)
+    assert shoot.job(first)["state"] == "done" and shoot.job(first)["picture_id"] == 42
+
+
+def test_a_graph_is_waited_on_and_its_first_picture_read(monkeypatch):
+    monkeypatch.setattr(shoot, "POLL_SECONDS", 0)
+    histories = iter([("running", None), ("success", None)])
+    monkeypatch.setattr(
+        shoot, "_submit_comfyui_prompt", lambda url, g: {"prompt_id": "p1"}
+    )
+    monkeypatch.setattr(shoot, "_fetch_comfyui_history", lambda url, pid: {})
+    monkeypatch.setattr(
+        shoot, "_extract_history_status_and_error", lambda h, pid: next(histories)
+    )
+    monkeypatch.setattr(
+        shoot,
+        "_extract_history_entry",
+        lambda h, pid: {"outputs": {"save": {"images": [{"filename": "a.png"}]}}},
+    )
+    png = shoot._png(Image.new("RGB", (4, 3), (1, 2, 3)))
+    monkeypatch.setattr(shoot, "_download_comfyui_image", lambda url, e: (png, ".png"))
+    assert shoot._run_graph("http://comfy.invalid", {}, "render").size == (4, 3)
+    monkeypatch.setattr(
+        shoot,
+        "_extract_history_status_and_error",
+        lambda h, pid: ("error", "Out of memory"),
+    )
+    with pytest.raises(RuntimeError, match="Out of memory"):
+        shoot._run_graph("http://comfy.invalid", {}, "render")
+
+
+def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_path):
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+
+    def head(path, side=swap.HEAD_SIDE):
+        if path == a:
+            raise ValueError("No face found")
+        return Image.new("RGB", (side, side))
+
+    monkeypatch.setattr(swap, "head_picture", head)
+    assert shoot._face_reference(shoot.CastPlan("Ann", [a, b], [0, 0, 1, 1])) == b
+    with pytest.raises(RuntimeError, match="No face was found in any of Ann"):
+        shoot._face_reference(shoot.CastPlan("Ann", [a], [0, 0, 1, 1]))
+
+
+def test_an_acronym_keeps_its_capitals_in_the_words():
+    assert prompt.clause("Ann", "LED strip top") == "Ann wears LED strip top."
+    assert prompt.clause("Ann", "Denim jacket") == "Ann wears denim jacket."
+    assert prompt.scene_words(["Ann"], "", [""], {"time": "LED-lit evening"}) == (
+        "Ann. LED-lit evening."
+    )
+
+
+def test_the_floor_is_read_at_the_frame_s_own_shape():
+    assert light.floor_size(2560, 1440) == (2720, 1530)
+    assert light.floor_size(1200, 1200) == (2720, 2720)
+
+
+def test_feet_at_or_above_the_horizon_are_refused_by_name():
+    below = shoot.CastPlan("Ann", [], [0.1, 0.5, 0.2, 0.4])  # feet at row 900 of 1000
+    shoot.check_feet([below], 1000, 600.0)
+    above = shoot.CastPlan("Ben", [], [0.5, 0.1, 0.2, 0.4])  # feet at row 500
+    with pytest.raises(RuntimeError, match="Ben's feet are at or above the horizon"):
+        shoot.check_feet([below, above], 1000, 600.0)
+
+
+def test_two_people_with_one_name_each_keep_what_they_are_doing():
+    assert prompt.scene_words(["Ann", "Ann"], "", ["reading", "waving"], {}) == (
+        "Ann and Ann. Ann, reading. Ann, waving."
+    )

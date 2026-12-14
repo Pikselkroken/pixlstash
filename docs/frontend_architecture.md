@@ -9175,6 +9175,14 @@ inside its lightboxes, so the rail is empty on `/studio`.
   (no slot of its own, so `max_references` counts every slot). MiniMax
   follows it for placement where words alone left things a tenth of the
   frame off, and for size: a box's size is the person's.
+- **The 3D-figure route** (`StudioScene.vue`, `isFiguresWorkflow` in
+  `utils/studioWorkflows.js`). Picking the built-in *Qwen-Image 2.1 3D
+  Figures Scene* as the still workflow shoots one take through the server
+  (`startFigureShoot`) instead of a run: no count, and the line under Shoot
+  shows the job's step until it ends, then its notes (such as a person moved
+  off furniture). Until its packages are installed the Shoot group says how
+  much they add and offers *Install the 3D figure packages*; Shoot stays off.
+  The *Head Swap* built-in is a pipeline step, never offered.
 - **A scene's takes select as a picture grid's pictures do**
   (`StudioSceneTakes.vue` in the sidebar, `useStudioStore.selectedTakes`, the
   gestures of `StudioItem`'s pictures): click selects, Ctrl adds, Shift

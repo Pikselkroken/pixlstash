@@ -404,6 +404,10 @@ listing to suppress.
 | PUT | `/api/v1/studio/items/{set_id}` | owner_only |  | Use a set as an outfit, location or prop; PUT blocked for READ tokens; owner only |
 | DELETE | `/api/v1/studio/items/{set_id}` | owner_only |  | Stop using a set in the Studio; DELETE blocked for READ tokens; owner only |
 | PUT | `/api/v1/studio/favourites` | owner_only |  | Star a Studio item; PUT blocked for READ tokens; owner only |
+| GET | `/api/v1/studio/figures` | owner_only |  | Whether the 3D-figure route's packages are installed; owner only. Under READ_BLOCKED_GET_PREFIXES too |
+| POST | `/api/v1/studio/figures/install` | loopback_owner_only |  | Runs pip on this host to install third-party code (the 3D-figure route's packages, hash-pinned wheels) onto the server's own import path: the host-shell class of POST /comfyui/pack/install, loopback only (§16.3) |
+| POST | `/api/v1/studio/scenes/{scene_id}/figure-shoot` | owner_only |  | Shoot a scene with the 3D-figure route on the owner's ComfyUI; POST blocked for READ tokens; owner only |
+| GET | `/api/v1/studio/figure-shoots/{job_id}` | owner_only |  | How a 3D-figure shoot is going; owner only. Under READ_BLOCKED_GET_PREFIXES too |
 | GET | `/api/v1/characters/{id}` | character_scoped | id=id |  |
 | PATCH | `/api/v1/characters/{id}` | owner_only |  | Update character; PATCH blocked for READ tokens; owner only |
 | DELETE | `/api/v1/characters/{id}` | owner_only |  | Delete character; DELETE blocked for READ tokens; owner only |

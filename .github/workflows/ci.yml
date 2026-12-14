@@ -705,6 +705,9 @@ jobs:
           tests/test_startup_permissions.py
           tests/test_stats_api.py
           tests/test_studio.py
+          tests/test_studio_figures.py
+          tests/test_studio_figures_body.py
+          tests/test_studio_figures_room.py
           tests/test_system_utils.py
           tests/test_tag_groups.py
           tests/test_tag_prediction_backfill.py
