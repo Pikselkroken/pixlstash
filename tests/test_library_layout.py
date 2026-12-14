@@ -3500,3 +3500,29 @@ def test_the_folders_tree_nests_by_the_librarys_own_layout(library):
     # A Global inside a project is no person within it, not "in no project".
     inner = by_path["2024 Shoots/Global"]
     assert (inner["kind"], inner["project_id"]) == ("folder", library["project_id"])
+
+
+def test_a_folders_pictures_are_the_ones_its_count_counts(library):
+    """Create set and Create person from a Folders row (#3831) take every
+    picture filed in that folder and below it, as its count does, and nothing
+    from a sibling whose name merely starts the same."""
+    session = library["session"]
+    inside = _file(session, "Alex/a.png").id
+    below = _file(session, "Alex/Extra/b.png").id
+    _file(session, "Alexa/c.png")
+    _file(session, "Alex/gone.png", deleted=True)
+
+    counts = {
+        folder["path"]: folder["count"]
+        for folder in engine.library_folder_tree(session, library["root"])
+    }
+    assert engine.library_folder_picture_ids(session, library["root"], "Alex") == [
+        inside,
+        below,
+    ]
+    assert counts["Alex"] == 2
+    assert engine.library_folder_picture_ids(
+        session, library["root"], "Alex/Extra"
+    ) == [below]
+    assert engine.library_folder_picture_ids(session, library["root"], "Ale") == []
+    assert engine.library_folder_picture_ids(session, library["root"], "") == []

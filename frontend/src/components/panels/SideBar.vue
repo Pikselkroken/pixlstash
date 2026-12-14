@@ -52,6 +52,7 @@ import {
 } from "../../api/pictureSets";
 import {
   inspectLibraryPath,
+  listLibraryFolderPictures,
   listLibraryFolders,
   openLibraryFolder,
 } from "../../api/libraries";
@@ -1788,12 +1789,17 @@ function openSetEditor(set = null) {
 function closeSetEditor() {
   setEditorOpen.value = false;
   setEditorSet.value = null;
+  setFromFolderRow = null;
 }
 
 // A new set opens, as a new project does. After the list has it: selectSet
 // reads the set's project off the list, and inside a project a set read as in
 // none filters the grid to UNASSIGNED.
 async function openCreatedSet(created) {
+  // Read before the first await: the editor's `close` follows `saved`.
+  const folderRow = setFromFolderRow;
+  setFromFolderRow = null;
+  if (folderRow) await fillFromFolder(folderRow, "set", created);
   await fetchPictureSets();
   selectSet(created.id, created.name);
 }
@@ -3267,6 +3273,52 @@ async function openFolderInFileManager(row) {
           ? `Nothing is filed in “${row.name}” any more.`
           : "Couldn't open that folder - the machine running PixlStash has no desktop file manager.",
       { key: "sidebar-open-folder" },
+    );
+  }
+}
+
+// A plain folder's menu (#3831): a new set or person named after the folder,
+// filled with every picture filed in it and below it, the row's count.
+let setFromFolderRow = null;
+
+function createSetFromFolder(row) {
+  createSet(row.projectId ?? undefined);
+  setEditorSet.value = { ...setEditorSet.value, name: row.name };
+  setFromFolderRow = row;
+}
+
+function createCharacterFromFolder(row) {
+  createCharacter(row.projectId ?? undefined, async (saved) => {
+    await fillFromFolder(row, "character", saved);
+    selectCharacter(saved.id, saved.name);
+  });
+  characterEditorCharacter.value = {
+    ...characterEditorCharacter.value,
+    name: row.name,
+  };
+}
+
+async function fillFromFolder(row, kind, entity) {
+  try {
+    const { picture_ids: ids = [] } = await listLibraryFolderPictures(row.path);
+    if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
+    else if (ids.length) await addCharacterFaces(entity.id, ids);
+    noticeStore.success(
+      `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
+      { key: "sidebar-folder-fill" },
+    );
+    if (kind === "character") {
+      await fetchSidebarData();
+      await fetchCharacterThumbnail(entity.id);
+    }
+  } catch (err) {
+    console.error(
+      `Failed to fill ${kind} ${entity.id} from the folder ${row.path}`,
+      err,
+    );
+    noticeStore.error(
+      `Created ${entity.name}, but couldn't add the pictures from “${row.name}”. ${errorDetail(err)}`,
+      { key: "sidebar-folder-fill" },
     );
   }
 }
@@ -6794,7 +6846,31 @@ defineExpose({
           <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
           Open in file manager
         </button>
-        <div v-if="sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project'" class="ctx-sep"></div>
+        <template v-if="sidebarCtxFolderRow.kind === 'folder'">
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-set"
+            @click="
+              createSetFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-image-album</v-icon>
+            Create set from folder…
+          </button>
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-person"
+            @click="
+              createCharacterFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-account-plus-outline</v-icon>
+            Create person from folder…
+          </button>
+        </template>
+        <div v-if="sidebarCtxFolderRow.kind !== 'folder' && (sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project')" class="ctx-sep"></div>
       </template>
       <div v-if="isReadOnly && !sidebarCtxEmpty" class="ctx-readonly-header">
         <span class="ctx-readonly-pill">

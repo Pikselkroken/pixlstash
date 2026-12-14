@@ -9885,6 +9885,9 @@ showing and once per open. A top-level `Global` is `global`; one below a project
 (`Nordvik/Global/Beach`) is a plain folder of that project. A stored path that
 only reaches the root through a symlink (so climbs out of it relatively) is
 left out.
+`GET /library/folders/pictures?path=` (owner only, #3831) answers the ids of
+the pictures one folder's count counts (`library_folder_picture_ids`, the same
+stored-path read), for the Folders row menu's Create set and Create person.
 
 ### 24.5 Reconciling moves made outside PixlStash
 

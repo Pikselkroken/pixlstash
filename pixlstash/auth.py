@@ -357,6 +357,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/libraries",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
+        # The pictures one Folders-tree folder holds (#3831).
+        "/api/v1/library/folders/pictures",
         # Playable video copies of the open library (#2807): count and size.
         "/api/v1/library/video-copies",
         "/api/v1/model-folders",

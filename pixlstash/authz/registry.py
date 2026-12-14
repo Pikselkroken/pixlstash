@@ -348,6 +348,9 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # #2458: the Folders tree, read from where pictures are filed. Names
     # folders relative to the library root, never a host path.
     ("GET", "/api/v1/library/folders"): RoutePolicy(_OWNER),
+    # #3831: the pictures one Folders-tree folder holds, for its Create set
+    # and Create person. Picture ids only, never a host path.
+    ("GET", "/api/v1/library/folders/pictures"): RoutePolicy(_OWNER),
     # #2807: the open library's playable video copies, counted and cleared
     # from Settings. Regenerable caches; no host path in either answer.
     ("GET", "/api/v1/library/video-copies"): RoutePolicy(_OWNER),

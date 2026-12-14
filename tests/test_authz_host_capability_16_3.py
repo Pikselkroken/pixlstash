@@ -1217,7 +1217,7 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
             session.commit()
             return pic.id
 
-        server.vault.db.run_task(_add)
+        pic_id = server.vault.db.run_task(_add)
         with authz_enforcing(server):
             r = owner.get(f"{API}/library/folders")
             assert r.status_code == 200, r.text
@@ -1225,6 +1225,11 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
                 "Global",
                 "Global/Mira",
             ]
+            # The pictures a folder's count counts (#3831): its own and below.
+            for path, ids in (("Global", [pic_id]), ("Glob", []), ("Empty", [])):
+                r = owner.get(f"{API}/library/folders/pictures", params={"path": path})
+                assert r.status_code == 200, (path, r.text)
+                assert r.json()["picture_ids"] == ids, path
 
             r = owner.post(_OPEN_TREE_FOLDER, json={"path": "Global/Mira"})
             assert r.status_code == 200, r.text
