@@ -64,6 +64,7 @@ from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.media_files import has_hidden_component
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.path_utils import lexically_within, path_is_within, real_path
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.reference_folder_validator import (
     canonical_path,
     validate_reference_folder_accessible,
@@ -1378,6 +1379,38 @@ def test_the_reference_scan_does_not_index_a_link_into_a_library_folder(
         "link.png",
         "ok.png",
     ]
+
+
+def test_a_reference_link_target_swapped_after_its_check_is_not_read(
+    tmp_path, monkeypatch
+):
+    """A link put in place of the target between the check and the open fails
+    the open."""
+    allowed = tmp_path / "allowed"
+    library = allowed / "library"
+    library.mkdir(parents=True)
+    secret = library / "private.png"
+    secret.write_bytes(b"private")
+    target = allowed / "target.png"
+    target.write_bytes(b"ordinary")
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    os.symlink(target, folder / "link.png")
+    check = reference_folder_validator.reference_link_refusal
+
+    def check_then_swap(path, data_folders):
+        refusal = check(path, data_folders)
+        target.unlink()
+        os.symlink(secret, target)
+        return refusal
+
+    monkeypatch.setattr(
+        reference_folder_validator, "reference_link_refusal", check_then_swap
+    )
+    with pytest.raises(OSError, match="changed after it was checked"):
+        reference_folder_validator.open_reference_picture(
+            str(folder / "link.png"), [str(library)]
+        ).close()
 
 
 def test_a_stored_path_that_climbs_out_of_the_library_is_not_served(server, tmp_path):
