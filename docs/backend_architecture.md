@@ -12821,7 +12821,10 @@ an address of its choosing.
   records each link's SHA-256 as Hugging Face states it (`X-Linked-Etag`, read
   by `scripts/build_template_suggestions.py`, asked again on every run so a
   re-uploaded file's new digest is picked up, the old one kept only for a link
-  that cannot be reached; a gated file has none). It is `downloadable` only where the link
+  that cannot be reached; a gated file has none). A file a PixlStash built-in
+  loads that no ComfyUI template links (the Head Swap's bfs_head LoRA) is in
+  `model_downloads.PIXLSTASH_FILES`, committed in the same shape with the
+  digest Hugging Face states, and read beside the list by both lookups. It is `downloadable` only where the link
   `download_source` would fetch for that name is the one listed under the
   digest. **Every download whose link has a listed digest is checked against
   it** before it is published: another file under the same link (a re-upload
