@@ -4,8 +4,8 @@
     :title="isNew ? 'New location' : `More angles of ${location?.name ?? 'the location'}`"
     :subtitle="
       isNew
-        ? 'A wide picture of the place, then more views of exactly it, filmed from that picture'
-        : 'New views of exactly this place, from one of its pictures'
+        ? 'Choose a picture to use on its own or to generate more views.'
+        : 'Generate new views from a picture of this location.'
     "
     size="2xl"
     :persistent="zoomedId != null || (working && phase === 'pick')"
@@ -28,9 +28,9 @@
         />
         <AppTextarea
           v-model="description"
-          label="The place"
+          label="Location description"
           :rows="3"
-          placeholder="a narrow trail through a snowy pine forest, a fallen log across the path"
+          placeholder="A sunny lecture hall with rows of wooden desks and a green chalkboard."
           data-testid="la-description"
         />
         <div v-if="llm" class="la-prompt-tools">
@@ -46,25 +46,24 @@
           >
         </div>
         <p class="la-hint">
-          First {{ WIDE_COUNT }} wide pictures of it to choose from, then the other views
-          are filmed from the one you choose, so they all show the same place. Always
-          empty, in plain daylight.
+          You’ll get {{ WIDE_COUNT }} wide shots to choose from. Each shows the location
+          in daylight with no people.
         </p>
         <section class="la-section">
-          <FieldLabel>The prompt it draws with</FieldLabel>
+          <FieldLabel>Prompt preview</FieldLabel>
           <p class="la-prompt" data-testid="la-prompt">
-            {{ widePrompt || "Written from the place as you type." }}
+            {{ widePrompt || "Describe the location to preview the prompt." }}
           </p>
         </section>
       </template>
 
       <template v-else-if="phase === 'describe'">
         <section class="la-section">
-          <FieldLabel>{{ isNew ? "Start from the picture that looks right" : "From these pictures" }}</FieldLabel>
+          <FieldLabel>{{ isNew ? "Choose a starting picture" : "From these pictures" }}</FieldLabel>
           <div
             class="la-sources"
             :role="isNew ? 'radiogroup' : 'group'"
-            :aria-label="isNew ? 'The picture to start from' : 'The pictures to film from'"
+            :aria-label="isNew ? 'Choose a starting picture' : 'Starting and ending pictures'"
           >
             <div v-for="(pid, i) in sources" :key="pid" class="la-tile">
               <button
@@ -107,19 +106,19 @@
           class="la-hint"
           data-testid="la-wide-short"
         >
-          {{ candidates.length }} of the {{ WIDE_COUNT }} wide pictures came back; the
-          other runs made nothing. Draw them again below for more.
+          {{ candidates.length }} of the {{ WIDE_COUNT }} wide shots were generated.
+          Try again below for more options.
         </p>
         <details v-if="isNew" class="la-redo" data-testid="la-redo">
-          <summary>None looks right? Change the place and draw them again</summary>
+          <summary>Edit the description and try again</summary>
           <AppTextarea
             v-model="description"
-            label="The place"
+            label="Location description"
             :rows="3"
             data-testid="la-description-again"
           />
           <section class="la-section">
-            <FieldLabel>The prompt it draws with</FieldLabel>
+            <FieldLabel>Prompt preview</FieldLabel>
             <p class="la-prompt" data-testid="la-prompt-again">{{ widePrompt }}</p>
           </section>
           <div class="la-prompt-tools">
@@ -140,23 +139,23 @@
               :disabled="!description.trim() || embellishing"
               data-testid="la-wide-again"
               @click="drawWide"
-              >Draw {{ WIDE_COUNT }} again</AppButton
+              >Generate {{ WIDE_COUNT }} new pictures</AppButton
             >
           </div>
         </details>
         <p v-if="!isNew && sources.length > 1" class="la-hint" data-testid="la-sources-hint">
-          Click a picture to film from it. Ctrl+click a second to end the video on
-          it: the new views are filmed between the two, so both hold the place.
+          Choose a starting picture. Ctrl+click a second picture to end the video
+          with it. The new views appear between the two pictures.
         </p>
         <AppTextarea
           v-model="layout"
-          label="Where things are, seen from this picture"
+          label="Layout for all views (optional)"
           :rows="3"
-          placeholder="The room has exactly one open fireplace, in a brick chimney breast on the left wall; a long oak bar runs along the right wall; tall windows at the far end."
+          placeholder="The chalkboard is on the far wall. The windows are on the left and the door is on the right."
         />
         <p class="la-hint">
-          Say it once, and say "exactly one" for anything there is one of, so it is
-          not drawn twice.
+          Describe where key features are in the starting picture. This helps keep
+          them in the same place as the camera angle changes.
         </p>
         <section class="la-section">
           <div class="la-count-row">
@@ -168,8 +167,12 @@
               data-testid="la-view-count"
               @update:model-value="setViewCount"
             />
-            <span class="la-hint">{{ videoSeconds }} s of video, two seconds a view</span>
+            <span class="la-hint">{{ videoSeconds }} s of video, 2 s per shot</span>
           </div>
+          <p class="la-hint">
+            Each row adds one view. Choose an angle, then optionally name what to show.
+            For a close-up of the chalkboard, choose “Closer” and enter “the chalkboard”.
+          </p>
           <div v-for="(shot, i) in shots" :key="i" class="la-shot">
             <AppSelect
               v-model="shot.preset"
@@ -197,10 +200,10 @@
           <p class="la-hint" data-testid="la-things">
             {{
               thingsLoading
-                ? "Looking at what is in this picture…"
+                ? "Finding suggestions in the starting picture…"
                 : things.length
-                  ? "Type what each view shows, or pick from what is in this picture."
-                  : "Type what each view shows."
+                  ? "Click a text field to see suggestions from the starting picture."
+                  : "Leave a field blank to use the default for that angle."
             }}
           </p>
         </section>
@@ -401,7 +404,7 @@
         :disabled="!description.trim() || !styleReady"
         data-testid="la-wide"
         @click="drawWide"
-        >Draw {{ WIDE_COUNT }} wide pictures</AppButton
+        >Generate {{ WIDE_COUNT }} wide shots</AppButton
       >
       <AppButton
         v-else-if="phase === 'describe'"
@@ -532,11 +535,11 @@ const COUNT_OPTIONS = Array.from({ length: MAX_VIEWS }, (_, i) => ({
   testid: `la-view-count-${i + 1}`,
 }));
 const PLACEHOLDERS = {
-  closer: "the fireplace",
-  opposite: "the bar along the far wall",
-  reverse: "the fireplace on the right wall, the bar on the left",
-  left: "what is to the left",
-  right: "what is to the right",
+  closer: "the chalkboard",
+  opposite: "the front wall and chalkboard",
+  reverse: "the rows of desks viewed from the chalkboard",
+  left: "the windows",
+  right: "the door",
 };
 const LIGHTS = [
   "plain daylight",
@@ -551,7 +554,7 @@ const LIGHTS = [
   "neon signs at night",
 ];
 const POLL_MS = 3000;
-// How long the typing in *The place* rests before its prompt is rewritten.
+// Delay after editing the location description before updating the prompt preview.
 const PREVIEW_MS = 400;
 // Text encoders that are chat LLMs, by their loader's type: ComfyUI's Generate
 // Text node can run them (Krea 2: Qwen3-VL 4B; Qwen-Image, HunyuanImage,
@@ -662,7 +665,9 @@ function settle(text, { level = "success" } = {}) {
   if (props.open) return;
   noticeStore.push({ level, text });
 }
-const videoSeconds = computed(() => SHOT_SECONDS * (shots.value.length + 1));
+const videoSeconds = computed(
+  () => SHOT_SECONDS * (shots.value.length + (lastSource.value == null ? 1 : 2)),
+);
 
 /** As many view rows as *n*: kept rows keep their words; a new one takes the
  * first preset no row has yet. */
