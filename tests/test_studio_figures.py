@@ -163,6 +163,11 @@ def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
     (tmp_path / "olderpins" / ".complete").write_text("done")
     # Another process's pin set, still being made: never swept.
     (tmp_path / "halfmade").mkdir()
+    # A live install's staging is kept; one older than any install can be is not.
+    (tmp_path / ".installing-live").mkdir()
+    old = tmp_path / ".installing-dead"
+    old.mkdir()
+    __import__("os").utime(old, (0, 0))
     folder = tmp_path / "newpins"
     assert extra._pip_install(folder) is None
     for flag in ("--no-deps", "--only-binary=:all:", "--require-hashes", "--target"):
@@ -170,7 +175,11 @@ def test_pip_installs_hashed_wheels_without_dependencies(monkeypatch, tmp_path):
     assert "PYTHONPATH" not in seen["env"] and "PIXLSTASH_TEST_TOKEN" not in seen["env"]
     assert (folder / ".complete").is_file() and (folder / "anny").is_dir()
     assert not (tmp_path / "olderpins").exists()
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["halfmade", "newpins"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        ".installing-live",
+        "halfmade",
+        "newpins",
+    ]
 
     monkeypatch.setattr(
         extra.subprocess,

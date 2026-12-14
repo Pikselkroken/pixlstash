@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from platformdirs import user_data_dir
@@ -84,6 +85,7 @@ INSTALL_SIZE_MB = 500
 # Seconds: about 350 MB of wheels on a slow line, then unpacking.
 INSTALL_TIMEOUT_S = 1800
 _COMPLETE = ".complete"
+_STAGING = ".installing-"
 
 _lock = threading.Lock()
 _state: dict = {"installing": False, "error": None}
@@ -171,7 +173,7 @@ def _pip_install(folder: Path) -> str | None:
     """Install into a fresh folder beside *folder*, then move it into place.
     Returns the error to show, or None."""
     folder.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".installing-", dir=folder.parent))
+    staging = Path(tempfile.mkdtemp(prefix=_STAGING, dir=folder.parent))
     try:
         req = staging / "requirements.txt"
         req.write_text(requirements(), encoding="utf-8")
@@ -229,11 +231,28 @@ def _pip_install(folder: Path) -> str | None:
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def _abandoned(staging: Path) -> bool:
+    """Whether *staging* is older than any live install can be."""
+    try:
+        return time.time() - staging.stat().st_mtime > INSTALL_TIMEOUT_S
+    except OSError as exc:
+        logger.warning("Could not read the age of %s: %s", staging, exc)
+        return False
+
+
 def _remove_older_pins(folder: Path) -> None:
     """Delete the folders of earlier pin sets beside *folder*: each is about
     INSTALL_SIZE_MB, and only the current one is ever activated."""
     for other in folder.parent.iterdir():
-        if other == folder or not other.is_dir() or other.name.startswith("."):
+        if other == folder or not other.is_dir():
+            continue
+        if other.name.startswith(_STAGING) and _abandoned(other):
+            # An install killed before its own clean-up: no live one is older
+            # than pip's timeout.
+            shutil.rmtree(other, ignore_errors=True)
+            logger.info("Removed an abandoned 3D figure install in %s", other)
+            continue
+        if other.name.startswith("."):
             continue
         if not (other / _COMPLETE).is_file():
             continue  # not a finished pin set: another process's, half made
