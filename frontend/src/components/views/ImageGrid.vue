@@ -4474,6 +4474,7 @@ async function deleteSelected(
   // A delete chunk commits as one operation and names only what it skipped,
   // so an answered chunk's other ids are confirmed deleted.
   const deletedIds = new Set();
+  let chunk;
   try {
     // Soft-delete via the bulk endpoint instead of one DELETE per id, which
     // floods the browser/Electron per-host connection pool on large selections
@@ -4495,7 +4496,7 @@ async function deleteSelected(
     // One selection remains one undo batch across request chunks.
     const batchId = newOperationBatchId();
     for (let i = 0; i < idsToRemove.length; i += BULK_DELETE_CHUNK) {
-      const chunk = idsToRemove.slice(i, i + BULK_DELETE_CHUNK);
+      chunk = idsToRemove.slice(i, i + BULK_DELETE_CHUNK);
       const resp = moveTo
         ? await movePicturesToLibrary(chunk, moveTo.uuid, batchId)
         : await deletePictures(chunk, batchId);
@@ -4586,7 +4587,16 @@ async function deleteSelected(
     }
     return removedIds;
   } catch (err) {
-    if (lightboxDelete?.cancelled) return [];
+    if (lightboxDelete?.cancelled) {
+      // Keep the failure diagnosable without logging the old request headers
+      // or reconciling its results into the new session.
+      console.warn("Lightbox delete failed after session reset", {
+        ids: chunk,
+        error: err?.code ?? err?.name,
+        status: err?.response?.status,
+      });
+      return [];
+    }
     console.error(moveTo ? "Move to library failed" : "Bulk delete failed", err);
     // Earlier chunks may have committed, and even the failed request may have
     // committed before its response was lost: re-read the grid and sidebar

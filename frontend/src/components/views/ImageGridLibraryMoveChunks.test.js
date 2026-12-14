@@ -255,7 +255,25 @@ describe("rapid lightbox deletes", () => {
     expect(useOperationStore().ghostPictureIds).toEqual([]);
   });
 
-  it("ignores repeats in the Scrapheap and only requests confirmation", async () => {
+  it("logs a failed chunk after reset without updating the new session", async () => {
+    await prepareGrid();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const second = Promise.withResolvers();
+    apiDelete.mockResolvedValueOnce({ data: {} }).mockReturnValueOnce(second.promise);
+    const deleting = wrapper.vm.$.setupState.handleLightboxDelete(null, { ids });
+    await flushPromises();
+    expect(apiDelete).toHaveBeenCalledTimes(2);
+    for (const reset of resetHandlers) reset();
+    second.reject({ code: "ERR_BAD_RESPONSE", response: { status: 503 } });
+    await deleting;
+    expect(warn).toHaveBeenCalledWith("Lightbox delete failed after session reset", {
+      ids: [1001], error: "ERR_BAD_RESPONSE", status: 503,
+    });
+    expect(useOperationStore().ghostPictureIds).toEqual([]);
+    expect(useNoticeStore().notices.some((n) => n.key === "pictures-delete")).toBe(false);
+  });
+
+  it("ignores repeats and keeps the first Scrapheap target while loading", async () => {
     await prepareGrid();
     useSelectionStore().selectedCharacter = "SCRAPHEAP";
     const grid = wrapper.vm.$.setupState;
@@ -264,7 +282,15 @@ describe("rapid lightbox deletes", () => {
     apiPost.mockClear();
     await grid.handleLightboxDelete({ id: 1 }, { repeat: true });
     expect(apiPost).not.toHaveBeenCalled();
-    await grid.handleLightboxDelete({ id: 2 });
+    const preview = Promise.withResolvers();
+    apiPost.mockReturnValueOnce(preview.promise);
+    const first = grid.handleLightboxDelete({ id: 2 });
+    const second = grid.handleLightboxDelete({ id: 3 });
+    await Promise.all([first, second]);
+    expect(grid.deleteForeverIds).toEqual([2]);
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    preview.resolve({ data: {} });
+    await flushPromises();
     expect(apiPost).toHaveBeenCalledWith("/pictures/scrapheap/delete-preview", { ids: [2] });
     expect(previewDelete).not.toHaveBeenCalled();
     expect(apiDelete).not.toHaveBeenCalled();
