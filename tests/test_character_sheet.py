@@ -1684,7 +1684,31 @@ def test_prompt_route_hands_out_the_canvas(client):
         f"{API_PREFIX}/character-sheets/prompt",
         json={"kind": "location", "description": "a walled garden", "single": True},
     ).json()
-    assert (wide["width"], wide["height"]) == (2560, 1440)
+    assert (wide["width"], wide["height"]) == (2720, 1536)
+    # The owner's size picks the canvas; 16 is Restore a Frame's own.
+    for megapixels, canvas in ((8, (3840, 2176)), (16, (5440, 3072))):
+        sized = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": megapixels,
+            },
+        ).json()
+        assert (sized["width"], sized["height"]) == canvas
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": 2,
+            },
+        ).status_code
+        == 422
+    )
     assert (
         "wide establishing photograph of one place, a walled garden" in wide["prompt"]
     )

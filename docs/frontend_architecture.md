@@ -9351,7 +9351,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
   sheets…* (`openSheets` in `App.vue`) opens `LocationAnglesDialog` with no
   location: a name and a description, then four wide pictures (the
   *MiniMax H3 Image T2I* built-in, `POST /character-sheets/prompt` with
-  `single: true`, 2560x1440, held), which become the pictures to start from;
+  `single: true` and the *Size* toggle's `megapixels`, 4, 8 (the default) or
+  16 MP, held), which become the pictures to start from;
   the rest is More angles. *Use* makes the set (`createPictureSet`, listed in
   the Studio as a location) with the chosen picture, the kept views and the
   video; the other wide pictures stay in the Scrapheap. *Use this picture
