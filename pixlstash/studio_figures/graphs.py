@@ -1,4 +1,4 @@
-"""The render and head swap graphs of the 3D-figure route.
+"""The render and face edit graphs of the 3D-figure route.
 
 Both start from a built-in workflow, so their models and settings live in one
 place, loaded through the PixlStash nodes as the other Qwen-Image 2.1
@@ -8,11 +8,12 @@ built-ins are:
   the depth guide through the Qwen-Image 2.1 Fun ControlNet Union (strength
   0.8 for the first 80% of the steps), one head picture, 25 steps of euler.
   :func:`render_graph` makes it one scene's: a head picture per person, and
-  for the first 2 of the 25 steps one region per person (their figure's box
-  plus 24 px, fading over 8 px) and the background region, as idea 151's graph
-  does.
-- *Qwen-Image 2.1 Head Swap (PixlStash)*: the bfs_head LoRA on a close crop
-  and the person's own head picture (#546).
+  for the first 15 of the 25 steps one region per person (their figure's box
+  plus 24 px, fading over 8 px) and the background region. Held for fewer
+  steps, people swap looks and clothes (idea 276).
+- *Qwen-Image 2.1 Face Edit (PixlStash)*: Qwen-Image 2.1's own face edit on a
+  close crop of one head and the person's own head picture (ideas 192, 212
+  and 270). No LoRA: it replaced the old head swap LoRA.
 
 Pure over the API-format graph: the pictures are named by the files the
 caller uploaded to ComfyUI.
@@ -28,10 +29,11 @@ BUILT_IN = (
     Path(__file__).resolve().parent.parent / "data" / "comfyui-workflows" / "built-in"
 )
 RENDER = "Qwen-Image 2.1 3D Figures Scene (PixlStash).json"
-HEAD_SWAP = "Qwen-Image 2.1 Head Swap (PixlStash).json"
+FACE_EDIT = "Qwen-Image 2.1 Face Edit (PixlStash).json"
 # The regions: each figure's box grown by CLEAR px on every side, fading over
-# FEATHER px, for the first REGION_STEPS steps (idea 82's rule, as 109 and 151).
-CLEAR, FEATHER, REGION_STEPS = 24, 8, 2
+# FEATHER px (idea 82's rule, as 109 and 151), for the first REGION_STEPS steps
+# (idea 276).
+CLEAR, FEATHER, REGION_STEPS = 24, 8, 15
 
 
 def template(name: str) -> dict:
@@ -211,8 +213,8 @@ def render_graph(
     return g
 
 
-def swap_graph(base: dict, *, crop: str, ref: str, words: str, seed: int) -> dict:
-    """*base* (the head swap built-in, shelf loaders already swapped in) on one
+def face_graph(base: dict, *, crop: str, ref: str, words: str, seed: int) -> dict:
+    """*base* (the face edit built-in, shelf loaders already swapped in) on one
     person: *crop* the close crop of the render, *ref* their head picture."""
     g = copy.deepcopy(base)
     g["crop"]["inputs"]["image"] = crop

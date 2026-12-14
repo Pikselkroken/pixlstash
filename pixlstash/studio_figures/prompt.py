@@ -7,15 +7,16 @@ every scene: "<name> is the person in <Picture n>.", which ties each name to
 its head picture, and one background sentence that keeps people out of the
 room's own region. No language model writes any of it.
 
-- The main prompt (23 of the 25 steps): the scene, each person's glue, each
-  person's clause, the light.
-- Each person's region (the first 2 steps): their glue, with their head as
+- The main prompt (the last 10 of the 25 steps): the scene, each person's
+  glue, each person's clause, the light.
+- Each person's region (the first 15 steps): their glue, with their head as
   <Picture 2>, their clause and the light.
 - The background region: the background sentence and the light.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 # The research's background-region sentence (idea 109), word for word.
@@ -25,19 +26,22 @@ BACKGROUND = (
     "passing by; only the place's own floor, walls, furniture and things, "
     "exactly as they are in <Picture 1>."
 )
-# The head swap's words (#546), and the sentence added for a person who does
-# not wear glasses, so the swap does not keep a pair the render drew.
-HEAD_SWAP = (
-    "head_swap: start with <image1> as the base image, keeping its lighting, "
-    "environment, and background. remove the head from <image1> completely "
-    "and replace it with the head from <image2>, strictly preserving the hair, "
-    "eye color, nose structure from <image2>. copy the direction of the eye, "
-    "head rotation, micro expressions from <image1>, high quality, sharp "
-    "details, 4k"
+# The face edit's words: <Picture 1> is the close crop of the render, <Picture
+# 2> the person's own head picture. Then the sentence added for a person who
+# does not wear glasses, so the edit does not keep a pair the render drew.
+FACE_EDIT = (
+    "Give the person in <Picture 1> the face of the person in <Picture 2>. "
+    "Keep the turn of the head, where the eyes look, the light and the "
+    "background of <Picture 1>."
 )
 NO_GLASSES = (
-    " The person in <image2> does not wear glasses, so the new head has no glasses."
+    " The person in <Picture 2> does not wear glasses, so the face has no glasses."
 )
+# Words in a person's outfit text that put something on their head (idea 230).
+HEADWEAR = (
+    "hat", "cap", "beanie", "beret", "helmet", "hood", "headscarf", "turban",
+    "bandana", "hijab", "headband", "visor", "fedora", "tiara",
+)  # fmt: skip
 
 
 @dataclass
@@ -131,5 +135,13 @@ def wears_glasses(person: Person) -> bool:
     return "glasses" in words or "spectacles" in words
 
 
-def head_swap_words(person: Person) -> str:
-    return HEAD_SWAP if wears_glasses(person) else HEAD_SWAP + NO_GLASSES
+def face_edit_words(person: Person) -> str:
+    return FACE_EDIT if wears_glasses(person) else FACE_EDIT + NO_GLASSES
+
+
+def wears_headwear(person: Person) -> bool:
+    """Whether the person's outfit text names something worn on the head, as a
+    whole word ("cap", not "cape"). Sleeves and a hood worn down are not."""
+    words = f" {re.sub(r'[^a-z]+', ' ', (person.outfit or '').lower())} "
+    words = re.sub(r" cap sleeves? | hood down ", " ", words)
+    return any(f" {w} " in words or f" {w}s " in words for w in HEADWEAR)

@@ -9260,7 +9260,7 @@ def create_router(server) -> APIRouter:
             "Starts one still of the scene with the Qwen-Image 2.1 3D-figure "
             "route, in the background: the room read (once per location), a 3D "
             "figure per cast member on their box's feet, the depth guide, the "
-            "words by fixed code, the render, a head swap per person and the "
+            "words by fixed code, the render, a face edit per person and the "
             "location's grain. The finished picture becomes one of the scene's "
             "takes; nothing in between reaches the library. Poll GET "
             "/studio/figure-shoots/{job_id}. 409 when the packages are not "
@@ -9294,12 +9294,12 @@ def create_router(server) -> APIRouter:
             _read_object_info(comfyui_url), "to shoot with the 3D figures"
         )
         render = figure_graphs.template(figure_graphs.RENDER)
-        swap = figure_graphs.template(figure_graphs.HEAD_SWAP)
+        face = figure_graphs.template(figure_graphs.FACE_EDIT)
         _swap_in_shelf_loaders(request, "studio-figures", render, object_info)
-        _swap_in_shelf_loaders(request, "studio-figures", swap, object_info)
+        _swap_in_shelf_loaders(request, "studio-figures", face, object_info)
         try:
             job_id = figure_shoot.start(
-                PinnedVaultServer(server, vault), plan, comfyui_url, render, swap
+                PinnedVaultServer(server, vault), plan, comfyui_url, render, face
             )
         except figure_shoot.Busy as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -9311,7 +9311,8 @@ def create_router(server) -> APIRouter:
         description=(
             "The step a 3D-figure shoot is on, or how it ended: done with the "
             "take's picture_id, or failed with the reason. notes say what the "
-            "route decided on its own, such as a person moved off furniture. "
+            "route decided on its own or what the owner should look at, such as "
+            "a person nudged off furniture or a box with no floor under it. "
             "Kept in memory, so a restart answers 404."
         ),
         response_model=FigureShootJob,

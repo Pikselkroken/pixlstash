@@ -6,7 +6,9 @@ and nothing is written by a language model:
 
 - the horizon is the vanishing point of the receding straight lines (idea 82,
   LSD segments and RANSAC), or the middle of the frame when the lines disagree;
-- the ADE20K SegFormer-B5 labels the floor pixels;
+  the camera's centre is the frame's centre (idea 219);
+- the ADE20K SegFormer-B5 labels the floor pixels, outdoor ground included
+  (idea 194);
 - Apple Depth Pro gives the metric depth and its own focal length on those
   floor pixels, and the eye height is the median floor height above the
   horizon (or the stated defaults when Depth Pro fails);
@@ -15,6 +17,9 @@ and nothing is written by a language model:
 
 Each sub-step is recorded in ``Room.steps`` with status ``rule``, ``default``
 or ``failed``, so a caller can show what was measured and what was assumed.
+
+Depth Pro's camera is not always believable. ``with_layout_camera`` swaps in
+the camera the Studio's layout boxes imply when it is not (idea 194).
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ import math
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +44,9 @@ from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_i
 logger = get_logger(__name__)
 
 ADE_MODEL = "nvidia/segformer-b5-finetuned-ade-640-640"
-ADE_FLOOR = (3, 28)  # 'floor', 'rug'
+# 'floor' and 'rug', then the outdoor ground: 'road', 'grass', 'sidewalk',
+# 'earth', 'field', 'sand' and 'path'.
+ADE_FLOOR = (3, 28, 6, 9, 11, 13, 29, 46, 52)
 DEPTH_PRO_MODEL = "apple/DepthPro-hf"
 DEPTH_ANYTHING_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
 
@@ -49,6 +56,13 @@ EYE_M = 1.5  # if Depth Pro fails (idea 82's cafe value)
 FOCAL_PER_WIDTH = (
     1800.0 / 2560
 )  # idea 82's assumed focal, in widths, if Depth Pro fails
+# A camera Depth Pro gives outside these is not believed (idea 194): its
+# height in metres, and its field of view across, in degrees.
+EYE_RANGE_M = (1.0, 3.0)
+FOV_RANGE_DEG = (40.0, 100.0)
+# The height a layout box stands for, when the camera is read from the boxes:
+# about the middle of the adult defaults the figures use (1.76 m and 1.63 m).
+LAYOUT_HEIGHT_M = 1.7
 
 _models: dict[str, Any] = {}
 _models_lock = threading.Lock()
@@ -318,8 +332,10 @@ def camera(frame: Image.Image, steps: list[dict]) -> dict:
     t0 = time.time()
     g = cv2.cvtColor(np.asarray(frame), cv2.COLOR_RGB2GRAY)
     v, inl, tilt, nvert = vanishing_point(g)
+    # The camera's centre is the frame's centre; only the horizon's row is
+    # read from the lines.
     if v is not None and inl >= 10 and abs(tilt) < 1.5:
-        out.update(vp_y=float(v[1]), vp_x=float(v[0]))
+        out.update(vp_y=float(v[1]), vp_x=w / 2)
         _step(steps, "1a horizon", "vanishing point", "rule",
               f"{inl} receding lines agree at ({v[0]:.0f}, {v[1]:.0f}) px = row {v[1] / h:.3f}; {nvert} verticals tilt {tilt:.2f} deg (level)", t0)  # fmt: skip
     else:
@@ -398,6 +414,71 @@ def read_room(frame: Image.Image) -> Room:
         floor_b=float(m["floor_b"]),
         steps=steps,
     )
+
+
+def fov_deg(width: float, f_px: float) -> float:
+    """The field of view across a frame *width* px wide, in degrees."""
+    return math.degrees(2 * math.atan(width / 2 / f_px))
+
+
+def with_layout_camera(
+    room: Room, boxes: list[tuple[float, float]]
+) -> tuple[Room, str | None]:
+    """*room* with the camera the layout implies when Depth Pro's is not
+    believable (idea 194), and a note that says so. Otherwise *room* and None.
+
+    A box from head row *top* to feet row *feet* (frame pixels), seen by a
+    level camera, is a LAYOUT_HEIGHT_M person. Its camera height is
+    ``LAYOUT_HEIGHT_M * (feet - horizon) / (feet - top)``, and the median over
+    the boxes is taken, held to EYE_RANGE_M. The boxes say nothing of the
+    focal length, so a field of view Depth Pro got wrong is replaced by the
+    stated default. Depth Pro's metric depth belongs to the camera it measured,
+    so it is dropped from the returned room: the floor check and the furniture
+    in front rule then do not run for this shoot.
+
+    Args:
+        room: The room as read (and cached) from the frame.
+        boxes: Each person's ``(top, feet)`` rows, in the frame's pixels.
+    """
+    fov = fov_deg(room.width, room.f_px)
+    eye_ok = EYE_RANGE_M[0] <= room.eye_m <= EYE_RANGE_M[1]
+    fov_ok = FOV_RANGE_DEG[0] <= fov <= FOV_RANGE_DEG[1]
+    if room.depth_m is not None and eye_ok and fov_ok:
+        return room, None
+    eyes = [
+        LAYOUT_HEIGHT_M * (feet - room.vp_y) / (feet - top)
+        for top, feet in boxes
+        if feet > room.vp_y and feet - top > 1
+    ]
+    if not eyes:
+        logger.warning(
+            "The room's camera (eye %.2f m, %.0f deg) is not believable and no "
+            "layout box stands below the horizon; keeping it",
+            room.eye_m,
+            fov,
+        )
+        return room, None
+    eye = float(np.clip(np.median(eyes), *EYE_RANGE_M))
+    f_px = room.f_px if fov_ok else FOCAL_PER_WIDTH * room.width
+    why = (
+        "no camera was measured"
+        if room.depth_m is None
+        else (
+            f"the measured camera ({room.eye_m:.1f} m high, {fov:.0f} degrees "
+            "across) is not believable"
+        )
+    )
+    logger.info(
+        "Room camera from the layout boxes: eye %.2f m, focal %.0f px (%s)",
+        eye,
+        f_px,
+        why,
+    )
+    note = (
+        f"Room: {why}, so the camera height ({eye:.1f} m) was read from the "
+        "people's boxes."
+    )
+    return replace(room, eye_m=eye, f_px=f_px, depth_m=None), note
 
 
 def save_room(room: Room, path: Path) -> None:

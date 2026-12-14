@@ -1911,8 +1911,8 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
     )
     started = {}
 
-    def start(server, plan, comfyui_url, render, swap):
-        started.update(plan=plan, render=render, swap=swap)
+    def start(server, plan, comfyui_url, render, face):
+        started.update(plan=plan, render=render, face=face)
         return "job-1"
 
     monkeypatch.setattr(figure_shoot, "start", start)
@@ -1928,4 +1928,4 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
     assert member.reference_paths and all(p.is_file() for p in member.reference_paths)
     assert plan.location_path == member.reference_paths[0]
     assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
-    assert started["swap"]["q_lora"]["class_type"] == "PixlStashAdapterLoader"
+    assert "q_lora" not in started["face"] and "enc" in started["face"]

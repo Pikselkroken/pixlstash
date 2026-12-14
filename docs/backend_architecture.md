@@ -12830,10 +12830,7 @@ an address of its choosing.
   records each link's SHA-256 as Hugging Face states it (`X-Linked-Etag`, read
   by `scripts/build_template_suggestions.py`, asked again on every run so a
   re-uploaded file's new digest is picked up, the old one kept only for a link
-  that cannot be reached; a gated file has none). A file a PixlStash built-in
-  loads that no ComfyUI template links (the Head Swap's bfs_head LoRA) is in
-  `model_downloads.PIXLSTASH_FILES`, committed in the same shape with the
-  digest Hugging Face states, and read beside the list by both lookups. It is `downloadable` only where the link
+  that cannot be reached; a gated file has none). It is `downloadable` only where the link
   `download_source` would fetch for that name is the one listed under the
   digest. **Every download whose link has a listed digest is checked against
   it** before it is published: another file under the same link (a re-upload
@@ -14997,26 +14994,43 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
 - **The 3D-figure route** (`pixlstash/studio_figures/`, the research
-  notebook's ideas 117 and 151). `POST /studio/scenes/{id}/figure-shoot`
+  notebook's ideas 117 to 282). `POST /studio/scenes/{id}/figure-shoot`
   plans the scene in the request (`shoot.plan_scene`: the location's view
   picture, each cast member's box, reference pictures, outfit text and what
   they are doing; 422 names what is missing), swaps the shelf loaders into the
-  two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Head Swap*,
+  two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Face Edit*,
   so the routes live in `routes/workflows.py` for that helper), and starts
   one background job (`shoot.start`, one at a time, kept in memory). The job:
   each person's first reference picture with a face, found before anything slow;
   the location frame cut to `camera.aspect`, long side 2560; the room read
   once per frame and cached under the user cache dir (`room`: vanishing-point
-  horizon, ADE20K floor, Depth Pro focal and camera height, Depth-Anything
-  floor line); an Anny figure per person on their box's feet spot, height by
-  InsightFace gender, fitted to RTMW keypoints, turned to the nearest person,
-  moved off furniture (`figures`); the unpadded depth guide at the canvas
-  (1920 on the long side); the light sentence from the photo (`light`); the
-  words by fixed code (`prompt`); the render (`graphs.render_graph`: a head
-  picture and a region per person for the first 2 of 25 steps); a head swap
-  per person, the face found by InsightFace in the top of the person's figure
-  box rather than the research's YOLO box, pasted through a soft ellipse
-  (`swap`); the location's own fine-texture spectrum as grain (`grain`). Both
+  horizon with the camera centre at the frame centre, ADE20K floor with
+  outdoor ground counted, Depth Pro focal and camera height, Depth-Anything
+  floor line); when Depth Pro's camera is outside 1-3 m high or 40-100
+  degrees across, the camera height the layout boxes imply, for that shoot
+  only (`room.with_layout_camera`); an Anny figure per person of the default
+  build on their box's feet spot, height by InsightFace gender, turned to the
+  nearest person (`figures`). The spot is kept: one with no floor under it is
+  a note to the owner, and a figure that clips into furniture, or into a
+  person placed before it, is nudged sideways, at most 0.5 m, never behind
+  or into another person. Then the depth guide
+  at the canvas (1920 on the long side), unpadded, each figure at least 35
+  grey levels lighter than the room beside it, and furniture in front of a
+  figure kept in front where Depth Pro and the floor line can be trusted,
+  unless it would hide the figure; the light sentence from the photo
+  (`light`); the words by fixed code (`prompt`); the render
+  (`graphs.render_graph`: a head picture and a region per person for the
+  first 15 of 25 steps); Qwen-Image 2.1's face edit per person, no LoRA, the
+  face found by InsightFace in the top of the person's figure box rather than
+  the research's YOLO box, pasted through a soft oval that stops at the brows
+  when the outfit names headwear (`swap`); the location's own fine-texture
+  spectrum as grain at 0.87, the face ovals left out (`grain`; over the
+  whole picture until the real room is put back, where the research grains
+  the people only). When the layout's camera replaces Depth Pro's, its
+  metric depth is dropped for that shoot, so the floor check and the
+  furniture-in-front rule do not run. Not built
+  yet: the check that the render kept the room, putting the real room back
+  around the people, and choosing the calmest reference face. Both
   graphs are submitted straight to ComfyUI and waited on, as `prompt_llm`
   does, with `PreviewImage` outputs, so only the finished picture is imported
   (`_import_output_images`) and filed as a still take; a scene deleted

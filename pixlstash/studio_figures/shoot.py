@@ -1,16 +1,24 @@
 """One 3D-figure shoot of a Studio scene, run as a background job.
 
-The chain (the research's ideas 117 and 151):
+The chain (the research's write-up of ideas 117 to 282):
 
 1. Read the room once per location frame (``room``), cached on disk: the
-   Depth Pro pass takes minutes on the CPU.
-2. Build each cast member's 3D figure on their box's feet spot (``figures``).
+   Depth Pro pass takes minutes on the CPU. When Depth Pro's camera is not
+   believable, the camera the layout boxes imply is used for this shoot.
+2. Build each cast member's 3D figure on their box's feet spot (``figures``):
+   the spot is kept, a spot with no floor under it is reported, and a figure
+   that clips into furniture is nudged sideways.
 3. Draw the depth guide in the render's own framing; measure the light.
 4. Build the words by fixed code (``prompt``).
 5. Render with the *Qwen-Image 2.1 3D Figures Scene* workflow.
-6. Swap each person's head (*Qwen-Image 2.1 Head Swap*) and paste it back.
-7. Add the location's own fine texture (``grain``).
+6. Give each person their own face (*Qwen-Image 2.1 Face Edit*) and paste it
+   back.
+7. Add the location's own fine texture (``grain``), the faces left out.
 8. Import the finished picture and file it as one of the scene's takes.
+
+Not here yet from the write-up: the check that the render kept the room (and
+the redraw on the next seed), putting the real room back around the people,
+and picking the calmest reference face.
 
 The graphs are submitted straight to the owner's ComfyUI and waited on, as
 ``prompt_llm`` does, so the in-between pictures (the raw render, the swap
@@ -116,7 +124,7 @@ def running() -> bool:
 
 
 def start(
-    server, plan: Plan, comfyui_url: str, render_base: dict, swap_base: dict
+    server, plan: Plan, comfyui_url: str, render_base: dict, face_base: dict
 ) -> str:
     """Start the shoot in the background and return its job id.
 
@@ -145,7 +153,7 @@ def start(
     def run() -> None:
         try:
             picture_id = _shoot(
-                job_id, server, plan, comfyui_url, render_base, swap_base
+                job_id, server, plan, comfyui_url, render_base, face_base
             )
             _update(job_id, state="done", step="Done", picture_id=picture_id)
         except Exception as exc:
@@ -294,7 +302,7 @@ def canvas_size(width: int, height: int) -> tuple[int, int]:
 
 # Part of the room cache's key: raise it when the room reading changes, so
 # rooms read the old way are read again.
-ROOM_VERSION = 1
+ROOM_VERSION = 2  # 2: outdoor ground is floor, the camera centre is the frame's
 
 
 def room_cache_path(frame: Image.Image) -> Path:
@@ -337,7 +345,7 @@ def _shoot(
     plan: Plan,
     comfyui_url: str,
     render_base: dict,
-    swap_base: dict,
+    face_base: dict,
 ) -> int:
     # The body model's packages are imported by `figures` when it first
     # builds, so they need to be on the path by then.
@@ -374,9 +382,15 @@ def _shoot(
             "nothing to stand on. Pick a view that shows the floor."
         )
 
-    _update(job_id, step="Building the 3D figures")
     fw, fh = frame.size
     check_feet(plan.cast, fh, room.vp_y)
+    room, camera_note = room_mod.with_layout_camera(
+        room, [(m.box[1] * fh, (m.box[1] + m.box[3]) * fh) for m in plan.cast]
+    )
+    if camera_note:
+        _note(job_id, camera_note)
+
+    _update(job_id, step="Building the 3D figures")
     cast = [
         figures.CastMember(
             name=m.name,
@@ -388,9 +402,19 @@ def _shoot(
     ]
     built, steps = figures.build_figures(room, cast)
     for fig in built:
+        if fig.meta.get("no_floor"):
+            _note(
+                job_id,
+                f"{fig.name}'s box has no floor under it, so they may be left "
+                "out. Move the bottom of their box onto the floor, or keep it "
+                "there if they stand on something.",
+            )
         moved = float(fig.meta.get("moved_m") or 0)
         if moved > 0:
-            _note(job_id, f"{fig.name} was moved {moved:.1f} m to stand on free floor.")
+            _note(
+                job_id,
+                f"{fig.name} was moved {moved:.1f} m sideways, out of the furniture or another person.",
+            )
     for step in steps:
         if step.get("status") == "failed":
             _note(
@@ -440,29 +464,29 @@ def _shoot(
         if render.size != size:
             render = render.resize(size, Image.LANCZOS)
 
-        swaps = []
+        edits = []
         for i, (m, person) in enumerate(zip(plan.cast, people)):
-            _update(job_id, step=f"Swapping {m.name}'s head")
+            _update(job_id, step=f"Giving {m.name} their face")
             face = swap.face_in(render, swap.figure_det(guide.boxes[i]))
             if face is None:
                 _note(
                     job_id,
-                    f"No face was found for {m.name} in the render, so their head was not swapped.",
+                    f"No face was found for {m.name} in the render, so their face was not redrawn.",
                 )
                 continue
             crop = swap.crop_box(face, *size)
             ref = swap.head_picture(faces[i], swap.REF_SIDE)
-            graph = graphs.swap_graph(
-                swap_base,
+            graph = graphs.face_graph(
+                face_base,
                 crop=upload(swap.close_crop(render, crop), f"crop{i}"),
                 ref=upload(ref, f"ref{i}"),
-                words=prompt.head_swap_words(person),
+                words=prompt.face_edit_words(person),
                 seed=plan.seed,
             )
-            swaps.append(
-                (face, crop, _run_graph(comfyui_url, graph, f"head swap of {m.name}"))
-            )
-    finished = swap.paste(render, swaps)
+            edited = _run_graph(comfyui_url, graph, f"face edit of {m.name}")
+            shape = swap.BROW if prompt.wears_headwear(person) else swap.BIG
+            edits.append((face, crop, edited, shape))
+    finished = swap.paste(render, edits)
 
     _update(job_id, step="Adding the location's grain")
     try:
@@ -474,7 +498,13 @@ def _shoot(
             "The location has no plain area to measure its grain, so none was added.",
         )
     else:
-        finished = grain.add_grain(finished, spec, seed=plan.seed)
+        finished = grain.add_grain(
+            finished,
+            spec,
+            seed=plan.seed,
+            k=grain.STRENGTH,
+            where=1 - swap.ovals(size, edits),
+        )
 
     _update(job_id, step="Saving the picture")
     return _file_take(server, plan.scene_id, _png(finished))

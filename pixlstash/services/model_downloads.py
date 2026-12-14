@@ -111,25 +111,11 @@ _TIMEOUT_SECONDS = (15, 120)
 _downloads: dict[str, dict] = {}
 _lock = threading.Lock()
 
-# Files PixlStash's own built-in workflows load that no ComfyUI template links,
-# in the template list's shape: reviewed here as that list is in its PR, each
-# with the digest Hugging Face states for the link (the LFS object id).
-PIXLSTASH_FILES: tuple[dict, ...] = (
-    {
-        # The head swap LoRA of *Qwen-Image 2.1 Head Swap (PixlStash)*.
-        "name": "bfs_head_v1.1_qwen_2.1.safetensors",
-        "url": "https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap/resolve/main/bfs_head_v1.1_qwen_2.1.safetensors",
-        "directory": "loras",
-        "sha256": "d1d748d5601077f3b6d05766f6823510e901970d916afa404a97e85dc92fa88e",
-    },
-)
-
 
 def _listed_files():
-    """Every file entry the template list links, then PIXLSTASH_FILES."""
+    """Every file entry the template list links."""
     for template in load_templates().get("templates") or []:
         yield from template.get("files") or []
-    yield from PIXLSTASH_FILES
 
 
 class DownloadRefused(ValueError):
