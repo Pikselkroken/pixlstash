@@ -26,6 +26,7 @@
  * range a mouse user does.
  */
 import { computed, nextTick, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 
 import { isReadOnly } from "../../utils/apiClient";
 import AppBarButton from "../widgets/AppBarButton.vue";
@@ -44,6 +45,7 @@ import {
 
 const store = useOperationStore();
 const userPrefs = useUserPrefsStore();
+const router = useRouter();
 
 const menuOpen = ref(false);
 /**
@@ -200,6 +202,12 @@ async function onPick(row) {
 }
 
 /**
+ * The operation ids an undo refusal asked History to open on, held until the
+ * popover's rows are in the DOM, then cleared.
+ */
+let recoveryIds = null;
+
+/**
  * The popover is opened long after mount, and Vuetify keeps menu content in the
  * DOM once it has been opened, so the read is driven by the open flag rather
  * than by `onMounted` - otherwise the list would show whatever the stack looked
@@ -207,13 +215,66 @@ async function onPick(row) {
  */
 watch(menuOpen, async (isOpen) => {
   previewId.value = null;
-  if (!isOpen) return;
+  if (!isOpen) {
+    recoveryIds = null;
+    return;
+  }
   store.refresh({ narrate: false });
   await nextTick();
+  if (recoveryIds) {
+    focusRecoveryStep();
+    return;
+  }
   // Focus the newest undoable step so the popover is operable from the keyboard
   // the moment it opens.
   listEl.value?.querySelector?.("button.uc-row--past")?.focus?.();
 });
+
+/**
+ * Focus, and so preview, the step an undo refusal named: the range "undo back
+ * to it" would take, ready for one Enter. The deepest row of the step's ids,
+ * so a bulk action shown as several rows is covered whole. A step older than
+ * the popover's list falls back to the newest row.
+ */
+function focusRecoveryStep() {
+  const ids = new Set(recoveryIds ?? []);
+  recoveryIds = null;
+  let index = -1;
+  past.value.forEach((op, at) => {
+    if (ids.has(op?.id)) index = at;
+  });
+  const buttons = listEl.value?.querySelectorAll?.("button.uc-row--past") ?? [];
+  const target = buttons[index >= 0 ? index : 0];
+  target?.focus?.();
+  if (index >= 0) previewId.value = past.value[index].id;
+}
+
+/**
+ * Act on the store's recovery hand-off: the action on an "undo not on its own"
+ * notice. History opens on the step; the Scrapheap opens as a view.
+ */
+watch(
+  () => store.recoveryRequest,
+  async (request) => {
+    if (!request) return;
+    if (request.kind === "scrapheap") {
+      try {
+        await router?.push({ name: "scrapheap" });
+      } catch (e) {
+        console.warn("UndoControl: could not open the Scrapheap", e);
+      }
+      return;
+    }
+    if (request.kind !== "history") return;
+    recoveryIds = request.operationIds ?? [];
+    if (!menuOpen.value) {
+      menuOpen.value = true;
+      return;
+    }
+    await nextTick();
+    focusRecoveryStep();
+  },
+);
 
 defineExpose({
   /** Open the History popover (for a future menu/command-palette entry). */

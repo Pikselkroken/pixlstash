@@ -221,6 +221,36 @@ _FACET_EVENTS = {
 class OperationLogError(Exception):
     """Raised when an undo/redo request cannot be honoured as asked."""
 
+    @property
+    def detail(self) -> Union[str, dict]:
+        """The HTTP ``detail`` a route answers with: the message itself."""
+        return str(self)
+
+
+class UndoNotLatestError(OperationLogError):
+    """Raised when a named undo is not the newest reversible step.
+
+    Undo is last-in-first-out, so an older step cannot be taken back while a
+    newer one stands. The refusal says how to get back to it anyway, because a
+    bare "stale" reads as "your data is gone" to someone who deleted by mistake
+    and kept working: :attr:`detail` is a dict naming how many changes came
+    after, the newest of them, and the pictures the step moved to the Scrapheap
+    that are still there and can be restored without undoing anything.
+
+    Args:
+        log_message: The internal message, ids included, for logs.
+        detail: The structured ``409`` body (``code: "undo_not_latest"``).
+    """
+
+    def __init__(self, log_message: str, detail: dict):
+        super().__init__(log_message)
+        self._detail = detail
+
+    @property
+    def detail(self) -> dict:
+        """The structured HTTP ``detail``."""
+        return self._detail
+
 
 # ---------------------------------------------------------------------------
 # State capture
@@ -2285,10 +2315,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
 
     if operation.batch_id is None:
         if operation.id != latest.id:
-            raise OperationLogError(
-                f"Operation {operation.id} is stale; operation {latest.id} "
-                "must be undone first"
-            )
+            raise _not_latest_error(session, [operation], latest)
         return
 
     members = list(
@@ -2318,11 +2345,96 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
         .limit(1)
     ).first()
     if latest.batch_id != operation.batch_id or conflict is not None:
-        blocker = conflict or latest
-        raise OperationLogError(
-            f"Batch {operation.batch_id} is stale; operation {blocker.id} "
-            "must be undone first"
+        raise _not_latest_error(session, members, conflict or latest)
+
+
+def _not_latest_error(
+    session: Session, members: list[Operation], blocker: Operation
+) -> UndoNotLatestError:
+    """Build the refusal for undoing *members* while *blocker* stands above them.
+
+    Reads only columns beyond the rows already in hand: the later steps are
+    counted by ``(id, batch_id)`` and the Scrapheap check selects picture ids,
+    so a refusal never hydrates the history it is counting.
+
+    Args:
+        session: Pre-opened DB session.
+        members: The applied, undoable rows of the unit that was asked for.
+        blocker: The newest later step outside the unit, which must be undone
+            first.
+
+    Returns:
+        The error to raise, its ``detail`` ready for the route.
+    """
+    unit_ids = sorted((int(m.id) for m in members if m.id is not None), reverse=True)
+    batch_id = members[0].batch_id if members else None
+    later = session.exec(
+        select(Operation.id, Operation.batch_id)
+        .where(Operation.status == STATUS_APPLIED)
+        .where(Operation.undoable.is_(True))
+        .where(Operation.id > min(unit_ids))
+    ).all()
+    later_units = {
+        row_batch if row_batch is not None else f"operation:{row_id}"
+        for row_id, row_batch in later
+        if batch_id is None or row_batch != batch_id
+    }
+    later_count = max(len(later_units), 1)
+
+    moved_in: set[int] = set()
+    for member in members:
+        scrapheaped, _restored = lifecycle_split(_loads(member.after_state, {}))
+        moved_in.update(scrapheaped)
+    still_there = (
+        sorted(
+            int(picture_id)
+            for picture_id in session.exec(
+                select(Picture.id)
+                .where(Picture.id.in_(sorted(moved_in)))
+                .where(Picture.deleted.is_(True))
+            ).all()
+            if picture_id is not None
         )
+        if moved_in
+        else []
+    )
+
+    changes = "1 later change" if later_count == 1 else f"{later_count} later changes"
+    message = (
+        f"This can't be undone on its own: {changes} came after it. "
+        "Undoing back to it from History takes "
+        f"{'that' if later_count == 1 else 'those'} back too."
+    )
+    if still_there:
+        count = len(still_there)
+        message += (
+            f" The {_pictures(count)} it moved to the Scrapheap "
+            f"{'is' if count == 1 else 'are'} still there and can be restored "
+            "from the Scrapheap without undoing anything."
+        )
+    unit = f"Batch {batch_id}" if batch_id else f"Operation {unit_ids[0]}"
+    logger.info(
+        "operation_log: refused to undo %s (operations %s); %d later unit(s), "
+        "newest operation %s; %d of its scrapheaped picture(s) still there",
+        unit,
+        unit_ids,
+        later_count,
+        blocker.id,
+        len(still_there),
+    )
+    return UndoNotLatestError(
+        f"{unit} is not the newest undo step; operation {blocker.id} must be "
+        "undone first",
+        {
+            "code": "undo_not_latest",
+            "message": message,
+            "operation_ids": unit_ids,
+            "batch_id": batch_id,
+            "later_change_count": later_count,
+            "blocking_operation": serialize(blocker),
+            "scrapheap_picture_ids": still_there,
+        },
+    )
 
 
 def _mark_undone(session: Session, members: list[Operation]) -> None:

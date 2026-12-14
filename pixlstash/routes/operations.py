@@ -165,7 +165,12 @@ def create_router(server) -> APIRouter:
             "one. If the operation belongs to a batch (one bulk action), the "
             "**whole batch** is reverted, so a partially-undone bulk action "
             "cannot exist. 409 when there is nothing to undo or the named "
-            "operation is not reversible; 423 when a locked picture set freezes "
+            "operation is not reversible. Undo is last-in-first-out: naming an "
+            "operation that is not the newest step is a 409 whose ``detail`` is "
+            'an object with ``code: "undo_not_latest"``, a readable '
+            "``message``, ``later_change_count``, ``blocking_operation`` and "
+            "``scrapheap_picture_ids`` (pictures the step moved to the Scrapheap "
+            "that are still there); 423 when a locked picture set freezes "
             "one of the targets; 410 when undoing a move to the Scrapheap whose "
             "picture has since been permanently purged (retention sweep or Empty "
             "Scrapheap) - the whole request is refused, the operation stays "
@@ -181,7 +186,7 @@ def create_router(server) -> APIRouter:
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     # Registered before /operations/{operation_id}/undo: "batches" would
     # otherwise be matched against the int id template and 422.
@@ -192,7 +197,9 @@ def create_router(server) -> APIRouter:
             "The single-call revert behind a bulk action's report ('Collapsed "
             "2,700 groups - Undo'). Reverts every still-applied, reversible "
             "operation carrying this ``batch_id``, newest first. 409 when the "
-            "batch has nothing left to undo."
+            "batch has nothing left to undo, or with ``code: "
+            '"undo_not_latest"`` when a newer step must be undone first '
+            "(see ``POST /operations/undo``)."
         ),
         response_model=UndoResultResponse,
     )
@@ -204,7 +211,7 @@ def create_router(server) -> APIRouter:
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     @router.post(
         "/operations/{operation_id}/undo",
@@ -224,7 +231,7 @@ def create_router(server) -> APIRouter:
                 origin_client_id=_origin(request),
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     @router.post(
         "/operations/redo",
@@ -243,6 +250,6 @@ def create_router(server) -> APIRouter:
                 server.vault, origin_client_id=_origin(request)
             )
         except OperationLogError as exc:
-            raise HTTPException(status_code=409, detail=str(exc))
+            raise HTTPException(status_code=409, detail=exc.detail)
 
     return router

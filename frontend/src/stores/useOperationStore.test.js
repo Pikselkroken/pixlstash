@@ -744,6 +744,23 @@ describe("useOperationStore - failure shapes", () => {
     expect(notice.text).toContain("locked");
   });
 
+  it("reads a structured refusal's sentence, never its object", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockRejectedValue({
+      response: {
+        status: 423,
+        data: { detail: { code: "locked_set", sets: [{ name: "Keepers" }] } },
+      },
+    });
+    serve([op({ id: 10 })]);
+
+    await store.undo();
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.text).toContain("Keepers");
+    expect(notice.text).not.toContain("[object Object]");
+  });
+
   it("retires a receipt that would still offer the action that failed", async () => {
     const store = await primed([op({ id: 10 })]);
     store.showReceipt(store.buildReceipt(op({ id: 10 }), "did"));
@@ -1073,5 +1090,79 @@ describe("the receipt's second sentence", () => {
     serve([op(KEEP_COVER), op()]);
     await store.refresh();
     expect(store.receipt.note).toBe("");
+  });
+});
+
+describe("useOperationStore - an undo that is not the newest step", () => {
+  const refusal = (extra = {}) => ({
+    response: {
+      status: 409,
+      data: {
+        detail: {
+          code: "undo_not_latest",
+          message:
+            "This can't be undone on its own: 2 later changes came after it.",
+          operation_ids: [7, 6],
+          batch_id: "b-1",
+          later_change_count: 2,
+          blocking_operation: op({ id: 9 }),
+          scrapheap_picture_ids: [],
+          ...extra,
+        },
+      },
+    },
+  });
+
+  it("says how to get back and offers History on that step", async () => {
+    const store = await primed([op({ id: 9 }), op({ id: 7, batch_id: "b-1" })]);
+    undoBatch.mockRejectedValue(refusal());
+
+    expect(await store.undoBatchById("b-1")).toBeNull();
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.level).toBe("warning");
+    expect(notice.text).toBe(
+      "This can't be undone on its own: 2 later changes came after it.",
+    );
+    expect(notice.action.label).toBe("Show history");
+    useNoticeStore().invokeAction(notice.id);
+    expect(store.recoveryRequest).toMatchObject({
+      kind: "history",
+      operationIds: [7, 6],
+    });
+  });
+
+  it("offers the Scrapheap when the step's pictures are still in it", async () => {
+    const store = await primed([op({ id: 9 }), op({ id: 7, batch_id: "b-1" })]);
+    undoBatch.mockRejectedValue(refusal({ scrapheap_picture_ids: [3, 4] }));
+
+    await store.undoBatchById("b-1");
+
+    const notice = useNoticeStore().notices.at(-1);
+    expect(notice.action.label).toBe("Open Scrapheap");
+    useNoticeStore().invokeAction(notice.id);
+    expect(store.recoveryRequest).toMatchObject({ kind: "scrapheap" });
+  });
+
+  it("makes a repeated request a new one", async () => {
+    const store = await primed([op({ id: 9 }), op({ id: 7, batch_id: "b-1" })]);
+    undoBatch.mockRejectedValue(refusal());
+    await store.undoBatchById("b-1");
+    useNoticeStore().invokeAction(useNoticeStore().notices.at(-1).id);
+    const first = store.recoveryRequest;
+    await store.undoBatchById("b-1");
+    useNoticeStore().invokeAction(useNoticeStore().notices.at(-1).id);
+    expect(store.recoveryRequest).not.toBe(first);
+    expect(store.recoveryRequest.seq).toBeGreaterThan(first.seq);
+  });
+
+  it("offers nothing on a plain 409", async () => {
+    await primed([op({ id: 10 })]);
+    const store = useOperationStore();
+    undoLastOperation.mockRejectedValue({
+      response: { status: 409, data: { detail: "Nothing to undo" } },
+    });
+    await store.undo();
+    expect(useNoticeStore().notices.at(-1).action).toBeNull();
   });
 });

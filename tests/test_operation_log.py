@@ -1208,12 +1208,108 @@ def test_named_undo_rejects_a_stale_operation_without_writes(client, server):
     response = client.post(f"{API}/operations/{older['id']}/undo")
 
     assert response.status_code == 409, response.text
-    assert "must be undone first" in response.json()["detail"]
+    detail = response.json()["detail"]
+    newer = _operations(server)[0]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["operation_ids"] == [older["id"]]
+    assert detail["later_change_count"] == 1
+    assert detail["blocking_operation"]["id"] == newer["id"]
+    assert detail["scrapheap_picture_ids"] == []
+    assert "1 later change came after it" in detail["message"]
+    assert "Scrapheap" not in detail["message"]
     assert _tags(server, picture_id) == ["one", "two"]
     assert [op["status"] for op in _operations(server)[:2]] == [
         "applied",
         "applied",
     ]
+
+
+def _move_to_scrapheap_then_keep_working(client, server):
+    """Scrapheap one picture, then make two unrelated changes on another.
+
+    Returns ``(scrapheaped_id, move_operation)``: the mistake a user tries to
+    undo after carrying on.
+    """
+    gone, other = _upload(client), _upload(client)
+    assert client.delete(f"{API}/pictures/{gone}").status_code == 200
+    move = _operations(server, op_type="pictures.scrapheap.move")[0]
+    assert move["target_ids"] == [gone]
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "later-one"})
+    client.post(f"{API}/pictures/{other}/tags", json={"tag": "later-two"})
+    return gone, move
+
+
+def test_a_refused_scrapheap_undo_says_the_pictures_are_still_there(client, server):
+    """The refusal must not read as data loss when the pictures are recoverable."""
+    gone, move = _move_to_scrapheap_then_keep_working(client, server)
+
+    response = client.post(f"{API}/operations/{move['id']}/undo")
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["later_change_count"] == 2
+    assert detail["scrapheap_picture_ids"] == [gone]
+    assert "2 later changes came after it" in detail["message"]
+    assert "1 picture it moved to the Scrapheap is still there" in detail["message"]
+    assert _lifecycle(server, gone)[0] is True
+
+
+def test_a_refused_scrapheap_undo_names_only_pictures_still_in_the_scrapheap(
+    client, server
+):
+    """Restored or purged since: the refusal must not promise them."""
+    restored, restored_move = _move_to_scrapheap_then_keep_working(client, server)
+    assert (
+        client.post(
+            f"{API}/pictures/scrapheap/restore", json={"picture_ids": [restored]}
+        ).status_code
+        == 200
+    )
+    purged, purged_move = _move_to_scrapheap_then_keep_working(client, server)
+    _purge_forever(client, [purged])
+
+    for move in (restored_move, purged_move):
+        response = client.post(f"{API}/operations/{move['id']}/undo")
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "undo_not_latest"
+        assert detail["scrapheap_picture_ids"] == []
+        assert "Scrapheap" not in detail["message"]
+
+
+def test_a_refused_batch_undo_counts_a_later_batch_as_one_change(client, server):
+    """Later steps are counted the way History shows them: one per bulk action."""
+    picture_id = _upload(client)
+
+    def add_tag(session, tag):
+        session.add(Tag(picture_id=picture_id, tag=tag))
+        session.flush()
+
+    def record(tag, batch):
+        operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            add_tag,
+            tag,
+            op_type="test.batch",
+            picture_ids=[picture_id],
+            batch_id=batch,
+        )
+
+    mistake = operation_log_service.new_batch_id()
+    later = operation_log_service.new_batch_id()
+    record("mistake", mistake)
+    record("later-a", later)
+    record("later-b", later)
+
+    response = client.post(f"{API}/operations/batches/{mistake}/undo")
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["batch_id"] == mistake
+    assert detail["later_change_count"] == 1
+    assert _tags(server, picture_id) == ["later-a", "later-b", "mistake"]
 
 
 def test_batch_undo_rejects_an_interleaved_newer_operation_without_writes(
@@ -1443,10 +1539,10 @@ def test_stale_batch_check_builds_only_the_newest_blocking_operation(client, ser
         response = client.post(f"{API}/operations/batches/{batch_id}/undo")
 
     assert response.status_code == 409, response.text
-    assert (
-        f"operation {newest_blocker} must be undone first"
-        in (response.json()["detail"])
-    )
+    detail = response.json()["detail"]
+    assert detail["code"] == "undo_not_latest"
+    assert detail["blocking_operation"]["id"] == newest_blocker
+    assert detail["later_change_count"] == 2
     assert sorted(loaded) == sorted([newest_member, oldest_member, newest_blocker])
 
 
