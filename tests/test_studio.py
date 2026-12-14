@@ -2,11 +2,13 @@
 
 import gc
 import json
+import math
 import os
 import re
 import tempfile
 import uuid
 import zlib
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -14,6 +16,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureSetMember
@@ -1697,6 +1700,126 @@ def test_the_shots_routes_take_frames_out_of_a_video_and_check_them(env):
         json={"video_picture_id": status["results"][0]["picture_id"], "shots": 3},
     )
     assert refused.status_code == 409 and "no cut" in refused.json()["detail"]
+
+
+def _ramp(width=256, height=144):
+    """A picture whose every column has its own colour, to find it again."""
+    x = np.tile(np.arange(width), (height, 1))
+    return np.dstack([x % 256, (x * 3) % 256, np.full((height, width), 90)]).astype(
+        np.uint8
+    )
+
+
+def test_a_turned_view_is_the_photo_where_the_turned_camera_sees_it():
+    photo, focal, horizon = _ramp(), 180.0, 72.0
+    width = photo.shape[1]
+    # No turn: the photo itself, all of it kept.
+    still = location_angles.turn_window(photo, focal, horizon, 0.0)
+    assert np.array_equal(still[..., :3], photo) and still[..., 3].min() == 255
+
+    right = location_angles.turn_window(photo, focal, horizon, 30.0)
+    # The photo's middle column is now left of the middle, by f tan 30.
+    middle = round(width / 2 - focal * math.tan(math.radians(30)))
+    assert np.array_equal(right[72, middle, :3], photo[72, width // 2])
+    # Past where the photo's right edge lands, it is new: white, alpha 0.
+    edge = width / 2 + focal * math.tan(math.atan(width / 2 / focal) - math.radians(30))
+    assert right[72, int(edge) + 3, 3] == 0
+    assert np.array_equal(right[72, int(edge) + 3, :3], [255, 255, 255])
+    # The photo fades into the new part over the feather, and is whole past it.
+    assert 0 < right[72, int(edge) - 10, 3] < 255
+    assert right[72, int(edge) - location_angles.TURN_FEATHER - 2, 3] == 255
+
+    left = location_angles.turn_window(photo, focal, horizon, -30.0)
+    mirrored = round(width / 2 + focal * math.tan(math.radians(30)))
+    assert np.array_equal(left[72, mirrored, :3], photo[72, width // 2])
+    assert left[72, 0, 3] == 0 and left[72, width - 1, 3] == 255
+
+
+def test_the_turn_built_in_keeps_the_photo_and_takes_qwen_where_it_is_new():
+    graph = json.loads(
+        (
+            Path(location_angles.__file__).parent.parent
+            / "data/comfyui-workflows/built-in"
+            / "Qwen-Image 2.1 Location Turn (PixlStash).json"
+        ).read_text(encoding="utf-8")
+    )
+    keep = graph["17"]["inputs"]
+    # LoadImage's mask is 1 - alpha: 1 where the turned picture is new, so
+    # Qwen's picture (source) goes there and the photo (destination) stays.
+    assert graph["1"]["class_type"] == "LoadImage"
+    assert keep["mask"] == ["1", 1]
+    assert keep["destination"] == ["2", 0] and keep["source"] == ["16", 0]
+    assert graph["18"]["inputs"]["images"] == ["17", 0]
+    pad = graph["2"]["inputs"]
+    assert pad["image"] == ["1", 0]
+    assert [pad[k] for k in ("left", "top", "right", "bottom")] == [0, 0, 0, 0]
+
+
+def test_a_location_picture_is_turned_into_pictures_in_no_set(env, monkeypatch):
+    client = env.client
+    path = os.path.join(env.temp_dir, "turn-me.png")
+    # Past the room's 2560 px: the camera is read smaller, the turn is not.
+    Image.fromarray(_ramp(2880, 1620)).save(path)
+    with open(path, "rb") as f:
+        status = upload_pictures_and_wait(
+            client, [("file", ("turn-me.png", f.read(), "image/png"))]
+        )
+    picture_id = status["results"][0]["picture_id"]
+    location = _item(client, "location")
+    added = client.post(
+        f"{API_PREFIX}/picture_sets/{location}/members",
+        json={"picture_ids": [picture_id]},
+    )
+    assert added.status_code == 200, added.text
+    # The room reading runs Depth Pro: its camera is given here instead.
+    read_at = []
+
+    def camera(frame):
+        read_at.append(frame.size)
+        return 0.7 * frame.width, frame.height / 2
+
+    monkeypatch.setattr(location_angles, "_room_camera", camera)
+
+    made = client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["left", "right"]},
+    )
+    assert made.status_code == 200, made.text
+    left_id, right_id = made.json()["picture_ids"]
+    assert len({left_id, right_id, picture_id}) == 3
+
+    def read(session):
+        files = {
+            pid: session.get(Picture, pid).file_path for pid in (left_id, right_id)
+        }
+        members = session.exec(
+            select(PictureSetMember).where(
+                PictureSetMember.picture_id.in_([left_id, right_id])
+            )
+        ).all()
+        return files, members
+
+    files, members = env.server.vault.db.run_immediate_read_task(read)
+    # Not the location's: the Studio must not show a half-drawn view.
+    assert members == []
+    for pid, new_side, kept_side in ((left_id, 0, -1), (right_id, -1, 0)):
+        stored = env.server.vault.library_picture_path(files[pid])
+        with Image.open(stored) as window:
+            assert window.mode == "RGBA" and window.size == (2880, 1620)
+            alpha = np.asarray(window)[..., 3]
+        assert alpha[810, new_side] == 0 and alpha[810, kept_side] == 255
+    assert read_at == [(2560, 1440)]
+
+    missing = client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": 999999, "sides": ["left"]},
+    )
+    assert missing.status_code == 404
+    wrong = client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["up"]},
+    )
+    assert wrong.status_code == 422
 
 
 def test_only_an_item_that_exists_is_starred(env):

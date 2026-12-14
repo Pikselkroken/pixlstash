@@ -9347,6 +9347,12 @@ inside its lightboxes, so the rail is empty on `/studio`.
   makes nothing. While none of a step's runs draws, the
   dialog says why under its bar, as Tasks does: the lease's waiting reason,
   or queued in ComfyUI behind other work.
+  *Drawn with* picks the model, remembered per browser
+  (`pixlstash:locationAnglesModel`, Qwen-Image 2.1 until MiniMax is picked):
+  with Qwen-Image 2.1 the views are the picture turned left, right or both
+  ways (`POST /item-sheets/turns`, then one held *Qwen-Image 2.1 Location
+  Turn* run per turned picture). No layout, light, words or end picture; the
+  turned pictures go like a video's frames, and *Use* files no video.
 - **A new location starts from a video, not a sheet.** *Draw location
   sheets…* (`openSheets` in `App.vue`) opens `LocationAnglesDialog` with no
   location: a name and a description, then four wide pictures (the

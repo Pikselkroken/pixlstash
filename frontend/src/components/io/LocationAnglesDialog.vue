@@ -144,6 +144,20 @@
             >
           </div>
         </details>
+        <section class="la-section">
+          <FieldLabel>Drawn with</FieldLabel>
+          <Segmented v-model="model" aria-label="Drawn with" :options="MODELS" data-testid="la-model" />
+          <p class="la-hint">{{ MODEL_HINTS[model] }}</p>
+        </section>
+        <section v-if="model === 'qwen'" class="la-section">
+          <FieldLabel>New views</FieldLabel>
+          <Segmented v-model="turnSide" aria-label="Which way to turn" :options="TURN_OPTIONS" data-testid="la-turn" />
+          <p class="la-hint">
+            The camera turns {{ TURN_DEGREES }}° where it stands. What the picture shows is
+            kept; Qwen-Image 2.1 draws only what comes into view.
+          </p>
+        </section>
+        <template v-else>
         <p v-if="!isNew && sources.length > 1" class="la-hint" data-testid="la-sources-hint">
           Click a picture to film from it. Ctrl+click a second to end the video on
           it: the new views are filmed between the two, so both hold the place.
@@ -218,6 +232,7 @@
             data-testid="la-light"
           />
         </label>
+        </template>
       </template>
 
       <template v-else-if="phase === 'working'">
@@ -236,12 +251,16 @@
       </template>
 
       <template v-else-if="phase === 'pick'">
-        <p class="la-hint">
+        <p v-if="model === 'qwen'" class="la-hint">
+          Keep the views that look right. Each is the picture you started from,
+          turned, with only what came into view drawn new.
+        </p>
+        <p v-else class="la-hint">
           Keep the views that look right. Each was taken from the video and
           restored at full size; a view that drifted or turned back into the
           picture you started from is marked.
         </p>
-        <p v-if="views.length + unrestored.length !== shots.length" class="la-hint" data-testid="la-count">
+        <p v-if="model === 'minimax' && views.length + unrestored.length !== shots.length" class="la-hint" data-testid="la-count">
           The video made {{ views.length + unrestored.length }} of the {{ shots.length }} views asked for: the
           video model sometimes runs two shots together. Draw again for more.
         </p>
@@ -311,10 +330,14 @@
           </div>
         </div>
         <p class="la-hint">
-          <template v-if="isNew">
+          <template v-if="isNew && model === 'qwen'">
+            {{ placeName }} is made with the picture you started from and the views you keep.
+          </template>
+          <template v-else-if="isNew">
             {{ placeName }} is made with the picture you started from, the views you keep and
             the video, as an establishing shot.
           </template>
+          <template v-else-if="model === 'qwen'">The views you keep go into {{ location?.name }}.</template>
           <template v-else>The video goes into {{ location?.name }} too, as an establishing shot.</template>
         </p>
       </template>
@@ -409,7 +432,7 @@
         :disabled="!source || !ready"
         data-testid="la-draw"
         @click="draw"
-        >Draw {{ shots.length }} new views</AppButton
+        >Draw {{ viewCount }} new {{ viewCount === 1 ? "view" : "views" }}</AppButton
       >
       <AppButton
         v-else-if="phase === 'pick'"
@@ -455,6 +478,7 @@ import {
   embellishPrompt,
   locationPictureThings,
   takeLocationShots,
+  turnLocationPicture,
 } from "../../api/characterSheets";
 import { bulkAddPicturesToSet, createPictureSet } from "../../api/pictureSets";
 import { listSetInStudio } from "../../api/studio";
@@ -513,6 +537,43 @@ const SHOTS_WORKFLOW = "MiniMax H3 Location Shots (PixlStash)";
 const SHOTS_FIRST_LAST_WORKFLOW = "MiniMax H3 Location Shots, First and Last (PixlStash)";
 const RESTORE_WORKFLOW = "MiniMax H3 Restore a Frame (PixlStash)";
 const WIDE_WORKFLOW = "MiniMax H3 Image T2I (PixlStash)";
+// Qwen-Image 2.1's turned views (ideas 260, 297): the server turns the
+// picture's camera (POST /item-sheets/turns) and this outpaints what comes
+// into view, keeping the picture's own part as it is.
+const TURN_WORKFLOW = "Qwen-Image 2.1 Location Turn (PixlStash)";
+const TURN_DEGREES = 30;
+const MODELS = [
+  { id: "qwen", label: "Qwen-Image 2.1", testid: "la-model-qwen" },
+  { id: "minimax", label: "MiniMax H3 video", testid: "la-model-minimax" },
+];
+const MODEL_HINTS = {
+  qwen: "Keeps the exact place: the camera turns where it stands, up to 30° either way.",
+  minimax: "Films the place from anywhere, closer or from the far side, but redraws it more freely.",
+};
+const TURN_OPTIONS = [
+  { id: "left", label: "Left", testid: "la-turn-left" },
+  { id: "right", label: "Right", testid: "la-turn-right" },
+  { id: "both", label: "Both", testid: "la-turn-both" },
+];
+const TURN_SIDES = { left: ["left"], right: ["right"], both: ["left", "right"] };
+const TURN_NAMES = { left: "Turned left", right: "Turned right" };
+// The model the last draw used, this browser's alone: the next opens on it.
+const MODEL_KEY = "pixlstash:locationAnglesModel";
+function readModel() {
+  try {
+    return localStorage.getItem(MODEL_KEY) === "minimax" ? "minimax" : "qwen";
+  } catch (e) {
+    console.warn("Couldn't read the More angles model last used; Qwen-Image 2.1 it is", e);
+    return "qwen";
+  }
+}
+function rememberModel(id) {
+  try {
+    localStorage.setItem(MODEL_KEY, id);
+  } catch (e) {
+    console.warn("Couldn't remember the More angles model", id, e);
+  }
+}
 const WIDE_COUNT = 4;
 const PRESETS = [
   { label: "Closer", value: "closer" },
@@ -572,6 +633,13 @@ const LLM_TYPES = new Set([
 ]);
 
 const phase = ref("describe"); // place (new only) | describe | working | pick
+// What draws the new views: Qwen-Image 2.1 turns (the exact place) or the
+// MiniMax H3 video. Kept across a reopen, as the rest of the draft.
+const model = ref(readModel());
+const turnSide = ref("both");
+const viewCount = computed(() =>
+  model.value === "qwen" ? TURN_SIDES[turnSide.value].length : shots.value.length,
+);
 const source = ref(null);
 // A second picture the video ends on (More angles only), or null.
 const lastSource = ref(null);
@@ -594,9 +662,10 @@ const unrestored = ref([]);
 const unrestoredText = computed(() => {
   const n = unrestored.value.length;
   const why = unrestored.value[0]?.replace(/\.?\s*$/, ".");
+  const verb = model.value === "qwen" ? "drawn" : "restored";
   return n === 1
-    ? `One view couldn't be restored, so it is left out: ${why} Draw again for it.`
-    : `${n} views couldn't be restored, so they are left out: ${why} Draw again for them.`;
+    ? `One view couldn't be ${verb}, so it is left out: ${why} Draw again for it.`
+    : `${n} views couldn't be ${verb}, so they are left out: ${why} Draw again for them.`;
 });
 // Why the runs being followed are not drawing yet, as Tasks says it, or "".
 const heldUp = ref("");
@@ -720,6 +789,10 @@ const {
 );
 watch(phase, () => {
   zoomedId.value = null;
+});
+// The end picture is the video's alone.
+watch(model, (now) => {
+  if (now === "qwen") lastSource.value = null;
 });
 
 // What each picture holds, as Florence-2 sees it, offered as what a view
@@ -1191,6 +1264,11 @@ async function draw() {
   try {
     heldUp.value = "";
     unrestored.value = [];
+    rememberModel(model.value);
+    if (model.value === "qwen") {
+      await drawTurns(mine);
+      return;
+    }
     report("Getting the workflows ready…", 0, { count: shots.value.length, making: "views" });
     const { cards } = await listWorkflowCards();
     ifStopped(mine);
@@ -1313,6 +1391,57 @@ async function draw() {
   }
 }
 
+/** The views Qwen-Image 2.1 draws: the server turns the picture and imports
+ * each turned picture (white where it shows nothing); a *Location Turn* run
+ * per picture outpaints it. The turned pictures go like a video's frames. */
+async function drawTurns(mine) {
+  const sides = TURN_SIDES[turnSide.value];
+  report("Getting the workflow ready…", 0, { count: sides.length, making: "views" });
+  const { cards } = await listWorkflowCards();
+  ifStopped(mine);
+  const card = builtIn(cards, TURN_WORKFLOW);
+  const [input] = await inputsOf(card.id);
+  ifStopped(mine);
+  if (!input) {
+    throw new Error(`${TURN_WORKFLOW} has lost its picture input. Restore it from the built-in workflows.`);
+  }
+  // The first time, the server reads the room's camera: about a minute.
+  report("Reading the camera…", 0.02);
+  const { picture_ids: windows } = await turnLocationPicture(source.value, sides);
+  if (mine !== drawing) {
+    // Stopped while the server turned it: what it made is no use.
+    deletePictures(windows).catch((e) => console.warn("Couldn't send unused turned pictures to the Scrapheap", windows, e));
+    throw new Error("Stopped.");
+  }
+  frameIds = windows;
+  const drawingViews = `Drawing ${windows.length} turned ${windows.length === 1 ? "view" : "views"}…`;
+  report(drawingViews, 0.1);
+  const keys = [];
+  for (const windowId of windows) {
+    keys.push(
+      await start({
+        workflow_id: card.id,
+        inputs: [{ ...pick(input), picture_id: windowId }],
+        count: 1,
+        hold: true,
+        label: `More angles · ${placeName.value}`,
+      }),
+    );
+    ifStopped(mine);
+  }
+  const { pictures, failures } = await finished(keys, (f) => report(drawingViews, 0.1 + 0.9 * f));
+  views.value = sides
+    .map((side, i) => ({ restored_id: pictures[i]?.at(-1) ?? null, ok: true, reason: "", name: TURN_NAMES[side] }))
+    .filter((view) => view.restored_id != null);
+  if (!views.value.length) throw new Error(failures[0] || "The turn runs made nothing.");
+  const lost = sides.length - views.value.length;
+  unrestored.value = [...failures, ...Array(Math.max(lost - failures.length, 0)).fill("A run made nothing.")];
+  kept.value = views.value.map((view) => view.restored_id);
+  phase.value = "pick";
+  report(`${views.value.length} new views to pick`, 1, { ready: true, making: null, count: null });
+  settle(`The new views of ${placeName.value} are ready to pick.`);
+}
+
 const pick = (input) => ({ slot_label: input.slot_label, input_name: input.input_name });
 
 // The selection before the latest click, for a double-click to put back.
@@ -1333,7 +1462,8 @@ function pickSource(pid, event) {
     return;
   }
   beforeClick = { source: source.value, lastSource: lastSource.value };
-  const adding = !isNew.value && (event?.ctrlKey || event?.metaKey);
+  // Only the video can end on a second picture.
+  const adding = !isNew.value && model.value === "minimax" && (event?.ctrlKey || event?.metaKey);
   if (!adding) {
     source.value = pid;
     lastSource.value = null;
@@ -1457,7 +1587,11 @@ async function use() {
     if (kept.value.length) await restoreScrapheap([...kept.value]);
     // Back to the Scrapheap with a Discard until they are in the location.
     for (const id of kept.value) broughtBack.add(id);
-    await bulkAddPicturesToSet(props.location.id, [videoId, ...kept.value]);
+    // Qwen-Image 2.1's views come with no video.
+    await bulkAddPicturesToSet(
+      props.location.id,
+      [videoId, ...kept.value].filter((id) => id != null),
+    );
     // The video is the location's now: no Discard may take it, even if the
     // frames' cleanup below fails.
     videoInSet = true;

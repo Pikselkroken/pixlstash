@@ -22,6 +22,8 @@ The work is in ``services/character_sheet.py``; this module translates.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -344,6 +346,15 @@ class LocationRestoreChecks(BaseModel):
     views: list[LocationRestoreCheck]
 
 
+class LocationTurnsRequest(BaseModel):
+    picture_id: int
+    sides: list[Literal["left", "right"]] = Field(min_length=1, max_length=2)
+
+
+class LocationTurns(BaseModel):
+    picture_ids: list[int]
+
+
 def create_router(server) -> APIRouter:
     router = APIRouter()
 
@@ -621,5 +632,32 @@ def create_router(server) -> APIRouter:
         except character_sheet.SheetUnreadable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return LocationRestoreChecks(views=views)
+
+    @router.post(
+        "/item-sheets/turns",
+        summary="Turn a location's picture left or right, for Qwen-Image 2.1",
+        description=(
+            "The picture as its own camera sees it turned "
+            f"{abs(location_angles.TURNS['right']):g} degrees to each side "
+            "asked, imported as a picture in no set: what the picture shows "
+            "stays exactly as it is, the rest is white, and the alpha fades "
+            f"the picture over {location_angles.TURN_FEATHER} px into what "
+            "*Qwen-Image 2.1 Location Turn* draws there. The camera is read "
+            "from the picture once and cached (Depth Pro: about a minute on "
+            "the CPU the first time). 404 for a picture that is not there; "
+            "409 when it cannot be read."
+        ),
+        response_model=LocationTurns,
+    )
+    def location_turns(payload: LocationTurnsRequest):
+        try:
+            made = location_angles.turn_windows(
+                server, payload.picture_id, list(dict.fromkeys(payload.sides))
+            )
+        except character_sheet.SheetNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except character_sheet.SheetUnreadable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return LocationTurns(picture_ids=made)
 
     return router
