@@ -1439,6 +1439,7 @@ import {
   appendShareToken,
   isReadOnly,
   newOperationBatchId,
+  onSessionReset,
 } from "../../utils/apiClient";
 import {
   getPictureMetadata,
@@ -4351,6 +4352,7 @@ async function deleteSelected(
   idsOverride = null,
   moveTo = null,
   expandedStacks = null,
+  lightboxDelete = null,
 ) {
   const scoped = Array.isArray(idsOverride) && idsOverride.length > 0;
   const baseIds = scoped ? idsOverride : selectedImageIds.value;
@@ -4458,6 +4460,14 @@ async function deleteSelected(
     noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
+  // The lightbox can advance once stack membership and local locks are known.
+  if (lightboxDelete) {
+    if (lightboxDelete.cancelled) return [];
+    lightboxDelete.preview(idsToRemove);
+    await lightboxDelete.previous;
+    if (lightboxDelete.cancelled) return [];
+  }
+
   // Retain confirmed successes if a later chunk fails or loses its response.
   // Named by the server, never inferred from a missing skip/failure outcome.
   const movedIds = new Set();
@@ -4489,6 +4499,7 @@ async function deleteSelected(
       const resp = moveTo
         ? await movePicturesToLibrary(chunk, moveTo.uuid, batchId)
         : await deletePictures(chunk, batchId);
+      if (lightboxDelete?.cancelled) return [];
       const skipped = resp?.skipped_locked;
       if (Array.isArray(skipped)) {
         for (const id of skipped) skippedLocked.add(String(id));
@@ -4575,6 +4586,7 @@ async function deleteSelected(
     }
     return removedIds;
   } catch (err) {
+    if (lightboxDelete?.cancelled) return [];
     console.error(moveTo ? "Move to library failed" : "Bulk delete failed", err);
     // Earlier chunks may have committed, and even the failed request may have
     // committed before its response was lost: re-read the grid and sidebar
@@ -9008,39 +9020,62 @@ function openLightboxSegmentDialog() {
   segmentDialogOpen.value = true;
 }
 
-// One lightbox delete at a time: a held Delete steps through the pictures it
-// has been shown, never ahead of them on queued key repeats.
-let lightboxDeleteBusy = false;
+// Explicit gestures can advance immediately. Keep writes in order for Undo,
+// and never queue auto-repeats or a second delete of the last visible picture.
+const pendingLightboxDeletes = new Set();
+let lightboxDeleteTail = Promise.resolve();
 
-/**
- * Delete the picture on screen and move on to the next one (#2346). The tile
- * behind leaves the grid the same way a grid delete's does, and the lightbox's
- * receipt carries the Undo.
- * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
- *   held down; `ids` in place of `img`, the filmstrip menu's picks.
- */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
-  if (!ids.length || lightboxDeleteBusy) return;
-  // Delete forever asks first: a held key must not open its confirm again the
-  // moment it is cancelled.
-  if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
+  const requested = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!requested.length) return;
+  if (isScrapheapView.value) {
+    // Delete forever only advances after confirmation.
+    if (
+      !options?.repeat &&
+      !deleteForeverOpen.value &&
+      !deleteForeverLoading.value
+    ) {
+      await deleteSelected(requested);
+    }
     return;
   }
-  lightboxDeleteBusy = true;
+  if (options?.repeat && pendingLightboxDeletes.size) return;
+  const ids = requested.filter((id) => !pendingLightboxDeletes.has(String(id)));
+  if (!ids.length) return;
+  for (const id of ids) pendingLightboxDeletes.add(String(id));
+
+  const previous = lightboxDeleteTail;
+  let release;
+  const done = new Promise((resolve) => {
+    release = resolve;
+  });
+  lightboxDeleteTail = previous.then(() => done);
+  let clearPreview;
+  const gesture = {
+    previous,
+    cancelled: false,
+    preview(resolved) {
+      clearPreview = lightboxRef.value?.previewDelete?.(resolved);
+    },
+  };
+  const unregister = onSessionReset(() => {
+    gesture.cancelled = true;
+  });
   try {
-    // Scoped to this picture (idsOverride). In the Scrapheap this only opens
-    // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
-    // once it is confirmed.
     const removed = await deleteSelected(
       ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
+      gesture,
     );
-    if (removed.length) leaveDeletedLightboxPictures(removed);
+    if (!gesture.cancelled && removed.length) {
+      leaveDeletedLightboxPictures(removed);
+    }
   } finally {
-    lightboxDeleteBusy = false;
+    clearPreview?.();
+    unregister();
+    for (const id of ids) pendingLightboxDeletes.delete(String(id));
+    release();
   }
 }
 

@@ -2041,6 +2041,8 @@ const lightboxStackReloadToken = ref(0);
 // displayed card stays fresh independently: it lives in `image.value` and is
 // updated by local edits / fetchLightboxMetadata, not by this snapshot.
 const frozenAllImages = ref(null);
+// Pending id → the picture on screen when this gesture began, for Undo.
+const pendingDeletes = ref(new Map());
 
 // Membership source for everything that builds the navigation sequence. While
 // open, read the frozen snapshot; otherwise read live `allImages`.
@@ -2126,6 +2128,7 @@ function setLightboxImageById(nextId) {
     return;
   }
   const nextIdKey = String(nextId);
+  if (pendingDeletes.value.has(nextIdKey)) return;
   const currentId = image.value?.id;
   const isSameImage =
     currentId !== null &&
@@ -2997,6 +3000,7 @@ async function toggleFilmstripStackExpand(item) {
       // collapsed filmstrip; staying on it would cause ensureLightboxFilmstripForImage
       // to immediately re-expand the stack on the next allImages poll or metadata fetch.
       const leaderId = getLightboxStackLeaderId(stackId);
+      if (pendingDeletes.value.has(leaderId)) return;
       if (leaderId && leaderId !== String(image.value.id)) {
         setLightboxImageById(leaderId);
       }
@@ -3061,8 +3065,12 @@ function stepStack(direction) {
   const place = lightboxStackPlace.value;
   const stackId = getPictureStackId(image.value);
   if (!place || !stackId) return;
-  const ids = getLightboxStackOrder(stackId);
-  const targetId = ids[(place.position + direction + ids.length) % ids.length];
+  const ids = getLightboxStackOrder(stackId).filter(
+    (id) => !pendingDeletes.value.has(id),
+  );
+  const index = ids.indexOf(String(image.value.id));
+  if (index < 0) return;
+  const targetId = ids[(index + direction + ids.length) % ids.length];
   unfoldStackForReader(stackId);
   setLightboxImageById(targetId);
 }
@@ -3148,7 +3156,10 @@ async function moveStackMember(pictureId, where) {
 }
 
 const filmstripImages = computed(() => {
-  return collapseLightboxStackImages(lightboxImages.value);
+  const items = collapseLightboxStackImages(lightboxImages.value);
+  return pendingDeletes.value.size
+    ? items.filter((item) => !pendingDeletes.value.has(String(item.id)))
+    : items;
 });
 
 watch(
@@ -3435,6 +3446,7 @@ let deletedHere = [];
 
 watch(open, () => {
   deletedHere = [];
+  pendingDeletes.value = new Map();
 });
 
 const ARRIVED_CLASSES = [
@@ -3468,6 +3480,41 @@ function pickSurvivor(list, currentId, gone) {
   return null;
 }
 
+function deleteSuccessor(list, currentId, gone) {
+  const stackId = getPictureStackId(image.value);
+  const stackList =
+    stackId && lightboxExpandedStackIds.value.has(stackId)
+      ? list.filter((item) => getPictureStackId(item) === stackId)
+      : [];
+  return (
+    pickSurvivor(stackList, currentId, gone) ??
+    pickSurvivor(list, currentId, gone)
+  );
+}
+
+// Hide pending pictures only in navigation. The frozen rows and Undo history
+// change on confirmation, so a refusal simply reveals the original rows.
+function previewDelete(ids) {
+  if (!open.value) return;
+  const gone = new Set(ids.map(String));
+  const currentId = String(image.value?.id);
+  const target = gone.has(currentId)
+    ? deleteSuccessor(filmstripImages.value, currentId, gone)
+    : null;
+  // Keep the last picture up until we know whether to close.
+  if (gone.has(currentId) && !target) return;
+  const pending = pendingDeletes.value;
+  for (const id of gone) pending.set(id, currentId);
+  if (target) {
+    setLightboxImageById(target.id);
+    playArrival(target.from);
+    void ensureLightboxFilmstripForImage();
+  }
+  return () => {
+    for (const id of gone) pending.delete(id);
+  };
+}
+
 /**
  * Pictures deleted from here have left the view: drop them from the sequence
  * and step to the next one in the lightbox's order, or the previous one at the
@@ -3485,21 +3532,15 @@ function removePictures(ids) {
   // picture on screen stays, and only the sequence loses the deleted one.
   const stays = !gone.has(currentId);
   const list = filmstripImages.value;
-  const stackId = getPictureStackId(image.value);
-  const stackList =
-    stackId && lightboxExpandedStackIds.value.has(stackId)
-      ? list.filter((item) => getPictureStackId(item) === stackId)
-      : [];
-  const target = stays
-    ? null
-    : (pickSurvivor(stackList, currentId, gone) ??
-      pickSurvivor(list, currentId, gone));
+  const target = stays ? null : deleteSuccessor(list, currentId, gone);
   if (!stays && !target) return false;
 
   const members = lightboxExpandedStackMembers.value;
+  const firstId = gone.values().next().value;
+  const shownId = pendingDeletes.value.get(firstId) ?? currentId;
   deletedHere.push({
     ids: gone,
-    shownId: stays ? [...gone][0] : currentId,
+    shownId: gone.has(shownId) ? shownId : firstId,
     images: lightboxImages.value,
     members,
   });
@@ -7408,6 +7449,7 @@ defineExpose({
   showPicture: (id) => showEditResult(id, null),
   moveStackMember,
   removePictures,
+  previewDelete,
   // Stacks opened here: a delete of one of their members takes just that one.
   expandedStackIds: () => new Set(lightboxExpandedStackIds.value),
   // A Segment run started: press the toggle so its boxes show when they land.
