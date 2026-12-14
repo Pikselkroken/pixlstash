@@ -517,7 +517,8 @@ describe("FilterMenu", () => {
     expect(wrapper.text()).not.toContain("Include unscored");
 
     await click("At most 0 stars");
-    expect(state()).toEqual([null, 0, true]);
+    expect(state()).toEqual([null, null, true]);
+    expect(checked()).toEqual(["At least 0 stars", "At most 0 stars"]);
     await click("At most 3 stars");
     expect(state()).toEqual([null, 3, true]);
     await click("At least 2 stars");

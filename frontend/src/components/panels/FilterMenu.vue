@@ -930,9 +930,10 @@ function setStar(field, n) {
     max = n;
   }
   store.minScoreFilter = min || null;
-  store.maxScoreFilter = max === 5 ? null : max;
-  store.unscoredOnlyFilter =
-    store.minScoreFilter == null && store.maxScoreFilter != null;
+  // Send At most 0 like the stats sidebar. A redundant score <= 0
+  // range prevents SQLite from matching the unscored partial index.
+  store.maxScoreFilter = max === 0 || max === 5 ? null : max;
+  store.unscoredOnlyFilter = min === 0 && max < 5;
 }
 
 // ── Problems ─────────────────────────────────────────────────────────────────
