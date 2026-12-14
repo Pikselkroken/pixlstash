@@ -81,15 +81,14 @@ def _and(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def scene_words(
-    names: list[str], where: str, doing: dict[str, str], setting: dict
-) -> str:
+def scene_words(names: list[str], where: str, doings: list[str], setting: dict) -> str:
     """The scene in plain words: who is where, what each is doing, and the
     weather, time and what goes on around them. No positions: the figures
-    place the people."""
+    place the people. *doings* is in cast order, one per name: two people
+    may share a name."""
     lines = [f"{_and(names)} in {where}." if where else f"{_and(names)}."]
-    for name in names:
-        what = (doing.get(name) or "").strip().rstrip(".")
+    for name, doing in zip(names, doings):
+        what = (doing or "").strip().rstrip(".")
         if what:
             lines.append(f"{name}, {what}.")
     conditions = [

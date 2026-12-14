@@ -20,7 +20,7 @@ def test_the_words_are_the_three_parts_and_the_fixed_glue():
     scene = prompt.scene_words(
         ["Ann", "Ben"],
         "an office",
-        {"Ann": "talking", "Ben": ""},
+        ["talking", ""],
         {"time": "evening", "happening": "rain on the windows"},
     )
     assert scene == (
@@ -255,7 +255,7 @@ def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_p
 def test_an_acronym_keeps_its_capitals_in_the_words():
     assert prompt.clause("Ann", "LED strip top") == "Ann wears LED strip top."
     assert prompt.clause("Ann", "Denim jacket") == "Ann wears denim jacket."
-    assert prompt.scene_words(["Ann"], "", {}, {"time": "LED-lit evening"}) == (
+    assert prompt.scene_words(["Ann"], "", [""], {"time": "LED-lit evening"}) == (
         "Ann. LED-lit evening."
     )
 
@@ -271,3 +271,9 @@ def test_feet_at_or_above_the_horizon_are_refused_by_name():
     above = shoot.CastPlan("Ben", [], [0.5, 0.1, 0.2, 0.4])  # feet at row 500
     with pytest.raises(RuntimeError, match="Ben's feet are at or above the horizon"):
         shoot.check_feet([below, above], 1000, 600.0)
+
+
+def test_two_people_with_one_name_each_keep_what_they_are_doing():
+    assert prompt.scene_words(["Ann", "Ann"], "", ["reading", "waving"], {}) == (
+        "Ann and Ann. Ann, reading. Ann, waving."
+    )

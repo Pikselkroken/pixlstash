@@ -408,7 +408,7 @@ def _shoot(
     scene_words = prompt.scene_words(
         [m.name for m in plan.cast],
         plan.where,
-        {m.name: m.doing for m in plan.cast},
+        [m.doing for m in plan.cast],
         plan.setting,
     )
     words = prompt.texts(scene_words, people, sentence)

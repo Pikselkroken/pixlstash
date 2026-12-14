@@ -18,6 +18,7 @@ from PIL import Image
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
+from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
 from pixlstash.services import comfyui_service, location_angles
 from pixlstash.services import studio as studio_service
@@ -32,6 +33,8 @@ from pixlstash.services.studio import (
     sheet_tile,
     sheet_tiles,
 )
+from pixlstash.studio_figures import extra as figure_extra
+from pixlstash.studio_figures import shoot as figure_shoot
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -1816,8 +1819,6 @@ def test_a_person_s_card_carries_their_slots_in_the_overview(env):
 def _figure_scene(env, monkeypatch, *, boxed=True):
     """A scene with a pictured location and one person whose reference is
     that picture; their box only when *boxed*."""
-    from pixlstash.studio_figures import extra as figure_extra
-
     client = env.client
     path = os.path.join(env.temp_dir, f"figure-room-{uuid.uuid4().hex[:6]}.png")
     Image.new("RGB", (160, 90), (90, 80, 70)).save(path)
@@ -1855,8 +1856,6 @@ def _figure_scene(env, monkeypatch, *, boxed=True):
 def test_the_figure_route_says_whether_it_can_shoot_and_refuses_until_installed(
     env, monkeypatch
 ):
-    from pixlstash.studio_figures import extra as figure_extra
-
     client = env.client
     monkeypatch.setattr(figure_extra, "installed", lambda: False)
     status = client.get(f"{API_PREFIX}/studio/figures")
@@ -1879,8 +1878,6 @@ def test_the_figure_route_says_whether_it_can_shoot_and_refuses_until_installed(
 def test_the_figure_install_runs_for_the_owner_and_never_for_a_read_token(
     env, monkeypatch
 ):
-    from pixlstash.studio_figures import extra as figure_extra
-
     started = []
     monkeypatch.setattr(figure_extra, "start_install", lambda: started.append(1))
     monkeypatch.setattr(figure_extra, "installed", lambda: False)
@@ -1908,9 +1905,6 @@ def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
 
 
 def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
-    from pixlstash.routes import workflows as workflow_routes
-    from pixlstash.studio_figures import shoot as figure_shoot
-
     scene_id, picture_id = _figure_scene(env, monkeypatch)
     monkeypatch.setattr(
         workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
