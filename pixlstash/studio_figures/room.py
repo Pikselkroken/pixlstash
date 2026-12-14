@@ -256,6 +256,8 @@ def vanishing_point(g: np.ndarray):
         inl = cosang > np.cos(np.radians(0.6))
         if inl.sum() > bi:
             bi, best = inl.sum(), inl
+    if best is None:  # every pair parallel: no point to meet at
+        return None, 0, tilt, int(vert.sum())
     v, *_ = np.linalg.lstsq(lines[best][:, :2], -lines[best][:, 2], rcond=None)
     return v, int(bi), tilt, int(vert.sum())
 

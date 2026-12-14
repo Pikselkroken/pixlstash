@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pixlstash.studio_figures import extra, graphs, prompt, shoot, swap
+from pixlstash.studio_figures import extra, graphs, light, prompt, shoot, swap
 
 
 def test_the_words_are_the_three_parts_and_the_fixed_glue():
@@ -261,7 +261,13 @@ def test_an_acronym_keeps_its_capitals_in_the_words():
 
 
 def test_the_floor_is_read_at_the_frame_s_own_shape():
-    from pixlstash.studio_figures import light
-
     assert light.floor_size(2560, 1440) == (2720, 1530)
     assert light.floor_size(1200, 1200) == (2720, 2720)
+
+
+def test_feet_at_or_above_the_horizon_are_refused_by_name():
+    below = shoot.CastPlan("Ann", [], [0.1, 0.5, 0.2, 0.4])  # feet at row 900 of 1000
+    shoot.check_feet([below], 1000, 600.0)
+    above = shoot.CastPlan("Ben", [], [0.5, 0.1, 0.2, 0.4])  # feet at row 500
+    with pytest.raises(RuntimeError, match="Ben's feet are at or above the horizon"):
+        shoot.check_feet([below, above], 1000, 600.0)

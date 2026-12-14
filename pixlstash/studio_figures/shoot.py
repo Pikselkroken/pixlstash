@@ -376,6 +376,7 @@ def _shoot(
 
     _update(job_id, step="Building the 3D figures")
     fw, fh = frame.size
+    check_feet(plan.cast, fh, room.vp_y)
     cast = [
         figures.CastMember(
             name=m.name,
@@ -477,6 +478,23 @@ def _shoot(
 
     _update(job_id, step="Saving the picture")
     return _file_take(server, plan.scene_id, _png(finished))
+
+
+def check_feet(cast: list[CastPlan], height: int, horizon_row: float) -> None:
+    """Every person's feet must be below the room's horizon, on the floor.
+
+    A box whose bottom is at or above the horizon puts the feet at an infinite
+    or negative distance, and the figure cannot be built.
+
+    Raises:
+        RuntimeError: someone's feet are not below the horizon.
+    """
+    for m in cast:
+        if (m.box[1] + m.box[3]) * height <= horizon_row + 1:
+            raise RuntimeError(
+                f"{m.name}'s feet are at or above the horizon in this view, so "
+                "they cannot stand on the floor. Move the bottom of their box down."
+            )
 
 
 def _face_reference(member: CastPlan) -> Path:
