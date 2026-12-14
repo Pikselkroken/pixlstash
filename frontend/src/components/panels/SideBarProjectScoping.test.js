@@ -130,7 +130,7 @@ function projectRequests() {
     .filter((u) => u.includes("/projects"));
 }
 
-function mountSidebar({ docked = false } = {}) {
+function mountSidebar({ docked = false, teleport = false } = {}) {
   const sidebarStore = useSidebarStore();
   sidebarStore.sidebarDocked = docked;
   sidebarStore.sidebarPinned = true;
@@ -142,6 +142,8 @@ function mountSidebar({ docked = false } = {}) {
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
+      // The context menu is teleported to <body>, which shallow stubs away.
+      ...(teleport ? { stubs: { teleport: false } } : {}),
     },
   });
 }
@@ -561,6 +563,69 @@ describe("Open in file manager on a Folders row (#2448, #2458)", () => {
     expect(apiPost).toHaveBeenLastCalledWith("/library/folders/open", {
       path: "Book/Ada/2024",
     });
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+
+  it("makes a set or a person from a plain folder's pictures (#3831)", async () => {
+    apiGet.mockImplementation((url, config) =>
+      Promise.resolve(
+        url === "/library/folders/pictures"
+          ? {
+              data: {
+                picture_ids: config?.params?.path === "Book/Ada/2024" ? [7, 8] : [],
+              },
+            }
+          : respond(url),
+      ),
+    );
+    const wrapper = mountSidebar({ teleport: true });
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    const row = (key) => wrapper.vm.folderRows.find((r) => r.key === key);
+    const offered = () =>
+      document.body.querySelector('[data-testid="ctx-folder-create-set"]') !== null &&
+      document.body.querySelector('[data-testid="ctx-folder-create-person"]') !== null;
+
+    // A person's row keeps its own menu; only the owner's folder gets these.
+    wrapper.vm.openFolderRowMenu(row("f:Book/Ada"), { clientX: 1, clientY: 1 });
+    await flushPromises();
+    expect(offered()).toBe(false);
+    wrapper.vm.closeSidebarCtxMenu();
+    wrapper.vm.openFolderRowMenu(row("f:Book/Ada/2024"), { clientX: 1, clientY: 1 });
+    await flushPromises();
+    expect(offered()).toBe(true);
+    wrapper.vm.closeSidebarCtxMenu();
+
+    wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
+    expect(wrapper.vm.setEditorSet).toMatchObject({ name: "2024", project_id: 3 });
+    await wrapper.vm.openCreatedSet({ id: 9, name: "2024" });
+    expect(apiPost).toHaveBeenCalledWith("/picture_sets/9/members", {
+      picture_ids: [7, 8],
+    });
+
+    wrapper.vm.createCharacterFromFolder(row("f:Book/Ada/2024"));
+    expect(wrapper.vm.characterEditorCharacter).toMatchObject({
+      id: null,
+      name: "2024",
+      project_id: 3,
+    });
+    await wrapper.vm.characterSaved({ id: 5, name: "2024" });
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledWith("/characters/5/faces", {
+      picture_ids: [7, 8],
+    });
+
+    // Cancelled, the folder is forgotten: a set made the ordinary way
+    // afterwards is not filled from it.
+    wrapper.vm.createSetFromFolder(row("f:Book/Ada/2024"));
+    wrapper.vm.closeSetEditor();
+    apiPost.mockClear();
+    wrapper.vm.createSet();
+    await wrapper.vm.openCreatedSet({ id: 10, name: "Other" });
+    expect(apiPost).not.toHaveBeenCalled();
     wrapper.vm.setTreeMode("library");
     wrapper.unmount();
   });

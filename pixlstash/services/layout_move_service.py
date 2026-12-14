@@ -1185,6 +1185,35 @@ def picture_exists(vault, picture_id: int) -> bool:
     )
 
 
+def _filed_folders(session: Session, root_path: str):
+    """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
+
+    ``parts`` are the folder's names from the root down. Read from the stored
+    paths, never the disk. Deleted and reference-folder pictures are left out,
+    and so is a picture at the root itself or one that reaches the root only
+    through a symlink.
+    """
+    for picture_id, stored in session.exec(
+        select(Picture.id, Picture.file_path).where(
+            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
+        )
+    ).all():
+        if not stored:
+            continue
+        absolute = os.path.abspath(
+            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
+        )
+        if not path_is_within(absolute, root_path):
+            continue
+        relative = os.path.relpath(os.path.dirname(absolute), root_path)
+        parts = relative.replace(os.sep, "/").split("/")
+        # The root itself, or a path that reached the root only through a
+        # symlink and so climbs out of it relatively: neither is a folder.
+        if relative in (".", os.curdir) or ".." in parts:
+            continue
+        yield picture_id, parts
+
+
 def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     """The folders of the library root that pictures are filed in (#2458).
 
@@ -1217,24 +1246,7 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     vocabulary = library_vocabulary(session, [layout])
 
     counts: dict = {}
-    for stored in session.exec(
-        select(Picture.file_path).where(
-            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
-        )
-    ).all():
-        if not stored:
-            continue
-        absolute = os.path.abspath(
-            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
-        )
-        if not path_is_within(absolute, root_path):
-            continue
-        relative = os.path.relpath(os.path.dirname(absolute), root_path)
-        parts = relative.replace(os.sep, "/").split("/")
-        # The root itself, or a path that reached the root only through a
-        # symlink and so climbs out of it relatively: neither is a folder.
-        if relative in (".", os.curdir) or ".." in parts:
-            continue
+    for _, parts in _filed_folders(session, root_path):
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             counts[path] = counts.get(path, 0) + 1
@@ -1293,6 +1305,35 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
 def library_folders(vault) -> list:
     """:func:`library_folder_tree` for the open library."""
     return vault.db.run_immediate_read_task(library_folder_tree, vault.image_root)
+
+
+def library_folder_picture_ids(
+    session: Session, image_root: Optional[str], path: str
+) -> list:
+    """The pictures filed in the Folders-tree folder *path* and below it (#3831).
+
+    The same pictures the folder's count in :func:`library_folder_tree` counts.
+    *path* is a ``path`` from that tree, ``/``-joined and relative to the
+    library root.
+
+    Returns:
+        The picture ids, sorted. Empty when nothing is filed there.
+    """
+    if not image_root or not path:
+        return []
+    wanted = path.split("/")
+    return sorted(
+        picture_id
+        for picture_id, parts in _filed_folders(session, os.path.abspath(image_root))
+        if parts[: len(wanted)] == wanted
+    )
+
+
+def library_folder_pictures(vault, path: str) -> list:
+    """:func:`library_folder_picture_ids` for the open library."""
+    return vault.db.run_immediate_read_task(
+        library_folder_picture_ids, vault.image_root, path
+    )
 
 
 def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tuple:
