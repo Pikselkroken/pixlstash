@@ -8,3 +8,6 @@
 - Fixed: an import could change the tags of a picture in a locked set.
 - Fixed: a picture the library's scan found before an import saved it now gets
   the import's file name, date, captions and description.
+- Fixed: a picture the library's scan found before an import saved it kept its
+  old smart score when the import added a flaw tag such as "watermark" from a
+  caption file.

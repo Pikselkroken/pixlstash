@@ -24,6 +24,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.db_models.reference_folder import ReferenceFolder
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL, Tag
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.tasks import (
     TaskType,
     missing_watch_folder_import_finder,
@@ -1091,6 +1092,78 @@ def test_a_copy_the_library_scan_indexed_first_keeps_what_the_import_read(
     assert fresh["original_file_name"] == "second.png"
     assert fresh["import_source_folder"] == str(watch)
     assert {c: fresh[c] for c in scan_measured} == fresh_measured
+
+
+def test_a_flaw_tag_the_import_adds_clears_the_scanned_rows_smart_score(
+    tmp_path, monkeypatch
+):
+    """The picture the library scan indexed first can be scored before the
+    import saves. Wrong if a flaw tag the import adds from the caption file
+    leaves that picture's stored smart score in place."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    Image.new("RGB", (8, 8), color=(200, 0, 0)).save(watch / "first.png")
+    (watch / "first_tags.txt").write_text("watermark, sky")
+    rows = [ImportFolder(id=1, folder=str(watch), label="watch")]
+
+    with Server(str(tmp_path / "server-config.json")) as server:
+        db = server.vault.db
+        finder = missing_watch_folder_import_finder.MissingWatchFolderImportFinder(db)
+        monkeypatch.setattr(finder, "SETTLE_SECONDS", 0)
+        finder._find_task_from_db(rows)
+        task = finder._find_task_from_db(rows)
+        real_run_task = db.run_task
+        indexed = []
+
+        def the_scan_indexes_and_scores_a_copy_first(fn, *args, **kwargs):
+            if fn.__name__ == "insert_pictures":
+                copy = args[0][0]
+
+                # The scan's row, already scored, with the tagger's prediction.
+                def index_and_score_as_the_scan_does(session):
+                    row = Picture(
+                        file_path=copy.file_path,
+                        pixel_sha=copy.pixel_sha,
+                        format=copy.format,
+                        width=copy.width,
+                        height=copy.height,
+                        size_bytes=copy.size_bytes,
+                        original_file_name=os.path.basename(copy.file_path),
+                        imported_at=datetime.now(timezone.utc),
+                        smart_score=0.5,
+                    )
+                    session.add(row)
+                    session.flush()
+                    session.add(
+                        TagPrediction(
+                            picture_id=row.id,
+                            tag="watermark",
+                            confidence=0.9,
+                            model_version="test-v1",
+                            status="PENDING",
+                            predicted_at=datetime.now(timezone.utc),
+                        )
+                    )
+                    session.commit()
+
+                real_run_task(index_and_score_as_the_scan_does)
+                indexed.append(copy.file_path)
+            return real_run_task(fn, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "run_task", the_scan_indexes_and_scores_a_copy_first)
+            task.run()
+
+        def read(session):
+            [pic] = Picture.find(session)
+            tags = set(session.exec(select(Tag.tag).where(Tag.picture_id == pic.id)))
+            return pic.smart_score, tags
+
+        smart_score, tags = db.run_task(read)
+
+    assert indexed, "the import never reached its save"
+    assert tags == {"watermark", "sky"}
+    assert smart_score is None
 
 
 def test_a_failed_import_keeps_a_copy_the_library_scan_indexed(tmp_path, monkeypatch):
