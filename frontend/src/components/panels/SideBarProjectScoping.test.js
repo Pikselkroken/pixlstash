@@ -476,6 +476,20 @@ describe("the Folders tree (#2448, #2458)", () => {
     wrapper.unmount();
   });
 
+  it("opens the owner's own folder's pictures, sub-folders included (#3830)", async () => {
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+
+    await wrapper.find('[data-testid="sidebar-folder-folder"]').trigger("click");
+    const [payload] = wrapper.emitted("select-folder").at(-1);
+    expect(payload).toEqual({ pathPrefix: "Book/Ada/2024/**", label: "2024" });
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+  });
+
   it("says so when nothing is filed in a folder", async () => {
     apiGet.mockImplementation((url) =>
       Promise.resolve(
