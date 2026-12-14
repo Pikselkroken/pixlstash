@@ -103,6 +103,7 @@ import {
 } from "../../utils/setTree.js";
 import {
   findMatch,
+  folderSubtreePrefix,
   folderTreeRows,
   inProjectBranch,
 } from "../../utils/libraryTree.js";
@@ -3201,7 +3202,12 @@ function folderRowCount(row) {
 }
 
 function folderRowActive(row) {
-  if (row.kind === "folder" || !selectionOwnsHighlight.value) return false;
+  if (row.kind === "folder")
+    return (
+      selectionStore.selectedFolderFilter?.pathPrefix ===
+      folderSubtreePrefix(row.path)
+    );
+  if (!selectionOwnsHighlight.value) return false;
   const placed = row.kind === "project" || row.kind === "global" ? null : row.entity;
   if (!branchIsScope(row.projectId, placed)) return false;
   if (row.kind === "project" || row.kind === "global")
@@ -3215,7 +3221,8 @@ function folderRowActive(row) {
 
 // A row opens what the folder names, not the folder: a project or Global its
 // branch, a person inside the nearest project, a set whole. The owner's own
-// folder names nothing, so it only opens and closes.
+// folder names nothing, so it opens its pictures, sub-folders included, the
+// way a set would (#3830); its chevron opens and closes it.
 function openFolderRow(row, event = null) {
   if (row.kind === "project" || row.kind === "global") {
     openProjectBranch(row.projectId);
@@ -3229,8 +3236,12 @@ function openFolderRow(row, event = null) {
     );
   } else if (row.kind === "set") {
     openSetRow(row.entity, event);
-  } else if (row.childCount) {
-    toggleTreeKey(row.key);
+  } else {
+    clearFolderSelection();
+    emit("select-folder", {
+      pathPrefix: folderSubtreePrefix(row.path),
+      label: row.name,
+    });
   }
 }
 
@@ -3411,19 +3422,22 @@ function folderNodeItems(node) {
       row.path.startsWith(below) && (row.kind === "character" || row.kind === "set"),
   );
   return [
-    node.row.kind !== "folder"
-      ? {
-          key: "all",
-          label: `All of ${node.label}`,
-          icon: "mdi-image-multiple-outline",
-          run: () => openFolderRow(node.row),
-        }
-      : {
-          key: "open",
-          label: "Open in file manager",
-          icon: "mdi-folder-open-outline",
-          run: () => openFolderInFileManager(node.row),
-        },
+    {
+      key: "all",
+      label: `All of ${node.label}`,
+      icon: "mdi-image-multiple-outline",
+      run: () => openFolderRow(node.row),
+    },
+    ...(node.row.kind === "folder"
+      ? [
+          {
+            key: "open",
+            label: "Open in file manager",
+            icon: "mdi-folder-open-outline",
+            run: () => openFolderInFileManager(node.row),
+          },
+        ]
+      : []),
     ...(kids.length ? [{ key: "sep", sep: true }] : []),
     ...kids.map((row) => ({
       key: row.key,

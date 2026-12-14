@@ -392,7 +392,11 @@ class PictureListFilters:
             description="unknown | lt1mp | 1-4mp | 4-8mp | 8-16mp | 16plus",
         ),
         file_path_prefix: str | None = Query(
-            None, description="Restrict to file paths starting with this prefix."
+            None,
+            description=(
+                "Restrict to the pictures directly in this folder; a folder "
+                "ending in `/**` takes its sub-folders too."
+            ),
         ),
         face_filter: str | None = Query(
             None, description="with_face | without_face", examples=["with_face"]

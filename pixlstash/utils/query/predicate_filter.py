@@ -54,6 +54,11 @@ from pixlstash.utils.service.person_tags import (
 )
 
 _WORKFLOW_ID_PREFIXES = (AUTO_PREFIX, MANUAL_PREFIX)
+#: A ``file_path_prefix`` ending in this takes the whole folder, sub-folders
+#: included, on every route. The sidebar's Folders tree sends it (#3830): its
+#: rows count what is filed in a folder and below it, so the grid they open
+#: has to show the same pictures.
+SUBTREE_SUFFIX = "/**"
 
 # The Inbox's periods (``?inbox=``): how far back "recently added" reaches.
 # ``all`` is the Inbox with no cutoff, every picture with no person and no set.
@@ -633,6 +638,9 @@ class PredicateFilter(BaseModel):
         target = Picture
         if self.file_path_prefix is None:
             return []
+        if self.file_path_prefix.endswith(SUBTREE_SUFFIX):
+            folder = self.file_path_prefix[: -len(SUBTREE_SUFFIX)]
+            return [under_folder_clause(target.file_path, folder)]
         # Either separator after the folder, compared case-sensitively: the
         # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:

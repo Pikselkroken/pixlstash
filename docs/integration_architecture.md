@@ -4524,6 +4524,13 @@ available on `/`. **Either shape must name somewhere INSIDE the folder**: a
 shape carrying a `.` or `..` segment — selects the folder root instead, the
 same refusal an out-of-tree absolute path has always got.
 
+**A `?path=` ending in `/**` takes the folder and every folder below it**
+(`PredicateFilter.file_path_prefix_predicates`, `SUBTREE_SUFFIX`), on every
+route that reads `file_path_prefix`. Without it a folder filter shows only the
+folder's own files. The Media sidebar's Folders tree sends it for a plain
+folder (#3830): the path is relative to the library root, as library pictures
+are stored, and the row's count covers the whole sub-tree.
+
 **`?face=with_face|without_face`** is the face facet, additive like
 `?stack_state=` — an absent or unrecognised value leaves
 `useFilterStore.faceBboxFilter` alone.
