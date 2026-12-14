@@ -26,8 +26,16 @@ from pixlstash.db_models.tag import (
     description_caption_content,
     is_tag_sentinel,
 )
-from pixlstash.services.scrapheap_service import file_location_is_unreachable
+from pixlstash.services.scrapheap_service import (
+    file_location_is_unreachable,
+    is_vanished,
+    forget_replaced_vanished_pictures_in_session,
+    restore_returned_pictures_in_session,
+    scrapheap_vanished_pictures_in_session,
+    take_out_of_scrapheap,
+)
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.stacking import normalize_stack_positions
 from pixlstash.tasks.base_task import BaseTask
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.services.folder_structure_commit_service import root_import_answered
@@ -198,8 +206,8 @@ class ReferenceFolderScanTask(BaseTask):
         # The folder's layout, loaded at the start of _run_task(); None means
         # "no layout", same as an unset column (v1.11 Phase 5).
         self._layout = None
-        # ``Vault.revoke_share_links``, called the moment pictures are deleted:
-        # this same scan then imports new files, which can take their ids.
+        # ``Vault.revoke_share_links``, called the moment pictures are moved to
+        # the Scrapheap: a share link does not follow a picture there.
         self._revoke_removed = revoke_removed
 
     def _run_task(self):
@@ -644,6 +652,8 @@ class ReferenceFolderScanTask(BaseTask):
         # changes; Phase 4b's job is only to make sure PixlStash's own writes
         # are never in the list.
         external_moved_picture_ids: list[int] = []
+        # Moves whose source a sweep had put in the Scrapheap: the file is back.
+        moved_back_picture_ids: list[int] = []
         if moved_paths:
             # The thumbnail is stored under sha256(file_path), so the bitmap
             # follows the file rather than being abandoned at the old name.
@@ -709,6 +719,8 @@ class ReferenceFolderScanTask(BaseTask):
                 prune_move_journal(session)
                 external: list[int] = []
                 external_moves: list[tuple[int, str, str]] = []
+                moved_back: list[int] = []
+                back_stacks: set[int] = set()
                 for pic_id, new_path, thumbnail_carried, old_path in pairs:
                     pic = session.get(Picture, pic_id)
                     if pic is None:
@@ -726,6 +738,13 @@ class ReferenceFolderScanTask(BaseTask):
                             new_path,
                         )
                         continue
+                    if is_vanished(pic):
+                        # Moved to the Scrapheap when its file vanished; the
+                        # file is back under this new name.
+                        take_out_of_scrapheap(pic)
+                        moved_back.append(pic_id)
+                        if pic.stack_id is not None:
+                            back_stacks.add(pic.stack_id)
                     pic.file_path = self._stored(new_path)
                     # The explicit move route (routes/reference_folders.py) sets
                     # this from the destination basename, and _build_picture
@@ -747,8 +766,10 @@ class ReferenceFolderScanTask(BaseTask):
                     # contradict (v1.11 Phase 5); see
                     # move_reconciliation_service.record_pending_reviews.
                     record_pending_reviews(session, external_moves)
+                for stack_id in back_stacks:
+                    normalize_stack_positions(session, stack_id)
                 session.commit()
-                return external
+                return external, moved_back
 
             move_pairs = sorted(
                 (
@@ -760,10 +781,9 @@ class ReferenceFolderScanTask(BaseTask):
                 for old, new in moved_paths.items()
                 if existing_by_path[old].id is not None
             )
-            external_moved_picture_ids = (
-                self._db.run_task(apply_moves, move_pairs, priority=DBPriority.LOW)
-                or []
-            )
+            external_moved_picture_ids, moved_back_picture_ids = self._db.run_task(
+                apply_moves, move_pairs, priority=DBPriority.LOW
+            ) or ([], [])
             # A followed move changes file_path (and with it the thumbnail URL
             # and the download name) on a row an open grid may already be
             # showing, and nothing else in this task reports it: without this the
@@ -786,13 +806,27 @@ class ReferenceFolderScanTask(BaseTask):
             removed_paths -= moved_paths.keys()
             new_paths -= set(moved_paths.values())
 
+        # --- Bring back vanished pictures whose files have returned ---
+        # A sweep moves a picture whose file vanished into the Scrapheap. Once
+        # a file is back at its path the scan knows the path and imports
+        # nothing. Without this the picture would stay binned until retention
+        # empties it and removes the file the owner put back.
+        returned_picture_ids, replaced_paths = self._settle_returned_paths(
+            existing_by_path, disk_paths
+        )
+        new_paths |= replaced_paths
+
         # --- Handle removed files ---
         removed_ids: list[int] = []
         if removed_paths:
+            # A picture already in the Scrapheap is left to its retention. This
+            # scan moves a vanished picture there, and deleting it on the next
+            # scan would lose what keeping it was for.
             candidates = [
                 existing_by_path[p]
                 for p in removed_paths
                 if existing_by_path[p].id is not None
+                and not existing_by_path[p].deleted
             ]
             # Consult the move journal before deleting anything, with the same
             # reader the purge sweep uses so the two cannot disagree about
@@ -895,76 +929,33 @@ class ReferenceFolderScanTask(BaseTask):
                     unplugged,
                 )
 
-            def delete_removed(
+            def scrapheap_removed(
                 session: Session, decisions: list[tuple[int, str]]
             ) -> list[int]:
-                # Decided from rows read before this write was queued. A row
-                # another writer has since repointed, such as the move-pictures
-                # route, may now name a live file, and deleting it by id would
-                # take its tags, score and sets with it. Only a row still at the
-                # path the scan read is deleted. The next scan judges what is
-                # kept.
-                ids = [pic_id for pic_id, _ in decisions]
-                locked = locked_picture_ids(session, ids)
-                if locked:
-                    logger.info(
-                        "Reference folder %s: keeping %d vanished picture(s) a "
-                        "locked set holds %s",
-                        self._folder_path,
-                        len(locked),
-                        sorted(locked),
-                    )
-                deleted: list[int] = []
-                for pic_id, seen_path in decisions:
-                    if pic_id in locked:
-                        continue
-                    pic = session.get(Picture, pic_id)
-                    if pic is None:
-                        continue
-                    if pic.file_path != seen_path:
-                        logger.info(
-                            "Reference folder %s: not deleting picture %d - it "
-                            "moved from %s to %s after this scan read it.",
-                            self._folder_path,
-                            pic_id,
-                            seen_path,
-                            pic.file_path,
-                        )
-                        continue
-                    session.delete(pic)
-                    deleted.append(pic_id)
-                session.commit()
-                return deleted
+                # Into the Scrapheap, not deleted: a file the owner moved out of
+                # the library in a file manager looks exactly like a deleted
+                # one, and deleting the row took its tags, score and sets with
+                # it. Only a row still at the path the scan read is moved; the
+                # next scan judges the rest.
+                return scrapheap_vanished_pictures_in_session(
+                    session, decisions, f"Reference folder {self._folder_path}"
+                )
 
             if removals:
-                # A file at a render's name may be a picture, as on a move above,
-                # and stays. Read before the rows go: one holding a removed
-                # picture's bytes is an owner's rename this pass could not follow.
-                pictures = self._db.run_immediate_read_task(
-                    pictures_at_renders,
-                    self._db.image_root,
-                    [stored for _, stored in removals],
-                )
+                # The thumbnail and renders stay: the Scrapheap shows the
+                # thumbnail, and emptying it removes both.
                 removed_ids = self._db.run_task(
-                    delete_removed, removals, priority=DBPriority.LOW
+                    scrapheap_removed, removals, priority=DBPriority.LOW
                 )
-                # What was cached for them goes too: a render left at the path is
-                # served for an older file put there later.
-                deleted = set(removed_ids)
-                for pic_id, old_path in removals:
-                    if pic_id in deleted:
-                        ImageUtils.remove_thumbnail(
-                            self._db.image_root,
-                            old_path,
-                            lambda stored: stored.casefold() in pictures,
-                            sibling=False,
-                        )
-                if self._revoke_removed is not None:
+                if self._revoke_removed is not None and removed_ids:
                     self._revoke_removed("picture", removed_ids)
+                # A hold judged the file unreadable; the picture is binned
+                # now, and a file that comes back is judged afresh.
                 for picture_id in removed_ids:
                     self._db.unprocessable_images.discard(picture_id)
                 logger.info(
-                    "Reference folder %s: removed %d stale picture records.",
+                    "Reference folder %s: moved %d picture(s) whose files are "
+                    "gone to the Scrapheap.",
                     self._folder_path,
                     len(removed_ids),
                 )
@@ -1163,9 +1154,13 @@ class ReferenceFolderScanTask(BaseTask):
             "status": "active",
             "folder_id": folder_id,
             "new_count": len(imported_picture_ids),
-            # What was actually deleted, not what merely vanished from the
-            # listing: a repaired or deferred row is neither.
+            # What was actually moved to the Scrapheap, not what merely
+            # vanished from the listing: a repaired or deferred row is neither.
             "removed_count": len(removed_ids),
+            "scrapheaped_picture_ids": removed_ids,
+            # Vanished pictures whose files are back, taken out of the Scrapheap
+            # where they waited, at the same path or followed to a new one.
+            "returned_picture_ids": returned_picture_ids + moved_back_picture_ids,
             "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
             "imported_picture_ids": imported_picture_ids,
@@ -1178,6 +1173,95 @@ class ReferenceFolderScanTask(BaseTask):
                 external_moved_picture_ids if self._layout is not None else []
             ),
         }
+
+    def _settle_returned_paths(
+        self, existing_by_path: dict[str, Picture], disk_paths: set[str]
+    ) -> tuple[list[int], set[str]]:
+        """Restore vanished pictures whose files are back; free replaced paths.
+
+        A vanished picture (``is_vanished``) whose path holds a file again is
+        restored when the file has its bytes, by the same ``(pixel_sha,
+        size_bytes)`` key a followed move uses. A different file there is not
+        the picture's: the row is deleted and its cached renders with it, so
+        the new file is imported in this pass instead of hiding behind the
+        binned row.
+
+        Returns:
+            ``(restored_ids, replaced_paths)``: the pictures taken out of the
+            Scrapheap, and the on-disk paths now free to import.
+        """
+        same: list[tuple[int, str]] = []
+        different: list[tuple[int, str, str]] = []
+        for path, picture in existing_by_path.items():
+            if path not in disk_paths or picture.id is None:
+                continue
+            if not is_vanished(picture):
+                continue
+            try:
+                key = (
+                    ImageUtils.calculate_hash_from_file_path(path),
+                    os.path.getsize(path),
+                )
+            except OSError as exc:
+                logger.warning(
+                    "Reference folder %s: could not read %s, back at the path of "
+                    "picture %d in the Scrapheap (%s); leaving it there until the "
+                    "next scan.",
+                    self._folder_path,
+                    path,
+                    picture.id,
+                    exc,
+                )
+                continue
+            if picture.pixel_sha and key == (picture.pixel_sha, picture.size_bytes):
+                same.append((picture.id, picture.file_path))
+            else:
+                different.append((picture.id, picture.file_path, path))
+
+        who = f"Reference folder {self._folder_path}"
+        restored: list[int] = []
+        if same:
+            restored = self._db.run_task(
+                restore_returned_pictures_in_session,
+                same,
+                who,
+                priority=DBPriority.LOW,
+            )
+        replaced: set[str] = set()
+        if different:
+            decisions = [(pic_id, stored) for pic_id, stored, _ in different]
+            # A file at a render's name may be a picture and stays, as for a
+            # removal. Read before the rows go.
+            pictures = (
+                self._db.run_immediate_read_task(
+                    pictures_at_renders,
+                    self._db.image_root,
+                    [stored for _, stored in decisions],
+                )
+                if self._is_root
+                else set()
+            )
+            deleted = set(
+                self._db.run_task(
+                    forget_replaced_vanished_pictures_in_session,
+                    decisions,
+                    who,
+                    priority=DBPriority.LOW,
+                )
+            )
+            for pic_id, stored, path in different:
+                if pic_id not in deleted:
+                    continue
+                # A render or thumbnail left at the path would be served for
+                # the new file.
+                ImageUtils.remove_thumbnail(
+                    self._db.image_root,
+                    stored,
+                    lambda name: name.casefold() in pictures,
+                    sibling=False,
+                )
+                replaced.add(path)
+        return restored, replaced
 
     def _on_disk(self, stored: str) -> str:
         """The walked path for a stored ``Picture.file_path``, inverse of :meth:`_stored`."""
@@ -1385,10 +1469,15 @@ class ReferenceFolderScanTask(BaseTask):
         # ``new_paths`` as "a move", and what the user gets is not a new picture
         # but a soft-deleted one they cannot see.  Leaving them in
         # ``removed_paths`` keeps the ordinary cleanup path unchanged.
+        #
+        # The exception is a row a sweep moved to the Scrapheap because its
+        # file vanished (``is_vanished``). Its file is away by definition, and
+        # the same bytes arriving is that file coming back, so it may be a
+        # move's source; ``apply_moves`` takes it out of the Scrapheap.
         gone_by_key: dict[tuple[str, int | None], list[str]] = {}
         for path in removed_paths:
             picture = existing_by_path[path]
-            if picture.pixel_sha and not picture.deleted:
+            if picture.pixel_sha and (not picture.deleted or is_vanished(picture)):
                 key = (picture.pixel_sha, picture.size_bytes)
                 gone_by_key.setdefault(key, []).append(path)
         if not gone_by_key:

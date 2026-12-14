@@ -369,6 +369,17 @@ class Picture(LibraryScoped, table=True):
         default=None,
         sa_column=Column("deleted_at", type_=UTCDateTime(), nullable=True, index=True),
     )
+    # Set to ``deleted_at`` when a sweep moved the picture to the scrapheap
+    # because its file vanished from a folder that could be read (see
+    # ``scrapheap_vanished_pictures_in_session``). While the two still match,
+    # the scan restores the picture once its file is back at its path, so the
+    # retention purge never removes a file the owner put back. A later restore
+    # clears it; an older build that does not clear it leaves a stale value
+    # that no longer equals ``deleted_at``, which reads as "not vanished".
+    vanished_at: Optional[datetime] = Field(
+        default=None,
+        sa_column=Column("vanished_at", type_=UTCDateTime(), nullable=True),
+    )
     stack_id: Optional[int] = Field(
         default=None, foreign_key="picturestack.id", index=True
     )

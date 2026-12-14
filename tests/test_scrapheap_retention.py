@@ -2290,7 +2290,12 @@ def test_missing_file_purge_task_skips_unreachable_locations(server, tmp_path):
     result = MissingFilePurgeTask(
         database=server.vault.db, pictures=pictures
     )._run_task()
-    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert result == {
+        "purged": 0,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [],
+    }, result
     assert _get_picture(server, pic_id) is not None, (
         "a picture on an unmounted volume must not be reaped as missing"
     )
@@ -2317,13 +2322,19 @@ def test_missing_file_purge_task_keeps_a_link_to_an_unmounted_drive(server, tmp_
     result = MissingFilePurgeTask(
         database=server.vault.db, pictures=pictures
     )._run_task()
-    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert result == {
+        "purged": 0,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [],
+    }, result
     assert _get_picture(server, pic_id) is not None
     assert _ledger_flags_for(server, path) == []
 
 
 def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tmp_path):
-    """Over-blocking guard: a truly deleted file is still reaped and logged."""
+    """Over-blocking guard: a truly deleted file's picture still goes to the
+    Scrapheap. The ledger is written when the Scrapheap empties, not here."""
     from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 
     folder = tmp_path / "present"
@@ -2343,9 +2354,14 @@ def test_missing_file_purge_task_still_reaps_a_genuinely_deleted_file(server, tm
     # Exact equality on purpose: nothing may be quietly repaired or deferred
     # instead of reaped. The move-journal guard must not become a blanket
     # exemption for every missing file.
-    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
-    assert _get_picture(server, pic_id) is None
-    assert _ledger_flags_for(server, path) == [True]
+    assert result == {
+        "purged": 1,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [pic_id],
+    }, result
+    assert _get_picture(server, pic_id).deleted is True
+    assert _ledger_flags_for(server, path) == []
 
 
 def test_missing_file_purge_task_reaps_a_link_whose_file_was_deleted(server, tmp_path):
@@ -2365,7 +2381,12 @@ def test_missing_file_purge_task_reaps_a_link_whose_file_was_deleted(server, tmp
     result = MissingFilePurgeTask(
         database=server.vault.db, pictures=pictures
     )._run_task()
-    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
+    assert result == {
+        "purged": 1,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [pic_id],
+    }, result
 
 
 def test_startup_cleanup_keeps_a_link_to_an_unmounted_drive(server, tmp_path):
@@ -2536,7 +2557,7 @@ def test_the_purge_reaps_a_file_deleted_on_a_present_mount(
     os.remove(away_path)
 
     assert _purge(server, away_id)["purged"] == 1
-    assert _get_picture(server, away_id) is None
+    assert _get_picture(server, away_id).deleted is True
 
 
 @pytest.mark.skipif(
@@ -2575,7 +2596,7 @@ def test_a_folder_that_cannot_be_entered_keeps_its_pictures(
 def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
     """The other direction: a subfolder that was really removed, below a
     library folder that still lists a file, is not an unreadable folder, so
-    its picture is purged and recorded as removed."""
+    its picture goes to the Scrapheap."""
     other = tmp_path / "other"
     (other / "gone").mkdir(parents=True)
     (other / "notes.txt").write_text("kept")
@@ -2585,7 +2606,7 @@ def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
 
     shutil.rmtree(other / "gone")
     assert _purge(server, gone_id)["purged"] == 1
-    assert _ledger_flags_for(server, gone) == [True]
+    assert _get_picture(server, gone_id).deleted is True
 
 
 @pytest.mark.parametrize(
@@ -2603,8 +2624,8 @@ def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
 )
 def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, broken):
     """A subfolder that became a link to itself, or a stored name too long for
-    the file system, cannot hold the file, so the picture is purged as a
-    deleted one, not kept as one in a folder that cannot be read."""
+    the file system, cannot hold the file, so the picture goes to the Scrapheap
+    as a deleted one, not kept as one in a folder that cannot be read."""
     refs = tmp_path / "refs"
     (refs / "sub").mkdir(parents=True)
     picture_id, path = _make_reference_picture(
@@ -2625,7 +2646,7 @@ def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, b
         server.vault.db.run_task(_repoint)
 
     assert _purge(server, picture_id)["purged"] == 1
-    assert _ledger_flags_for(server, path) == [True]
+    assert _get_picture(server, picture_id).deleted is True
 
 
 @pytest.mark.skipif(
@@ -2667,7 +2688,7 @@ def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
 ):
     """The reference-folder scan records a mount point below the folder, keeps
     the pictures under it while the drive is away, and reaps a file deleted on
-    it once it is back."""
+    bins a file deleted on it once it is back."""
     from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 
     folder_dir, away_id, away_path, unplug = _picture_on_a_mounted_drive(
@@ -2713,7 +2734,7 @@ def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
         ),
     )
     scan()
-    assert _get_picture(server, away_id) is None
+    assert _get_picture(server, away_id).deleted is True
 
 
 def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, caplog):
@@ -2739,7 +2760,8 @@ def test_an_unlistable_library_folder_logs_its_error(tmp_path, monkeypatch, capl
 
 def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
     """A locked set's membership cannot change, so a vanished file leaves its
-    picture's row and records no deletion; an unlocked one is still reaped."""
+    picture's row and records no deletion; an unlocked one still goes to the
+    Scrapheap."""
     from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 
     folder = str(tmp_path / "present")
@@ -2762,14 +2784,19 @@ def test_missing_file_purge_task_keeps_a_locked_set_member(server, tmp_path):
         database=server.vault.db, pictures=pictures
     )._run_task()
 
-    assert result == {"purged": 1, "repaired": 0, "deferred": 0}, result
-    assert _get_picture(server, frozen_id) is not None
+    assert result == {
+        "purged": 1,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [gone_id],
+    }, result
+    assert _get_picture(server, frozen_id).deleted is False
     assert server.vault.db.run_task(
         lambda s: s.get(PictureSetMember, (set_id, frozen_id))
     )
     assert _ledger_flags_for(server, frozen) == []
-    assert _get_picture(server, gone_id) is None
-    assert _ledger_flags_for(server, gone) == [True]
+    assert _get_picture(server, gone_id).deleted is True
+    assert _ledger_flags_for(server, gone) == []
 
 
 def test_startup_cleanup_keeps_a_locked_set_member(server, tmp_path, caplog):

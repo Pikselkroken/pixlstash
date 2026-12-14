@@ -15,6 +15,7 @@ import os
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -44,7 +45,7 @@ from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
-from tests.utils import let_next_insert_reuse_id, named_pipe
+from tests.utils import named_pipe
 
 # ``Server.__init__`` calls ``vault.start()``, so the planner is live for the
 # whole life of a module-scoped server and its sweeps land *inside* these tests
@@ -167,6 +168,15 @@ def _pictures(server, folder_dir):
             ).all()
         )
     )
+
+
+def _live(server, folder_dir):
+    """The pictures under this test's folder that are not in the Scrapheap.
+
+    A picture whose file vanished goes to the Scrapheap rather than being
+    deleted, so its row is still among ``_pictures``.
+    """
+    return [p for p in _pictures(server, folder_dir) if not p.deleted]
 
 
 def _tag(server, picture_id, tag):
@@ -372,10 +382,193 @@ def test_deleted_file_is_still_removed(server, tmp_path):
     _run_scan(server, folder_id, folder_dir)
 
     remaining = _pictures(server, folder_dir)
-    assert sorted(os.path.basename(p.file_path) for p in remaining) == [
+    live = [p for p in remaining if not p.deleted]
+    assert sorted(os.path.basename(p.file_path) for p in live) == [
         "kept.png",
         "unrelated.png",
     ]
+    [binned] = [p for p in remaining if p.deleted]
+    assert binned.file_path == doomed, "the vanished picture waits in the Scrapheap"
+
+
+def _vanish_curated(server, tmp_path):
+    """A curated picture whose file the owner moves out of the folder.
+
+    A second file stays, so the folder is not read as an unplugged drive.
+    Returns ``(folder_id, folder_dir, picture_id, set_id, home, away)``.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    home = _make_image(os.path.join(folder_dir, "mira_7.png"), (31, 41, 59))
+    _make_image(os.path.join(folder_dir, "stays.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == home]
+    set_id = _curate(server, pic.id, f"vanish-{pic.id}")
+    away = str(tmp_path / "elsewhere" / "mira_7.png")
+    os.makedirs(os.path.dirname(away))
+    os.rename(home, away)
+    return folder_id, folder_dir, pic.id, set_id, home, away
+
+
+def _scrapheap_state(server, picture_id):
+    pic = server.vault.db.run_task(lambda s: s.get(Picture, picture_id))
+    return pic.deleted, pic.deleted_at, pic.vanished_at
+
+
+def test_a_file_moved_out_of_the_folder_sends_its_picture_to_the_scrapheap(
+    server, tmp_path
+):
+    """Moving a file out in a file manager must not cost its tags, score or sets.
+
+    The scan used to delete the row, and the whole curation went with it.
+    """
+    folder_id, folder_dir, pic_id, set_id, home, _away = _vanish_curated(
+        server, tmp_path
+    )
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["scrapheaped_picture_ids"] == [pic_id], result
+    deleted, deleted_at, vanished_at = _scrapheap_state(server, pic_id)
+    assert deleted is True
+    assert deleted_at is not None and vanished_at == deleted_at
+    assert _curation(server, pic_id) == {
+        "file_path": home,
+        "reference_folder_id": folder_id,
+        "description": "keepme",
+        "score": 4,
+        "set_ids": [set_id],
+        "tags": ["mira"],
+    }
+    assert _ledger_rows(server, home) == [], (
+        "nothing is permanent until the Scrapheap empties"
+    )
+
+    # A later scan leaves it in the Scrapheap rather than deleting it.
+    again = _run_scan(server, folder_id, folder_dir)
+    assert again["scrapheaped_picture_ids"] == [], again
+    assert _scrapheap_state(server, pic_id)[0] is True
+    assert _curation(server, pic_id) is not None
+
+
+def test_a_vanished_picture_comes_back_when_its_file_returns(server, tmp_path):
+    """Retention would otherwise empty it and remove the file put back."""
+    folder_id, folder_dir, pic_id, set_id, home, away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+
+    os.rename(away, home)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [pic_id], result
+    assert _scrapheap_state(server, pic_id) == (False, None, None)
+    assert _curation(server, pic_id)["set_ids"] == [set_id]
+    assert [p.id for p in _pictures(server, folder_dir) if p.file_path == home] == [
+        pic_id
+    ], "the file is the picture's again, not a second import"
+
+
+def test_a_vanished_picture_follows_its_file_back_under_a_new_name(server, tmp_path):
+    folder_id, folder_dir, pic_id, set_id, _home, away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+
+    renamed = os.path.join(folder_dir, "sorted", "mira_7_best.png")
+    os.makedirs(os.path.dirname(renamed))
+    os.rename(away, renamed)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [pic_id], result
+    assert _scrapheap_state(server, pic_id) == (False, None, None)
+    state = _curation(server, pic_id)
+    assert state["file_path"] == renamed
+    assert state["set_ids"] == [set_id] and state["tags"] == ["mira"]
+    assert [p.id for p in _pictures(server, folder_dir) if p.file_path == renamed] == [
+        pic_id
+    ]
+
+
+def test_a_different_file_at_a_vanished_pictures_path_is_imported(server, tmp_path):
+    """A new file at a vanished picture's path is not that picture. It must
+    not bring the binned picture back, and must not hide behind its row: Delete
+    forever would later remove it as the row's own file."""
+    folder_id, folder_dir, pic_id, _set_id, home, _away = _vanish_curated(
+        server, tmp_path
+    )
+    _run_scan(server, folder_id, folder_dir)
+    assert _scrapheap_state(server, pic_id)[0] is True
+
+    _make_image(home, (250, 1, 1))  # different pixels, same name
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [], result
+    assert _curation(server, pic_id) is None, "the binned row gave up the path"
+    [newcomer] = [p for p in _live(server, folder_dir) if p.file_path == home]
+    assert newcomer.id != pic_id and newcomer.description is None
+    assert os.path.isfile(home)
+
+
+def test_a_picture_the_owner_binned_stays_binned_beside_its_file(server, tmp_path):
+    """Only a picture a sweep binned for a missing file comes back by itself.
+
+    One the owner binned has its file present all along. One the owner binned
+    again after a sweep brought it back carries a stale marker that no longer
+    matches its bin time.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    binned = _make_image(os.path.join(folder_dir, "binned.png"), (10, 20, 30))
+    stale = _make_image(os.path.join(folder_dir, "stale.png"), (90, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {os.path.basename(p.file_path): p.id for p in _pictures(server, folder_dir)}
+
+    def _bin(session: Session):
+        now = datetime.now(timezone.utc)
+        for name in ("binned.png", "stale.png"):
+            pic = session.get(Picture, ids[name])
+            pic.deleted = True
+            pic.deleted_at = now
+            session.add(pic)
+        session.get(Picture, ids["stale.png"]).vanished_at = now - timedelta(days=1)
+        session.commit()
+
+    server.vault.db.run_task(_bin)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert result["returned_picture_ids"] == [], result
+    assert _scrapheap_state(server, ids["binned.png"])[0] is True
+    assert _scrapheap_state(server, ids["stale.png"])[0] is True
+    assert os.path.isfile(binned) and os.path.isfile(stale)
+
+
+def test_the_missing_file_purge_sends_a_vanished_picture_to_the_scrapheap(
+    server, tmp_path
+):
+    folder_id, folder_dir, pic_id, set_id, home, _away = _vanish_curated(
+        server, tmp_path
+    )
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic_id - 1
+    task = finder.find_task()
+    assert task is not None
+    result = task._run_task()
+
+    assert pic_id in result["scrapheaped_picture_ids"], result
+    deleted, deleted_at, vanished_at = _scrapheap_state(server, pic_id)
+    assert deleted is True and vanished_at == deleted_at
+    assert _curation(server, pic_id)["set_ids"] == [set_id]
+    assert _ledger_rows(server, home) == []
+
+    # The next pass does not pick it up again: retention owns it now.
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic_id - 1
+    later = finder.find_task()
+    assert later is None or pic_id not in [p.id for p in later._pictures]
 
 
 def test_a_removal_overtaken_by_a_move_keeps_the_picture(server, tmp_path):
@@ -404,7 +597,7 @@ def test_a_removal_overtaken_by_a_move_keeps_the_picture(server, tmp_path):
     os.rename(original, landed)
     database = _WriteBetween(
         server.vault.db,
-        "delete_removed",
+        "scrapheap_removed",
         lambda: _repoint(server, picture_id, landed, destination_id),
     )
     result = _run_scan(server, source_id, source_dir, database=database)
@@ -535,7 +728,7 @@ def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
     _run_scan(server, folder_id, folder_dir)
 
     assert sorted(
-        os.path.relpath(p.file_path, folder_dir) for p in _pictures(server, folder_dir)
+        os.path.relpath(p.file_path, folder_dir) for p in _live(server, folder_dir)
     ) == [os.path.join("ext", "away.png"), "kept.png"]
 
 
@@ -555,7 +748,7 @@ def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
         _run_scan(server, folder_id, folder_dir)
 
     assert freed == [], "the scan opened the named pipe"
-    assert [os.path.basename(p.file_path) for p in _pictures(server, folder_dir)] == [
+    assert [os.path.basename(p.file_path) for p in _live(server, folder_dir)] == [
         "new.png"
     ]
 
@@ -629,7 +822,7 @@ def test_a_removal_keeps_a_picture_a_locked_set_holds(server, tmp_path):
     os.remove(loose)
     result = _run_scan(server, folder_id, folder_dir)
 
-    assert {p.id: p.file_path for p in _pictures(server, folder_dir)} == {
+    assert {p.id: p.file_path for p in _live(server, folder_dir)} == {
         ids["frozen.png"]: frozen,
         ids["kept.png"]: kept,
     }
@@ -711,7 +904,7 @@ def test_an_unhashed_unchanged_file_blocks_matching(server, tmp_path):
     _make_image(os.path.join(folder_dir, "c.png"), (10, 20, 30))
     _run_scan(server, folder_id, folder_dir)
 
-    after = _pictures(server, folder_dir)
+    after = _live(server, folder_dir)
     assert not any(p.description == "keepme" for p in after), (
         "the unchanged twin is invisible to the count while its hash is NULL, "
         "so the match cannot be shown to be 1:1 and must not be followed"
@@ -740,7 +933,7 @@ def test_an_unchanged_twin_makes_the_match_ambiguous(server, tmp_path):
     _make_image(os.path.join(folder_dir, "c.png"), (10, 20, 30))
     _run_scan(server, folder_id, folder_dir)
 
-    after = _pictures(server, folder_dir)
+    after = _live(server, folder_dir)
     assert sorted(os.path.basename(p.file_path) for p in after) == ["b.png", "c.png"]
     assert not any(p.description == "keepme" for p in after), (
         "an unchanged file shares the key, so the arrival cannot be attributed "
@@ -770,7 +963,7 @@ def test_ambiguous_pixel_match_is_not_followed(server, tmp_path):
     os.rename(second, os.path.join(sub_dir, "copy_b.png"))
     _run_scan(server, folder_id, folder_dir)
 
-    after = _pictures(server, folder_dir)
+    after = _live(server, folder_dir)
     assert len(after) == 2
     assert not any(p.description == "keepme" for p in after), (
         "a 2:2 pixel match is ambiguous; the scan must re-import rather than "
@@ -1352,13 +1545,11 @@ def _link_status(server, token, picture_id):
     )
 
 
-def test_a_scan_ends_a_deleted_pictures_link_before_it_imports_into_the_id(
-    server, tmp_path
-):
-    """The scan deletes a vanished file's row, then imports new files in the
-    same pass, and a new file takes the freed id. The task comes from the
-    vault's own finder, and is run without the task runner's completion
-    handling: the link must already be dead when the newcomer exists."""
+def test_a_scan_closes_a_vanished_pictures_link_and_keeps_its_id(server, tmp_path):
+    """The scan moves a vanished file's picture to the Scrapheap, then imports
+    new files in the same pass. The row stays, so no newcomer can take its id,
+    and the sweep closes its share links. The task comes from the vault's own
+    finder."""
     owner = _owner(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -1380,18 +1571,18 @@ def test_a_scan_ends_a_deleted_pictures_link_before_it_imports_into_the_id(
     task = finder.find_task()
     assert isinstance(task, ReferenceFolderScanTask), task
     assert task.params["folder_id"] == folder_id
-    let_next_insert_reuse_id(server, Picture, old.id)
     task._run_task()
 
-    [new] = _pictures(server, folder_dir)
-    assert new.id == old.id, "precondition: the newcomer took the freed id"
+    [new] = _live(server, folder_dir)
     assert new.file_path.endswith("newcomer.png")
-    assert _link_status(server, link, new.id) in {401, 403}, (
-        "the deleted picture's link opened the newcomer during the scan"
+    assert new.id != old.id, "the binned picture keeps its id"
+    assert _scrapheap_state(server, old.id)[0] is True
+    assert _link_status(server, link, old.id) in {401, 403}, (
+        "a link opened a picture in the Scrapheap"
     )
 
 
-def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_path):
+def test_the_missing_file_purge_closes_a_vanished_pictures_link(server, tmp_path):
     owner = _owner(server)
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
@@ -1413,9 +1604,9 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     task = finder.find_task()
     assert task is not None
     assert task._run_task()["purged"] >= 1
-    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert _scrapheap_state(server, pic.id)[0] is True
     assert _link_status(server, link, pic.id) in {401, 403}, (
-        "the purged picture's link survived the purge"
+        "a link opened a picture in the Scrapheap"
     )
 
 
@@ -1441,7 +1632,7 @@ def test_the_missing_file_purge_keeps_the_pictures_of_an_empty_mount_point(
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is not None
 
 
-def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
+def test_the_missing_file_purge_bins_the_last_file_deleted_from_a_subfolder(
     server, tmp_path
 ):
     """Below a reference folder that is there, a missing file was deleted,
@@ -1461,13 +1652,13 @@ def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
     task = finder.find_task()
     assert task is not None
     task._run_task()
-    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert _scrapheap_state(server, pic.id)[0] is True
 
 
-def test_the_missing_file_purge_removes_a_purged_pictures_thumbnail(server, tmp_path):
-    """Nothing collects a thumbnail that no row names. Nothing is cached beside
-    a reference-folder picture, so a file there with its render's name is the
-    owner's own and stays."""
+def test_the_missing_file_purge_keeps_a_binned_pictures_thumbnail(server, tmp_path):
+    """The Scrapheap shows the thumbnail; emptying it removes the thumbnail.
+    A file beside the picture with its render's name is the owner's own and
+    stays."""
     folder_dir = str(tmp_path / "refs")
     folder_id = _make_folder(server, folder_dir)
     owners = _make_image(
@@ -1481,7 +1672,7 @@ def test_the_missing_file_purge_removes_a_purged_pictures_thumbnail(server, tmp_
 
     os.remove(gone)
     assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
-    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(thumbnail)
     assert os.path.isfile(owners)
 
 
@@ -1529,16 +1720,16 @@ def _held_in_an_emptied_subfolder(server, folder_dir, monkeypatch):
     return folder_id, pic
 
 
-def test_a_scan_drops_the_hold_on_a_picture_it_deletes(server, tmp_path, monkeypatch):
+def test_a_scan_drops_the_hold_on_a_picture_it_bins(server, tmp_path, monkeypatch):
     folder_dir = str(tmp_path / "refs")
     folder_id, pic = _held_in_an_emptied_subfolder(server, folder_dir, monkeypatch)
 
     _run_scan(server, folder_id, folder_dir)
-    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert _scrapheap_state(server, pic.id)[0] is True
     assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
 
 
-def test_the_missing_file_purge_drops_the_hold_on_a_picture_it_deletes(
+def test_the_missing_file_purge_drops_the_hold_on_a_picture_it_bins(
     server, tmp_path, monkeypatch
 ):
     _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"), monkeypatch)
@@ -1612,7 +1803,12 @@ def test_the_purge_sweep_keeps_a_picture_moved_after_it_looked(server, tmp_path)
         "set_ids": [set_id],
         "tags": ["mira"],
     }, "a row pointed at a live file after the sweep read it must not be purged"
-    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert result == {
+        "purged": 0,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [],
+    }, result
     assert _ledger_rows(server, original) == [], (
         "a purge that did not happen must not bar the old path from import"
     )
@@ -1656,7 +1852,12 @@ def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
         "set_ids": [set_id],
         "tags": ["mira"],
     }, "a row whose file is back must not be purged"
-    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert result == {
+        "purged": 0,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [],
+    }, result
     assert _ledger_rows(server, original) == [], (
         "a purge that did not happen must not bar the path from import"
     )
@@ -1704,7 +1905,12 @@ def test_the_purge_sweep_keeps_the_rows_of_a_folder_that_dropped_before_its_writ
         os.rename(away, folder_dir)
 
     assert answers == [False], "the share must answer the location check"
-    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert result == {
+        "purged": 0,
+        "repaired": 0,
+        "deferred": 0,
+        "scrapheaped_picture_ids": [],
+    }, result
     assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)), (
         "a row in a folder that dropped before the purge must be kept"
     )
@@ -1835,7 +2041,7 @@ def test_the_scan_asks_about_a_folder_after_its_last_look_in_it(
     assert answers == [False], "the share must answer the location check"
     [back] = set(parked) - set(deleted)
     assert sorted(
-        os.path.basename(p.file_path) for p in _pictures(server, folder_dir)
+        os.path.basename(p.file_path) for p in _live(server, folder_dir)
     ) == sorted(["kept.png", os.path.basename(back)]), (
         "a file still on the share must keep its row"
     )

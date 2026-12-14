@@ -2005,6 +2005,9 @@ _PICTURE_METADATA_FIELDS = {
     "text_score",
     "thumbnail_height",
     "thumbnail_width",
+    # A copy of ``deleted_at``, set while a picture whose file vanished waits in
+    # the Scrapheap: a time, naming no membership, owner, host or path.
+    "vanished_at",
     "width",
     # (B3) The workflow-library keys. Opaque content-addressed digests plus the
     # literal rule version ("v1"): no membership, no ownership, no host or path

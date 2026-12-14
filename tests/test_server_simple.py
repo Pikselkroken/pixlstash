@@ -743,11 +743,11 @@ def _ledger_flags_for(server, file_path):
     )
 
 
-def test_missing_file_purge_upgrades_kept_flag_to_removed(server, tmp_path):
-    """Change 1: a path first logged file_removed=False (removed-but-kept) that
-    is later genuinely purged must have its existing row UPGRADED to
-    file_removed=True - one row, updated not duplicated - so the ledger is
-    truthful rather than relying only on restore's missing-file net."""
+def test_missing_file_purge_leaves_the_ledger_to_the_scrapheap(server, tmp_path):
+    """The missing-file purge moves a vanished picture to the Scrapheap and
+    writes no ledger row: a file moved out of the library looks like a deleted
+    one. A kept (file_removed=False) row stays as it is until the Scrapheap
+    empties, whose writer upgrades it (see the delete-forever test below)."""
     from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 
     folder_dir = str(tmp_path / "refs_upgrade")
@@ -781,11 +781,8 @@ def test_missing_file_purge_upgrades_kept_flag_to_removed(server, tmp_path):
     result = MissingFilePurgeTask(server.vault.db, pics)._run_task()
     assert result["purged"] == 1, result
 
-    flags = _ledger_flags_for(server, abs_path)
-    assert flags == [True], (
-        f"Expected exactly one ledger row upgraded to file_removed=True, got {flags}"
-    )
-    assert server.vault.db.run_task(lambda s: s.get(Picture, pic_id)) is None
+    assert _ledger_flags_for(server, abs_path) == [False]
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic_id)).deleted is True
 
 
 def test_scrapheap_delete_forever_upgrades_stale_kept_flag(server, tmp_path):

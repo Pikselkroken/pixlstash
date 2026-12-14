@@ -533,6 +533,210 @@ def still_scrapheaped_ids_in_session(
     return {int(pid) for pid in rows if pid is not None}
 
 
+def scrapheap_vanished_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Move live pictures whose files have vanished into the Scrapheap.
+
+    The two sweeps that notice a file gone from a reachable folder, the library
+    and reference-folder scan and ``MissingFilePurgeTask``, used to delete the
+    row outright. A file the owner moved out of the library in a file manager
+    reads exactly like a deleted one, so tidying up in Explorer took the
+    picture's tags, scores, faces and set memberships with it, and the purge's
+    ``file_removed=True`` ledger row then stopped even a snapshot restore from
+    bringing them back. A soft delete keeps all of it until the Scrapheap's own
+    retention empties it, which writes the ledger then, and the owner can see
+    what went and restore it once the file is back at its path.
+
+    *decisions* are ``(picture_id, file_path)`` pairs read before this write was
+    queued. A row since repointed to another path may name a live file, so only
+    a row still at the path the sweep read is moved. A row a locked set holds is
+    left live, as the bulk delete leaves it, and a row already in the Scrapheap
+    is left to its retention.
+
+    ``vanished_at`` is stamped with the same time as ``deleted_at``, so the scan
+    can tell these pictures from ones the owner binned and bring them back once
+    the file returns (:func:`restore_returned_pictures_in_session`).
+
+    Not recorded in the operation log: undoing it would bring back a card whose
+    file is still missing, and the next sweep would move it again.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs the sweep found vanished.
+        who: The sweep's name, for the log lines.
+
+    Returns:
+        The ids moved into the Scrapheap.
+    """
+    ids = [pic_id for pic_id, _ in decisions]
+    locked = locked_picture_ids(session, ids)
+    if locked:
+        logger.info(
+            "%s: keeping %d vanished picture(s) a locked set holds %s",
+            who,
+            len(locked),
+            sorted(locked),
+        )
+    deleted_at = datetime.now(timezone.utc)
+    moved: list[int] = []
+    affected_stacks: set[int] = set()
+    for pic_id, seen_path in decisions:
+        if pic_id in locked:
+            continue
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.deleted:
+            continue
+        if pic.file_path != seen_path:
+            logger.info(
+                "%s: not moving picture %d to the Scrapheap - it moved from %s "
+                "to %s after this pass read it.",
+                who,
+                pic_id,
+                seen_path,
+                pic.file_path,
+            )
+            continue
+        pic.deleted = True
+        pic.deleted_at = deleted_at
+        pic.vanished_at = deleted_at
+        session.add(pic)
+        if pic.stack_id is not None:
+            affected_stacks.add(pic.stack_id)
+        moved.append(int(pic_id))
+    for stack_id in affected_stacks:
+        normalize_stack_positions(session, stack_id)
+    session.commit()
+    if moved:
+        logger.warning(
+            "%s: moved %d picture(s) whose files are gone to the Scrapheap, "
+            "keeping their tags, scores and sets until retention empties it: %s",
+            who,
+            len(moved),
+            moved,
+        )
+    return moved
+
+
+def is_vanished(picture: Picture) -> bool:
+    """Whether a sweep put *picture* in the Scrapheap because its file vanished.
+
+    True only while ``vanished_at`` still equals ``deleted_at``: a later restore
+    clears it, and a later bin by the owner stamps a new ``deleted_at``. A stale
+    value an older build left behind therefore reads as False.
+    """
+    return bool(
+        picture.deleted
+        and picture.vanished_at is not None
+        and picture.deleted_at is not None
+        and _as_utc(picture.vanished_at) == _as_utc(picture.deleted_at)
+    )
+
+
+def take_out_of_scrapheap(picture: Picture) -> None:
+    """Clear the Scrapheap fields of a vanished picture whose file is back.
+
+    The caller re-folds the picture's stack with ``normalize_stack_positions``
+    and commits.
+    """
+    picture.deleted = False
+    picture.deleted_at = None
+    picture.vanished_at = None
+
+
+def restore_returned_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Take vanished pictures whose files are back out of the Scrapheap.
+
+    Without this a picture whose file the owner moved back would stay in the
+    Scrapheap, since the scan already knows its path and does not import it.
+    Retention would then empty it and remove the very file the owner put back.
+
+    *decisions* are ``(picture_id, file_path)`` pairs for files the scan found
+    at the path the row names. Only a picture :func:`is_vanished` still calls
+    vanished, at that same path, is restored: one the owner binned stays.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs whose file is on disk.
+        who: The scan's name, for the log line.
+
+    Returns:
+        The ids restored.
+    """
+    restored: list[int] = []
+    affected_stacks: set[int] = set()
+    for pic_id, seen_path in decisions:
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.file_path != seen_path or not is_vanished(pic):
+            continue
+        take_out_of_scrapheap(pic)
+        session.add(pic)
+        if pic.stack_id is not None:
+            affected_stacks.add(pic.stack_id)
+        restored.append(int(pic_id))
+    for stack_id in affected_stacks:
+        normalize_stack_positions(session, stack_id)
+    session.commit()
+    if restored:
+        logger.info(
+            "%s: the files of %d picture(s) moved to the Scrapheap when they "
+            "vanished are back; restored them: %s",
+            who,
+            len(restored),
+            restored,
+        )
+    return restored
+
+
+def forget_replaced_vanished_pictures_in_session(
+    session: Session, decisions: list[tuple[int, str]], who: str
+) -> list[int]:
+    """Delete vanished pictures whose path now holds a different file.
+
+    The scan knows a vanished picture's path, so a new file put there would
+    never be imported while the row holds it, and Delete forever would later
+    remove that new file as the row's own. The row gives the path up instead,
+    as the scan did before vanished pictures went to the Scrapheap: no ledger
+    row, since the path now holds a live file. Its curation is lost; the file
+    it described was not seen again.
+
+    Only a row :func:`is_vanished` still calls vanished, at the path read, and
+    not frozen by a locked set, is deleted.
+
+    Args:
+        session: An open write session; committed here.
+        decisions: ``(picture_id, file_path)`` pairs whose path holds a file
+            with different content.
+        who: The scan's name, for the log line.
+
+    Returns:
+        The ids deleted.
+    """
+    locked = locked_picture_ids(session, [pic_id for pic_id, _ in decisions])
+    deleted: list[int] = []
+    for pic_id, seen_path in decisions:
+        if pic_id in locked:
+            continue
+        pic = session.get(Picture, pic_id)
+        if pic is None or pic.file_path != seen_path or not is_vanished(pic):
+            continue
+        session.delete(pic)
+        deleted.append(int(pic_id))
+    session.commit()
+    if deleted:
+        logger.warning(
+            "%s: a different file now sits at the path of %d picture(s) that "
+            "were in the Scrapheap because their files vanished; deleted them so "
+            "the new file is imported: %s",
+            who,
+            len(deleted),
+            deleted,
+        )
+    return deleted
+
+
 def restore_pictures(
     vault,
     picture_ids: Optional[list[int]],
@@ -580,6 +784,7 @@ def restore_pictures(
             # the CURRENT stay in the scrapheap only; a re-delete writes a
             # fresh one.
             pic.deleted_at = None
+            pic.vanished_at = None
             session.add(pic)
             if pic.stack_id is not None:
                 affected_stack_ids.add(pic.stack_id)

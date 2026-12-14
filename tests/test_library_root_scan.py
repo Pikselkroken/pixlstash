@@ -117,6 +117,12 @@ def _managed(server, prefix):
     )
 
 
+def _live_managed(server, prefix):
+    """``_managed`` without the Scrapheap: a picture whose file vanished goes
+    there rather than being deleted."""
+    return [p for p in _managed(server, prefix) if not p.deleted]
+
+
 def _tag(server, picture_id, tag):
     def _add(session: Session):
         session.add(Tag(picture_id=picture_id, tag=tag))
@@ -232,7 +238,8 @@ def test_a_vanished_pictures_renders_are_not_served_for_the_next_file_there(
 ):
     """A cached render is used while it is not older than the picture, so one
     left at a moved or deleted picture's old name is served for an older file
-    put there."""
+    put there. A deleted picture waits in the Scrapheap with its renders, and
+    gives them up with its path when a different file arrives there."""
     root = server.vault.image_root
     folder = os.path.join(root, f"rehome-{vanish}")
     old = _make_image(os.path.join(folder, "a.png"), (red, 1, 1))
@@ -255,9 +262,9 @@ def test_a_vanished_pictures_renders_are_not_served_for_the_next_file_there(
     else:
         os.remove(old)
     _run_root_scan(server)
-    left_behind = [r for r in renders if os.path.exists(r)]
     _make_image(old, (red, 5, 5))
     _run_root_scan(server)
+    left_behind = [r for r in renders if os.path.exists(r)]
     (newcomer,) = [
         p for p in _managed(server, f"rehome-{vanish}/") if p.id not in known
     ]
@@ -322,7 +329,7 @@ def test_a_file_deleted_from_the_root_drops_its_row(server):
     os.remove(path)
     _run_root_scan(server)
 
-    assert [p.file_path for p in _managed(server, "gone/")] == ["gone/keep.png"]
+    assert [p.file_path for p in _live_managed(server, "gone/")] == ["gone/keep.png"]
     assert os.path.isfile(keeper)
 
 
@@ -342,7 +349,7 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name(server):
     os.rename(c, renamed)
     _run_root_scan(server)
 
-    after = {p.id: p.file_path for p in _managed(server, "rnd-gone/")}
+    after = {p.id: p.file_path for p in _live_managed(server, "rnd-gone/")}
     assert after == {c_id: f"rnd-gone/a{ORIENTED_CACHE_SUFFIX}.png"}
     assert os.path.isfile(renamed)
 
@@ -361,7 +368,7 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
     os.remove(copy)
     _run_root_scan(server)
 
-    assert [p.file_path for p in _managed(server, "unfollowed-gone/")] == [
+    assert [p.file_path for p in _live_managed(server, "unfollowed-gone/")] == [
         "unfollowed-gone/keep.png"
     ]
     assert os.path.isfile(renamed)
@@ -370,8 +377,8 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server
 def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
     """The scan never indexes a legacy thumbnail's name, so a picture renamed
     there is not followed, and its file stays. A file at a deleted picture's
-    legacy thumbnail name stays too: it may be another tool's. Its cached
-    thumbnail goes."""
+    legacy thumbnail name stays too: it may be another tool's. The picture
+    goes to the Scrapheap, which shows its cached thumbnail."""
     root = server.vault.image_root
     folder = os.path.join(root, "legacy-thumb-gone")
     a = _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
@@ -393,11 +400,11 @@ def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server)
     _run_root_scan(server)
     assert os.path.isfile(sibling)
 
-    assert [p.file_path for p in _managed(server, "legacy-thumb-gone/")] == [
+    assert [p.file_path for p in _live_managed(server, "legacy-thumb-gone/")] == [
         "legacy-thumb-gone/keep.png"
     ]
     assert os.path.isfile(renamed)
-    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(thumbnail)
 
 
 def test_delete_forever_keeps_a_picture_renamed_to_its_render_name(server):
@@ -844,7 +851,7 @@ def test_unsupported_file_row_is_kept_until_file_is_deleted(server):
     os.remove(legacy_path)
     _run_root_scan(server)
 
-    assert _managed(server, "odd/photo.mpo") == []
+    assert _live_managed(server, "odd/photo.mpo") == []
     assert os.path.isfile(keeper)
 
 

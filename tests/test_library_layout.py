@@ -3310,9 +3310,10 @@ def test_a_file_the_owner_moved_back_is_queued_for_review_not_only_repointed(lib
     assert [item["picture_id"] for item in offered] == [picture_id]
 
 
-def test_a_file_the_owner_really_deleted_is_still_purged(library):
+def test_a_file_the_owner_really_deleted_is_still_binned(library):
     """The guard must not become a blanket exemption: with no journal row
-    naming the path, a missing file is a deletion and is recorded as one."""
+    naming the path, a missing file's picture goes to the Scrapheap. The
+    ledger waits for the Scrapheap to empty."""
     session, root = library["session"], library["root"]
     picture_id = _plant(library, "0003.png")
     os.remove(os.path.join(root, "0003.png"))
@@ -3321,9 +3322,8 @@ def test_a_file_the_owner_really_deleted_is_still_purged(library):
 
     assert result["purged"] == 1
     assert result["repaired"] == 0
-    assert session.get(Picture, picture_id) is None
-    logged = session.exec(select(DeletedFileLog)).all()
-    assert [row.file_removed for row in logged] == [True]
+    assert session.get(Picture, picture_id).deleted is True
+    assert session.exec(select(DeletedFileLog)).all() == []
 
 
 def test_another_pictures_journal_row_at_the_same_path_is_not_repair_evidence(
@@ -3351,7 +3351,7 @@ def test_another_pictures_journal_row_at_the_same_path_is_not_repair_evidence(
 
     assert result["purged"] == 1
     assert result["repaired"] == 0
-    assert session.get(Picture, later) is None
+    assert session.get(Picture, later).deleted is True
     assert session.get(Picture, earlier).file_path == "2024 Shoots/Mira/0005.png"
 
 

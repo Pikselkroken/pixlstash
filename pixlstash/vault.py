@@ -464,8 +464,9 @@ class Vault:
             # method rather than the vault, to keep the finders' surface to what
             # they actually use.
             notifier=self.notify,
-            # The two sweeps that delete pictures revoke their share links on
-            # the spot, before anything can take the ids.
+            # The two sweeps that move vanished pictures to the Scrapheap revoke
+            # their share links on the spot: a link does not follow a picture
+            # into the Scrapheap.
             revoke_share_links=self.revoke_share_links,
             # The purge judges a missing file by the library folder holding it.
             reference_folder_roots=lambda: self.reference_folder_roots(validated=False),
@@ -2148,6 +2149,25 @@ class Vault:
             or (task.type == "FaceModelRefreshTask" and result.get("picture_ids"))
         ):
             self.likeness_rankings.clear()
+
+        if task.type in ("ReferenceFolderScanTask", "MissingFilePurgeTask"):
+            # A picture whose file vanished goes to the Scrapheap, and comes back
+            # out when its file returns. Announced as the grid's own Delete and
+            # Restore are, so open grids drop or re-insert the cards.
+            for key, change_kind in (
+                ("scrapheaped_picture_ids", "removed"),
+                ("returned_picture_ids", "restored"),
+            ):
+                changed = result.get(key) or []
+                if changed:
+                    self.notify(
+                        EventType.CHANGED_PICTURES,
+                        {
+                            "picture_ids": changed,
+                            "origin_client_id": None,
+                            "change_kind": change_kind,
+                        },
+                    )
 
         if task.type == "ReferenceFolderScanTask":
             imported_ids = result.get("imported_picture_ids") or []
