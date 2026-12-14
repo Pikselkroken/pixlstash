@@ -1258,6 +1258,55 @@ def test_delete_forever_skips_a_locked_stack_sibling(server, tmp_path):
     assert os.path.isfile(sibling_path)
 
 
+def test_delete_forever_of_the_last_member_deletes_the_stack(server, tmp_path):
+    """A stack goes with its last picture row, and not before.
+
+    Purging one member leaves the stack for the scrapheaped member still in
+    it, since a restore puts that member back there. Purging the last one
+    deletes the stack row instead of leaving it with no members.
+    """
+    client = _client(server)
+    first_id, _ = _make_reference_picture(
+        server, str(tmp_path / "a"), "a.png", allow_delete=True
+    )
+    second_id, _ = _make_reference_picture(
+        server, str(tmp_path / "b"), "b.png", allow_delete=True
+    )
+
+    def _stack(session: Session):
+        stack = PictureStack()
+        session.add(stack)
+        session.commit()
+        session.refresh(stack)
+        for pos, pid in enumerate((first_id, second_id)):
+            pic = session.get(Picture, pid)
+            pic.stack_id = stack.id
+            pic.stack_position = pos
+            session.add(pic)
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_stack)
+    for pid in (first_id, second_id):
+        delete_resp = client.delete(f"/pictures/{pid}")
+        assert delete_resp.status_code == 200, delete_resp.text
+
+    def _stack_row(session: Session):
+        return session.get(PictureStack, stack_id)
+
+    body = _delete_forever(client, False, ids=[first_id])
+    assert body["deleted_count"] == 1, body
+    assert server.vault.db.run_task(_stack_row) is not None, (
+        "A stack must outlive a purge while a scrapheaped member still holds it"
+    )
+
+    body = _delete_forever(client, False, ids=[second_id])
+    assert body["deleted_count"] == 1, body
+    assert server.vault.db.run_task(_stack_row) is None, (
+        "Purging a stack's last member must delete the stack row too"
+    )
+
+
 def test_delete_forever_still_destroys_everything_it_should(server, tmp_path):
     """Over-blocking regression guard: with nothing locked, behaviour is
     unchanged from before the lock check existed."""

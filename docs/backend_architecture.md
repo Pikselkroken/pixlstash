@@ -1123,6 +1123,15 @@ CharacterProjectMember     (character ↔ project, many-to-many)
 PictureSetProjectMember    (picture set ↔ project, many-to-many)
 ```
 
+**A stack goes with its last picture row.** Migration `0168` puts a trigger on
+`picture` (`trg_picturestack_drop_when_empty`): when a delete leaves no row,
+live or scrapheaped, with that `stack_id`, the `picturestack` row is deleted.
+SQLite fires it on every delete of a picture row, whichever code path issues
+it (delete-forever, the retention and missing-file purges, reference-folder
+scans and removal, restore). Taking a member out of a
+stack is an update, and the code that does it deletes the emptied row itself
+(`delete_emptied_stacks`, the dissolve in `routes/stacks.py`).
+
 **Multi-project characters and picture sets (issue #125, v1.9).** A character or
 picture set may belong to **several** projects. The join tables above are the read
 model; the scalar `Character.project_id` / `PictureSet.project_id` foreign keys

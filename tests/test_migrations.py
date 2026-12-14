@@ -2537,6 +2537,7 @@ def _schema_and_rows(conn, known=None):
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
             if not names_a_new_table(row)
+            and (known is None or row[1] not in _DEPENDENTS_ADDED_AFTER_0156)
         ),
         "columns": columns,
         "foreign_keys": {
@@ -2561,6 +2562,9 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+
+# Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
+_DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
