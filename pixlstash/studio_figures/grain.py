@@ -5,7 +5,10 @@ real location photo, the plain areas (walls, floors with no big edge) carry a
 fine texture: camera grain and the paper or plaster texture. ``spectrum``
 measures how strong that texture is at each size, as a radial power spectrum
 per channel (Y, Cb, Cr), and ``add_grain`` adds noise with that spectrum to a
-picture. Nothing is written by a language model, and everything runs on the CPU.
+picture, at STRENGTH, with the face ovals left out (idea 186). The research
+puts it on the people only, after the real room is put back around them; the
+Studio does not put the room back yet, so the drawn room takes it too.
+Nothing is written by a language model, and everything runs on the CPU.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from pixlstash.pixl_logging import get_logger
 logger = get_logger(__name__)
 
 T = 64  # plain 64 px tiles
+STRENGTH = 0.87  # the grain on the people, as a share of the location's own (idea 186)
 _WIN = np.outer(np.hanning(T), np.hanning(T))
 _fy, _fx = np.meshgrid(np.fft.fftfreq(T), np.fft.fftfreq(T), indexing="ij")
 _RAD = np.hypot(_fx, _fy) / 0.5  # 1 = Nyquist (2 px period); 0.5 = 4 px; 0.25 = 8 px
@@ -95,15 +99,21 @@ def spectrum(frame: Image.Image) -> dict:
 
 
 def add_grain(
-    picture: Image.Image, spec: dict, seed: int, k: float = 1.0
+    picture: Image.Image,
+    spec: dict,
+    seed: int,
+    k: float = 1.0,
+    where: np.ndarray | None = None,
 ) -> Image.Image:
-    """Add noise with the measured fine spectrum to a picture (the same everywhere).
+    """Add noise with the measured fine spectrum to a picture.
 
     Args:
         picture: The RGB picture to grain.
         spec: The dict from spectrum().
         seed: The seed of the noise, so the same seed gives the same grain.
         k: The amplitude: 1.0 is the location's own level.
+        where: How much of the grain each pixel takes, 0 to 1, as a
+            (height, width) array. None: all of it, everywhere.
 
     Returns:
         A new RGB picture.
@@ -118,9 +128,10 @@ def add_grain(
         (rad - 0.2) / 0.05, 0, 1
     )  # nothing coarser than 10 px, full from 8 px
     X = _ycc(rgb)
+    weight = k if where is None else k * np.asarray(where, np.float64)
     for c in range(3):
         amp = np.sqrt(np.interp(rad, mids, spec["power"][c])) * taper
-        X[..., c] += k * np.real(
+        X[..., c] += weight * np.real(
             np.fft.ifft2(np.fft.fft2(rng.normal(0, 1, (h, w))) * amp)
         )
     return Image.fromarray(np.clip(np.round(_rgb_of(X)), 0, 255).astype(np.uint8))

@@ -7,12 +7,14 @@ from PIL import Image
 
 from pixlstash.studio_figures.grain import add_grain, spectrum
 from pixlstash.studio_figures.light import combine
+from pixlstash.studio_figures import room as room_mod
 from pixlstash.studio_figures.room import (
     Room,
     load_room,
     ransac_line,
     save_room,
     vanishing_point,
+    with_layout_camera,
 )
 
 
@@ -138,6 +140,18 @@ def test_add_grain_is_deterministic_by_seed_and_keeps_shape():
     assert not np.array_equal(np.asarray(a), np.asarray(c))
 
 
+def test_add_grain_leaves_out_what_where_leaves_out():
+    pic = _noise_picture(seed=4, size=(128, 96))
+    where = np.ones((96, 128))
+    where[:, :64] = 0  # the left half: a face oval
+    out = np.asarray(
+        add_grain(pic, spectrum(_noise_picture(seed=5)), seed=1, where=where)
+    )
+    before = np.asarray(pic)
+    assert np.array_equal(out[:, :64], before[:, :64])
+    assert not np.array_equal(out[:, 64:], before[:, 64:])
+
+
 def test_add_grain_with_zero_strength_gives_the_same_picture():
     pic = _noise_picture(seed=4, size=(128, 96))
     out = add_grain(pic, spectrum(_noise_picture(seed=5)), seed=1, k=0.0)
@@ -193,3 +207,64 @@ def test_combine_builds_the_template_from_hand_made_readings(
     assert out["sentence"] == sentence
     assert out["side_from"] in ("window", "none")
     assert out["softness"] in ("soft", "clear but soft-edged")
+
+
+def _camera_room(eye_m: float, f_px: float, with_depth: bool = True) -> Room:
+    room = _room(with_depth)
+    room.width, room.height, room.vp_y = 2000, 1000, 400.0
+    room.eye_m, room.f_px = eye_m, f_px
+    return room
+
+
+# A box from row 600 to row 900, horizon at 400: a 1.7 m person seen from 1.7 * 500 / 300 m.
+_BOXES = [(600.0, 900.0)]
+
+
+def test_a_believable_camera_is_kept():
+    room = _camera_room(eye_m=1.6, f_px=1400.0)  # 71 degrees across
+    assert with_layout_camera(room, _BOXES) == (room, None)
+
+
+@pytest.mark.parametrize(
+    ("eye_m", "f_px", "f_after"),
+    [
+        (4.2, 1400.0, 1400.0),  # too high: only the height is replaced
+        (0.6, 1400.0, 1400.0),  # too low
+        (1.6, 500.0, room_mod.FOCAL_PER_WIDTH * 2000),  # 127 degrees: the focal too
+        (1.6, 3000.0, room_mod.FOCAL_PER_WIDTH * 2000),  # 37 degrees
+    ],
+)
+def test_an_unbelievable_camera_is_read_from_the_layout_boxes(eye_m, f_px, f_after):
+    room = _camera_room(eye_m=eye_m, f_px=f_px)
+    after, note = with_layout_camera(room, _BOXES)
+    assert after.eye_m == pytest.approx(room_mod.LAYOUT_HEIGHT_M * 500 / 300)
+    assert after.f_px == pytest.approx(f_after)
+    assert note and "people's boxes" in note
+    # Depth Pro's depth belongs to the camera it measured: it goes with it.
+    assert after.depth_m is None and room.depth_m is not None
+    assert room.eye_m == eye_m  # the cached room is not changed
+
+
+def test_a_camera_height_from_odd_boxes_is_held_to_a_person_s_range():
+    room = _camera_room(eye_m=4.2, f_px=1400.0)
+    low, _ = with_layout_camera(
+        room, [(880.0, 900.0)]
+    )  # a tiny box far below the horizon
+    high, _ = with_layout_camera(
+        room, [(100.0, 410.0)]
+    )  # a giant box with its feet at the horizon
+    assert (
+        low.eye_m == room_mod.EYE_RANGE_M[1] and high.eye_m == room_mod.EYE_RANGE_M[0]
+    )
+
+
+def test_no_measured_camera_is_read_from_the_layout_boxes():
+    room = _camera_room(eye_m=1.5, f_px=1400.0, with_depth=False)
+    after, note = with_layout_camera(room, _BOXES + [(500.0, 700.0)])
+    assert after.eye_m == pytest.approx(np.median([1.7 * 500 / 300, 1.7 * 300 / 200]))
+    assert "no camera was measured" in note
+
+
+def test_boxes_above_the_horizon_say_nothing_about_the_camera():
+    room = _camera_room(eye_m=4.2, f_px=1400.0)
+    assert with_layout_camera(room, [(100.0, 300.0)]) == (room, None)

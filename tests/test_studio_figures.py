@@ -36,12 +36,12 @@ def test_the_words_are_the_three_parts_and_the_fixed_glue():
     assert words["background"].startswith(prompt.BACKGROUND)
     # Each region's head is its own <Picture 2>.
     assert words["person1"].startswith("Ben is the person in <Picture 2>.")
-    assert prompt.head_swap_words(people[0]) == prompt.HEAD_SWAP
-    assert prompt.head_swap_words(people[1]).endswith(prompt.NO_GLASSES)
+    assert prompt.face_edit_words(people[0]) == prompt.FACE_EDIT
+    assert prompt.face_edit_words(people[1]).endswith(prompt.NO_GLASSES)
     assert prompt.clause("Ann", "") == ""
 
 
-def test_the_render_graph_has_a_region_per_person_for_the_first_two_steps():
+def test_the_render_graph_has_a_region_per_person_for_the_first_15_steps():
     base = graphs.template(graphs.RENDER)
     words = {"main": "M", "background": "B", "person0": "P0", "person1": "P1"}
     g = graphs.render_graph(
@@ -65,10 +65,13 @@ def test_the_render_graph_has_a_region_per_person_for_the_first_two_steps():
     )
     assert g["rmb_p1"]["inputs"]["width"] == 1920 - (1728 - 24)
     early, late = g["ks_early"]["inputs"], g["ks"]["inputs"]
-    assert (early["start_at_step"], early["end_at_step"]) == (0, 2)
+    assert (early["start_at_step"], early["end_at_step"]) == (0, 15)
     assert early["positive"] == ["cc1", 0] and early["latent_image"] == ["enc_bg", 2]
     assert late["latent_image"] == ["ks_early", 0] and late["add_noise"] == "disable"
-    assert late["start_at_step"] == 2 and early["noise_seed"] == late["noise_seed"] == 7
+    assert (
+        late["start_at_step"] == 15 and early["noise_seed"] == late["noise_seed"] == 7
+    )
+    assert late["steps"] == 25
     assert g["save"]["class_type"] == "PreviewImage"
     assert "h0" in g and base["q_enc"]["inputs"]["prompt"] != "M"  # base untouched
     with pytest.raises(ValueError):
@@ -84,10 +87,15 @@ def test_the_render_graph_has_a_region_per_person_for_the_first_two_steps():
         )
 
 
-def test_the_head_swap_graph_fills_its_two_pictures_and_words():
-    g = graphs.swap_graph(
-        graphs.template(graphs.HEAD_SWAP), crop="a.png", ref="b.png", words="W", seed=3
+def test_the_face_edit_graph_fills_its_two_pictures_and_words_and_loads_no_lora():
+    g = graphs.face_graph(
+        graphs.template(graphs.FACE_EDIT), crop="a.png", ref="b.png", words="W", seed=3
     )
+    assert not any(
+        "Adapter" in node["class_type"] or "Lora" in node["class_type"]
+        for node in g.values()
+    )
+    assert g["q_cache"]["inputs"]["model"] == ["q_unet", 0]
     assert (
         g["crop"]["inputs"]["image"] == "a.png"
         and g["ref"]["inputs"]["image"] == "b.png"
@@ -107,11 +115,8 @@ def test_the_swap_crop_stays_in_the_picture_and_the_mask_is_soft():
     det = swap.figure_det([0.5, 0.05, 0.6, 0.9])
     assert det == pytest.approx([0.47, 0.0, 1.0, 0.95])
     im = Image.new("RGB", (1920, 1088), (10, 20, 30))
-    out = np.asarray(
-        swap.paste(
-            im, [(face, crop, Image.new("RGB", (swap.SIDE, swap.SIDE), (250, 0, 0)))]
-        )
-    )
+    edited = Image.new("RGB", (swap.SIDE, swap.SIDE), (250, 0, 0))
+    out = np.asarray(swap.paste(im, [(face, crop, edited, swap.BIG)]))
     x0, y0, x1, y1 = crop
     inside = out[y0:y1, x0:x1]
     # The face's middle takes the swap; outside the crop nothing moves.
@@ -124,6 +129,36 @@ def test_the_swap_crop_stays_in_the_picture_and_the_mask_is_soft():
     rest = out.copy()
     rest[y0:y1, x0:x1] = (10, 20, 30)
     assert (rest == (10, 20, 30)).all()
+
+
+def test_headwear_pastes_the_face_only_up_to_the_brows():
+    face = [0.45, 0.40, 0.55, 0.60]
+    crop = swap.crop_box(face, 1000, 1000)
+    W = H = 1000
+    big = swap.ovals((W, H), [(face, crop, None, swap.BIG)])
+    brow = swap.ovals((W, H), [(face, crop, None, swap.BROW)])
+    centre = (500, 500)  # the face's middle takes the face either way
+    assert big[centre] == pytest.approx(1, abs=1e-3)
+    assert brow[centre] == pytest.approx(1, abs=1e-3)
+    forehead = (round(0.40 * H - 0.5 * 0.2 * H), 500)  # half a face above the box
+    assert big[forehead] > 0.9 and brow[forehead] == 0
+    assert not swap.ovals((W, H), []).any()
+
+
+@pytest.mark.parametrize(
+    ("outfit", "headwear"),
+    [
+        ("A red baseball cap and a grey hoodie", True),
+        ("Black coat, wool hats", True),
+        ("A long cape over a white dress", False),
+        ("A raincoat with the hood up", True),
+        ("A hoodie with the hood down", False),
+        ("A dress with cap sleeves", False),
+        ("", False),
+    ],
+)
+def test_headwear_is_read_from_the_outfit_by_whole_words(outfit, headwear):
+    assert prompt.wears_headwear(prompt.Person("Ann", outfit)) is headwear
 
 
 def test_the_canvas_keeps_the_frame_s_shape_at_the_research_size():

@@ -1,9 +1,8 @@
-"""Fast tests for the Studio's 3D figure builder: geometry, the turn rule, the clear-spot search, the hair rules
+"""Fast tests for the Studio's 3D figure builder: geometry, the turn rule, the sideways nudge, the hair rules
 and the depth guide. No model is loaded and anny is not needed, so these run in CI without the optional extra."""
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,43 +69,89 @@ def test_turn_rule_faces_the_other_person_and_clamps_to_35_degrees(
     assert abs(full) >= abs(turn) - 1e-9
 
 
-def test_nearest_clear_takes_the_nearest_clear_spot_not_the_spot_itself():
-    room = _room(
-        floor_cols_from=250
-    )  # only floor from column 250 on: a sole at X >= 0.25 m is on the floor
-    cam = _cam()
-    vb = np.array(
-        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.7], [0.0, 0.0, 0.5]]
-    )  # sole, head, a low point
-    ctx = dict(Z=room.depth_m.astype(np.float64), floor=room.floor, w=room.width, h=room.height,
-               taken=[], hip_z=1.0)  # fmt: skip
-    spot = np.array([0.0, 5.0])
-    assert not F._check_spot(vb, spot, ctx, cam)["clear"]
-    found, check = F._nearest_clear(vb, spot, ctx, cam)
-    assert check["clear"]
-    assert found == pytest.approx(
-        [0.3, 5.0], abs=1e-9
-    )  # 0.2 m is still off the floor; 0.3 m is the nearest
+def _ctx(room) -> dict:
+    return dict(Z=room.depth_m.astype(np.float64), floor=room.floor, w=room.width, h=room.height, hip_z=1.0)  # fmt: skip
 
 
-def test_nearest_clear_returns_none_when_no_spot_is_clear():
-    room = _room(floor_cols_from=10_000)  # no floor anywhere
-    cam = _cam()
-    vb = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.7], [0.0, 0.0, 0.5]])
-    ctx = dict(Z=room.depth_m.astype(np.float64), floor=room.floor, w=room.width, h=room.height,
-               taken=[], hip_z=1.0)  # fmt: skip
-    assert F._nearest_clear(vb, np.array([0.0, 5.0]), ctx, cam) == (None, None)
+# A sole, a head and a low point: enough body for the spot checks.
+_BODY = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.7], [0.0, 0.0, 0.5]])
 
 
-def test_gap_to_a_placed_person_makes_a_spot_unclear():
+def _with_furniture(room, cols: slice, metres: float = 5.0) -> None:
+    """A piece of furniture over *cols*, *metres* away, above the floor."""
+    room.depth_m[: 300 + 1, cols] = (
+        metres  # rows above the 5 m floor row: the low point's rows
+    )
+    room.floor[: 300 + 1, cols] = False
+
+
+def test_a_clipping_figure_is_nudged_sideways_to_the_nearest_free_spot():
     room = _room()
-    cam = _cam()
-    vb = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.7], [0.0, 0.0, 0.5]])
-    ctx = dict(Z=room.depth_m.astype(np.float64), floor=room.floor, w=room.width, h=room.height,
-               taken=[np.array([0.0, 5.3])], hip_z=1.0)  # fmt: skip
-    check = F._check_spot(vb, np.array([0.0, 5.0]), ctx, cam)
-    assert check["gap_m"] == pytest.approx(0.3)
-    assert not check["clear"]
+    # Furniture at 5 m beside the planned spot (X 0): columns 170 to 230 are X -0.15 to 0.15 m at 5 m.
+    _with_furniture(room, slice(170, 231))
+    cam, ctx = _cam(), _ctx(room)
+    spot = np.array([0.0, 5.0])
+    assert F._check_spot(_BODY, spot, ctx, cam)["clips"]
+    found, check = F._nudge(_BODY, spot, ctx, cam, others=[])
+    assert not check["clips"]
+    assert found == pytest.approx(
+        [0.2, 5.0]
+    )  # sideways only; 0.1 m still clips; right is tried first
+
+
+def test_a_nudge_never_goes_further_than_half_a_metre():
+    room = _room()
+    _with_furniture(room, slice(0, 400))  # furniture right across the room
+    assert F._nudge(_BODY, np.array([0.0, 5.0]), _ctx(room), _cam(), others=[]) == (
+        None,
+        None,
+    )
+
+
+def test_a_nudge_never_puts_a_person_behind_another():
+    room = _room()
+    _with_furniture(room, slice(170, 231))
+    cam, ctx = _cam(), _ctx(room)
+    # Someone nearer the camera, to the right: 0.2 m right would put this person behind them.
+    nearer = np.array([0.45, 3.0])
+    assert F._behind(np.array([0.2, 5.0]), [nearer], cam)
+    found, _ = F._nudge(_BODY, np.array([0.0, 5.0]), ctx, cam, others=[nearer])
+    assert found == pytest.approx([-0.2, 5.0])
+    # Someone further away is never in front.
+    assert not F._behind(np.array([0.2, 5.0]), [np.array([0.2, 8.0])], cam)
+
+
+def test_a_nudge_never_leaves_the_floor_or_hides_someone():
+    room = _room(floor_cols_from=225)  # floor only from X 0.125 m at 5 m
+    _with_furniture(room, slice(170, 231))
+    cam, ctx = _cam(), _ctx(room)
+    # Left is off the floor, so only the right is left.
+    found, _ = F._nudge(_BODY, np.array([0.0, 5.0]), ctx, cam, others=[])
+    assert found == pytest.approx([0.2, 5.0])
+    # Someone further back on the right: standing at 0.2 m would hide them.
+    further = np.array([0.4, 8.0])
+    assert F._behind(further, [np.array([0.2, 5.0])], cam)
+    assert F._nudge(_BODY, np.array([0.0, 5.0]), ctx, cam, others=[further]) == (
+        None,
+        None,
+    )
+
+
+def test_a_figure_that_covers_no_pixel_has_an_empty_box():
+    room = _guide_room(depth_rel=np.full((200, 200), 10, np.float32))
+    off_frame = _flat_figure()
+    off_frame.verts = off_frame.verts + [100.0, 0.0, 0.0]  # 100 m to the right
+    guide = F.depth_guide(room, [off_frame], size=(200, 200))
+    assert guide.boxes == [[0.0, 0.0, 0.0, 0.0]] and not guide.masks[0].any()
+    assert np.all(np.asarray(guide.image)[..., 0] == 10)
+
+
+def test_a_spot_with_no_floor_under_it_is_reported():
+    room = _room(
+        floor_cols_from=10_000
+    )  # no floor anywhere: on a stool, a shelf or a door
+    check = F._check_spot(_BODY, np.array([0.0, 5.0]), _ctx(room), _cam())
+    assert not check["on_floor"] and not check["clips"]
 
 
 @pytest.mark.parametrize(
@@ -146,17 +191,6 @@ def test_hair_style_rules(hair, kind, side, crown):
     assert style["crown_cm"] == pytest.approx(crown)
 
 
-def test_lighting_keys_map_the_five_local_changes_to_anny_arguments():
-    kw = F._lc_kwargs([0.1, 0.2, 0.3, 0.4, 0.5])
-    assert kw["measure-shoulder-dist-incr"] == 0.1
-    assert kw["hip-scale-horiz-incr"] == 0.2
-    assert kw["measure-upperarm-length-incr"] == 0.3
-    assert kw["measure-neck-height-incr"] == 0.4
-    for k in F.HEAD_KEYS:  # the head value drives all three head scales
-        assert kw[k] == 0.5
-    assert len(kw) == 7
-
-
 def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
     a = tmp_path / "a" / "ann_ref.png"
     b = tmp_path / "b" / "ann_ref.png"
@@ -165,24 +199,88 @@ def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path:
         F._unique_refs([a, b])
 
 
-def test_depth_guide_is_the_room_depth_outside_and_the_floor_line_inside_a_figure():
+def _flat_figure(metres: float = 5.0) -> F.Figure:
+    """A flat triangle *metres* in front of the camera, standing on the floor."""
+    tri = np.array([[-1.0, metres, 0.0], [1.0, metres, 0.0], [0.0, metres, 2.0]])
+    return F.Figure(name="A", verts=tri, tris=np.array([[0, 1, 2]]))
+
+
+def _guide_room(**kw):
     room = _room(w=200, h=200)
-    # a flat triangle 5 m in front of the camera: its silhouette covers about 40 by 40 pixels around the centre
-    tri = np.array([[-1.0, 5.0, 0.0], [1.0, 5.0, 0.0], [0.0, 5.0, 2.0]])
-    fig = F.Figure(name="A", verts=tri, tris=np.array([[0, 1, 2]]))
     room.vp_x, room.vp_y, room.f_px = 100.0, 100.0, 100.0
-    guide = F.depth_guide(room, [fig], size=(200, 200))
+    for k, v in kw.items():
+        setattr(room, k, v)
+    return room
+
+
+def test_depth_guide_is_the_room_depth_outside_and_the_floor_line_inside_a_figure():
+    room = _guide_room(depth_rel=np.full((200, 200), 10, np.float32))
+    guide = F.depth_guide(room, [_flat_figure()], size=(200, 200))
     mask = guide.masks[0]
     assert mask.any()
     ys, xs = np.nonzero(mask)
     assert guide.boxes[0] == pytest.approx([xs.min() / 200, ys.min() / 200, (xs.max() + 1 - xs.min()) / 200,
                                             (ys.max() + 1 - ys.min()) / 200])  # fmt: skip
-    arr = np.asarray(guide.image)
-    expected_inside = (
-        0.5 * 100.0 * 1.5 / 5.0 + 10.0
-    )  # floor_a * f * eye / Z + floor_b at Z = 5 m
-    assert np.all(arr[mask] == round(expected_inside))
-    assert np.all(arr[~mask] == 40)  # outside the silhouette nothing is touched
+    arr = np.asarray(guide.image)[..., 0]
+    # floor_a * f * eye / Z + floor_b at Z = 5 m: 25, already 15 lighter than the room's 10 but not 35.
+    assert np.all(arr[mask] == 10 + F.NEAR_LEVELS)
+    assert np.all(arr[~mask] == 10)  # outside the silhouette nothing is touched
+
+
+def test_a_figure_already_lighter_than_the_room_keeps_its_floor_line_value():
+    room = _guide_room(depth_rel=np.zeros((200, 200), np.float32), floor_b=60.0)
+    guide = F.depth_guide(room, [_flat_figure()], size=(200, 200))
+    arr = np.asarray(guide.image)[..., 0]
+    assert np.all(arr[guide.masks[0]] == round(0.5 * 100.0 * 1.5 / 5.0 + 60.0))
+
+
+def test_the_lift_is_measured_against_the_brighter_side():
+    rel = np.full((200, 200), 10, np.float32)
+    rel[:, 121:] = (
+        100  # the room just right of the figure (columns 80 to 120) is much nearer
+    )
+    room = _guide_room(depth_rel=rel)
+    guide = F.depth_guide(room, [_flat_figure()], size=(200, 200))
+    arr = np.asarray(guide.image)[..., 0]
+    assert np.median(arr[guide.masks[0]]) >= 100 + F.NEAR_LEVELS
+
+
+_TRUSTED = [{"step": "1c room depth", "status": "rule"}]
+
+
+def _furniture_in_front(room, cols: slice) -> None:
+    room.depth_m = np.full((200, 200), 50.0, np.float32)
+    room.depth_m[:, cols] = 3.0  # 3 m: in front of the figure at 5 m
+    room.depth_rel = np.full((200, 200), 10, np.float32)
+    room.depth_rel[:, cols] = 200
+
+
+def test_furniture_in_front_stays_in_front_where_the_room_depth_is_trusted():
+    room = _guide_room(steps=_TRUSTED)
+    _furniture_in_front(room, slice(95, 106))
+    guide = F.depth_guide(room, [_flat_figure()], size=(200, 200))
+    arr = np.asarray(guide.image)[..., 0]
+    mask = guide.masks[0]
+    covered = mask.copy()
+    covered[:, :95] = covered[:, 106:] = False
+    assert covered.any() and np.all(arr[covered] == 200)
+    assert np.all(arr[mask & ~covered] == 10 + F.NEAR_LEVELS)
+    # Not trusted (the floor line was not fitted): the person is drawn over it.
+    room.steps = [{"step": "1c room depth", "status": "failed"}]
+    arr = np.asarray(F.depth_guide(room, [_flat_figure()], size=(200, 200)).image)[
+        ..., 0
+    ]
+    assert np.all(arr[covered] == 10 + F.NEAR_LEVELS)
+
+
+def test_a_person_furniture_would_hide_entirely_is_drawn_over_it():
+    room = _guide_room(steps=_TRUSTED)
+    _furniture_in_front(room, slice(0, 200))
+    guide = F.depth_guide(room, [_flat_figure()], size=(200, 200))
+    arr = np.asarray(guide.image)[..., 0]
+    mask = guide.masks[0]
+    # The room is 200 everywhere, so the person is lifted past it and shows.
+    assert np.all(arr[mask] == min(255, 200 + F.NEAR_LEVELS))
 
 
 def test_two_guides_with_different_cameras_do_not_share_state():
@@ -204,23 +302,18 @@ def test_two_guides_with_different_cameras_do_not_share_state():
 
 def test_check_spot_reports_the_floor_and_depth_tests_with_their_names():
     room = _room()
-    cam = _cam()
-    vb = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.7], [0.0, 0.0, 0.5]])
-    ctx = dict(Z=room.depth_m.astype(np.float64), floor=room.floor, w=room.width, h=room.height,
-               taken=[], hip_z=1.0)  # fmt: skip
-    check = F._check_spot(vb, np.array([0.0, 5.0]), ctx, cam)
+    check = F._check_spot(_BODY, np.array([0.0, 5.0]), _ctx(room), _cam())
     assert {
         "in_frame",
         "sole_floor",
         "sole_depth",
         "inside",
         "front",
-        "gap_m",
-        "clear",
+        "on_floor",
+        "clips",
     } <= set(check)
-    assert check["clear"]
+    assert check["on_floor"] and not check["clips"]
     assert check["sole_floor"] == 1.0 and check["sole_depth"] == 1.0
-    assert math.isfinite(check["gap_m"])
 
 
 def test_an_uncut_picture_s_coat_wins_over_a_cut_one():

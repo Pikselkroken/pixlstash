@@ -1,8 +1,10 @@
-"""The head swap's pictures (#546, as the research's idea 102 runs it).
+"""The face step's pictures (ideas 192, 212 and 270; the crop and paste as idea 102 runs them).
 
 Each person's face is found in the render, cut out as a square three faces
-wide at 1024 px, swapped by the head swap workflow with the person's own head
-picture, and pasted back through a wide ellipse with a 16 px blend.
+wide at 1024 px, given the person's own face by the face edit workflow, and
+pasted back through an oval with a 16 px blend: a wide one over head and hair,
+or one that stops at the brows when the outfit puts something on the head, so
+the hat the render drew stays (idea 230).
 
 The research found each drawn person with a YOLO person detector first. Here
 the person's own 3D figure box stands in for that box: the render draws each
@@ -35,6 +37,7 @@ CROP_FACES = 3.0  # the crop is this many face sizes wide
 REF_SIDE = 704  # the head picture the swap is given
 HEAD_SIDE = 768  # the head picture the render is given
 BIG = dict(width=2.4, above=1.0, below=0.3)  # the paste-back ellipse, in face sizes
+BROW = dict(BIG, above=0.0)  # the same, stopping at the face box's top: about the brows
 BLEND_PX = 16
 # How far past its figure's box a drawn person may reach, as shares of the box.
 ROOM_ABOVE, ROOM_SIDE = 0.10, 0.05
@@ -136,13 +139,15 @@ def crop_box(face: list[float], W: int, H: int) -> list[int]:
     return [x0, y0, x0 + side, y0 + side]
 
 
-def blend_mask(face: list[float], W: int, H: int, crop: list[int]) -> np.ndarray:
-    """The paste-back mask at SIDE px: a wide ellipse over head and hair with
-    a soft 16 px edge (at the picture's own scale)."""
+def blend_mask(
+    face: list[float], W: int, H: int, crop: list[int], shape: dict = BIG
+) -> np.ndarray:
+    """The paste-back mask at SIDE px: an ellipse of *shape* (BIG or BROW)
+    with a soft 16 px edge (at the picture's own scale)."""
     fx0, fx1, fy0, fy1 = face[0] * W, face[2] * W, face[1] * H, face[3] * H
     fw, fh = fx1 - fx0, fy1 - fy0
-    top, bot = fy0 - BIG["above"] * fh, fy1 + BIG["below"] * fh
-    cx, cy, w, h = (fx0 + fx1) / 2, (top + bot) / 2, BIG["width"] * fw, bot - top
+    top, bot = fy0 - shape["above"] * fh, fy1 + shape["below"] * fh
+    cx, cy, w, h = (fx0 + fx1) / 2, (top + bot) / 2, shape["width"] * fw, bot - top
     k = SIDE / (crop[2] - crop[0])
     lx, ly = round((cx - crop[0]) * k), round((cy - crop[1]) * k)
     sw, sh = round(w * k) // 2 * 2, round(h * k) // 2 * 2
@@ -163,21 +168,40 @@ def close_crop(im: Image.Image, crop: list[int]) -> Image.Image:
     return im.crop(tuple(crop)).resize((SIDE, SIDE), Image.LANCZOS)
 
 
+def _mask_at(face: list[float], W: int, H: int, crop: list[int], shape: dict):
+    """The paste-back mask at the crop's own size in the picture."""
+    side = crop[2] - crop[0]
+    a = blend_mask(face, W, H, crop, shape)
+    return np.asarray(
+        Image.fromarray(a).resize((side, side), Image.BILINEAR), np.float32
+    )
+
+
 def paste(
-    im: Image.Image, swaps: list[tuple[list[float], list[int], Image.Image]]
+    im: Image.Image, edits: list[tuple[list[float], list[int], Image.Image, dict]]
 ) -> Image.Image:
-    """*im* with each ``(face, crop, swapped)`` pasted back through its mask."""
+    """*im* with each ``(face, crop, edited, shape)`` pasted back through its mask."""
     W, H = im.size
     px = np.asarray(im.convert("RGB"), np.float32).copy()
-    for face, crop, swapped in swaps:
-        a = blend_mask(face, W, H, crop)
+    for face, crop, edited, shape in edits:
         x0, y0, x1, _ = crop
         side = x1 - x0
         r = np.asarray(
-            swapped.convert("RGB").resize((side, side), Image.LANCZOS), np.float32
+            edited.convert("RGB").resize((side, side), Image.LANCZOS), np.float32
         )
-        al = np.asarray(
-            Image.fromarray(a).resize((side, side), Image.BILINEAR), np.float32
-        )[..., None]
+        al = _mask_at(face, W, H, crop, shape)[..., None]
         px[y0 : y0 + side, x0:x1] = al * r + (1 - al) * px[y0 : y0 + side, x0:x1]
     return Image.fromarray(np.clip(px, 0, 255).round().astype(np.uint8))
+
+
+def ovals(size: tuple[int, int], edits: list[tuple]) -> np.ndarray:
+    """Every pasted face's mask over a *size* picture, 0 to 1: where the grain
+    is left out (idea 186)."""
+    W, H = size
+    out = np.zeros((H, W), np.float32)
+    for face, crop, _edited, shape in edits:
+        x0, y0, x1, _ = crop
+        side = x1 - x0
+        window = out[y0 : y0 + side, x0:x1]
+        np.maximum(window, _mask_at(face, W, H, crop, shape), out=window)
+    return out

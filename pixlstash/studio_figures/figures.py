@@ -1,15 +1,21 @@
 """The automatic 3D figure builder of the Studio's Qwen 2.1 scene route (research ideas 117, 102, 89 and 94).
 
-Each cast member becomes an Anny body. The body is fitted to the proportions its reference pictures show,
-posed in a relaxed stance turned towards the nearest other person, dressed in simple shells, placed on the
-floor at the planned spot and checked against the room's depth. The depth guide is drawn from the placed
-bodies, inside each body's own silhouette only.
+Each cast member becomes an Anny body of the default build (idea 242: fitting the build to the reference
+pictures adds nothing on normal builds), posed in a relaxed stance turned towards the nearest other person,
+dressed in simple shells and stood on the floor at the planned spot. The spot is kept (the owner's decision,
+ideas 226, 235 and 253): a spot with no floor under it is reported, not moved, and a figure that clips into
+the furniture beside it is nudged sideways, at most NUDGE_M, never behind another person.
+
+The depth guide is the room's depth with each body drawn in. Every body is at least NEAR_LEVELS grey levels
+lighter than the room beside it, and furniture truly in front of a body stays in front where the room's depth
+can be trusted (ideas 236, 237 and 261).
 
 Everything is fixed code and measurement; no language model is used. Per-scene values (the camera, each
 body's local changes) are passed in as arguments, never kept in module globals, so two builds never share
 state. Only the loaded models are cached for the process.
 
 The optional packages (anny, roma, rtmlib, insightface) are imported inside the functions that need them.
+RTMW's keypoints still measure the hair and the coat; they no longer fit the build.
 """
 
 from __future__ import annotations
@@ -64,6 +70,12 @@ SKULL_ABOVE_HAIRLINE_CM = 4.5
 LONG_BELOW_CM = 8.0  # hair reaching this far below the face and neck: 'long'
 AMOUNT_NONE = 0.15  # hair pixels per face pixel below which there is no hair shell
 T_KEYPOINT = 4.0  # the keypoint score cut-off (research idea 61)
+# Placing (ideas 226, 235, 253, q54 and q57): the furthest a clipping figure is nudged sideways, the step,
+# and the half width of a body when telling whether one person stands behind another.
+NUDGE_M, NUDGE_STEP_M, BODY_HALF_M = 0.5, 0.1, 0.25
+# The depth guide (ideas 236, 237, 261 and q59): how much lighter a body is than the room beside it, how much
+# nearer the room must be to count as in front of a body, and how much of a body hidden counts as all of it.
+NEAR_LEVELS, IN_FRONT_M, HIDDEN_SHARE = 35.0, 0.25, 0.95
 
 CLOTHES_MODEL = "sayeed99/segformer_b3_clothes"
 HAIR_CLASSES = (2,)
@@ -82,6 +94,7 @@ COCO = [
 TORSO = ("l_sho", "r_sho", "l_hip", "r_hip")
 
 # Anny's pose and phenotype settings: idea 89's, with idea 94's normal weight (0.5, not 89's slim 0.4).
+# The default build: no local changes (idea 242).
 PHENO = dict(age=0.5, muscle=0.5, weight=0.5, proportions=0.5)
 OPT_BONES = [
     "upperleg01.L", "upperleg01.R", "lowerleg01.L", "lowerleg01.R", "foot.L", "foot.R",
@@ -96,12 +109,6 @@ SKIN_BARE = (
 SHOE = 1.5 * CM  # idea 94's shoes: 1.5 cm over the foot, 1.0 cm more under the sole
 SOLE = 1.0 * CM
 FLARE = (3.5 * CM, 6.5 * CM)  # idea 94's coat skirt: at the hips, at the hem
-LC_KEYS = [
-    "measure-shoulder-dist-incr", "hip-scale-horiz-incr", "measure-upperarm-length-incr",
-    "measure-neck-height-incr", "head",
-]  # fmt: skip
-HEAD_KEYS = ["head-scale-horiz-incr", "head-scale-vert-incr", "head-scale-depth-incr"]
-RATIOS = ["shoulder_w", "hip_w", "upper_arm", "eye_to_shoulder", "eye_spacing"]
 
 _MODELS: dict[str, object] = {}
 _MODELS_LOCK = threading.Lock()
@@ -192,14 +199,6 @@ def _forward(ph: dict, lc: dict, rv=None):
         local_changes_kwargs=lc,
         return_bone_ends=True,
     )
-
-
-def _lc_kwargs(x) -> dict:
-    """The five local changes (torso, hip, arm, neck, head) as Anny's keyword arguments."""
-    d = {k: x[i] for i, k in enumerate(LC_KEYS[:4])}
-    for k in HEAD_KEYS:
-        d[k] = x[4]
-    return d
 
 
 def _phenotype(p: dict, lc: dict):
@@ -657,134 +656,6 @@ def _skeleton(path: Path) -> dict:
     }
 
 
-def _ref_ratios(body: dict) -> dict:
-    """The body ratios a reference shows (keypoints scored >= T_KEYPOINT), each length over the torso."""
-
-    def ok(*ks):
-        return all(body[k][2] >= T_KEYPOINT for k in ks)
-
-    p = {k: np.array(v[:2]) for k, v in body.items()}
-    out = {}
-    if ok("l_sho", "r_sho", "l_hip", "r_hip"):
-        sh, hp = (p["l_sho"] + p["r_sho"]) / 2, (p["l_hip"] + p["r_hip"]) / 2
-        t = np.linalg.norm(sh - hp)
-        out["shoulder_w"] = np.linalg.norm(p["l_sho"] - p["r_sho"]) / t
-        out["hip_w"] = np.linalg.norm(p["l_hip"] - p["r_hip"]) / t
-        if ok("l_elb", "r_elb"):
-            out["upper_arm"] = (
-                (
-                    np.linalg.norm(p["l_elb"] - p["l_sho"])
-                    + np.linalg.norm(p["r_elb"] - p["r_sho"])
-                )
-                / 2
-                / t
-            )
-        if ok("l_eye", "r_eye"):
-            out["eye_to_shoulder"] = (sh[1] - (p["l_eye"][1] + p["r_eye"][1]) / 2) / t
-            out["eye_spacing"] = np.linalg.norm(p["l_eye"] - p["r_eye"]) / t
-    return {k: float(v) for k, v in out.items()}
-
-
-def _model_ratios(o: dict) -> dict:
-    lab = _labels()
-    hd = o["bone_heads"][0]
-
-    def g(name):
-        return hd[lab.index(name)]
-
-    sh = (g("upperarm01.L") + g("upperarm01.R")) / 2
-    hp = (g("upperleg01.L") + g("upperleg01.R")) / 2
-    t = sh[2] - hp[2]
-    return {
-        "shoulder_w": (g("upperarm01.L")[0] - g("upperarm01.R")[0]).abs() / t,
-        "hip_w": (g("upperleg01.L")[0] - g("upperleg01.R")[0]).abs() / t,
-        "upper_arm": (torch.linalg.norm(g("lowerarm01.L") - g("upperarm01.L")) + torch.linalg.norm(g("lowerarm01.R") - g("upperarm01.R"))) / 2 / t,
-        "eye_to_shoulder": ((g("eye.L")[2] + g("eye.R")[2]) / 2 - sh[2]) / t,
-        "eye_spacing": (g("eye.L")[0] - g("eye.R")[0]).abs() / t,
-        "shoulder_over_eye_spacing": (g("upperarm01.L")[0] - g("upperarm01.R")[0]).abs()
-        / (g("eye.L")[0] - g("eye.R")[0]).abs(),
-    }  # fmt: skip
-
-
-def _fit_one(ph: dict, target: dict):
-    """The five local changes (each held to -1..1) that bring the model's ratios to the reference's."""
-    keys = [k for k in RATIOS if k in target]
-    m = _body_model()
-    x = torch.zeros(5, dtype=torch.float64, requires_grad=True)
-    opt = torch.optim.Adam([x], lr=0.03)
-    for _ in range(300):
-        xc = x.clamp(-1, 1)
-        r = _model_ratios(
-            m(
-                phenotype_kwargs=ph,
-                local_changes_kwargs=_lc_kwargs(xc),
-                return_bone_ends=True,
-            )
-        )
-        loss = sum((r[k] / target[k] - 1) ** 2 for k in keys)
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-    xc = x.detach().clamp(-1, 1)
-    with torch.no_grad():
-        r = _model_ratios(
-            m(
-                phenotype_kwargs=ph,
-                local_changes_kwargs=_lc_kwargs(xc),
-                return_bone_ends=True,
-            )
-        )
-    return [float(v) for v in xc], {k: float(v) for k, v in r.items()}
-
-
-def _default_ratios(ph: dict) -> dict:
-    """Anny's own ratios with no local changes."""
-    with torch.no_grad():
-        return {k: float(v) for k, v in _model_ratios(_forward(ph, {})).items()}
-
-
-def _fit_person(p: dict, skels: dict[str, dict]):
-    """Fit the body to the reference that shows the most of itself (the torso is required). Else Anny's defaults.
-    Returns (fit record, local changes as a list of five floats)."""
-
-    def shown(b):
-        return sum(
-            b[k][2] >= T_KEYPOINT
-            for k in (
-                "l_sho",
-                "r_sho",
-                "l_hip",
-                "r_hip",
-                "l_elb",
-                "r_elb",
-                "l_eye",
-                "r_eye",
-            )
-        )
-
-    ok = [
-        (shown(b), key)
-        for key, b in skels.items()
-        if all(b[k][2] >= T_KEYPOINT for k in TORSO)
-    ]
-    ph, _ = _phenotype(p, {})
-    base = _default_ratios(ph)
-    if not ok:
-        zeros = [0.0] * 5
-        rec = dict(fit_from=None, reference={}, anny_default=base, fitted=base,
-                   local_changes=dict(zip(LC_KEYS, zeros)), phenotype=ph)  # fmt: skip
-        return rec, zeros
-    key = max(ok)[1]
-    tg = _ref_ratios(skels[key])
-    x, fitted = [0.0] * 5, dict(base)
-    for _ in range(2):  # fit, search the height phenotype with the changes, fit again
-        x, fitted = _fit_one(ph, tg)
-        ph, _ = _phenotype(p, _lc_kwargs(torch.tensor(x, dtype=torch.float64)))
-    rec = dict(fit_from=key, reference=tg, anny_default=base, fitted=fitted,
-               local_changes=dict(zip(LC_KEYS, x)), phenotype=ph)  # fmt: skip
-    return rec, x
-
-
 def _stronger_coat(coat: dict | None, ext: float, cut: bool) -> bool:
     """Whether a picture's coat measure (*ext* below the hips, *cut* by the
     picture's edge) beats the one kept so far. A garment cut by the edge shows
@@ -923,11 +794,11 @@ def _place(p: dict, v: np.ndarray, hb: np.ndarray, cam: _Camera):
 
 
 def _check_spot(vb: np.ndarray, spot: np.ndarray, ctx: dict, cam: _Camera) -> dict:
-    """Step 6's test of one spot against the room's metric depth and floor labels.
+    """The test of one spot against the room's metric depth and floor labels.
 
-    soles   the sole vertices land on floor pixels, and the room there is within 0.30 m of the sole's distance
-    inside no room surface within 0.25 m of a body vertex's distance, below the hips
-    gap     the ankle mid-points are at least 0.6 m from every person already placed
+    on_floor  the sole vertices land on floor pixels, and the room there is within 0.30 m of the sole's distance
+    clips     a room surface within 0.25 m of a body vertex's distance, below the hips (furniture beside the body)
+    front     reported only: room surfaces in front of the body, below the hips
     """
     Z, floor, w, h = ctx["Z"], ctx["floor"], ctx["w"], ctx["h"]
     P = vb + [spot[0], spot[1], 0]
@@ -947,28 +818,39 @@ def _check_spot(vb: np.ndarray, spot: np.ndarray, ctx: dict, cam: _Camera) -> di
             out["inside"] = float(
                 ((np.abs(zr - d[low]) < 0.25) & ~floor[r[low], u[low]]).mean()
             )
-            # reported only: room surfaces in front of the body
             out["front"] = float((zr < d[low] - 0.25).mean())
         else:  # nothing of the body below the hips is in the frame
             out["inside"] = out["front"] = 0.0
-    out["gap_m"] = float(min([np.linalg.norm(spot - q) for q in ctx["taken"]] + [9.9]))
-    out["clear"] = bool(out["in_frame"] > 0.95 and out["sole_floor"] >= 0.8 and out["sole_depth"] >= 0.8
-                        and out["inside"] < 0.03 and out["gap_m"] >= 0.6)  # fmt: skip
+    out["on_floor"] = bool(out["sole_floor"] >= 0.8 and out["sole_depth"] >= 0.8)
+    out["clips"] = bool(out["inside"] >= 0.03)
     return out
 
 
-def _nearest_clear(vb: np.ndarray, spot: np.ndarray, ctx: dict, cam: _Camera):
-    """The nearest clear spot on a 10 cm floor grid, up to 2 m away. Returns (spot, check) or (None, None)."""
-    cand = [
-        (math.hypot(dx, dy), dx, dy)
-        for dx in np.arange(-2.0, 2.01, 0.1)
-        for dy in np.arange(-2.0, 2.01, 0.1)
-    ]
-    for dist, dx, dy in sorted(cand):
-        if 0 < dist <= 2.0:
-            s = spot + [dx, dy]
+def _behind(spot: np.ndarray, others: list[np.ndarray], cam: _Camera) -> bool:
+    """Whether a body at *spot* stands behind one at any of *others*: further from the camera, and the two
+    BODY_HALF_M-wide bodies overlap across the picture."""
+    for q in others:
+        if q[1] >= spot[1]:
+            continue
+        apart = abs(spot[0] / spot[1] - q[0] / q[1])
+        if apart < BODY_HALF_M * (1 / spot[1] + 1 / q[1]):
+            return True
+    return False
+
+
+def _nudge(
+    vb: np.ndarray, spot: np.ndarray, ctx: dict, cam: _Camera, others: list[np.ndarray]
+):
+    """The nearest sideways spot, at most NUDGE_M away, still on the floor and in the frame, where the body
+    clips into nothing, stands behind nobody and hides nobody (q54, q57). Returns (spot, check) or (None, None)."""
+    steps = round(NUDGE_M / NUDGE_STEP_M)
+    for k in range(1, steps + 1):
+        for sign in (1.0, -1.0):
+            s = spot + [sign * k * NUDGE_STEP_M, 0.0]
+            if _behind(s, others, cam) or any(_behind(q, [s], cam) for q in others):
+                continue
             c = _check_spot(vb, s, ctx, cam)
-            if c["clear"]:
+            if c["on_floor"] and not c["clips"] and c["in_frame"] > 0.95:
                 return s, c
     return None, None
 
@@ -1027,11 +909,12 @@ def _unique_refs(paths: list[Path]) -> dict[str, Path]:
 def build_figures(
     room: Room, cast: list[CastMember]
 ) -> tuple[list[Figure], list[dict]]:
-    """Steps 2 to 6: gender and height, turn, skeleton and fit, hair and colours, pose and dress, place and check.
+    """Steps 2 to 6: gender and height, turn, skeletons, hair and colours, pose and dress, place and check.
 
     Returns the figures in cast order and the step log (one record per decision: step, item, status, detail,
     seconds). Status is 'rule' when the measurements decided it, 'default' when a stated default did, and
-    'failed' when the step could not run (the planned spot is then kept).
+    'failed' when the step could not run (the planned spot is then kept). A figure's ``meta`` says whether its
+    spot has no floor under it (``no_floor``) and how far it was nudged (``moved_m``).
     """
     cam = _camera(room)
     steps: list[dict] = []
@@ -1079,20 +962,15 @@ def build_figures(
         _step(
             steps, "4 stance", p["name"], st, det + "; arms 'hang' (stated default)", t0
         )
-    # step 3: skeletons and the fit
+    # step 3: skeletons, which measure the hair and the coat. The build is the default (idea 242).
     # Kept on each person, not by name: two cast members may share a name.
     for p in people:
         t0 = time.time()
         p["skels"] = {key: _skeleton(path) for key, path in p["paths"].items()}
-        p["fit"], p["local_changes"] = _fit_person(p, p["skels"])
-        fp = p["fit"]
         shown = {
             k: [q for q in COCO if b[q][2] >= T_KEYPOINT] for k, b in p["skels"].items()
         }
-        fitted_txt = (f"fitted from {fp['fit_from']}: " + ", ".join(f"{k} {fp['reference'][k]:.3f}" for k in fp["reference"])
-                      if fp["fit_from"] else "no reference shows the torso: Anny's adult defaults")  # fmt: skip
-        _step(steps, "3 fit", p["name"], "rule" if fp["fit_from"] else "default",
-              fitted_txt + f"; keypoints shown {shown}", t0)  # fmt: skip
+        _step(steps, "3 skeleton", p["name"], "rule", f"keypoints shown {shown}", t0)
     # step 5 (measures): hair, coat and colours
     for p in people:
         t0 = time.time()
@@ -1125,7 +1003,7 @@ def build_figures(
             coat_txt,
             t0,
         )
-    # steps 4 to 6: pose, dress, place and check, one person at a time (later people avoid earlier ones)
+    # steps 4 to 6: pose, dress, place and check, one person at a time
     room_ctx = None
     if room.depth_m is not None:
         room_ctx = dict(
@@ -1133,20 +1011,16 @@ def build_figures(
             floor=np.asarray(room.floor, bool),
             w=int(room.width),
             h=int(room.height),
-            taken=[],
         )
     else:
         logger.warning(
             "No metric depth for the room (Depth Pro failed): the floor check cannot run"
         )
     figures: list[Figure] = []
-    taken: list[np.ndarray] = []
-    for p in people:
+    for i, p in enumerate(people):
         t0 = time.time()
-        fp = p["fit"]
-        lc = _lc_kwargs(torch.tensor(p["local_changes"], dtype=torch.float64))
-        ph, rest_h = _phenotype(p, lc)
-        v, hb, resid = _pose(p, ph, lc)
+        ph, rest_h = _phenotype(p, {})
+        v, hb, resid = _pose(p, ph, {})
         s = p["height_m"] / rest_h
         v, hb = v * s, hb * s
         reg = _dominant_regions(len(v))
@@ -1174,70 +1048,89 @@ def build_figures(
               f"hair '{p['hair']['kind']}'; coat skirt {p['coat']}; dressed top {verts[:, 2].max():.3f} m", t0)  # fmt: skip
         t0 = time.time()
         vb, spot = _place(p, verts, hb, cam)
-        moved = 0.0
+        p["spot"] = spot
+        moved, no_floor = 0.0, False
         ctx_hip = float(
             (hb[lab.index("upperleg01.L"), 2] + hb[lab.index("upperleg01.R"), 2]) / 2
         )
         if room_ctx is None:
             st, det, c0, c = "failed", "no metric depth from Depth Pro: the floor check cannot run; kept the planned spot", None, None  # fmt: skip
         else:
-            ctx = dict(room_ctx, taken=taken, hip_z=ctx_hip)
-            c0 = _check_spot(vb, spot, ctx, cam)
-            if c0["clear"]:
-                st, det, c = "rule", "clear where planned", c0
+            ctx = dict(room_ctx, hip_z=ctx_hip)
+            c0 = c = _check_spot(vb, spot, ctx, cam)
+            if not c0["on_floor"]:
+                # The spot is kept (the owner's decision): on a stool, a shelf or a door, the user decides.
+                no_floor = True
+                st, det = "rule", "no floor under the planned spot: kept, and reported"
+            elif not c0["clips"]:
+                st, det = "rule", "clear where planned"
             else:
-                s2, c = _nearest_clear(vb, spot, ctx, cam)
+                # Earlier people where they ended up, later ones where they are planned.
+                others = [q.get("spot", q["spot0"]) for q in people if q is not p]
+                s2, c2 = _nudge(vb, spot, ctx, cam, others)
                 if s2 is None:
-                    st, det, c = (
-                        "failed",
-                        "not clear and no clear spot within 2 m: kept where planned",
-                        c0,
-                    )
+                    st, det, c = "failed", f"clips into the room and no free spot within {NUDGE_M} m sideways: kept where planned", c0  # fmt: skip
                 else:
                     moved = float(np.linalg.norm(s2 - spot))
-                    st, det, spot = (
-                        "rule",
-                        f"not clear where planned; moved {moved:.2f} m to {s2.round(2).tolist()}",
-                        s2,
-                    )
-        taken.append(spot)
+                    st, det, spot, c = "rule", f"clipped into the room; nudged {moved:.2f} m sideways", s2, c2  # fmt: skip
+                    p["spot"] = spot
         if c0 is not None:
             det += f"; planned {c0}"
         _step(steps, "6 check", p["name"], st, det, t0)
         vw = vb + [spot[0], spot[1], 0]
         figures.append(Figure(name=p["name"], verts=vw, tris=tris, meta=dict(
             name=p["name"], sex=p["sex"], insightface_ages=p["ages"], body_height_m=p["height_m"],
-            phenotype=ph, fit=fp, turn_deg=p["turn"], stand=p["stand"], head_deg=p["head"], arms=p["arms"],
+            phenotype=ph, turn_deg=p["turn"], stand=p["stand"], head_deg=p["head"], arms=p["arms"],
             hair=p["hair"], hair_measure=p["hair_measure"], coat=p["coat"], coat_measure=p["coat_measure"],
             colour=p["colour"], dressed_top_m=round(float(vw[:, 2].max()), 4), sole_m=round(float(-z0), 4),
             planned_spot_m=[round(float(x), 3) for x in p["spot0"]], placed_spot_m=[round(float(x), 3) for x in spot],
-            moved_m=moved, planned_feet_px=p["feet_px"], planned_cx_px=p["cx_px"],
+            moved_m=moved, no_floor=no_floor, planned_feet_px=p["feet_px"], planned_cx_px=p["cx_px"],
             check_planned=c0, check_final=c, ik_residual_m=resid, soles_m=soles, check_status=st, **extra,
         )))  # fmt: skip
     return figures, steps
 
 
+def _room_depth_trusted(room: Room) -> bool:
+    """Whether the room's depth can say what stands in front of a body: Depth Pro measured it and the floor's
+    depth line was fitted (q59)."""
+    return room.depth_m is not None and any(
+        st.get("step") == "1c room depth" and st.get("status") == "rule"
+        for st in room.steps
+    )
+
+
 def depth_guide(
     room: Room, figures: list[Figure], size: tuple[int, int] = RENDER_SIZE
 ) -> Guide:
-    """Step 7: the room's depth, with each figure's silhouette set to its real distance on the floor line.
+    """Step 7: the room's depth with each figure drawn in at its distance on the floor line (ideas 236, 237, 261).
 
-    Outside the silhouettes nothing is changed (no padding). The room's relative depth is resized to `size`
-    first, and the figures are rasterised at `size` from the room's own camera.
+    The room's relative depth is resized to `size` first, and the figures are rasterised at `size` from the
+    room's own camera. Outside the silhouettes nothing is changed (no padding). Inside one:
+
+    - the figure is lifted, if it has to be, so its median is at least NEAR_LEVELS grey levels lighter than the
+      brighter of the room under it and the room just left and right of it;
+    - where the room's depth is trusted, room surfaces at least IN_FRONT_M nearer than the figure stay, at
+      least NEAR_LEVELS lighter than it: furniture in front stays in front. When that would hide nearly all of
+      the figure (HIDDEN_SHARE), the person wins (q59).
     """
     cam = _camera(room)
     w, h = size
     sx, sy = w / room.width, h / room.height
     zb, who = _rasterise([(f.verts, f.tris) for f in figures], cam, w, h, sx, sy)
-    fig = who >= 0
     e = np.asarray(
         Image.fromarray(np.asarray(room.depth_rel, np.float32)).resize(
             (w, h), Image.BICUBIC
         )
     )
+    Z = None
+    if _room_depth_trusted(room):
+        Z = np.asarray(
+            Image.fromarray(np.asarray(room.depth_m, np.float32)).resize(
+                (w, h), Image.BILINEAR
+            )
+        )
+    free = who < 0
     g = e.copy()
-    g[fig] = room.floor_a * cam.f_px * cam.eye_m / zb[fig] + room.floor_b
-    image = Image.fromarray(np.clip(g, 0, 255).round().astype(np.uint8)).convert("RGB")
     boxes, masks = [], []
     for k, f in enumerate(figures):
         m = who == k
@@ -1249,12 +1142,28 @@ def depth_guide(
             )
             boxes.append([0.0, 0.0, 0.0, 0.0])
             continue
-        boxes.append(
-            [
-                xs.min() / w,
-                ys.min() / h,
-                (xs.max() + 1 - xs.min()) / w,
-                (ys.max() + 1 - ys.min()) / h,
-            ]
-        )
+        x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        boxes.append([x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h])
+        val = room.floor_a * cam.f_px * cam.eye_m / zb[m] + room.floor_b
+        pad = max(1, (x1 - x0) // 4)
+        around = [float(np.median(e[m]))]
+        for a, b in ((max(0, x0 - pad), x0), (x1, min(w, x1 + pad))):
+            strip = e[y0:y1, a:b][free[y0:y1, a:b]]
+            if strip.size:
+                around.append(float(np.median(strip)))
+        lift = max(0.0, max(around) + NEAR_LEVELS - float(np.median(val)))
+        layer = np.zeros((h, w), np.float32)
+        layer[m] = val + lift
+        g[m] = layer[m]
+        if Z is None:
+            continue
+        front = m & (Z < zb - IN_FRONT_M)
+        if front.sum() >= HIDDEN_SHARE * m.sum():
+            logger.info(
+                "Figure %s would be hidden by the room in the depth guide; the person is drawn over it",
+                f.name,
+            )
+            continue
+        g[front] = np.maximum(e[front], layer[front] + NEAR_LEVELS)
+    image = Image.fromarray(np.clip(g, 0, 255).round().astype(np.uint8)).convert("RGB")
     return Guide(image=image, boxes=boxes, masks=masks)

@@ -28,28 +28,11 @@
    "title": "VAELoader"
   }
  },
- "q_lora": {
-  "class_type": "PixlStashAdapterLoader",
-  "inputs": {
-   "adapter_kind": "— Any —",
-   "base_model": "(loading…)",
-   "adapter_sha256": "d1d748d5601077f3b6d05766f6823510e901970d916afa404a97e85dc92fa88e",
-   "strength_model": 1.0,
-   "strength_clip": 1.0,
-   "model": [
-    "q_unet",
-    0
-   ]
-  },
-  "_meta": {
-   "title": "LoraLoaderModelOnly"
-  }
- },
  "q_cache": {
   "class_type": "QwenImage21Cache",
   "inputs": {
    "model": [
-    "q_lora",
+    "q_unet",
     0
    ],
    "device": "auto",
@@ -84,7 +67,7 @@
     "q_clip",
     0
    ],
-   "prompt": "head_swap: start with <image1> as the base image, keeping its lighting, environment, and background. remove the head from <image1> completely and replace it with the head from <image2>, strictly preserving the hair, eye color, nose structure from <image2>. copy the direction of the eye, head rotation, micro expressions from <image1>, high quality, sharp details, 4k",
+   "prompt": "Give the person in <Picture 1> the face of the person in <Picture 2>. Keep the turn of the head, where the eyes look, the light and the background of <Picture 1>.",
    "negative_prompt": "",
    "resolution": 0,
    "vae": [
@@ -169,7 +152,7 @@
     "rgb",
     0
    ],
-   "filename_prefix": "HeadSwap-QwenImage21"
+   "filename_prefix": "FaceEdit-QwenImage21"
   },
   "_meta": {
    "title": "SaveImage"
