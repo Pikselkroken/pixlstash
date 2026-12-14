@@ -827,15 +827,21 @@ def _check_spot(vb: np.ndarray, spot: np.ndarray, ctx: dict, cam: _Camera) -> di
 
 
 def _behind(spot: np.ndarray, others: list[np.ndarray], cam: _Camera) -> bool:
-    """Whether a body at *spot* stands behind one at any of *others*: further from the camera, and the two
-    BODY_HALF_M-wide bodies overlap across the picture."""
+    """Whether a body at *spot* stands behind one at any of *others*: further from the camera, or level with
+    it to within BODY_HALF_M, and the two BODY_HALF_M-wide bodies overlap across the picture."""
     for q in others:
-        if q[1] >= spot[1]:
+        if q[1] > spot[1] + BODY_HALF_M:
             continue
         apart = abs(spot[0] / spot[1] - q[0] / q[1])
         if apart < BODY_HALF_M * (1 / spot[1] + 1 / q[1]):
             return True
     return False
+
+
+def _inside_someone(spot: np.ndarray, others: list[np.ndarray]) -> bool:
+    """Whether a body at *spot* would pass through one at any of *others*: their spots are closer than two
+    BODY_HALF_M on the floor."""
+    return any(np.linalg.norm(spot - q) < 2 * BODY_HALF_M for q in others)
 
 
 def _nudge(
@@ -847,7 +853,9 @@ def _nudge(
     for k in range(1, steps + 1):
         for sign in (1.0, -1.0):
             s = spot + [sign * k * NUDGE_STEP_M, 0.0]
-            if _behind(s, others, cam) or any(_behind(q, [s], cam) for q in others):
+            if _behind(s, others, cam):
+                continue
+            if any(_behind(q, [s], cam) for q in others):
                 continue
             c = _check_spot(vb, s, ctx, cam)
             if c["on_floor"] and not c["clips"] and c["in_frame"] > 0.95:
@@ -1062,17 +1070,20 @@ def build_figures(
                 # The spot is kept (the owner's decision): on a stool, a shelf or a door, the user decides.
                 no_floor = True
                 st, det = "rule", "no floor under the planned spot: kept, and reported"
-            elif not c0["clips"]:
+            elif not c0["clips"] and not _inside_someone(
+                spot, [q["spot"] for q in people[:i]]
+            ):
                 st, det = "rule", "clear where planned"
             else:
-                # Earlier people where they ended up, later ones where they are planned.
+                # Clips into the room, or into someone placed already (the later one moves). Earlier people
+                # where they ended up, later ones where they are planned.
                 others = [q.get("spot", q["spot0"]) for q in people if q is not p]
                 s2, c2 = _nudge(vb, spot, ctx, cam, others)
                 if s2 is None:
-                    st, det, c = "failed", f"clips into the room and no free spot within {NUDGE_M} m sideways: kept where planned", c0  # fmt: skip
+                    st, det, c = "failed", f"clips into the room or another person and no free spot within {NUDGE_M} m sideways: kept where planned", c0  # fmt: skip
                 else:
                     moved = float(np.linalg.norm(s2 - spot))
-                    st, det, spot, c = "rule", f"clipped into the room; nudged {moved:.2f} m sideways", s2, c2  # fmt: skip
+                    st, det, spot, c = "rule", f"clipped into the room or another person; nudged {moved:.2f} m sideways", s2, c2  # fmt: skip
                     p["spot"] = spot
         if c0 is not None:
             det += f"; planned {c0}"

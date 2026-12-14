@@ -15011,8 +15011,9 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   only (`room.with_layout_camera`); an Anny figure per person of the default
   build on their box's feet spot, height by InsightFace gender, turned to the
   nearest person (`figures`). The spot is kept: one with no floor under it is
-  a note to the owner, and a figure that clips into furniture is nudged
-  sideways, at most 0.5 m, never behind another person. Then the depth guide
+  a note to the owner, and a figure that clips into furniture, or into a
+  person placed before it, is nudged sideways, at most 0.5 m, never behind
+  or into another person. Then the depth guide
   at the canvas (1920 on the long side), unpadded, each figure at least 35
   grey levels lighter than the room beside it, and furniture in front of a
   figure kept in front where Depth Pro and the floor line can be trusted,

@@ -413,7 +413,7 @@ def _shoot(
         if moved > 0:
             _note(
                 job_id,
-                f"{fig.name} was moved {moved:.1f} m sideways, off the furniture.",
+                f"{fig.name} was moved {moved:.1f} m sideways, out of the furniture or another person.",
             )
     for step in steps:
         if step.get("status") == "failed":

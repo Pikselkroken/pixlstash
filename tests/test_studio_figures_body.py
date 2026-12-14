@@ -146,6 +146,20 @@ def test_a_figure_that_covers_no_pixel_has_an_empty_box():
     assert np.all(np.asarray(guide.image)[..., 0] == 10)
 
 
+def test_two_people_planned_side_by_side_inside_each_other_are_pulled_apart():
+    room = _room()  # no furniture anywhere
+    cam, ctx = _cam(), _ctx(room)
+    spot, other = np.array([0.0, 5.0]), np.array([0.25, 5.0])  # level, 0.25 m apart
+    assert F._inside_someone(spot, [other])
+    # Level with someone and overlapping across the picture counts as behind them.
+    assert F._behind(spot, [other], cam)
+    found, check = F._nudge(_BODY, spot, ctx, cam, others=[other])
+    assert found == pytest.approx(
+        [-0.3, 5.0]
+    )  # the nearest spot clear of the other body
+    assert not F._inside_someone(found, [other])
+
+
 def test_a_spot_with_no_floor_under_it_is_reported():
     room = _room(
         floor_cols_from=10_000
