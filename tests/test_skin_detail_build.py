@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import pytest
 
+from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
@@ -38,6 +39,16 @@ def _map_mm_per_px():
 PAD = (
     150  # the picture is padded this much so there is picture outside the face to check
 )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _no_hair():
+    """The face parser is a 53 MB download; the synthetic picture has no hair for it to find."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            A, "parse_hair", lambda img, face, classes: np.zeros(img.shape[:2], bool)
+        )
+        yield
 
 
 @pytest.fixture(scope="module")

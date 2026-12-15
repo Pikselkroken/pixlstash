@@ -14,8 +14,10 @@ import json
 import cv2
 import numpy as np
 import pytest
+import torch
 
 from pixlstash.skin_detail import apply as A
+from pixlstash.skin_detail import face_parser as FP
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import layers as L
 from pixlstash.skin_detail import skin_map as SM
@@ -881,3 +883,243 @@ def test_moles_never_take_the_blemish_light_rule(scene):
     layer["draw"]["light"] = default_rule("blemishes")["light"]
     with pytest.raises(ValueError):
         check_layer(layer)
+
+
+# ---- the centre rule and the hairline fade (research ideas 64 and 66) -----------------------------------------
+
+HAIR_ROW = -60.0  # the synthetic pictures' hairline, a face-map row: a high forehead
+TALL_PAD = 260  # rows of skin added above the synthetic picture, so its forehead reaches the hairline
+
+
+def _hair_above(row):
+    """A stand-in for the face parser: hair wherever the grown mesh lands above face-map row ``row``."""
+
+    def parse(img, face, classes):
+        uv, landed = G.wrap_ext(L._coord_tex(), G.ExtFace(face), img.shape)
+        return (landed > 0.5) & (uv[..., 1] < row)
+
+    return parse
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _synthetic_hair():
+    """The parser is a 53 MB download and these faces are drawn, not photographed: hair is a fixed map row.
+    The 420 px scene's forehead stops below it, so that scene has no hairline."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(A, "parse_hair", _hair_above(HAIR_ROW))
+        yield
+
+
+@pytest.fixture(scope="module")
+def tall(scene):
+    """The synthetic face with skin added above it, up past the hairline."""
+    img = cv2.copyMakeBorder(scene["img"], TALL_PAD, 0, 0, 0, cv2.BORDER_REPLICATE)
+    lm = _shifted(scene["lm"], TALL_PAD)
+    face = G.fit_face(lm.lm68, lm.lm106)
+    return dict(img=img, face=face, maps=scene["maps"], stack=scene["stack"])
+
+
+def _freckle_layer(scene, **over):
+    entry = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    layer = copy.deepcopy(entry.layer)
+    layer.update(over)
+    return layer
+
+
+def _without(layer, *keys):
+    old = copy.deepcopy(layer)
+    for k in keys:
+        del old["draw"][k]
+    return old
+
+
+def _map_rows(img, face):
+    uv, landed = G.wrap_ext(L._coord_tex(), G.ExtFace(face), img.shape)
+    return uv, landed > 0.5
+
+
+def test_the_centre_rule_draws_todays_count_and_gathers_toward_the_middle():
+    """Idea 64: as many program freckles as today's rule at every amount, a higher amount keeps every lower
+    amount's freckles where they were, and the side of the face holds a smaller share than today's."""
+    rule = default_rule("freckles")
+    today = _without({"draw": rule}, "centre")["draw"]
+    edge = ["temple", "side cheek", "jaw"]
+    centre = ["bridge", "upper side", "lower side", "tip", "wing", "under eye", "inner cheek", "cheek rest"]  # fmt: skip
+    prev = None
+    for amount in (0.3, 0.47, 0.9, 1.5, 1.96):
+        new = face_marks(amount, 96, 98, rule)
+        assert abs(len(new) - len(face_marks(amount, 96, 98, today))) <= 3, amount
+        if prev is not None:
+            np.testing.assert_array_equal(new[: len(prev)], prev)
+        prev = new
+    for amount in (0.47, 1.5):
+        new = L._labels(face_marks(amount, 96, 98, rule))
+        old = L._labels(face_marks(amount, 96, 98, today))
+        assert np.isin(new, edge).mean() < 0.6 * np.isin(old, edge).mean(), amount
+        assert np.isin(new, centre).mean() > 0.2 and not np.isin(old, centre).any()
+    assert len(face_marks(0.24, 96, 98, rule)) == 0
+
+
+def test_a_freckle_layer_saved_before_the_centre_and_hairline_rules_draws_as_it_did(
+    scene, monkeypatch
+):
+    """A layer stored without the two entries still checks and never asks for the picture's hair. Its program
+    freckles are face_scatter's fixed counts, as they were. (Byte-identity with the drawing before this change
+    was checked on real faces when it was made.)"""
+    layer = _freckle_layer(scene)
+    old = _without(layer, "centre", "hairline")
+    check_layer(old)
+
+    def refuse(img, face, classes):
+        raise AssertionError("an old layer read the picture's hair")
+
+    monkeypatch.setattr(A, "parse_hair", refuse)
+    out = draw_face(scene["img"], scene["face"], [StackEntry(old, 1.0, scene["maps"])])[
+        0
+    ]
+    r, s = old["draw"], old["seeds"]
+    np.testing.assert_array_equal(
+        face_marks(0.5, s["face"], s["face_thin"], r),
+        face_marks(0.5, s["face"], s["face_thin"], _without(layer, "centre")["draw"]),
+    )
+    assert not np.array_equal(out, scene["alone"]["freckles"])
+    for key in ("centre", "hairline"):
+        L.pin_freckle_rule(old)
+        assert old["draw"][key] == default_rule("freckles")[key]
+
+
+def test_the_hairline_is_the_lowest_hair_over_the_forehead(tall):
+    hl = default_rule("freckles")["hairline"]
+    img, face = tall["img"], tall["face"]
+    hair = A.parse_hair(img, face, hl["classes"])
+    row = L.hairline_row(hair, face, img.shape, hl)
+    assert abs(row - HAIR_ROW) <= 0.05 * (L.brow_row(hl) - HAIR_ROW)
+    assert L.hairline_row(np.zeros_like(hair), face, img.shape, hl) is None
+    assert L.fade_share(L.brow_row(hl), row, hl) == 1.0
+    assert L.fade_share(row, row, hl) == 0.0
+
+
+def test_freckles_fade_into_the_hairline_and_none_lands_on_hair(tall, monkeypatch):
+    """Idea 66: freckles run up past the forehead part's top and thin out to almost none at the hairline,
+    no pixel of hair changes (a strand across a freckled cheek included), and below the fade (and the part's
+    top) the drawing is the centre rule's alone."""
+    img, face = tall["img"], tall["face"]
+    uv, cover = _map_rows(img, face)
+    strand = cover & (np.abs(uv[..., 1] - 560) < 25) & (uv[..., 0] < 420)
+    above = _hair_above(HAIR_ROW)
+    monkeypatch.setattr(A, "parse_hair", lambda i, f, c: above(i, f, c) | strand)
+    hl = default_rule("freckles")["hairline"]
+    layer = _freckle_layer(tall, amount=1.5)
+    out, rec = draw_face(img, face, [StackEntry(layer, 1.0, tall["maps"])])
+    rec = rec[0]
+    assert abs(rec["hairline_row"] - HAIR_ROW) < 5 and rec["upper_marks"] > 0
+    hair = A.parse_hair(img, face, hl["classes"])
+    assert strand.any() and not (out != img).any(-1)[hair].any()
+    vb, vh = L.brow_row(hl), rec["hairline_row"]
+    t = (vb - uv[..., 1]) / (vb - vh)
+    central = cover & (np.abs(uv[..., 0] - SM.REGION_MID) <= 150)
+    dark = (bgr_to_lab(img)[..., 0].astype(float) - bgr_to_lab(out)[..., 0]) > 1.0
+
+    def share(lo, hi):
+        band = central & (t >= lo) & (t < hi)
+        return dark[band].mean()
+
+    lower = share(0.1, 0.5)
+    assert lower > 0
+    assert share(0.6, 0.9) > 0.15 * lower  # they reach the upper forehead
+    assert share(0.92, 1.0) < 0.25 * lower  # and are nearly gone at the hairline
+
+    centre_only = _without(layer, "hairline")
+    plain = draw_face(img, face, [StackEntry(centre_only, 1.0, tall["maps"])])[0]
+    v_full = vb - hl["fade_start"] * (vb - vh)
+    below = cover & (uv[..., 1] > max(hl["top_row"], v_full) + 20)
+    near = int(np.ceil(4 * hl["feather"] * face.width)) * 2 + 1  # the feather's reach
+    below &= cv2.dilate(strand.astype(np.uint8), np.ones((near, near), np.uint8)) == 0
+    assert (plain != img).any(-1)[strand].any()  # the strand lies on freckles
+    np.testing.assert_array_equal(out[below], plain[below])
+    assert not np.array_equal(out, plain)
+
+
+def test_a_picture_without_a_hairline_draws_the_centre_rule_alone(scene):
+    """The 420 px scene's forehead stops below the hair: no fade, no upper freckles, nothing on hair to clear."""
+    layer = _freckle_layer(scene)
+    out, rec = draw_face(scene["img"], scene["face"], [StackEntry(layer, 1.0, scene["maps"])])  # fmt: skip
+    assert rec[0]["hairline_row"] is None and rec[0]["upper_marks"] == 0
+    plain = _without(layer, "hairline")
+    np.testing.assert_array_equal(
+        out,
+        draw_face(scene["img"], scene["face"], [StackEntry(plain, 1.0, scene["maps"])])[
+            0
+        ],
+    )
+
+
+def test_a_hairline_layer_without_the_pictures_hair_is_refused(scene):
+    layer = _freckle_layer(scene)
+    with pytest.raises(ValueError, match="hair"):
+        L.draw_freckles(scene["img"], scene["face"], layer, scene["maps"], 1.0, 1.0)
+
+
+def test_the_parser_reads_a_square_round_the_face_and_maps_hair_back(
+    scene, monkeypatch
+):
+    """The network sees a square of CROP x the face's height round the face, scaled to 512 px; its answer is
+    scaled back onto the picture. The stand-in network calls the square's top half hair."""
+    assert sum(p.numel() for p in FP.BiSeNet(19).parameters()) == 13_300_416
+    assert (
+        len(FP.BiSeNet(19).state_dict()) == 191
+    )  # facexlib's parsing_bisenet.pth, loaded strictly
+
+    def net(x):
+        out = torch.zeros((1, 19) + tuple(x.shape[2:]))
+        out[:, 1] = 1.0  # skin
+        out[:, 17, : x.shape[2] // 2] = 2.0  # hair over the top half
+        return out
+
+    monkeypatch.setattr(FP, "_net", lambda: net)
+    face, img = scene["face"], scene["img"]
+    hair = FP.parse_hair(img, face, [17, 18])
+    p = face.pts
+    h = float(np.linalg.norm(p[10, :2] - p[152, :2]))
+    cy = ((p[10, :2] + p[152, :2]) / 2 + (p[152, :2] - p[10, :2]) * 0.15)[1]
+    y0 = int(round(cy - round(FP.CROP * h) / 2))
+    mid = y0 + int(round(FP.CROP * h)) // 2
+    assert hair[max(y0, 0) : mid - 2].all()
+    assert not hair[mid + 2 :].any()
+    assert not FP.parse_hair(img, face, [16]).any()
+
+
+def test_the_hairline_fade_without_the_centre_rule_adds_upper_freckles_too(tall):
+    """A rule may hold the hairline entry without the centre one: the upper freckles then take the forehead
+    part's density by area alone."""
+    layer = _without(_freckle_layer(tall, amount=1.5), "centre")
+    check_layer(layer)
+    out, rec = draw_face(
+        tall["img"], tall["face"], [StackEntry(layer, 1.0, tall["maps"])]
+    )
+    assert rec[0]["upper_marks"] > 0 and abs(rec[0]["hairline_row"] - HAIR_ROW) < 5
+
+
+def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
+    tmp_path, monkeypatch
+):
+    """Offline, the first face waits for the download and is skipped; the next ones are skipped at once until
+    RETRY_AFTER_FAILURE_S has passed."""
+    calls = []
+
+    def offline(path):
+        calls.append(path)
+        raise OSError("no network")
+
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(tmp_path / FP.PARSER_FILENAME))
+    monkeypatch.setattr(FP, "_download", offline)
+    for _ in range(3):
+        with pytest.raises(ValueError, match="hair finder"):
+            FP._net()
+    assert len(calls) == 1
+    monkeypatch.setattr(FP, "_FAILED", {"until": 0.0, "reason": "old"})
+    with pytest.raises(ValueError):
+        FP._net()
+    assert len(calls) == 2

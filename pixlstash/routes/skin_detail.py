@@ -40,7 +40,7 @@ from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     MAX_BLEMISHES,
     MAX_MOLES,
-    default_rule,
+    pin_freckle_rule,
     set_light_angle,
 )
 
@@ -653,8 +653,9 @@ def create_router(server) -> APIRouter:
             try:
                 if row.kind == "freckles" and dials:
                     layer.update(dials)
-                    # A layer saved before the dials keeps their drawing numbers from now on.
-                    layer["draw"].setdefault("dials", default_rule("freckles")["dials"])
+                    # A layer saved before the dials, the centre rule or the hairline fade takes today's numbers
+                    # for them and keeps them from now on.
+                    pin_freckle_rule(layer)
                 elif row.kind == "moles" and moles is not None:
                     layer["moles"] = moles
                 if row.kind == "blemishes" and body.size_scale is not None:

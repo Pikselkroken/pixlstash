@@ -23,6 +23,7 @@ from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.service import import_derived_outputs
 from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
+from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail.layers import default_rule
@@ -79,6 +80,10 @@ def env():
     )
     for (module, name), fake in _fakes().items():
         mp.setattr(module, name, fake)
+    # The face parser is a 53 MB download; the synthetic picture has no hair for it to find.
+    mp.setattr(
+        A, "parse_hair", lambda img, face, classes: np.zeros(img.shape[:2], bool)
+    )
     with tempfile.TemporaryDirectory() as temp_dir:
         os.makedirs(os.path.join(temp_dir, "images"), exist_ok=True)
         config = os.path.join(temp_dir, "server-config.json")
@@ -321,7 +326,8 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     def make_old(session):
         row = session.get(SkinDetailLayer, lid)
         layer = json.loads(row.layer_json)
-        del layer["draw"]["dials"]
+        for k in ("dials", "centre", "hairline"):
+            del layer["draw"][k]
         for k in ("size", "uneven", "colour"):
             layer.pop(k, None)
         row.layer_json = json.dumps(layer)
@@ -342,10 +348,9 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     assert r.status_code == 200, r.text
     assert (r.json()["colour"], r.json()["size"], r.json()["uneven"]) == (0.8, 0.4, 0.0)
     layer = env.server.vault.db.run_task(stored)
-    assert (
-        layer["colour"] == 0.8
-        and layer["draw"]["dials"] == default_rule("freckles")["dials"]
-    )
+    assert layer["colour"] == 0.8
+    for k in ("dials", "centre", "hairline"):
+        assert layer["draw"][k] == default_rule("freckles")[k]
     for bad in ({"colour": 1.5}, {"uneven": -0.1}):
         r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
         assert r.status_code == 422, (bad, r.text)
