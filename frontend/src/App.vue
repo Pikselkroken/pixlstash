@@ -318,6 +318,9 @@ const {
   refreshSidebarDebounced: () => refreshSidebarDebounced(),
   refreshSidebarPicturesDebounced: (flash) =>
     refreshSidebarPicturesDebounced(flash),
+  onCharactersChanged: () => {
+    if (isStudioView.value) studioStore.refreshSoon();
+  },
   // `?model=` scrolls the shelf to that row and selects it.
   openModel: (modelId) =>
     router.push({ name: "models", query: { model: String(modelId) } }),
