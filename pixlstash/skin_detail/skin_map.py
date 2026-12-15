@@ -80,13 +80,13 @@ LOOPS = {
     ],
     "nostrils": [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48],
 }
-FEATURE_PAD = {  # map px; 1 map px is about 0.18 mm round the eyes
-    "eye_l": 10,
-    "eye_r": 10,
-    "brow_l": 22,
-    "brow_r": 22,
-    "lips": 22,
-    "nostrils": 10,
+FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parser keeps marks off the features
+    "eye_l": 4,
+    "eye_r": 4,
+    "brow_l": 4,
+    "brow_r": 4,
+    "lips": 4,
+    "nostrils": 0,
 }
 
 

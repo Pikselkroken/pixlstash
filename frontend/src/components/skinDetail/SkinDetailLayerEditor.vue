@@ -102,18 +102,12 @@
       </label>
     </template>
 
-    <!-- Freckles: one slider per dial the server gives limits for. -->
+    <!-- Freckles: one slider per dial the server gives limits for, then the two-ended sliders (each freckle
+         takes its own size, darkness and colour between the two ends). Each row: its name and value on one
+         line, the slider the panel's full width below; all drawn alike. -->
     <template v-if="kind === 'freckles'">
-      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field">
+      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
         <span>{{ dial.label }}</span>
-        <input
-          v-model.number="dials[dial.key]"
-          type="range"
-          :min="limits.freckles[dial.key][0]"
-          :max="limits.freckles[dial.key][1]"
-          step="0.01"
-          :data-testid="`skin-layer-${dial.key}`"
-        />
         <output>
           <span
             v-if="dial.key === 'colour' && colourSwatch"
@@ -124,16 +118,37 @@
           ></span>
           {{ fmt(dials[dial.key]) }}
         </output>
+        <span class="skin-layer__range skin-layer__range--single" :style="singleFill(dial.key)">
+          <input
+            v-model.number="dials[dial.key]"
+            type="range"
+            :min="limits.freckles[dial.key][0]"
+            :max="limits.freckles[dial.key][1]"
+            step="0.01"
+            :data-testid="`skin-layer-${dial.key}`"
+          />
+        </span>
       </label>
-      <!-- Two-ended sliders: each freckle takes its own size, darkness and colour between the two ends. -->
       <div
         v-for="dial in freckleRanges"
         :key="dial.key"
-        class="skin-layer__field"
+        class="skin-layer__field skin-layer__field--stacked"
         role="group"
         :aria-label="dial.label"
       >
         <span>{{ dial.label }}</span>
+        <output>
+          <template v-if="dial.key === 'colours' && rangeSwatches">
+            <span
+              v-for="(swatch, i) in rangeSwatches"
+              :key="i"
+              class="colour-mark skin-layer__colour-mark"
+              :style="{ '--swatch': swatch }"
+              aria-hidden="true"
+            ></span>
+          </template>
+          <template v-else>{{ fmt(ranges[dial.key][0]) }}–{{ fmt(ranges[dial.key][1]) }}</template>
+        </output>
         <div class="skin-layer__range" :style="rangeFill(dial.key)">
           <input
             v-for="end in [0, 1]"
@@ -148,18 +163,6 @@
             @input="keepOrder(dial.key, end)"
           />
         </div>
-        <output>
-          <template v-if="dial.key === 'colours' && rangeSwatches">
-            <span
-              v-for="(swatch, i) in rangeSwatches"
-              :key="i"
-              class="colour-mark skin-layer__colour-mark"
-              :style="{ '--swatch': swatch }"
-              aria-hidden="true"
-            ></span>
-          </template>
-          <template v-else>{{ fmt(ranges[dial.key][0]) }}–{{ fmt(ranges[dial.key][1]) }}</template>
-        </output>
       </div>
     </template>
 
@@ -297,11 +300,18 @@ function keepOrder(key, end) {
   const r = ranges[key];
   if (r[0] > r[1]) r[end ? 0 : 1] = r[end];
 }
-/** The track's filled span between the two ends, as percentages of the slider. */
-function rangeFill(key) {
+/** v's place along the slider, 0..1. */
+function fracOf(key, v) {
   const [min, max] = props.limits.freckles[key];
-  const pct = (v) => `${((Number(v) - min) / (max - min || 1)) * 100}%`;
-  return { "--lo": pct(ranges[key][0]), "--hi": pct(ranges[key][1]) };
+  return Math.min(Math.max((Number(v) - min) / (max - min || 1), 0), 1);
+}
+/** The track's filled span between the two ends, as places along the slider. */
+function rangeFill(key) {
+  return { "--lo": fracOf(key, ranges[key][0]), "--hi": fracOf(key, ranges[key][1]) };
+}
+/** A single slider's track, filled from its start to its value: drawn as the two-ended ones are. */
+function singleFill(key) {
+  return { "--lo": 0, "--hi": fracOf(key, dials[key]) };
 }
 // The freckle colour at each end of the Colour range, from the server's swatches (one per 0.01 step).
 const rangeSwatches = computed(() => {
@@ -695,9 +705,20 @@ function save() {
   white-space: nowrap;
 }
 
-/* A two-ended slider: two native range inputs over one track. The wrapper draws the track and the filled span
-   between the ends (--lo, --hi); the inputs keep only their handles, which alone take the pointer. */
+/* A freckle row: the name and the value on one line, the slider the panel's full width below. */
+.skin-layer__field--stacked {
+  grid-template-columns: 1fr auto;
+  row-gap: var(--space-2);
+}
+.skin-layer__field--stacked .skin-layer__range {
+  grid-column: 1 / -1;
+}
+
+/* A freckle slider: one or two native range inputs over one track. The wrapper draws the track and the filled
+   span between --lo and --hi (places along the slider, 0..1); the inputs keep only their handles, which alone
+   take the pointer. */
 .skin-layer__range {
+  display: block;
   position: relative;
   height: var(--space-5);
   --range-track: 7px;
@@ -715,12 +736,16 @@ function save() {
 .skin-layer__range::before {
   left: 0;
   right: 0;
-  background: rgba(var(--v-theme-on-surface), 0.9);
+  background: var(--drive-meter-track);
 }
+/* A handle's centre travels from half a handle in to half a handle short of the end; the fill follows it. */
 .skin-layer__range::after {
-  left: var(--lo);
-  right: calc(100% - var(--hi));
+  left: calc(var(--range-thumb) / 2 + (100% - var(--range-thumb)) * var(--lo));
+  right: calc(var(--range-thumb) / 2 + (100% - var(--range-thumb)) * (1 - var(--hi)));
   background: rgb(var(--v-theme-primary));
+}
+.skin-layer__range--single::after {
+  left: 0;
 }
 .skin-layer__range input {
   position: absolute;

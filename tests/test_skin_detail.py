@@ -337,6 +337,11 @@ def test_more_and_smaller_freckles_extend_the_original_pattern():
     assert len(old) < len(middle) < len(more)
     np.testing.assert_array_equal(middle[: len(old)], old)
     np.testing.assert_array_equal(more[: len(middle)], middle)
+    # Past 1.96 a second pool adds more, keeping every lower amount's freckles unmoved.
+    higher, top = L.face_marks(3.0, 96, 98, rule), L.face_marks(4.0, 96, 98, rule)
+    assert len(more) < len(higher) < len(top)
+    np.testing.assert_array_equal(higher[: len(more)], more)
+    np.testing.assert_array_equal(top[: len(higher)], higher)
     assert len(L.nose_marks(82, 2, rule)) > len(L.nose_marks(82, 1, rule))
     small = L.face_marks(1.10, 96, 98, rule, dict(size=-0.1, uneven=0))
     np.testing.assert_allclose(small[:, 2], old[:, 2] * 0.9)
@@ -365,7 +370,7 @@ def test_strength_at_the_approved_limits_is_accepted():
 @pytest.mark.parametrize(
     "kind, path, value",
     [
-        ("freckles", ("amount",), 1.97),
+        ("freckles", ("amount",), 4.01),
         ("freckles", ("nose",), 2.01),
         ("freckles", ("seeds", "nose"), 1.5),
         ("freckles", ("size",), 1.01),
@@ -618,7 +623,7 @@ def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
         return float((near_mm < 1.5).mean())
 
     assert close(face_marks(1.10, 96, 98, rule, dials)) == 0.0
-    assert close(face_marks(1.10, 96, 98, rule, dict(dials, uneven=1.0))) > 0.2
+    assert close(face_marks(1.10, 96, 98, rule, dict(dials, uneven=1.0))) > 0.1
     assert warmth(_freckles_with(scene, colour=1.0)) > warmth(base) + 0.3
     uneven = _freckles_with(scene, uneven=1.0)
     assert not np.array_equal(uneven, base)

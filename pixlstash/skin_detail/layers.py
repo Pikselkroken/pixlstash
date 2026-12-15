@@ -234,9 +234,10 @@ STRENGTH_LIMITS = {
     "moles": (0.40, 0.85, 0.50),
     "blemishes": (0.0, 1.0, 1.0),
 }
-# Amount 1.96 doubles the program freckles of the original full face (1.10).
+# Amount 1.96 doubles the program freckles of the original full face (1.10); past it a second pool adds up to
+# about twice as many again at 4.0 (_centre_marks).
 FRECKLE_LIMITS = {
-    "amount": (0.0, 1.96, 0.24),
+    "amount": (0.0, 4.0, 0.24),
     "nose": (0.0, 2.0, 0.3),
     "size": (-0.6, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
@@ -624,7 +625,24 @@ def _centre_marks(f, seed, thin_seed, r, dials):
     u = np.random.default_rng(thin_seed).random(len(pool))
     # Efraimidis-Spirakis: ascending -ln(U) / w is a random order drawn with weights w.
     order = np.argsort(-np.log(u) / np.maximum(wi, 1e-9), kind="stable")
-    return pool[order[: int(round(min(f, c["pool_f"]) * full))]]
+    out = pool[order[: int(round(min(f, c["pool_f"]) * full))]]
+    if f <= c["pool_f"]:
+        return out
+    # Past the pool, a second pool of a fixed size (enough for the amount dial's top) in its own weighted order:
+    # every lower amount's freckles stay, unmoved, and each step up adds the next of the second pool's.
+    top = (
+        0.5
+        * (FRECKLE_LIMITS["amount"][1] - r["map_amount"])
+        / (r["half_amount"] - r["map_amount"])
+    )
+    more = _scatter(np.random.default_rng([seed, 2]), [("all", int(round((top - c["pool_f"]) * full)))],
+                    {"all": allp}, r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
+    px = np.clip(np.round(more[:, :2]).astype(int), 0, G.MAP - 1)
+    u2 = np.random.default_rng([thin_seed, 2]).random(len(more))
+    order2 = np.argsort(
+        -np.log(u2) / np.maximum(w[px[:, 1], px[:, 0]], 1e-9), kind="stable"
+    )
+    return np.vstack([out, more[order2[: int(round((f - c["pool_f"]) * full))]]])
 
 
 def face_marks(amount, seed, thin_seed, r, dials=None):
