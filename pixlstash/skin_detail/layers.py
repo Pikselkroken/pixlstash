@@ -307,25 +307,34 @@ def map_scale(lab, strength, r):
 
 
 def thin_map(ext, amount, seed, r):
-    """Keep only the map's own marks, dropped at random to amount / map_amount of them (all kept at or above it).
+    """Drop the map's own marks at random to amount / map_amount of them, and fade the fine specks between them by
+    the same share (both kept whole at or above map_amount).
 
-    The banded grain the generator lays between the marks is not kept: it drew as a crust on the skin that did
-    not go away at amount 0."""
+    The specks carry most of the map's small, faint freckles. Left at full strength below map_amount they drew as
+    a crust that stayed at amount 0; removed outright, the freckles left were all one size and depth."""
+    share = min(amount / r["map_amount"], 1.0)
+    if share >= 1.0:
+        return ext
     t = r["map_thin"]
     lb = cv2.GaussianBlur(ext[..., 0], (0, 0), t["blur"])
     n, lbl = cv2.connectedComponents(
         (lb < t["mark_l"]).astype(np.uint8), connectivity=8
     )
-    keep = np.flatnonzero(
-        np.random.default_rng(seed).random(n) < amount / r["map_amount"]
-    )
-    keep = keep[keep > 0]
-    m = cv2.dilate(
-        np.isin(lbl, keep).astype(np.uint8),
-        np.ones((t["dilate"], t["dilate"]), np.uint8),
-    )
-    m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), t["feather"])
-    return (ext * np.clip(m, 0, 1)[..., None]).astype(np.float32)
+    kept = np.random.default_rng(seed).random(n) < share
+    kept[0] = False
+
+    def feathered(ids):
+        m = cv2.dilate(
+            np.isin(lbl, ids).astype(np.uint8),
+            np.ones((t["dilate"], t["dilate"]), np.uint8),
+        )
+        return np.clip(
+            cv2.GaussianBlur(m.astype(np.float32), (0, 0), t["feather"]), 0, 1
+        )
+
+    marks = feathered(np.arange(1, n))
+    keep = np.maximum(feathered(np.flatnonzero(kept)), share * (1 - marks))
+    return (ext * keep[..., None]).astype(np.float32)
 
 
 def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):

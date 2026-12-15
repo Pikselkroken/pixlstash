@@ -249,7 +249,7 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     out, report = _applied(scene, tmp_path)
     assert len(report.drawn) == 1 and not report.skipped
     region = G.face_region(face, img.shape).astype(bool)
-    assert (out[region] != img[region]).any(axis=-1).mean() > 0.02
+    assert (out[region] != img[region]).any(axis=-1).mean() > 0.2
     # The hairline growth reaches about 0.3 map forehead-chin heights (~0.3 face width) past the outline.
     far = (
         cv2.distanceTransform((~region).astype(np.uint8), cv2.DIST_L2, 5)
