@@ -1915,7 +1915,9 @@ combined, 0 pixels different.
   `pixlstash/data/skin_detail/canonical_face_model.obj` (Apache-2.0, vendored as data; MediaPipe itself is
   never imported, it pulls in `opencv-contrib-python`). `geometry.fit_face` poses the canonical face onto
   InsightFace's 3D 68 points and bends it onto them and the 2D-106 nose outline, using the anchors in
-  `data/skin_detail/anchors.json`. The average face is the only shape shipped; `fit_face(face_shape=...)`
+  `data/skin_detail/anchors.json`. The bend is a thin-plate spline: a Gaussian bend overshot between
+  anchors on an expression far from the canonical face, so a mole under the lip slid to the chin on an
+  open smile. The fit is not a stored drawing number, so changing it moves saved marks. The average face is the only shape shipped; `fit_face(face_shape=...)`
   is the slot for a person's own shape.
 - **Three layer kinds** (`layers.py`), each a dict with `kind`, `schema` and a `draw` entry holding **every
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels

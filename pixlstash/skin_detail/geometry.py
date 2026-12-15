@@ -4,7 +4,7 @@ MediaPipe's canonical face model (``canonical_face_model.obj``, Apache-2.0, vend
 vertices a 3D position and a fixed (u, v) on a flat 1024 px "standard face map", joined by 898 triangles.
 MediaPipe itself is never run. A picture's face is fitted by posing the canonical face onto InsightFace's
 3D 68 points (1k3d68) with a similarity and bending it onto those points and InsightFace-106's nose
-outline (2d106) with a Gaussian radial basis bend. Wrapping a map-sized layer onto the picture is then a
+outline (2d106) with a thin-plate spline bend. Wrapping a map-sized layer onto the picture is then a
 triangle-by-triangle affine warp, far triangles first.
 
 The mesh is also grown past its outline (``ExtFace``), so the freckle layer reaches the hairline and under
@@ -22,6 +22,7 @@ from collections import OrderedDict
 
 import cv2
 import numpy as np
+from scipy.interpolate import RBFInterpolator
 
 DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "skin_detail"
@@ -30,8 +31,6 @@ MAP = 1024  # side of the standard face map, px
 
 # InsightFace-106's nose points (bridge and nostril outline), bent onto alongside the 68.
 NOSE106 = np.arange(72, 87)
-RBF_SIGMA = 0.25  # bend width, x template face width
-RBF_RIDGE = 1e-3
 
 
 def _load_obj(path):
@@ -124,13 +123,12 @@ def umeyama(src, dst, w=None):
 
 
 def bend(pts, s, r, t, shape, anc, targets):
-    """Gaussian bend: move the posed mesh so the anchors land on the targets (picture px)."""
+    """Thin-plate bend: move the posed mesh so the anchors land on the targets (picture px).
+
+    A thin-plate spline does not overshoot between anchors. The Gaussian bend it replaced did, on a face whose
+    expression is far from the canonical one (an open smile): a mole under the lip slid down to the chin."""
     res = targets - ((s * (r @ anc.T)).T + t)[:, :2]
-    sig = RBF_SIGMA * TEMPLATE_W
-    k = np.exp(-((anc[:, None] - anc[None]) ** 2).sum(-1) / (2 * sig**2))
-    coef = np.linalg.solve(k + RBF_RIDGE * np.eye(len(anc)), res)
-    kv = np.exp(-((shape[:, None] - anc[None]) ** 2).sum(-1) / (2 * sig**2))
-    return pts + kv @ coef
+    return pts + RBFInterpolator(anc, res, kernel="thin_plate_spline")(shape)
 
 
 def fit_face(lm68, lm106, face_shape=None):

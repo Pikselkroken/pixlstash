@@ -111,6 +111,20 @@ def test_the_fit_lands_on_the_posed_face(scene):
     assert abs(abs(face.yaw) - SYNTHETIC_FACE_YAW_DEG) < 1e-6
 
 
+def test_an_opened_jaw_moves_the_chin_with_it_not_past_it(scene):
+    """A spot between the lower lip and the chin follows them when the jaw drops. The Gaussian bend this
+    replaced overshot to about twice the drop, so a mole under the lip slid down to the chin on a smile."""
+    lm = scene["lm"]
+    d = 0.08 * scene["face"].width
+    lm68 = lm.lm68.copy()
+    lm68[[5, 6, 7, 8, 9, 10, 11, 55, 56, 57, 58, 59, 65, 66, 67], 1] += d
+    opened = G.fit_face(lm68, lm.lm106)
+    v = int(np.argmin(np.linalg.norm(G.V - (G.A68[57] + G.A68[8]) / 2, axis=1)))
+    shift = (opened.pts[v] - scene["face"].pts[v]) / d
+    assert 0.7 < shift[1] < 1.2
+    assert abs(shift[0]) < 0.1
+
+
 def test_every_layer_draws_and_only_on_the_face(scene):
     img = scene["img"]
     assert scene["report"].skipped == []
