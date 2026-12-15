@@ -348,7 +348,6 @@
           :in-scene="castInScene"
           :prop-counts="propCounts"
           :landing="landing"
-          :narrowed="store.scope === 'any'"
           @add="shelfAdd"
           @recast="shelfRecast"
           @new="shelfNew"
@@ -1120,23 +1119,16 @@ const propCounts = computed(() => {
   return counts;
 });
 const shelfFind = ref("");
-// One project's cast and props fit the shelf; Any project's would not, so
-// there it lists favourites, whoever is in the scene and the scene's project,
-// until Find asks for everyone.
-const shelfKeeps = (item, inScene) => {
-  if (store.scope !== "any" || shelfFind.value.trim()) return true;
-  const project = scene.value?.project_id;
-  return item.favourite || inScene || (project != null && (item.project_ids || []).includes(project));
-};
+// Everyone and every prop in the scope; Find is the only filter.
 const shelfCast = computed(() =>
-  store.overview.cast
-    .filter((c) => shelfKeeps(c, castInScene.value.has(c.id)))
-    .map((c) => ({ id: c.id, name: c.name, picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null })),
+  store.overview.cast.map((c) => ({
+    id: c.id,
+    name: c.name,
+    picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null,
+  })),
 );
 const shelfProps = computed(() =>
-  store.overview.props
-    .filter((p) => shelfKeeps(p, propCounts.value.has(p.id)))
-    .map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
+  store.overview.props.map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
 );
 const shelfName = (drag) => (drag.kind === "cast" ? personName(drag.id) : propName(drag.id));
 
