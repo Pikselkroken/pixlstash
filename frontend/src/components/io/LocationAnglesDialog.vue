@@ -1146,8 +1146,11 @@ async function abortEmbellish() {
     await stopEmbellish(ask);
   } catch (e) {
     console.warn("Stopping Embellish failed, so the LLM may still be writing", ask, e);
+    if (alive) error.value = `Couldn't stop Embellish. ${errorMessage(e, "It may still be writing.")}`;
   }
 }
+// Closed with Embellish waiting: nobody is left to read the rewrite.
+onBeforeUnmount(abortEmbellish);
 
 /** A new location: draw its wide pictures, then choose one and its views.
  * Again from the pictures step: four new ones in place of the four shown. */

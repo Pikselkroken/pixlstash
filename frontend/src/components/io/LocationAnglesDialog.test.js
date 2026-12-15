@@ -1307,6 +1307,19 @@ describe("More angles", () => {
     expect(button().text()).toMatch(/Embellish$/);
   });
 
+  it("stops a waiting Embellish when the dialog goes away", async () => {
+    api.embellishPrompt.mockReturnValue(new Promise(() => {}));
+    api.stopEmbellish.mockResolvedValue({ stopped: true });
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+    await flushPromises();
+    expect(api.stopEmbellish).toHaveBeenCalledWith(api.embellishPrompt.mock.calls[0][2]);
+  });
+
   it("turns Abort back into Embellish once the rewrite comes back", async () => {
     let answer;
     api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
