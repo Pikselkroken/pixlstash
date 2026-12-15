@@ -47,6 +47,18 @@ npm install
 npm run dev
 ```
 
+On Linux distributions that restrict unprivileged user namespaces (Ubuntu 23.10
+and later), Electron aborts at launch with "The SUID sandbox helper binary was
+found, but is not configured correctly". Electron's `chrome-sandbox` helper has
+to be owned by root and setuid. Do this after every fresh `npm install` or
+`npm ci`, because a new download resets it. A newer Electron version does not
+fix it:
+
+```bash
+sudo chown root:root node_modules/electron/dist/chrome-sandbox
+sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+```
+
 `npm run dev` sets `PIXLSTASH_DESKTOP_DEV=1`, which makes `ServerProcess` launch
 the repo's `../.venv` interpreter (override with `PIXLSTASH_DEV_BACKEND=/path/to/python`)
 and skips the bundled runtime entirely. The checkout the app was built from goes
