@@ -9219,6 +9219,7 @@ def create_router(server) -> APIRouter:
                     request, "embellish", graph, object_info
                 ),
                 ask_id=payload.ask_id,
+                scope=request.state.library_lease.library_uuid,
             )
         except prompt_llm.PromptLlmUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -9229,15 +9230,20 @@ def create_router(server) -> APIRouter:
         summary="Stop a prompt rewrite",
         description=(
             "Stops the rewrite POST /item-sheets/prompt/embellish was asked "
-            "for with this ask_id: taken off ComfyUI's queue, or interrupted "
-            "while it writes. That request then answers 409. stopped is false "
-            "when no such rewrite is being asked for: it ended already."
+            "for with this ask_id in this library: taken off ComfyUI's queue, "
+            "or interrupted while it writes. That request then answers 409. "
+            "stopped is false when no such rewrite is being asked for: it "
+            "ended already, or another library asked for it."
         ),
         response_model=EmbellishStopped,
     )
     def stop_embellish(request: Request, ask_id: str):
         server.auth.ensure_secure_when_required(request)
-        return EmbellishStopped(stopped=prompt_llm.stop(ask_id))
+        return EmbellishStopped(
+            stopped=prompt_llm.stop(
+                ask_id, scope=request.state.library_lease.library_uuid
+            )
+        )
 
     def _figures_status() -> FiguresStatus:
         return FiguresStatus(**figure_extra.status(), running=figure_shoot.running())

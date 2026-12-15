@@ -15000,7 +15000,8 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
   A request with an `ask_id` can be stopped by `POST
-  /item-sheets/prompt/embellish/{ask_id}/stop` (`prompt_llm.stop`): the
+  /item-sheets/prompt/embellish/{ask_id}/stop` (`prompt_llm.stop`, asks
+  kept per library, a second live ask under one id refused): the
   prompt is taken off ComfyUI's queue, and interrupted only when the queue
   lists it as running, since an older ComfyUI interrupts whatever runs. The
   waiting request then answers 409.

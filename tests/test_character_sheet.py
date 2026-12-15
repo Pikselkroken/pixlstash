@@ -1889,9 +1889,13 @@ def test_a_stopped_embellish_is_dropped_from_comfyui_and_answers_409(
     polls = []
 
     def history(_base_url, prompt_id):
-        # The owner presses Abort while it is still queued.
+        # The owner presses Abort while it is still queued. The ask is kept
+        # under its library: the same id from another library stops nothing.
         polls.append(prompt_id)
-        assert prompt_llm.stop("ask-1") is True
+        (scope,) = [k[0] for k in prompt_llm._asks if k[1] == "ask-1"]
+        assert scope
+        assert prompt_llm.stop("ask-1", scope="another-library") is False
+        assert prompt_llm.stop("ask-1", scope=scope) is True
         return {}
 
     monkeypatch.setattr(
@@ -1929,6 +1933,10 @@ def test_an_embellish_stopped_before_it_is_sent_is_taken_back(monkeypatch):
     dropped = []
 
     def submit(_base_url, _graph, client_id=None):
+        # A second ask under the same id is refused: it would leave this one
+        # with no way to stop it.
+        with pytest.raises(prompt_llm.PromptLlmUnavailable):
+            prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
         prompt_llm.stop("ask-2")
         return {"prompt_id": "p4"}
 

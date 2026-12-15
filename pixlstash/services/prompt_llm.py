@@ -53,9 +53,10 @@ WAIT_SECONDS = 600
 POLL_SECONDS = 1.0
 
 
-# The rewrites being asked for, by the id the caller named them with, so
-# ``stop`` can find the prompt one of them is waiting on.
-_asks: dict[str, dict] = {}
+# The rewrites being asked for, by the caller's library and the id it named
+# them with, so ``stop`` finds the prompt one of them waits on and never
+# another library's.
+_asks: dict[tuple[str, str], dict] = {}
 _asks_lock = threading.Lock()
 
 
@@ -127,11 +128,13 @@ def embellish(
     prompt: str,
     prepare: Optional[Callable[[dict], object]] = None,
     ask_id: Optional[str] = None,
+    scope: str = "",
 ) -> str:
     """*prompt* rewritten richer by the LLM *loader* loads, on ComfyUI at
     *base_url*. *prepare* changes the graph in place before it is sent: a run
     loads a file this ComfyUI does not list off PixlStash's shelf, and so must
-    this. *ask_id* names the rewrite for :func:`stop`. Raises
+    this. *ask_id* names the rewrite for :func:`stop` within *scope*, the
+    caller's library; one already being asked for is refused. Raises
     :class:`PromptLlmUnavailable` with the reason, :class:`PromptLlmStopped`
     when it was stopped."""
     graph = generate_graph(
@@ -140,23 +143,30 @@ def embellish(
     if prepare is not None:
         prepare(graph)
     ask = {"base_url": base_url, "prompt_id": None, "stopped": False}
+    key = (scope, ask_id)
     if ask_id:
         with _asks_lock:
-            _asks[ask_id] = ask
+            if key in _asks:
+                # Taking its place would leave the first one unstoppable.
+                raise PromptLlmUnavailable(
+                    "A rewrite with this id is already being asked for."
+                )
+            _asks[key] = ask
     try:
         return _ask(base_url, graph, loader, ask)
     finally:
         if ask_id:
             with _asks_lock:
-                if _asks.get(ask_id) is ask:
-                    del _asks[ask_id]
+                if _asks.get(key) is ask:
+                    del _asks[key]
 
 
-def stop(ask_id: str) -> bool:
-    """Stop the rewrite *ask_id* names: off ComfyUI's queue, or interrupted
-    while it writes. False when no such rewrite is being asked for."""
+def stop(ask_id: str, scope: str = "") -> bool:
+    """Stop the rewrite *ask_id* names in *scope*: off ComfyUI's queue, or
+    interrupted while it writes. False when no such rewrite is being asked
+    for there."""
     with _asks_lock:
-        ask = _asks.get(ask_id)
+        ask = _asks.get((scope, ask_id))
         if ask is None:
             return False
         ask["stopped"] = True
