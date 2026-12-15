@@ -80,14 +80,20 @@ LOOPS = {
     ],
     "nostrils": [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48],
 }
-FEATURE_PAD = {
-    "eye_l": 34,
-    "eye_r": 34,
+FEATURE_PAD = {  # map px; 1 map px is about 0.18 mm round the eyes
+    "eye_l": 10,
+    "eye_r": 10,
     "brow_l": 22,
     "brow_r": 22,
     "lips": 22,
     "nostrils": 10,
 }
+
+
+def pad_kernel(k):
+    """The round kernel that keeps feature k clear by its FEATURE_PAD (a square one made boxy corners)."""
+    r = FEATURE_PAD[k]
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
 def _frozen(a):
@@ -107,7 +113,7 @@ def skin_mask(edge_erode=EDGE_ERODE):
     for k, loop in LOOPS.items():
         f = np.zeros_like(m)
         cv2.fillPoly(f, [UV_PX[loop].astype(np.int32)], 1)
-        f = cv2.dilate(f, np.ones((FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
+        f = cv2.dilate(f, pad_kernel(k))
         m[f > 0] = 0
     return _frozen(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 6))
 

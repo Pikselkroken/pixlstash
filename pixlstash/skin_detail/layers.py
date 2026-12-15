@@ -307,23 +307,25 @@ def map_scale(lab, strength, r):
 
 
 def thin_map(ext, amount, seed, r):
-    """Drop the map's own marks at random to amount / map_amount of them (no change at or above it)."""
-    if amount >= r["map_amount"]:
-        return ext
+    """Keep only the map's own marks, dropped at random to amount / map_amount of them (all kept at or above it).
+
+    The banded grain the generator lays between the marks is not kept: it drew as a crust on the skin that did
+    not go away at amount 0."""
     t = r["map_thin"]
     lb = cv2.GaussianBlur(ext[..., 0], (0, 0), t["blur"])
     n, lbl = cv2.connectedComponents(
         (lb < t["mark_l"]).astype(np.uint8), connectivity=8
     )
-    rng = np.random.default_rng(seed)
-    drop = np.flatnonzero(rng.random(n) >= amount / r["map_amount"])
-    drop = drop[drop > 0]
+    keep = np.flatnonzero(
+        np.random.default_rng(seed).random(n) < amount / r["map_amount"]
+    )
+    keep = keep[keep > 0]
     m = cv2.dilate(
-        np.isin(lbl, drop).astype(np.uint8),
+        np.isin(lbl, keep).astype(np.uint8),
         np.ones((t["dilate"], t["dilate"]), np.uint8),
     )
     m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), t["feather"])
-    return (ext * (1 - np.clip(m, 0, 1))[..., None]).astype(np.float32)
+    return (ext * np.clip(m, 0, 1)[..., None]).astype(np.float32)
 
 
 def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):

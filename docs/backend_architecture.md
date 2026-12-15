@@ -1917,7 +1917,7 @@ combined, 0 pixels different.
   InsightFace's 3D 68 points and bends it onto them and the 2D-106 nose outline, using the anchors in
   `data/skin_detail/anchors.json`. The bend is a thin-plate spline: a Gaussian bend overshot between
   anchors on an expression far from the canonical face, so a mole under the lip slid to the chin on an
-  open smile. The fit is not a stored drawing number, so changing it moves saved marks. The average face is the only shape shipped; `fit_face(face_shape=...)`
+  open smile. The fit is not a stored drawing number, so changing it moves saved marks. Marks keep clear of the eyes, brows, lips and nostrils by `skin_map.FEATURE_PAD`, grown with a round kernel; the eyes' 10 map px is about 2 mm past the lid opening. The average face is the only shape shipped; `fit_face(face_shape=...)`
   is the slot for a person's own shape.
 - **Three layer kinds** (`layers.py`), each a dict with `kind`, `schema` and a `draw` entry holding **every
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
@@ -2044,7 +2044,7 @@ combined, 0 pixels different.
   `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
   second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
   model take part. The generator places Gaussian pigment dots and banded skin grain by a 12 x 12 placement
-  grid, colours them, and applies the high-pass and soft cap a model-made map had. Its numbers are
+  grid, colours them, and applies the high-pass and soft cap a model-made map had. Drawing keeps only the map's dots (`layers.thin_map`): the grain between them drew as a crust that stayed at amount 0. Its numbers are
   `data/skin_detail/freckle_program.json`, set once against a model-made map; the same seed gives the same
   bytes. The port was checked byte-identical to the research generator for one seed. The
   service saves the file first and removes it when the layer row does not save.

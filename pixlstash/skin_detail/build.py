@@ -87,7 +87,7 @@ def _extension_masks():
     for k, loop in SM.LOOPS.items():
         f = np.zeros_like(feat)
         cv2.fillPoly(f, [(G.UV_PX[loop] + _PAD).astype(np.int32)], 1)
-        feat |= cv2.dilate(f, np.ones((SM.FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
+        feat |= cv2.dilate(f, SM.pad_kernel(k))
     return ext > 0, feat > 0, fade
 
 

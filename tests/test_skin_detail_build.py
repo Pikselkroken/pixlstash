@@ -226,15 +226,15 @@ def test_the_placement_grid_puts_the_freckles_where_it_says(scene):
     assert corr(grid) > 0.5 and corr(grid) > max(others) + 0.2, (corr(grid), others)
 
 
-def _applied(scene, tmp_path):
+def _applied(scene, tmp_path, amount=None, nose=None):
     """The scene's picture with its freckle maps saved, reloaded and applied the way the plugin applies them."""
     path = tmp_path / "freckles.npz"
     sha = save_maps(path, scene["lab"], scene["ext"])
     f = scene["fields"]
     layer = new_layer(
         "freckles",
-        amount=f["amount"],
-        nose=f["nose"],
+        amount=f["amount"] if amount is None else amount,
+        nose=f["nose"] if nose is None else nose,
         seeds=f["seeds"],
         map=dict(sha256=sha, master_blur_map_px=f["map"]["master_blur_map_px"]),
     )
@@ -249,7 +249,7 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     out, report = _applied(scene, tmp_path)
     assert len(report.drawn) == 1 and not report.skipped
     region = G.face_region(face, img.shape).astype(bool)
-    assert (out[region] != img[region]).any(axis=-1).mean() > 0.2
+    assert (out[region] != img[region]).any(axis=-1).mean() > 0.02
     # The hairline growth reaches about 0.3 map forehead-chin heights (~0.3 face width) past the outline.
     far = (
         cv2.distanceTransform((~region).astype(np.uint8), cv2.DIST_L2, 5)
@@ -257,6 +257,13 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     )
     assert far.sum() > 1000, far.sum()
     assert np.array_equal(out[far], img[far])
+
+
+def test_a_freckle_layer_at_no_amount_leaves_the_skin_as_it_was(scene, tmp_path):
+    # The map's grain between the dots once drew at every amount: a crust that came and went with the layer.
+    out, report = _applied(scene, tmp_path, amount=0.0, nose=0.0)
+    assert len(report.drawn) == 1 and not report.skipped
+    assert np.array_equal(out, scene["img"])
 
 
 @pytest.mark.parametrize("seed", [-2, 1.5, True, "3"])
