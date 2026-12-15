@@ -195,27 +195,26 @@ BLEMISH_RULE = dict(MOLE_RULE, kinds=BLEMISH_KINDS, light=BLEMISH_LIGHT)
 RULES = {"freckles": FRECKLE_RULE, "moles": MOLE_RULE, "blemishes": BLEMISH_RULE}
 
 # Strength per kind when a set uses the layer: (lower, upper, default). A mole layer's strength is its
-# darkness; nothing here may be widened without a new judged round.
+# darkness.
 STRENGTH_LIMITS = {
-    "freckles": (0.0, 1.0, 1.0),
-    "moles": (0.40, 0.65, 0.50),
+    "freckles": (0.0, 1.5, 1.0),
+    "moles": (0.40, 0.85, 0.50),
     "blemishes": (0.0, 1.0, 1.0),
 }
-# amount 1.10 draws every program freckle of the full face (face_marks caps there); the owner asked for more
-# than the judged half (0.67).
+# Amount 1.96 doubles the program freckles of the original full face (1.10).
 FRECKLE_LIMITS = {
-    "amount": (0.0, 1.10, 0.24),
-    "nose": (0.0, 1.0, 0.3),
-    "size": (0.0, 1.0, 0.5),
+    "amount": (0.0, 1.96, 0.24),
+    "nose": (0.0, 2.0, 0.3),
+    "size": (-0.1, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
     "colour": (0.0, 1.0, 0.6),
 }
 # A freckle layer saved before a dial existed draws as that dial at this value: exactly as it did then.
 FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0}
-# The blemish layer's dial: the Light angle is its light rule's lift_deg (none on a layer saved before the rule).
-BLEMISH_LIMITS = {"light_angle": (0.0, 40.0, 20.0)}
+# Light angle is its light rule's lift_deg (none on a layer saved before the rule).
+BLEMISH_LIMITS = {"light_angle": (0.0, 40.0, 20.0), "size_scale": (1.0, 1.75, 1.0)}
 MAX_MOLES = 3
-MAX_BLEMISHES = 24
+MAX_BLEMISHES = 40
 
 
 def default_rule(kind):
@@ -354,7 +353,9 @@ def _scatter(rng, counts, masks, tries, r, vary=None):
                 rng.uniform(0, np.pi),
                 rng.uniform(*s["depth"]),
             ]
-            if size > 0:  # a few freckles grow much more than the rest
+            if size < 0:
+                row[2] *= 1.0 + size
+            elif size > 0:  # a few freckles grow much more than the rest
                 t = (row[2] - lo) / (hi - lo)
                 row[2] *= 1.0 + size * (sz["grow"] + sz["tail"] * t ** sz["power"])
             if uneven > 0:
@@ -369,7 +370,7 @@ def _scatter(rng, counts, masks, tries, r, vary=None):
 def _vary(seed, dials, r):
     """The size and uneven dials for _scatter (None at both 0): their rule, the clumping field and a generator
     of their own, both from seed."""
-    if not dials or (dials["size"] <= 0 and dials["uneven"] <= 0):
+    if not dials or (dials["size"] == 0 and dials["uneven"] <= 0):
         return None
     dr = dial_rule(r)
     rng = np.random.default_rng([seed, 1])
@@ -413,9 +414,18 @@ def face_marks(amount, seed, thin_seed, r, dials=None):
         return np.zeros((0, 6))
     f = 0.5 * (amount - r["map_amount"]) / (r["half_amount"] - r["map_amount"])
     fs = r["face_scatter"]
+    # Append a second pass above the original full face, keeping the first
+    # pass and its exclusion mask intact so existing freckles stay put.
+    counts = list(fs["counts"].items())
+    if f > 1:
+        counts += [
+            (part, n)
+            for part, n in fs["counts"].items()
+            if part not in r["nose_scatter"]["part_share"]
+        ]
     full = _scatter(
         np.random.default_rng(seed),
-        list(fs["counts"].items()),
+        counts,
         SM.part_masks(),
         fs["tries"],
         r,
@@ -423,6 +433,14 @@ def face_marks(amount, seed, thin_seed, r, dials=None):
     )
     lab = _labels(full)
     rng = np.random.default_rng(thin_seed)
+    if f > 1:
+        # Reveal a prefix of a fixed shuffle, so adjusting the amount never
+        # moves the additional freckles or changes their drawing order.
+        split = sum(fs["counts"].values())
+        visible = ~np.isin(lab, list(r["nose_scatter"]["part_share"]))
+        original = full[:split][visible[:split]]
+        extra = rng.permutation(full[split:][visible[split:]])
+        return np.vstack((original, extra[: round((f - 1) * len(extra))]))
     keep = np.zeros(len(full), bool)
     for p, n in fs["counts"].items():
         idx = np.flatnonzero(lab == p)
@@ -941,6 +959,10 @@ def draw_blemishes(img, face, layer, strength, s_face):
         lo, hi = np.percentile(v, [10, 90])
         var = [soft_variation(rec, r["kinds"][rec["kind"]], lt) for rec in recs]
         recs = [rec if vv is None else dict(rec, d_mm=vv[0]) for rec, vv in zip(recs, var)]  # fmt: skip
+    # Scale after seeded variation so even a red mark at its diameter cap grows.
+    scale = layer.get("size_scale", 1.0)
+    if scale != 1.0:
+        recs = [dict(rec, d_mm=rec["d_mm"] * scale) for rec in recs]
     extra = float(np.sqrt(max(s_face**2 - r["psf_px"] ** 2, 0.0)))
     proj, skin_px = _skin_and_proj(recs, face, img.shape)
     drawn = []

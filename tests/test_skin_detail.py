@@ -299,10 +299,10 @@ def _cover_of(scene, kind):
 @pytest.mark.parametrize(
     "kind, strength",
     [
-        ("freckles", 1.01),
+        ("freckles", 1.51),
         ("freckles", -0.1),
         ("moles", 0.39),
-        ("moles", 0.66),
+        ("moles", 0.86),
         ("blemishes", 1.5),
         ("moles", True),
     ],
@@ -312,10 +312,34 @@ def test_strength_outside_the_approved_range_is_refused(kind, strength):
         check_strength(kind, strength)
 
 
+def test_more_and_smaller_freckles_extend_the_original_pattern():
+    rule = default_rule("freckles")
+    old = L.face_marks(1.10, 96, 98, rule)
+    more = L.face_marks(1.96, 96, 98, rule)
+    assert len(more) > 1.9 * len(old)
+    middle = L.face_marks(1.53, 96, 98, rule)
+    assert len(old) < len(middle) < len(more)
+    np.testing.assert_array_equal(middle[: len(old)], old)
+    np.testing.assert_array_equal(more[: len(middle)], middle)
+    assert len(L.nose_marks(82, 2, rule)) > len(L.nose_marks(82, 1, rule))
+    small = L.face_marks(1.10, 96, 98, rule, dict(size=-0.1, uneven=0))
+    np.testing.assert_allclose(small[:, 2], old[:, 2] * 0.9)
+
+
+def test_larger_blemishes_cover_more_skin_without_changing_the_records(scene):
+    layer = _layers("unused")[2]
+    original = copy.deepcopy(layer)
+    img, face = scene["img"], scene["face"]
+    cover = draw_blemishes(img, face, layer, 1, 0)[1]
+    enlarged = draw_blemishes(img, face, dict(layer, size_scale=1.75), 1, 0)[1]
+    assert enlarged.sum() > 2 * cover.sum() > 0
+    assert layer == original
+
+
 def test_strength_at_the_approved_limits_is_accepted():
     for kind, lo, hi in (
-        ("freckles", 0.0, 1.0),
-        ("moles", 0.40, 0.65),
+        ("freckles", 0.0, 1.5),
+        ("moles", 0.40, 0.85),
         ("blemishes", 0.0, 1.0),
     ):
         check_strength(kind, lo)
@@ -325,10 +349,13 @@ def test_strength_at_the_approved_limits_is_accepted():
 @pytest.mark.parametrize(
     "kind, path, value",
     [
-        ("freckles", ("amount",), 1.11),
-        ("freckles", ("nose",), 1.2),
+        ("freckles", ("amount",), 1.97),
+        ("freckles", ("nose",), 2.01),
         ("freckles", ("seeds", "nose"), 1.5),
         ("freckles", ("size",), 1.01),
+        ("freckles", ("size",), -0.11),
+        ("blemishes", ("size_scale",), 1.76),
+        ("blemishes", ("size_scale",), 0.99),
         ("freckles", ("uneven",), -0.01),
         ("freckles", ("colour",), "0.5"),
         ("freckles", ("draw", "dials", "colour", "chroma"), None),

@@ -189,9 +189,9 @@ def test_a_new_person_has_the_limits_and_nothing_saved(env):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["layers"] == [] and body["sets"] == []
-    assert body["limits"]["strength"]["moles"] == [0.4, 0.65, 0.5]
-    assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 24
-    assert body["limits"]["blemish_count"] == [0, 24, 3]
+    assert body["limits"]["strength"]["moles"] == [0.4, 0.85, 0.5]
+    assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 40
+    assert body["limits"]["blemish_count"] == [0, 40, 3]
     assert body["limits"]["freckles"]["colour"] == [0.0, 1.0, 0.6]
 
 
@@ -654,11 +654,47 @@ def test_a_previewed_blemish_count_is_placed_as_a_save_places_it(env, monkeypatc
     assert {(m["u"], m["v"]) for m in moles} <= {(m["u"], m["v"]) for m in avoid}
 
 
+def test_blemish_size_previews_and_saves_without_moving_marks(env, monkeypatch):
+    # Put the fake marks on visible cheek skin, clear of the eye.
+    place = B.place_blemishes
+
+    def on_cheek(seed, count, avoid):
+        marks = place(seed, count, avoid)
+        marks[0].update(u=float(G.UV_PX[205, 0]), v=float(G.UV_PX[205, 1]), d_mm=3.4)
+        return marks
+
+    monkeypatch.setattr(B, "place_blemishes", on_cheek)
+    mine = _make_set(env, env.Birch, "Large blemishes")
+    layer = env.client.post(
+        _url(env.Birch, "/layers"),
+        json={"kind": "blemishes", "set_id": mine["id"], "count": 40, "seed": 7},
+    ).json()
+    assert layer["size_scale"] == 1 and len(layer["blemishes"]) == 40
+
+    def unexpected_placement(*args, **kwargs):
+        pytest.fail("Resizing a layer must keep its saved placements")
+
+    monkeypatch.setattr(B, "place_blemishes", unexpected_placement)
+    lid = layer["id"]
+    choice = {"set_id": mine["id"]}
+    before = _preview(env, env.Birch, choice)
+    draft = {"size_scale": 1.75, "count": 40}
+    preview = _preview(env, env.Birch, dict(choice, layers={str(lid): draft}))
+    assert before.status_code == preview.status_code == 200
+    assert preview.content != before.content
+    url = _url(env.Birch, f"/layers/{lid}")
+    assert env.client.patch(url, json={"size_scale": 2}).status_code == 422
+    saved = env.client.patch(url, json=draft).json()
+    assert saved["size_scale"] == 1.75 and saved["blemishes"] == layer["blemishes"]
+    assert _preview(env, env.Birch, choice).content == preview.content
+
+
 def test_the_blemish_light_angle_is_served_saved_and_previewed(env):
     """A new blemish layer has the light rule at the default angle; one stored before the rule shows none and
     takes today's rule when its angle is saved. Angles past the limits and on other kinds are refused."""
     assert env.client.get(_url(env.Birch)).json()["limits"]["blemishes"] == {
-        "light_angle": [0.0, 40.0, 20.0]
+        "light_angle": [0.0, 40.0, 20.0],
+        "size_scale": [1.0, 1.75, 1.0],
     }
     r = env.client.post(
         _url(env.Birch, "/layers"), json={"kind": "blemishes", "count": 2, "seed": 7}

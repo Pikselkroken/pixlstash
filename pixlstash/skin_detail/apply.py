@@ -185,6 +185,10 @@ def check_layer(layer):
         for m in moles:
             _check_place(m, f"mole {m.get('id')}")
     else:
+        lo, hi, default = BLEMISH_LIMITS["size_scale"]
+        scale = layer.get("size_scale", default)
+        if not _number(scale) or not lo <= scale <= hi:
+            raise ValueError(f"blemishes.size_scale = {scale!r} outside {lo}..{hi}")
         angle = light_angle(layer)
         lo, hi, _ = BLEMISH_LIMITS["light_angle"]
         if angle is not None and not lo <= angle <= hi:

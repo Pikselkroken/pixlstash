@@ -203,6 +203,7 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
         out["seed"] = layer.get("seed")
         # None on a layer saved before the light rule: it takes the rule when its Light angle is next saved.
         out["light_angle"] = light_angle(layer)
+        out["size_scale"] = layer.get("size_scale", BLEMISH_LIMITS["size_scale"][2])
     return out
 
 
@@ -544,7 +545,7 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
 
     ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles), or ``count``
-    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would) and ``light_angle``
+    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would) and ``size_scale``, ``light_angle``
     (blemishes, BLEMISH_LIMITS; a layer saved before the light rule takes today's rule). ValueError for a setting the
     layer's kind does not have, or one outside its limits."""
     kind = layer["kind"]
@@ -567,9 +568,11 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
             )
             for i, m in enumerate(draft["moles"])
         ]
+    if "size_scale" in draft:
+        out["size_scale"] = float(draft["size_scale"])
     if "light_angle" in draft:
         set_light_angle(out, draft["light_angle"])
-    if "count" in draft:
+    if "count" in draft and draft["count"] != len(layer["blemishes"]):
         out["blemishes"] = B.place_blemishes(
             int(layer["seed"]), int(draft["count"]), avoid
         )
