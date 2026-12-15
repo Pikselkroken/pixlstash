@@ -33,7 +33,7 @@
         <AppTextarea
           v-model="description"
           label="Location description"
-          :rows="3"
+          :rows="5"
           placeholder="A sunny lecture hall with rows of wooden desks and a green chalkboard."
           data-testid="la-description"
         />
@@ -117,7 +117,7 @@
           <AppTextarea
             v-model="description"
             label="Location description"
-            :rows="3"
+            :rows="5"
             data-testid="la-description-again"
           />
           <section class="la-section">
@@ -414,7 +414,7 @@
         v-if="phase === 'place'"
         tooltip="Draw the place as four views on one picture instead"
         data-testid="la-sheet"
-        @click="emit('sheet')"
+        @click="switchToSheet"
         >Draw a 2×2 sheet instead</AppButton
       >
       <!-- A new location needs no more views than the picture it starts from. -->
@@ -510,6 +510,7 @@ import {
   stopRun,
 } from "../../api/workflows";
 import { errorMessage } from "../../utils/apiError";
+import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -717,6 +718,35 @@ function defaultShots() {
 }
 const ready = computed(() => shots.value.length > 0);
 const drawStore = useLocationDrawStore();
+const sheetDraws = useSheetDrawsStore();
+
+function switchToSheet() {
+  const saved = sheetDraws.get("location:")?.snapshot;
+  // Resume existing pictures with their original prompt. Leave the new
+  // location here until the sheet can accept it.
+  if (saved && (saved.phase !== "describe" || saved.runs?.length || saved.order?.length)) {
+    emit("sheet", null);
+    return;
+  }
+  // An empty switch reopens edits kept by closing the sheet with X.
+  if (saved && !description.value.trim() && !name.value.trim()) {
+    emit("sheet", null);
+    return;
+  }
+  emit("sheet", {
+    name: name.value,
+    description: description.value,
+    style: style.value,
+    custom_style: customStyle.value,
+  });
+  // The sheet owns the draft now. Don't replay it over later edits.
+  void abortEmbellish();
+  name.value = "";
+  description.value = "";
+  style.value = "photo";
+  customStyle.value = "";
+}
+
 const noticeStore = useNoticeStore();
 const tasks = useTasksStore();
 // How far the draw under way has got, 0-1.

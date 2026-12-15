@@ -9369,7 +9369,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   video; the other wide pictures stay in the Scrapheap. *Use this picture
   alone* makes the location from the chosen picture alone, filming nothing.
   *Draw a 2×2 sheet instead* opens the sheet dialog
-  (`openSheets({kind: "location", sheet: true})`). The video model may film
+  (`openSheets({kind: "location", sheet: true, locationDraft})`). The sheet
+  builds its own prompt from the location's description. The name and style
+  travel with it. Resuming an existing draw keeps its prompt and leaves the new draft
+  in the location dialog. The video model may film
   fewer shots than asked; the server
   returns the ones it made and the dialog numbers them rather than guess
   which preset went missing.
