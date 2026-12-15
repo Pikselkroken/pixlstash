@@ -10,6 +10,7 @@ import { useNoticeStore } from "../../stores/useNoticeStore";
 const apiGet = vi.fn();
 const apiPost = vi.fn();
 const apiDelete = vi.fn();
+const resetHandlers = vi.hoisted(() => new Set());
 
 vi.mock("../../utils/apiClient", async () => {
   const { ref, computed } = await import("vue");
@@ -21,7 +22,10 @@ vi.mock("../../utils/apiClient", async () => {
       put: vi.fn(),
       delete: (...args) => apiDelete(...args),
     },
-    onSessionReset: () => () => {},
+    onSessionReset: (handler) => {
+      resetHandlers.add(handler);
+      return () => resetHandlers.delete(handler);
+    },
     activateShareToken: vi.fn(),
     appendShareToken: (url) => url,
     checkLoginStatus: vi.fn(), checkSession: vi.fn(),
@@ -50,6 +54,7 @@ const ids = Array.from({ length: 1001 }, (_, i) => i + 1);
 let wrapper;
 
 beforeEach(() => {
+  resetHandlers.clear();
   setActivePinia(createPinia());
   useSelectionStore().selectedCharacter = "ALL";
   useSortStore().selectedSort = "DATE";
@@ -201,5 +206,93 @@ describe("a delete spanning multiple requests", () => {
         ).toBe(true),
       { timeout: 2500 },
     );
+  });
+});
+
+describe("rapid lightbox deletes", () => {
+  it("previews distinct gestures immediately and commits them in order", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const clear = vi.fn();
+    const previewDelete = vi.fn(() => clear);
+    grid.lightboxRef = { previewDelete };
+    const first = Promise.withResolvers();
+    apiDelete.mockReturnValueOnce(first.promise);
+
+    const one = grid.handleLightboxDelete({ id: 1 });
+    await flushPromises();
+    await grid.handleLightboxDelete({ id: 2 }, { repeat: true });
+    const two = grid.handleLightboxDelete(null, { ids: ["1", "2"] });
+    await grid.handleLightboxDelete({ id: 2 });
+    await flushPromises();
+    expect(previewDelete.mock.calls).toEqual([[[1]], [["2"]]]);
+    expect(apiDelete).toHaveBeenCalledTimes(1);
+    expect(clear).not.toHaveBeenCalled();
+
+    first.resolve({ data: { skipped_locked: [1] } });
+    await Promise.all([one, two]);
+    expect(apiDelete.mock.calls.map(([, config]) => config.data.picture_ids))
+      .toEqual([[1], ["2"]]);
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(useOperationStore().ghostPictureIds.map(String)).toEqual(["2"]);
+    await grid.handleLightboxDelete({ id: 1 });
+    expect(apiDelete).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not send queued ids or apply late results across a session reset", async () => {
+    await prepareGrid();
+    const grid = wrapper.vm.$.setupState;
+    const first = Promise.withResolvers();
+    apiDelete.mockReturnValueOnce(first.promise);
+    const one = grid.handleLightboxDelete({ id: 1 });
+    const two = grid.handleLightboxDelete({ id: 2 });
+    await flushPromises();
+    expect(apiDelete).toHaveBeenCalledTimes(1);
+    for (const reset of resetHandlers) reset();
+    first.resolve({ data: {} });
+    await Promise.all([one, two]);
+    expect(apiDelete).toHaveBeenCalledTimes(1);
+    expect(useOperationStore().ghostPictureIds).toEqual([]);
+  });
+
+  it("logs a failed chunk after reset without updating the new session", async () => {
+    await prepareGrid();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const second = Promise.withResolvers();
+    apiDelete.mockResolvedValueOnce({ data: {} }).mockReturnValueOnce(second.promise);
+    const deleting = wrapper.vm.$.setupState.handleLightboxDelete(null, { ids });
+    await flushPromises();
+    expect(apiDelete).toHaveBeenCalledTimes(2);
+    for (const reset of resetHandlers) reset();
+    second.reject({ code: "ERR_BAD_RESPONSE", response: { status: 503 } });
+    await deleting;
+    expect(warn).toHaveBeenCalledWith("Lightbox delete failed after session reset", {
+      ids: [1001], error: "ERR_BAD_RESPONSE", status: 503,
+    });
+    expect(useOperationStore().ghostPictureIds).toEqual([]);
+    expect(useNoticeStore().notices.some((n) => n.key === "pictures-delete")).toBe(false);
+  });
+
+  it("ignores repeats and keeps the first Scrapheap target while loading", async () => {
+    await prepareGrid();
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    const grid = wrapper.vm.$.setupState;
+    const previewDelete = vi.fn();
+    grid.lightboxRef = { previewDelete };
+    apiPost.mockClear();
+    await grid.handleLightboxDelete({ id: 1 }, { repeat: true });
+    expect(apiPost).not.toHaveBeenCalled();
+    const preview = Promise.withResolvers();
+    apiPost.mockReturnValueOnce(preview.promise);
+    const first = grid.handleLightboxDelete({ id: 2 });
+    const second = grid.handleLightboxDelete({ id: 3 });
+    await Promise.all([first, second]);
+    expect(grid.deleteForeverIds).toEqual([2]);
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    preview.resolve({ data: {} });
+    await flushPromises();
+    expect(apiPost).toHaveBeenCalledWith("/pictures/scrapheap/delete-preview", { ids: [2] });
+    expect(previewDelete).not.toHaveBeenCalled();
+    expect(apiDelete).not.toHaveBeenCalled();
   });
 });
