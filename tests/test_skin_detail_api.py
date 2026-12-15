@@ -1001,16 +1001,13 @@ def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):
     assert layer["id"] in _applied(env, out)
     assert layer["id"] not in _applied(env, env.picture)
 
-    # The output's own face, as face extraction would find it. It is made a picture with the record that is not a
-    # result (as a filtered copy of a result is): a run on a result draws on its original instead.
-    def add_face(session):
-        session.add(
-            Face(picture_id=out, face_index=0, character_id=env.Alder, bbox=BOX)
-        )
+    # The output has its original's faces already (the plugin keeps faces). It is made a picture with the record
+    # that is not a result (as a filtered copy of a result is): a run on a result draws on its original instead.
+    def not_a_result(session):
         session.delete(session.get(SkinDetailRender, out))
         session.commit()
 
-    env.server.vault.db.run_task(add_face)
+    env.server.vault.db.run_task(not_a_result)
 
     def preview(choice):
         return env.client.post(
@@ -1165,6 +1162,21 @@ def test_applying_from_a_result_draws_on_the_original_and_replaces_the_result(
     assert again["output_picture_ids"] == [second]
     assert again["replaced_picture_ids"] == []
     assert not _deleted(env, second)
+
+
+def test_a_result_has_its_originals_people_as_soon_as_it_is_made(env, renders):
+    # Waiting for face detection left a person's grid showing the old stack leader for seconds.
+    [second] = renders.second_run["created_picture_ids"]
+
+    def faces(session, picture_id):
+        return sorted(
+            (f.face_index, f.character_id, f.bbox_)
+            for f in session.exec(select(Face).where(Face.picture_id == picture_id))
+        )
+
+    got = env.server.vault.db.run_task(faces, second)
+    assert got == env.server.vault.db.run_task(faces, env.picture)
+    assert {env.Alder, env.Birch} <= {c for _, c, _ in got}
 
 
 def test_a_result_names_its_original_and_the_original_names_none(env, renders):

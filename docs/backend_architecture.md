@@ -2044,7 +2044,7 @@ combined, 0 pixels different.
   `POST .../layers` with `kind: "freckles"` and an optional `seed` makes the map on the CPU in about a
   second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
   model take part. The generator places Gaussian pigment dots and banded skin grain by a 12 x 12 placement
-  grid, colours them, and applies the high-pass and soft cap a model-made map had. Drawing keeps only the map's dots (`layers.thin_map`): the grain between them drew as a crust that stayed at amount 0. Its numbers are
+  grid, colours them, and applies the high-pass and soft cap a model-made map had. Below the map's own amount (`map_amount`), `layers.thin_map` drops dots at random and fades the fine specks between them by the same share, so amount 0 draws nothing from the map. The specks once stayed at full strength (a crust at amount 0); removed outright, the freckles left were all one size and depth. Its numbers are
   `data/skin_detail/freckle_program.json`, set once against a model-made map; the same seed gives the same
   bytes. The port was checked byte-identical to the research generator for one seed. The
   service saves the file first and removes it when the layer row does not save.
@@ -2058,6 +2058,11 @@ combined, 0 pixels different.
   draws each person's first set at its saved strengths. Map files are loaded only for the sets drawn. A face
   that cannot be measured or drawn is reported through `report_error` as "A face of <name> was left as it
   was: <reason>", and the picture is returned unchanged when no person on it has a set.
+- **The plugin keeps faces** (`ImagePlugin.keeps_faces = True`, default False): it draws on faces and never
+  moves them, so `import_derived_outputs(copy_faces=True)` gives a new result a copy of its source's face rows,
+  people included, at once. A person's grid then shows the result as the stack's leader straight away, not after
+  face detection and `SourceFaceLikenessTask`. An output whose size differs from its input is logged and
+  detected again as before.
 - **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin, plus a
   layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose, size, uneven, colour} | {moles} | {count, size_scale, light_angle}}`,
   applied by `_drafted` to a copy of the layer and checked by `check_layer`; a blemish count is placed with the
