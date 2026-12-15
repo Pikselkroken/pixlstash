@@ -949,15 +949,20 @@ jobs:
           # unpacked) is pure cost: it was most of the 92 s install and the
           # reason this job's pip cache was 2.79 GB.
           # The specifiers are pyproject.toml's own, so CI resolves exactly
-          # the version it resolves today and just takes the +cpu build of it;
-          # `pip install .` below then finds the requirement already satisfied
-          # and leaves it alone. --index-url, not --extra-index-url: it
-          # confines this one invocation to PyTorch's own index instead of
-          # letting a second index shadow PyPI names. Nothing a user installs
-          # changes — `pip install -e .` still resolves the GPU build.
+          # the version it resolves today and just takes the +cpu build of it.
+          # --index-url, not --extra-index-url: it confines this one
+          # invocation to PyTorch's own index instead of letting a second
+          # index shadow PyPI names. Nothing a user installs changes —
+          # `pip install -e .` still resolves the GPU build.
           pip install --index-url https://download.pytorch.org/whl/cpu \
             "torch~=2.12" "torchvision~=0.27"
-          pip install .
+          # Only torch and torchvision may come from that index: its mirrors
+          # of their dependencies lag PyPI. Re-resolve the rest from PyPI
+          # (eager), holding torch to the +cpu builds just installed. Same as
+          # .github/actions/setup-backend.
+          pip freeze | grep -E '^torch(vision)?==' > "$RUNNER_TEMP/torch-pins.txt"
+          pip install --upgrade --upgrade-strategy eager \
+            -c "$RUNNER_TEMP/torch-pins.txt" .
           df -h /
           # Fail loudly if a pin change ever lets PyPI's CUDA torch win again.
           # sed, not `grep -q`: under `pipefail` an early-exiting grep SIGPIPEs
