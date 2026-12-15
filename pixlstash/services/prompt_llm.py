@@ -11,11 +11,15 @@ ComfyUI, and the preview's text is the answer.
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from typing import Callable, Optional
 
+import requests
+
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.comfyui_service import (
+    NO_PROXY,
     _extract_history_entry,
     _extract_history_status_and_error,
     _fetch_comfyui_history,
@@ -49,8 +53,18 @@ WAIT_SECONDS = 600
 POLL_SECONDS = 1.0
 
 
+# The rewrites being asked for, by the id the caller named them with, so
+# ``stop`` can find the prompt one of them is waiting on.
+_asks: dict[str, dict] = {}
+_asks_lock = threading.Lock()
+
+
 class PromptLlmUnavailable(ValueError):
     """The loader given cannot run as an LLM, or ComfyUI made no text."""
+
+
+class PromptLlmStopped(PromptLlmUnavailable):
+    """The owner stopped the rewrite before it answered."""
 
 
 def generate_graph(loader: dict, prompt: str, instruction: str, seed: int) -> dict:
@@ -112,27 +126,71 @@ def embellish(
     loader: dict,
     prompt: str,
     prepare: Optional[Callable[[dict], object]] = None,
+    ask_id: Optional[str] = None,
 ) -> str:
     """*prompt* rewritten richer by the LLM *loader* loads, on ComfyUI at
     *base_url*. *prepare* changes the graph in place before it is sent: a run
     loads a file this ComfyUI does not list off PixlStash's shelf, and so must
-    this. Raises :class:`PromptLlmUnavailable` with the reason."""
+    this. *ask_id* names the rewrite for :func:`stop`. Raises
+    :class:`PromptLlmUnavailable` with the reason, :class:`PromptLlmStopped`
+    when it was stopped."""
     graph = generate_graph(
         loader, prompt, EMBELLISH_INSTRUCTION, secrets.randbelow(2**32)
     )
     if prepare is not None:
         prepare(graph)
+    ask = {"base_url": base_url, "prompt_id": None, "stopped": False}
+    if ask_id:
+        with _asks_lock:
+            _asks[ask_id] = ask
+    try:
+        return _ask(base_url, graph, loader, ask)
+    finally:
+        if ask_id:
+            with _asks_lock:
+                if _asks.get(ask_id) is ask:
+                    del _asks[ask_id]
+
+
+def stop(ask_id: str) -> bool:
+    """Stop the rewrite *ask_id* names: off ComfyUI's queue, or interrupted
+    while it writes. False when no such rewrite is being asked for."""
+    with _asks_lock:
+        ask = _asks.get(ask_id)
+        if ask is None:
+            return False
+        ask["stopped"] = True
+        prompt_id = ask["prompt_id"]
+    # Not sent yet: ``_ask`` sees the flag and takes it back itself.
+    if prompt_id:
+        _drop_prompt(ask["base_url"], prompt_id)
+    return True
+
+
+def _ask(base_url: str, graph: dict, loader: dict, ask: dict) -> str:
+    """Submit *graph* and wait for its preview's text."""
     prompt_id = _submit_comfyui_prompt(base_url, graph).get("prompt_id")
     if not prompt_id:
         raise PromptLlmUnavailable("ComfyUI did not take the prompt.")
+    with _asks_lock:
+        ask["prompt_id"] = prompt_id
+        stopped = ask["stopped"]
+    if stopped:
+        # Stopped while it was being sent: ``stop`` had no prompt to drop.
+        _drop_prompt(base_url, prompt_id)
+        raise PromptLlmStopped("Stopped.")
     # ponytail: polls history once a second while the request waits; the
     # dialog shows a spinner meanwhile. Follow it over the socket if a long
     # queue ever makes the wait a problem.
     deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
+        if ask["stopped"]:
+            raise PromptLlmStopped("Stopped.")
         history = _fetch_comfyui_history(base_url, prompt_id)
         status, error = _extract_history_status_and_error(history, prompt_id)
         if error or status in {"error", "interrupted"}:
+            if ask["stopped"]:
+                raise PromptLlmStopped("Stopped.")
             logger.warning(
                 "Embellishing a prompt failed on %s: %s", loader.get("inputs"), error
             )
@@ -145,3 +203,57 @@ def embellish(
             return text
         time.sleep(POLL_SECONDS)
     raise PromptLlmUnavailable("The LLM took too long to answer.")
+
+
+def _drop_prompt(base_url: str, prompt_id: str) -> None:
+    """Take *prompt_id* off ComfyUI's queue, and interrupt it if it runs.
+
+    Interrupted only when the queue lists it as running: a ComfyUI that
+    predates per-prompt interrupts stops whatever runs, which may be someone
+    else's picture.
+    """
+    calls = [("/queue", {"delete": [prompt_id]})]
+    try:
+        response = requests.get(
+            f"{base_url}/queue", timeout=10, allow_redirects=False, proxies=NO_PROXY
+        )
+        response.raise_for_status()
+        running = (response.json() or {}).get("queue_running") or []
+        if any(
+            isinstance(item, (list, tuple)) and len(item) > 1 and item[1] == prompt_id
+            for item in running
+        ):
+            calls.insert(0, ("/interrupt", {"prompt_id": prompt_id}))
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        logger.warning(
+            "ComfyUI's queue at %s could not be read, so the stopped rewrite "
+            "%s is only taken off the queue and may still write: %s",
+            base_url,
+            prompt_id,
+            exc,
+        )
+    for path, body in calls:
+        try:
+            response = requests.post(
+                f"{base_url}{path}",
+                json=body,
+                timeout=10,
+                allow_redirects=False,
+                proxies=NO_PROXY,
+            )
+            if response.status_code >= 300:
+                logger.warning(
+                    "ComfyUI %s for the stopped rewrite %s returned %s: %s",
+                    path,
+                    prompt_id,
+                    response.status_code,
+                    (response.text or "").strip()[:200],
+                )
+        except requests.RequestException as exc:
+            logger.warning(
+                "ComfyUI %s for the stopped rewrite %s at %s failed: %s",
+                path,
+                prompt_id,
+                base_url,
+                exc,
+            )

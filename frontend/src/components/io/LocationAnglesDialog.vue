@@ -40,13 +40,12 @@
         <div v-if="llm" class="la-prompt-tools">
           <AppButton
             size="sm"
-            icon-left="auto-fix"
-            :loading="embellishing"
-            :disabled="!description.trim()"
-            :tooltip="llmTip"
+            :icon-left="embellishing ? 'stop' : 'auto-fix'"
+            :disabled="!embellishing && !description.trim()"
+            :tooltip="embellishing ? 'Stop the rewrite. The place stays as you wrote it.' : llmTip"
             data-testid="la-embellish"
-            @click="embellish"
-            >Embellish</AppButton
+            @click="embellishing ? abortEmbellish() : embellish()"
+            >{{ embellishing ? "Abort" : "Embellish" }}</AppButton
           >
         </div>
         <p class="la-hint">
@@ -134,13 +133,12 @@
             <AppButton
               v-if="llm"
               size="sm"
-              icon-left="auto-fix"
-              :loading="embellishing"
-              :disabled="!description.trim()"
-              :tooltip="llmTip"
+              :icon-left="embellishing ? 'stop' : 'auto-fix'"
+              :disabled="!embellishing && !description.trim()"
+              :tooltip="embellishing ? 'Stop the rewrite. The place stays as you wrote it.' : llmTip"
               data-testid="la-embellish-again"
-              @click="embellish"
-              >Embellish</AppButton
+              @click="embellishing ? abortEmbellish() : embellish()"
+              >{{ embellishing ? "Abort" : "Embellish" }}</AppButton
             >
             <AppButton
               size="sm"
@@ -485,6 +483,7 @@ import {
   checkLocationShots,
   embellishPrompt,
   locationPictureThings,
+  stopEmbellish,
   takeLocationShots,
   turnLocationPicture,
 } from "../../api/characterSheets";
@@ -1104,7 +1103,9 @@ watch(description, (text) => {
 });
 onBeforeUnmount(() => clearTimeout(previewTimer));
 
-/** The place rewritten richer: the prompt's own additions stay around it. */
+/** The place rewritten richer: the prompt's own additions stay around it.
+ * Abort stops it while it waits: its answer, if one still comes, is dropped. */
+let embellishAsk = null;
 async function embellish() {
   if (!llm.value || embellishing.value) return;
   embellishing.value = true;
@@ -1112,18 +1113,39 @@ async function embellish() {
   // A session change while it is asked lets the answer go: it is the last
   // library's place, and the form it would land in has been cleared.
   const gen = cacheGen;
+  const ask = `embellish-${crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`}`;
+  embellishAsk = ask;
   try {
     const asked = description.value;
-    const { prompt } = await embellishPrompt(llm.value.loader, asked.trim());
+    const { prompt } = await embellishPrompt(llm.value.loader, asked.trim(), ask);
     // Typing while the LLM answered wins: the rewrite is of words now gone.
-    if (alive && gen === cacheGen && description.value === asked) description.value = prompt;
+    if (alive && gen === cacheGen && embellishAsk === ask && description.value === asked) {
+      description.value = prompt;
+    }
   } catch (e) {
+    if (embellishAsk !== ask) return; // Aborted: its 409 is the stop itself.
     console.warn("Embellishing the wide pictures' prompt failed", llm.value?.name, e);
     if (gen === cacheGen) {
       error.value = `Couldn't embellish the prompt. ${errorMessage(e, "Please try again.")}`;
     }
   } finally {
-    embellishing.value = false;
+    if (embellishAsk === ask) {
+      embellishAsk = null;
+      embellishing.value = false;
+    }
+  }
+}
+
+/** Stop the Embellish that is waiting; the button is Embellish again at once. */
+async function abortEmbellish() {
+  const ask = embellishAsk;
+  if (!ask) return;
+  embellishAsk = null;
+  embellishing.value = false;
+  try {
+    await stopEmbellish(ask);
+  } catch (e) {
+    console.warn("Stopping Embellish failed, so the LLM may still be writing", ask, e);
   }
 }
 

@@ -2255,6 +2255,12 @@ class LlmLoader(BaseModel):
 class EmbellishRequest(BaseModel):
     loader: LlmLoader
     prompt: str = Field(min_length=1, max_length=4000)
+    # Names the rewrite, so POST .../embellish/{ask_id}/stop can stop it.
+    ask_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class EmbellishStopped(BaseModel):
+    stopped: bool
 
 
 class Embellished(BaseModel):
@@ -9212,10 +9218,26 @@ def create_router(server) -> APIRouter:
                 prepare=lambda graph: _swap_in_shelf_loaders(
                     request, "embellish", graph, object_info
                 ),
+                ask_id=payload.ask_id,
             )
         except prompt_llm.PromptLlmUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Embellished(prompt=text)
+
+    @router.post(
+        "/item-sheets/prompt/embellish/{ask_id}/stop",
+        summary="Stop a prompt rewrite",
+        description=(
+            "Stops the rewrite POST /item-sheets/prompt/embellish was asked "
+            "for with this ask_id: taken off ComfyUI's queue, or interrupted "
+            "while it writes. That request then answers 409. stopped is false "
+            "when no such rewrite is being asked for: it ended already."
+        ),
+        response_model=EmbellishStopped,
+    )
+    def stop_embellish(request: Request, ask_id: str):
+        server.auth.ensure_secure_when_required(request)
+        return EmbellishStopped(stopped=prompt_llm.stop(ask_id))
 
     def _figures_status() -> FiguresStatus:
         return FiguresStatus(**figure_extra.status(), running=figure_shoot.running())
