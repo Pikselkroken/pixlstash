@@ -269,11 +269,13 @@ HUE_DEG = 12.0
 LOOK_SEED = 125  # a look's generator when the layer gives none
 
 
-def freckle_look(rng, share):
-    """One program freckle's (harmonics, amplitudes, phases, noise seed, chroma, hue)."""
+def freckle_look(rng, share, colours=(0.0, 0.0)):
+    """One program freckle's (harmonics, amplitudes, phases, noise seed, chroma, hue, colour). Its colour (the
+    colour dial's scale) is drawn between colours' ends from a generator of its own, so equal ends leave rng's
+    draws as they were."""
     w = rng.uniform(0.3, 1.0, len(HARMONICS)) / HARMONICS
     amps = (EDGE_BASE + share) * w / w.sum()
-    return (
+    look = (
         HARMONICS,
         amps,
         rng.uniform(0, 2 * np.pi, len(HARMONICS)),
@@ -281,11 +283,23 @@ def freckle_look(rng, share):
         float(np.exp(rng.uniform(*np.log(CHROMA)))),
         float(rng.uniform(-HUE_DEG, HUE_DEG)),
     )
+    lo, hi = colours
+    c = lo if hi <= lo else float(np.random.default_rng([look[3], 1]).uniform(lo, hi))
+    return look + (c,)
 
 
-def colour_fields(shape):
-    """The (chroma, hue) fields marks_darkness fills, at their neutral values."""
-    return np.ones(shape[:2], np.float32), np.zeros(shape[:2], np.float32)
+def colour_fields(shape, colour):
+    """The (chroma, hue, colour) fields marks_darkness fills: neutral, at the layer's colour."""
+    return (
+        np.ones(shape[:2], np.float32),
+        np.zeros(shape[:2], np.float32),
+        np.full(shape[:2], colour, np.float32),
+    )
+
+
+def fields_drop(out, D, r, exponent, F):
+    """apply_drop of D with each freckle's own tint: the layer's at its colour, scaled and turned."""
+    return apply_drop(out, D, freckle_tint(r, F[2]), exponent, F[0], F[1])
 
 
 def fractal_noise(rng, shape, r_px):
@@ -319,6 +333,50 @@ def keep_on_skin(img, out, not_skin, face):
     return np.clip(np.round(img * (1.0 - c) + out * c), 0, 255).astype(np.uint8)
 
 
+# The freckle layer's two-ended sliders, [min, max, (low end, high end) by default]. Each program freckle takes its
+# own size in mm (log-uniformly), darkness (its peak drop) and colour (the colour dial's scale) between the ends. A
+# layer saved without them draws by its rule's d250 and depth ranges, the size dial and the colour dial.
+FRECKLE_RANGES = {
+    "sizes_mm": (0.2, 5.0, (0.3, 2.5)),
+    "darkness": (0.0, 0.4, (0.03, 0.28)),
+    "colours": (0.0, 1.0, (0.3, 0.9)),
+}
+
+
+def ranged_rule(layer):
+    """The layer's drawing rule with its sizes_mm and darkness ends, where it has them, as the program freckles'
+    d250 and depth ranges."""
+    r = layer["draw"]
+    sizes, dark = layer.get("sizes_mm"), layer.get("darkness")
+    if sizes is None and dark is None:
+        return r
+    s = dict(r["scatter"])
+    if sizes is not None:
+        s["d250"] = [float(sizes[0]), float(sizes[1])]
+    if dark is not None:
+        s["depth"] = [float(dark[0]), float(dark[1])]
+    return dict(r, scatter=s)
+
+
+def freckle_ranges(layer):
+    """A freckle layer's three slider ends; for one saved without them, the ends it draws between today."""
+    r, dials = layer["draw"], freckle_dials(layer)
+    lo, hi = r["scatter"]["d250"]
+    sz, size = dial_rule(r)["size"], dials["size"]
+    small = lo * (1 + size) if size < 0 else lo * (1 + size * sz["grow"])
+    large = grown(hi, size, 1.0, sz)
+    today = {
+        "sizes_mm": [small, large],
+        "darkness": list(r["scatter"]["depth"]),
+        "colours": [dials["colour"], dials["colour"]],
+    }
+    out = {}
+    for k, (a, b, _) in FRECKLE_RANGES.items():
+        v = layer.get(k, today[k])
+        out[k] = [float(np.clip(v[0], a, b)), float(np.clip(v[1], a, b))]
+    return out
+
+
 # A freckle layer saved before a dial existed draws as that dial at this value: exactly as it did then.
 FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0}
 # Light angle is its light rule's lift_deg (none on a layer saved before the rule).
@@ -333,7 +391,12 @@ def default_rule(kind):
 
 def freckle_dials(layer):
     """A freckle layer's dials, with FRECKLE_LEGACY's value for one it was saved without (None if missing)."""
-    return {k: layer.get(k, FRECKLE_LEGACY.get(k)) for k in FRECKLE_LIMITS}
+    out = {k: layer.get(k, FRECKLE_LEGACY.get(k)) for k in FRECKLE_LIMITS}
+    if layer.get("sizes_mm") is not None:
+        out["size"] = 0.0  # the ends are the sizes; the size dial no longer grows them
+    if layer.get("colours") is not None:
+        out["colour"] = float(np.mean(layer["colours"]))
+    return out
 
 
 def light_angle(layer):
@@ -650,20 +713,22 @@ def _stamp(D, x, y, S, dep, m, outline=None, fields=None):
     win = D[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1]
     if look and fields is not None:
         mine = g > win
-        for f, v in zip(fields, outline[4:6]):
+        for f, v in zip(fields, outline[4:7]):
             f[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1][mine] = v
     np.maximum(win, g, out=win)
     return True
 
 
-def marks_darkness(marks, face, shape, s_face, r, outline=None, fields=None):
+def marks_darkness(
+    marks, face, shape, s_face, r, outline=None, fields=None, colours=(0.0, 0.0)
+):
     """Picture-sized drop of program freckles: each of its size in mm, round on the posed 3D skin, with its own
     freckle_look, blurred to the face. outline: None, or (share, seed): the uneven dial's share of the radius
     added to the outline's, and the looks' seed. fields: colour_fields to fill. Returns (D, number drawn)."""
     m = r["marks"]
     share, seed = outline if outline is not None else (0.0, LOOK_SEED)
     orng = np.random.default_rng(seed)
-    shapes = [freckle_look(orng, max(share, 0.0)) for _ in marks]
+    shapes = [freckle_look(orng, max(share, 0.0), colours) for _ in marks]
     extra = float(np.sqrt(max(s_face**2 - m["psf_px"] ** 2, 0.0)))
     px_per_mm = face.width / m["face_mm"]
     proj = G.project(marks[:, :2], face, shape)
@@ -837,7 +902,9 @@ def upper_marks(face_mk, seed, dials, r):
     return np.array(rows, np.float64)
 
 
-def upper_darkness(marks, face, shape, r, ragged, seed, fields=None):
+def upper_darkness(
+    marks, face, shape, r, ragged, seed, fields=None, colours=(0.0, 0.0)
+):
     """Picture-sized drop, unblurred, of marks on the grown rings above the mesh: as marks_darkness, but each
     mark's ellipse is taken through the grown triangle that holds it (2D: the bent rings; 3D: the rigid mesh grown
     by the same rings). ragged: marks_darkness's outline share. Returns (D, number drawn)."""
@@ -852,7 +919,7 @@ def upper_darkness(marks, face, shape, r, ragged, seed, fields=None):
     D = np.zeros(shape[:2], np.float32)
     n = 0
     for u, v, d250, asp, ang, dep in marks:
-        ol = freckle_look(orng, max(ragged, 0.0))
+        ol = freckle_look(orng, max(ragged, 0.0), colours)
         if dep <= 0:
             continue
         q = np.array([u + G.PAD, v + G.PAD])
@@ -910,10 +977,11 @@ def pin_freckle_rule(layer):
 def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
     """The freckle layer alone on the picture. maps: {'lab': (1024, 1024, 3), 'ext': (1664, 1664, 3)}.
     hair: for a rule with a ``hairline`` entry, (the parser's hair on img, hairline_row of it); else unused."""
-    r = layer["draw"]
+    r = ranged_rule(layer)
     seeds = layer["seeds"]
     dials = freckle_dials(layer)
     amount, nose, colour = dials["amount"], dials["nose"], dials["colour"]
+    colours = tuple(layer.get("colours") or (colour, colour))
     dr = dial_rule(r)
     m = r["marks"]
     tint = freckle_tint(r, colour)
@@ -979,9 +1047,9 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
                 dr["uneven"]["outline"] * dials["uneven"],
                 [seeds["nose"], seeds["face"], 2],
             )
-        F = colour_fields(img.shape)
-        D, n = marks_darkness(marks, face, img.shape, s_face, r, outline, F)
-        out = apply_drop(out, D, tint, m["exponent"], *F)
+        F = colour_fields(img.shape, colour)
+        D, n = marks_darkness(marks, face, img.shape, s_face, r, outline, F, colours)
+        out = fields_drop(out, D, r, m["exponent"], F)
         rec["program_marks_drawn"] = n
     return out, rec
 
@@ -990,7 +1058,7 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
     """draw_freckles' program freckles for a rule with a hairline entry: the upper forehead's added, every one
     kept by the fade's share at its row (a dropped one keeps its place, so the others keep their outlines), and
     none on hair. v_hair None (no hairline found): no fade and no upper freckles."""
-    r, seeds = layer["draw"], layer["seeds"]
+    r, seeds = ranged_rule(layer), layer["seeds"]
     hl, m = r["hairline"], r["marks"]
     dials = freckle_dials(layer)
     up = np.zeros((0, 6))
@@ -1012,12 +1080,13 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
     outline = (
         (ragged, [seeds["nose"], seeds["face"], 2]) if dials["uneven"] > 0 else None
     )
-    F = colour_fields(img.shape)
+    colours = tuple(layer.get("colours") or (dials["colour"], dials["colour"]))
+    F = colour_fields(img.shape, dials["colour"])
     D, n = marks_darkness(
-        marks, face, img.shape, 0.0, r, outline, F
+        marks, face, img.shape, 0.0, r, outline, F, colours
     )  # blurred once, below
     if len(up):
-        Du, nu = upper_darkness(up, face, img.shape, r, ragged, [hl["seeds"][0], seeds["face"], 2], F)  # fmt: skip
+        Du, nu = upper_darkness(up, face, img.shape, r, ragged, [hl["seeds"][0], seeds["face"], 2], F, colours)  # fmt: skip
         # Above the mesh the picture's own skin (ps, the map's) keeps them off the background, as it does the map.
         D = np.maximum(D, Du * ps)
         n += nu
@@ -1026,7 +1095,7 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
         D = cv2.GaussianBlur(D, (0, 0), extra)
     D = D * clear
     rec["program_marks_drawn"] = n
-    return apply_drop(out, D, freckle_tint(r, dials["colour"]), m["exponent"], *F), rec
+    return fields_drop(out, D, r, m["exponent"], F), rec
 
 
 # ---- moles and blemishes ---------------------------------------------------------------------------------------

@@ -32,6 +32,7 @@ from .layers import (
     BLEMISH_KINDS,
     BLEMISH_LIMITS,
     FRECKLE_LIMITS,
+    FRECKLE_RANGES,
     KINDS,
     MAX_BLEMISHES,
     MAX_MOLES,
@@ -167,6 +168,19 @@ def check_layer(layer):
             v = dials[k]
             if not _number(v) or not lo <= v <= hi:
                 raise ValueError(f"freckles.{k} = {v!r} outside {lo}..{hi}")
+        for k, (lo, hi, _) in FRECKLE_RANGES.items():
+            v = layer.get(k)
+            if v is None:
+                continue
+            if not (
+                isinstance(v, (list, tuple))
+                and len(v) == 2
+                and all(_number(x) for x in v)
+                and lo <= v[0] <= v[1] <= hi
+            ):
+                raise ValueError(
+                    f"freckles.{k} = {v!r} must be two numbers, low end first, within {lo}..{hi}"
+                )
         seeds = layer.get("seeds") or {}
         for k in ("nose", "face", "face_thin", "map_thin"):
             if not _seed(seeds.get(k)):

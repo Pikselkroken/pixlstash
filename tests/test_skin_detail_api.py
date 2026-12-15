@@ -359,6 +359,28 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     assert r.status_code == 422, r.text
 
 
+def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
+    lid = _freckle(env, env.Birch)
+    limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
+    assert limits["sizes_mm"] == [0.2, 5.0, [0.3, 2.5]]
+
+    def view():
+        return next(
+            x
+            for x in env.client.get(_url(env.Birch)).json()["layers"]
+            if x["id"] == lid
+        )
+
+    assert view()["sizes_mm"] == [0.3, 2.5]  # a new layer has the default ends
+    ends = {"sizes_mm": [0.4, 3.0], "darkness": [0.05, 0.3], "colours": [0.2, 0.7]}
+    r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=ends)
+    assert r.status_code == 200, r.text
+    assert {k: view()[k] for k in ends} == ends
+    for bad in ({"sizes_mm": [2.0, 1.0]}, {"darkness": [0.0, 0.9]}, {"colours": [0.1]}):
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
+        assert r.status_code == 422, (bad, r.text)
+
+
 def _map_files(env, cid):
     folder = os.path.join(env.image_root, "skin_detail", str(cid))
     return set(os.listdir(folder)) if os.path.isdir(folder) else set()

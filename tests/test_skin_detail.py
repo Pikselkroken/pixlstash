@@ -1229,7 +1229,7 @@ def test_a_program_freckle_is_lopsided_frayed_mottled_and_its_own_colour():
     looks = [L.freckle_look(np.random.default_rng(s), 0.1) for s in range(6)]
     for look in looks:
         D = np.zeros((161, 161), np.float32)
-        fields = L.colour_fields(D.shape)
+        fields = L.colour_fields(D.shape, 0.6)
         assert L._stamp(D, 80.0, 80.0, S, 0.2, m, look, fields)
         assert np.abs(D - D[::-1, ::-1]).sum() > 0.2 * D.sum()  # not point-symmetric
         core = D > 0.8 * D.max()

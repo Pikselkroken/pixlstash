@@ -29,7 +29,7 @@ import numpy as np
 
 from . import geometry as G
 from . import skin_map as SM
-from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, MAX_BLEMISHES
+from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, FRECKLE_RANGES, MAX_BLEMISHES
 
 # ---- the map's constants (they set the stored map's pixels) ----------------------------------------------------
 
@@ -238,6 +238,7 @@ def freckle_maps(seed):
     lab = ext[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP].copy()
     fields = dict(
         {k: lim[2] for k, lim in FRECKLE_LIMITS.items()},
+        **{k: list(lim[2]) for k, lim in FRECKLE_RANGES.items()},
         seeds=_seeds(seed),
         map=dict(master_blur_map_px=float(P["layer_blur_map_px"])),
     )

@@ -84,7 +84,7 @@ def apply_drop(img_bgr, D, tint, exponent=2.2, chroma=None, hue=None):
     lab = bgr_to_lab(img_bgr[box]).astype(np.float64)
     dL = (lab[..., 0] + 16.0) * (np.power(1.0 - d, exponent / 3.0) - 1.0)
     lab[..., 0] += dL
-    ta, tb = tint
+    ta, tb = (t[box] if np.ndim(t) == 2 else t for t in tint)
     if hue is not None:
         h = np.radians(hue[box])
         ta, tb = ta * np.cos(h) - tb * np.sin(h), ta * np.sin(h) + tb * np.cos(h)

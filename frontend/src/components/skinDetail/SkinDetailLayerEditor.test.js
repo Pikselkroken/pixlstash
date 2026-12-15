@@ -126,6 +126,37 @@ describe("SkinDetailLayerEditor", () => {
     expect(mark()).toContain("--swatch: #000000");
   });
 
+  // With the server's ranges, Size and Colour become two-ended sliders (and Darkness is added): the single Size and
+  // Colour sliders go, each end keeps at or past the other, and the draft carries both ends.
+  it("shows two-ended Size, Darkness and Colour sliders when the server gives ranges", async () => {
+    const limits = {
+      ...LIMITS,
+      freckles: {
+        ...LIMITS.freckles,
+        sizes_mm: [0.2, 5, [0.3, 2.5]],
+        darkness: [0, 0.4, [0.03, 0.28]],
+        colours: [0, 1, [0.3, 0.9]],
+      },
+    };
+    const layer = { id: 9, kind: "freckles", set_ids: [1], amount: 0.24, nose: 0.3, uneven: 0.5, sizes_mm: [0.5, 2] };
+    const wrapper = mount(SkinDetailLayerEditor, { props: { layer, kind: "freckles", characterId: 3, limits } });
+    expect(wrapper.find('[data-testid="skin-layer-size"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="skin-layer-colour"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="skin-layer-sizes_mm-low"]').element.value).toBe("0.5");
+    await wrapper.get('[data-testid="skin-layer-darkness-high"]').setValue(0.35);
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({
+      amount: 0.24,
+      nose: 0.3,
+      uneven: 0.5,
+      sizes_mm: [0.5, 2],
+      darkness: [0.03, 0.35],
+      colours: [0.3, 0.9],
+    });
+    // Dragging the low end past the high end pushes the high end along.
+    await wrapper.get('[data-testid="skin-layer-sizes_mm-low"]').setValue(3);
+    expect(wrapper.emitted("draft").at(-1)[0].sizes_mm).toEqual([3, 3]);
+  });
+
   it("places a mole where the face is clicked without a separate add button", async () => {
     const layer = { id: 5, kind: "moles", set_ids: [1], moles: [] };
     const wrapper = mount(SkinDetailLayerEditor, {
