@@ -1958,8 +1958,10 @@ combined, 0 pixels different.
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
   hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
   Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
-  first use, checked against their SHA-256 and loaded with `weights_only`; a failed download skips the face with a
-  plain reason, like any other face that cannot be drawn. `apply.parse_hair` imports the parser (and torch) only
+  first use, checked against their SHA-256 before they are renamed into place, and loaded with `weights_only`. A
+  failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
+  not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
+  is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
   when a layer has the entry. The hair is measured on the whole picture (the parser's square is larger than the
   crop) and cached like the blur. A picture where no hairline shows (a cut-off forehead, no hair) draws no fade and
   no upper freckles, but still keeps hair clear. Checked on 7 library faces: the hairline is within 1 map row of the

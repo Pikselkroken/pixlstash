@@ -1087,3 +1087,39 @@ def test_the_parser_reads_a_square_round_the_face_and_maps_hair_back(
     assert hair[max(y0, 0) : mid - 2].all()
     assert not hair[mid + 2 :].any()
     assert not FP.parse_hair(img, face, [16]).any()
+
+
+def test_the_hairline_fade_without_the_centre_rule_adds_upper_freckles_too(tall):
+    """A rule may hold the hairline entry without the centre one: the upper freckles then take the forehead
+    part's density by area alone."""
+    layer = _without(_freckle_layer(tall, amount=1.5), "centre")
+    check_layer(layer)
+    out, rec = draw_face(
+        tall["img"], tall["face"], [StackEntry(layer, 1.0, tall["maps"])]
+    )
+    assert rec[0]["upper_marks"] > 0 and abs(rec[0]["hairline_row"] - HAIR_ROW) < 5
+
+
+def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
+    tmp_path, monkeypatch
+):
+    """Offline, the first face waits for the download and is skipped; the next ones are skipped at once until
+    RETRY_AFTER_FAILURE_S has passed."""
+    calls = []
+
+    def offline(path):
+        calls.append(path)
+        raise OSError("no network")
+
+    monkeypatch.setattr(FP, "_NET", [])
+    monkeypatch.setattr(FP, "_FAILED", {})
+    monkeypatch.setattr(FP, "model_path", lambda: str(tmp_path / FP.PARSER_FILENAME))
+    monkeypatch.setattr(FP, "_download", offline)
+    for _ in range(3):
+        with pytest.raises(ValueError, match="hair finder"):
+            FP._net()
+    assert len(calls) == 1
+    monkeypatch.setattr(FP, "_FAILED", {"until": 0.0, "reason": "old"})
+    with pytest.raises(ValueError):
+        FP._net()
+    assert len(calls) == 2
