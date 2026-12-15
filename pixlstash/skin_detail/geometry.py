@@ -13,6 +13,7 @@ the chin.
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 import json
@@ -249,18 +250,36 @@ def wrap_fixed(name, tex, face, shape):
         hit = _fixed_wraps.get(key)
         if hit is not None:
             _fixed_wraps.move_to_end(key)
-            return hit
-    out, landed = wrap(tex, face, shape)
+    if hit is None:
+        # Wrapped and kept within the mesh's box only: kept whole-picture sized, three maps on a large picture
+        # outgrew the budget and pushed each other out on every draw. A whole-px shift draws the same pixels.
+        H, W = shape[:2]
+        x0, y0 = (int(max(np.floor(v) - 2, 0)) for v in face.pts[:468].min(0))
+        x1 = int(min(np.ceil(face.pts[:468, 0].max()) + 3, W))
+        y1 = int(min(np.ceil(face.pts[:468, 1].max()) + 3, H))
+        x1, y1 = max(x1, x0 + 1), max(y1, y0 + 1)
+        moved = copy.copy(face)
+        moved.pts = face.pts - [x0, y0]
+        win, wl = wrap(tex, moved, (y1 - y0, x1 - x0))
+        win.setflags(write=False)
+        wl.setflags(write=False)
+        hit = (x0, y0, win, wl)
+        size = win.nbytes + wl.nbytes
+        with _fixed_lock:
+            if key not in _fixed_wraps and size <= FIXED_WRAP_BYTES:
+                _fixed_wraps[key] = hit
+                _fixed_bytes += size
+                while _fixed_bytes > FIXED_WRAP_BYTES:
+                    _, (_, _, o, la) = _fixed_wraps.popitem(last=False)
+                    _fixed_bytes -= o.nbytes + la.nbytes
+    x0, y0, win, wl = hit
+    out = np.zeros(tuple(shape[:2]) + win.shape[2:], np.float32)
+    landed = np.zeros(shape[:2], np.float32)
+    h, w = wl.shape
+    out[y0 : y0 + h, x0 : x0 + w] = win
+    landed[y0 : y0 + h, x0 : x0 + w] = wl
     out.setflags(write=False)
     landed.setflags(write=False)
-    size = out.nbytes + landed.nbytes
-    with _fixed_lock:
-        if key not in _fixed_wraps and size <= FIXED_WRAP_BYTES:
-            _fixed_wraps[key] = (out, landed)
-            _fixed_bytes += size
-            while _fixed_bytes > FIXED_WRAP_BYTES:
-                _, (o, la) = _fixed_wraps.popitem(last=False)
-                _fixed_bytes -= o.nbytes + la.nbytes
     return out, landed
 
 
@@ -432,8 +451,8 @@ class ExtFace:
         self.base = face
 
 
-def wrap_ext(tex, ef, shape):
-    """wrap over the extended triangles (tex is the padded EXT_N x EXT_N map)."""
+def _wrap_ext_tris(tex, ef, shape):
+    """wrap over the extended triangles, triangle by triangle (tex is the padded EXT_N x EXT_N map)."""
     out = np.zeros(tuple(shape[:2]) + tex.shape[2:], np.float32)
     landed = np.zeros(shape[:2], np.float32)
     ok = np.sign(_signed(ef.pts, EXT_TRIS)) == np.sign(_signed(EXT_UV, EXT_TRIS))
@@ -442,4 +461,82 @@ def wrap_ext(tex, ef, shape):
         if ok[i]:
             t = EXT_TRIS[i]
             _warp_tri(tex, out, landed, EXT_UV[t], ef.pts[t])
+    return out, landed
+
+
+@functools.cache
+def _ext_pixel_grid():
+    """Every padded map px's own (x, y), the map ext_coords wraps."""
+    yy, xx = np.mgrid[0:EXT_N, 0:EXT_N].astype(np.float32)
+    grid = np.dstack([xx, yy])
+    grid.setflags(write=False)
+    return grid
+
+
+# ext_coords' results, per grown face and picture size, bounded by bytes like wrap_fixed's.
+EXT_COORD_BYTES = 96 << 20
+_ext_coords = OrderedDict()
+_ext_bytes = 0
+_ext_lock = threading.Lock()
+
+
+def ext_coords(ef, shape):
+    """Within the grown mesh's box in the picture, per px: the padded map px it shows (x, y) and where the mesh
+    landed. The extended triangles are wrapped once per face and picture size, then reused. Returns (x0, y0, xy,
+    landed), read-only arrays, as they are shared; None when the box misses the picture."""
+    global _ext_bytes
+    H, W = shape[:2]
+    x0, y0 = (int(max(np.floor(v) - 2, 0)) for v in ef.pts.min(0))
+    x1 = int(min(np.ceil(ef.pts[:, 0].max()) + 3, W))
+    y1 = int(min(np.ceil(ef.pts[:, 1].max()) + 3, H))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    h = hashlib.blake2b(digest_size=16)
+    for a in (ef.pts, ef.z):
+        h.update(np.ascontiguousarray(a, np.float64).data)
+    key = (tuple(shape[:2]), h.hexdigest())
+    with _ext_lock:
+        hit = _ext_coords.get(key)
+        if hit is not None:
+            _ext_coords.move_to_end(key)
+            return hit
+    moved = copy.copy(ef)
+    moved.pts = ef.pts - [x0, y0]
+    xy, landed = _wrap_ext_tris(_ext_pixel_grid(), moved, (y1 - y0, x1 - x0))
+    xy.setflags(write=False)
+    landed.setflags(write=False)
+    hit = (x0, y0, xy, landed)
+    size = xy.nbytes + landed.nbytes
+    with _ext_lock:
+        if key not in _ext_coords and size <= EXT_COORD_BYTES:
+            _ext_coords[key] = hit
+            _ext_bytes += size
+            while _ext_bytes > EXT_COORD_BYTES:
+                _, (_, _, a, b) = _ext_coords.popitem(last=False)
+                _ext_bytes -= a.nbytes + b.nbytes
+    return hit
+
+
+def wrap_ext(tex, ef, shape):
+    """wrap over the extended triangles (tex is the padded EXT_N x EXT_N map): one remap through ext_coords, the
+    same samples the triangle-by-triangle warp takes, without warping every triangle for every map."""
+    out = np.zeros(tuple(shape[:2]) + tex.shape[2:], np.float32)
+    landed = np.zeros(shape[:2], np.float32)
+    hit = ext_coords(ef, shape)
+    if hit is None:
+        return out, landed
+    x0, y0, xy, lw = hit
+    win = cv2.remap(
+        np.ascontiguousarray(tex, np.float32),
+        xy[..., 0],
+        xy[..., 1],
+        cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_REFLECT101,
+    )
+    if win.ndim < len(tex.shape):
+        win = win[..., None]
+    win[lw <= 0] = 0
+    h, w = lw.shape
+    out[y0 : y0 + h, x0 : x0 + w] = win
+    landed[y0 : y0 + h, x0 : x0 + w] = lw
     return out, landed

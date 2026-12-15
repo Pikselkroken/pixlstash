@@ -717,13 +717,17 @@ def _stamp(D, x, y, S, dep, m, outline=None, fields=None):
     dy = (yy[..., None, None] + o[None, None, :, None]) - y
     q = Si[0, 0] * dx * dx + 2 * Si[0, 1] * dx * dy + Si[1, 1] * dy * dy
     lim = 1.0
-    if outline is not None:
-        th = np.arctan2(dy, dx)
-        lim = (1.0 + sum(a * np.cos(k * th + p) for k, a, p in zip(*outline[:3]))) ** 2
     if look:
+        # The outline per pixel, not per subsample: it turns smoothly within a pixel, and its 12 harmonics at all
+        # ss x ss subsamples were most of a freckle layer's drawing time.
+        th = np.arctan2(yy - y, xx - x)
+        edge = 1.0 + sum(a * np.cos(k * th + p) for k, a, p in zip(*outline[:3]))
         rng = np.random.default_rng(outline[3])
         fray = np.clip(1.0 + EDGE_NOISE * fractal_noise(rng, xx.shape, r_px), 0.3, None)
-        lim = lim * (fray**2)[..., None, None]
+        lim = ((edge * fray) ** 2)[..., None, None]
+    elif outline is not None:
+        th = np.arctan2(dy, dx)
+        lim = (1.0 + sum(a * np.cos(k * th + p) for k, a, p in zip(*outline[:3]))) ** 2
     g = cv2.GaussianBlur((q <= lim).mean(axis=(2, 3)), (0, 0), soft)
     if look:
         g = g * np.clip(1.0 + MOTTLE * fractal_noise(rng, g.shape, r_px), 0.3, 1.7)

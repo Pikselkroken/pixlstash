@@ -1247,3 +1247,19 @@ def test_a_program_freckle_is_lopsided_frayed_mottled_and_its_own_colour():
     assert len({round(lk[4], 3) for lk in looks}) == len(
         looks
     )  # each its own colour strength
+
+
+def test_the_cached_wraps_draw_the_same_pixels_as_warping_every_triangle(scene):
+    # The speed-ups wrap through cached coordinates and keep only the mesh's box; neither may change a pixel.
+    face, shape = scene["face"], scene["img"].shape
+    ef = G.ExtFace(face)
+    tex = np.random.default_rng(3).random((G.EXT_N, G.EXT_N, 3)).astype(np.float32)
+    want, want_landed = G._wrap_ext_tris(tex, ef, shape)
+    got, got_landed = G.wrap_ext(tex, ef, shape)
+    np.testing.assert_array_equal(got_landed, want_landed)
+    np.testing.assert_allclose(got, want, atol=1e-5)
+    m = np.random.default_rng(4).random((G.MAP, G.MAP)).astype(np.float32)
+    plain, plain_landed = G.wrap(m, face, shape)
+    fixed, fixed_landed = G.wrap_fixed("test-random", m, face, shape)
+    np.testing.assert_array_equal(fixed, plain)
+    np.testing.assert_array_equal(fixed_landed, plain_landed)
