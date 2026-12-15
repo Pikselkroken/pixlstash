@@ -460,43 +460,49 @@ def _saved_hairline(path):
         if -G.PAD <= row < G.MAP:
             return row
     except FileNotFoundError:
-        pass
+        return None  # not measured yet: the caller measures it
     except (OSError, ValueError) as exc:
         logger.warning("Skin detail: cannot read hairline %s: %s", path, exc)
     return None
 
 
 def _character_hairline(path, sources):
-    """Keep one map row with the character's maps. Only visible hairlines contribute."""
+    """Keep one map row with the character's maps. Only visible hairlines contribute.
+
+    Measured outside the lock, so one character's first measurement does not hold up every other
+    preview. Two previews of the same character may both measure; they get the same row.
+    """
+    # Another preview may have finished measuring since this context was built.
+    saved_row = _saved_hairline(path)
+    if saved_row is not None:
+        return saved_row
+    samples = []
+    seen = set()
+    for face_id, bbox, source in sources:
+        if not source or source in seen:
+            continue
+        try:
+            st = os.stat(source)
+            yaw, row = _reference_hairline(
+                source, st.st_mtime_ns, st.st_size, face_id, bbox
+            )
+        except (OSError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+            logger.debug("Skin detail: skipping reference face %s: %s", face_id, exc)
+            continue
+        if row is not None:
+            samples.append((yaw, row))
+            seen.add(source)
+    if not samples:
+        return None
+    # Prefer frontal views and resist a low fringe in one picture.
+    samples.sort(key=lambda sample: sample[0])
+    frontal = [row for yaw, row in samples if yaw <= 35]
+    row = float(np.median(frontal[:5] or [samples[0][1]]))
     with _hairline_lock:
-        # Another preview may have finished measuring since this context was built.
+        # The first row saved wins, so every picture of the character uses the same one.
         saved_row = _saved_hairline(path)
         if saved_row is not None:
             return saved_row
-        samples = []
-        seen = set()
-        for face_id, bbox, source in sources:
-            if not source or source in seen:
-                continue
-            try:
-                st = os.stat(source)
-                yaw, row = _reference_hairline(
-                    source, st.st_mtime_ns, st.st_size, face_id, bbox
-                )
-            except (OSError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
-                logger.debug(
-                    "Skin detail: skipping reference face %s: %s", face_id, exc
-                )
-                continue
-            if row is not None:
-                samples.append((yaw, row))
-                seen.add(source)
-        if not samples:
-            return None
-        # Prefer frontal views and resist a low fringe in one picture.
-        samples.sort(key=lambda sample: sample[0])
-        frontal = [row for yaw, row in samples if yaw <= 35]
-        row = float(np.median(frontal[:5] or [samples[0][1]]))
         temp = f"{path}.{uuid.uuid4().hex}.tmp"
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -507,7 +513,7 @@ def _character_hairline(path, sources):
             logger.warning("Skin detail: cannot save hairline %s: %s", path, exc)
             with suppress(OSError):
                 os.remove(temp)
-        return row
+    return row
 
 
 def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
