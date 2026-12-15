@@ -245,3 +245,37 @@ describe("the Open with submenu", () => {
     ]);
   });
 });
+
+// Show in folder (#3316) sits right under Open with and rides the same
+// this-machine rule, but a video has a folder too.
+describe("Show in folder", () => {
+  function showInFolder(wrapper) {
+    return wrapper
+      .findAll("button.ctx-item")
+      .find((b) => b.text().includes("Show in folder"));
+  }
+
+  it("shows over loopback in both menus, for a video too, and emits the picture", async () => {
+    setHostname("localhost");
+    const video = { ...PNG, format: "mp4", mediaKind: "video" };
+    expect(showInFolder(mountMenu({ contextImage: video }))).toBeTruthy();
+    const lightbox = mountMenu({ lightboxMode: true });
+    await showInFolder(lightbox).trigger("click");
+    expect(lightbox.emitted("show-in-folder")).toEqual([[42]]);
+    expect(lightbox.emitted("close")).toBeTruthy();
+
+    const grid = mountMenu();
+    await showInFolder(grid).trigger("click");
+    expect(grid.emitted("show-in-folder")).toEqual([[42]]);
+  });
+
+  it("is absent to a LAN viewer, a read-only session and a multi-selection", () => {
+    setHostname("192.168.0.1");
+    expect(showInFolder(mountMenu())).toBeUndefined();
+    expect(showInFolder(mountMenu({ lightboxMode: true }))).toBeUndefined();
+    setHostname("localhost");
+    expect(showInFolder(mountMenu({ selectedImageIds: [42, 43] }))).toBeUndefined();
+    readOnly.ref.value = true;
+    expect(showInFolder(mountMenu())).toBeUndefined();
+  });
+});
