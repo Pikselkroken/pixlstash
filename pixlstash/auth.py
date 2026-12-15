@@ -140,6 +140,9 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # The pickers, through the pack's proxy.
         ("GET", "/api/v1/projects"),
+        # The Studio loaders' item and angle pickers, and their run-time
+        # check that the chosen angle is still on its card.
+        ("GET", "/api/v1/studio/overview"),
         ("GET", "/api/v1/picture_sets"),
         ("GET", "/api/v1/characters"),
         ("GET", "/api/v1/sort_mechanisms"),
