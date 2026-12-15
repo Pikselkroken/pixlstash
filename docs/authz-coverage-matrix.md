@@ -392,6 +392,7 @@ listing to suppress.
 | POST | `/api/v1/item-sheets/shots` | owner_only |  | Take a location's new views out of its shots video; POST blocked for READ tokens; owner only |
 | POST | `/api/v1/item-sheets/shots/check` | owner_only |  | Check a location's restored views; POST blocked for READ tokens; owner only |
 | POST | `/api/v1/item-sheets/prompt/embellish` | owner_only |  | Run a workflow's LLM text encoder on the owner's ComfyUI to rewrite a prompt; POST blocked for READ tokens; owner only |
+| POST | `/api/v1/item-sheets/prompt/embellish/{ask_id}/stop` | owner_only |  | Stop a prompt rewrite on the owner's ComfyUI; POST blocked for READ tokens; owner only |
 | POST | `/api/v1/item-sheets/shots/things` | owner_only |  | Name the things in a location's picture; POST blocked for READ tokens; owner only |
 | POST | `/api/v1/item-sheets/turns` | owner_only |  | Turn a location's picture left or right and import it; POST blocked for READ tokens; owner only |
 | GET | `/api/v1/studio/overview` | owner_only |  | The Studio's scenes, cast, outfits, locations and props; owner only. Under READ_BLOCKED_GET_PREFIXES too |

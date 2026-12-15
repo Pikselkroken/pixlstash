@@ -432,7 +432,7 @@ Authorization is unchanged: the route is already declared `SCOPED_LIST` in `auth
 
 **Share copies: `POST /pictures/share-copies` (#2417).** Writes one copy per picture into a new batch under `<config dir>/share-copies/` and returns the paths; the contract and the Electron side are `integration_architecture.md` §2.5. The work is `utils/service/share_copies.py`; the route only reads `(id, file_path, original_file_name)` and checks the root is outside every library root (`refuse_path_inside_a_library`, the folder export's check).
 
-**Open with: `GET`/`POST /open-with`.** Beside `open-location` in `routes/pictures/_misc.py`, both `loopback_owner_only`, the GET also in `READ_BLOCKED_GET_PATHS` (the picture is a parameter, not a path segment, so the path can be named there). The GET lists what the OS registers for the picture's file type (`utils/open_with.py`: `gio`, JXA, a PowerShell helper; cached per extension for 10 minutes; a tool that fails is logged and answers an empty list). The POST resolves `app_id` against that list (`find_app`, `400` otherwise), checks the edit root is outside every library (`409`), makes the session (`services/edit_copies.create_session`, a byte-identical `make_share_copies` copy plus `session.json` under `<config dir>/edit-copies/`) and spawns the app detached. `EditCopyWatcher` (one recursive `watchdog` observer, a 2 s timer per session folder) calls `process_session`, which imports each changed, fully decodable image through `import_derived_outputs` on a vault pinned for the pass and checked to be the session's library, and records its hash in `seen`. `sweep_edit_sessions` judges a session by the newest time of its folder and every file in it, so a save over the copy keeps it. Contract: `integration_architecture.md` §2.5.
+**Open with: `GET`/`POST /open-with`.** Beside `open-location` in `routes/pictures/_misc.py`, both `loopback_owner_only`, the GET also in `READ_BLOCKED_GET_PATHS` (the picture is a parameter, not a path segment, so the path can be named there). The GET lists what the OS registers for the picture's file type (`utils/open_with.py`: `gio`, JXA, a PowerShell helper; cached per extension for 10 minutes; a tool that fails is logged and answers an empty list). The POST resolves `app_id` against that list (`find_app`, `400` otherwise), checks the edit root is outside every library (`409`), makes the session (`services/edit_copies.create_session`, a byte-identical `make_share_copies` copy plus `session.json` under `<config dir>/edit-copies/`) and spawns the app: detached on Linux and macOS; on Windows the PowerShell helper is waited for and its exit status (`IAssocHandler.Invoke`'s HRESULT) read, because spawned detached it never started the app (#3316), and a non-zero status is a `500` naming the app. `tests/test_open_with_windows.py` drives the real shell on the Windows runners with a handler it registers itself. `EditCopyWatcher` (one recursive `watchdog` observer, a 2 s timer per session folder) calls `process_session`, which imports each changed, fully decodable image through `import_derived_outputs` on a vault pinned for the pass and checked to be the session's library, and records its hash in `seen`. `sweep_edit_sessions` judges a session by the newest time of its folder and every file in it, so a save over the copy keeps it. Contract: `integration_architecture.md` §2.5.
 
 - **Generation data is stripped by default** by `utils/image_processing/generation_data.py`, which edits the container and never decodes the pixels: PNG chunks, JPEG segments and WebP chunks are kept from a **keep-list** (image data, colour profile, gamma/chromaticity, transparency, animation control), so a tool's own text block cannot slip through a drop-list. The EXIF orientation survives as a block holding nothing else, because PixlStash's in-place rotate *is* that tag (§21.5); camera, GPS and the A1111 `UserComment` go. JPEG, PNG and WebP only; anything else, and every video, is copied unchanged and reported `metadata: "unchanged"` (no container writer exists here for MP4/WebM).
 - **`keep_generation_data`** with no resize and no watermark copies byte for byte.
@@ -716,6 +716,7 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                     |
 | GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                         |
 | POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM             |
+| POST   | /api/v1/item-sheets/prompt/embellish/{ask_id}/stop                            | workflows       | Stop a prompt rewrite                                         |
 | POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                    |
 | POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video            |
 | POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                             |
@@ -1920,7 +1921,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-1.96, adding a second pass above 1.10) and `nose` (0-2) dials, `size` (-0.10 to 1, default 0.40, negative values shrink all program freckles), and the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness) and `colour` (warmer, more saturated freckles and map) dials. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials` numbers into it. `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-1.96, adding a second pass above 1.10) and `nose` (0-2) dials, `size` (-0.10 to 1, default 0.40, negative values shrink all program freckles), and the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness) and `colour` (warmer, more saturated freckles and map) dials. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 40 records (faded / red / healed, each with a seed).
   `size_scale` multiplies the diameter after seeded variation, from 1 (also for older layers) to 1.75.
   `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
@@ -1940,6 +1941,34 @@ combined, 0 pixels different.
   tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
   without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
   every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
+- **Freckles gather toward the middle of the face** (the freckle rule's `centre` entry, research idea 64). The
+  program freckles outside the nose dial come from one pool of `pool_f` x the full face's count, scattered over every
+  face part by skin area x w, where w is a Gaussian of the distance from the nose's middle (vertex 197; 40 mm
+  sideways, 90 mm up and down). The pool is put in a weighted random order (Efraimidis-Spirakis), and an amount takes
+  as many from its front as `face_scatter`'s fixed counts would: the same number of freckles, and a higher amount
+  keeps every lower amount's freckles where they were. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
+  0.47, 0.9, 1.5 (`face_scatter` gave 0.85, 0.98, 1.14; real freckled faces about 0.43). The stored map's own dots are
+  not moved.
+- **Freckles fade into the picture's own hairline** (the rule's `hairline` entry, research idea 66). The program
+  forehead part stops at map row 150, about a third of the way up a high forehead, which drew a line there. Now
+  `upper_marks` adds program freckles above it on the grown rings (drawn by `upper_darkness` through the rigid mesh
+  grown by the same rings), at the forehead part's own density. Every freckle (map dot and program freckle) is then
+  kept with `fade_share`: 1 below halfway from the brows to the hairline, a half cosine to 0 at it. No freckle is
+  drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
+  `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
+  comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
+  hat; architecture vendored, Apache-2.0), run on the CPU on a square of 2.4 x the face's height scaled to 512 px.
+  Its 53 MB weights are a declared built-in engine (`face-parser-bisenet`), downloaded from facexlib's release on
+  first use, checked against their SHA-256 before they are renamed into place, and loaded with `weights_only`. A
+  failed download (offline) skips the face with a plain reason, like any other face that cannot be drawn, and is
+  not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
+  is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
+  when a layer has the entry. The hair is measured on the whole picture (the parser's square is larger than the
+  crop) and cached like the blur. A picture where no hairline shows (a cut-off forehead, no hair) draws no fade and
+  no upper freckles, but still keeps hair clear. Checked on 7 library faces: the hairline is within 1 map row of the
+  research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
+  2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
+  amounts 0.47 and 1.5).
 - **Strength is per use, not per layer** (`layers.STRENGTH_LIMITS`): freckles 0-1.5, blemishes 0-1, and
   mole darkness 0.40-0.85. `apply.check_strength` rejects values outside those ranges.
 - **Combining** (`apply.compose`): every layer is drawn alone on the untouched picture and the log ratios
@@ -14998,6 +15027,12 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+  A request with an `ask_id` can be stopped by `POST
+  /item-sheets/prompt/embellish/{ask_id}/stop` (`prompt_llm.stop`, asks
+  kept per library, a second live ask under one id refused): the
+  prompt is taken off ComfyUI's queue, and interrupted only when the queue
+  lists it as running, since an older ComfyUI interrupts whatever runs. The
+  waiting request then answers 409.
 - **More angles with Qwen-Image 2.1** (`location_angles.turn_window`, ideas
   260, 280 and 297): the exact place, the camera turned 30 degrees left or
   right where it stands. `POST /item-sheets/turns` reads the picture's camera
