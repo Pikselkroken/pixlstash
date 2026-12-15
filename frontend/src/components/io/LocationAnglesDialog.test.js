@@ -223,6 +223,7 @@ describe("More angles", () => {
       kind: "location",
       description: "a walled garden",
       single: true,
+      megapixels: 8,
       style: "photo",
     });
     const wide = api.runWorkflowCard.mock.calls[0][0];
@@ -459,6 +460,7 @@ describe("More angles", () => {
       kind: "location",
       description: "a pub",
       single: true,
+      megapixels: 8,
       style: "photo",
     });
     const shown = wrapper.find('[data-testid="la-prompt"]');
@@ -521,8 +523,11 @@ describe("More angles", () => {
     expect(wrapper.find('[data-testid="la-prompt-again"]').text()).toBe("WIDE");
     api.buildSheetPrompt.mockImplementation(async ({ description }) => ({ prompt: `WIDE ${description}` }));
     await wrapper.find('[data-testid="la-description-again"] textarea').setValue("a pub at dusk");
+    // Too little detail: drawn again larger, from the same step.
+    await wrapper.find('[data-testid="la-size-16"]').trigger("click");
     await wrapper.find('[data-testid="la-wide-again"]').trigger("click");
     await flushPromises();
+    expect(api.buildSheetPrompt).toHaveBeenLastCalledWith(expect.objectContaining({ megapixels: 16 }));
     expect(api.runWorkflowCard.mock.calls[1][0]).toMatchObject({ prompt: "WIDE a pub at dusk", count: 4, hold: true });
     expect(ids()).toEqual(["/thumb/51.webp", "/thumb/52.webp"]);
     expect(wrapper.find('[data-testid="la-source-0"]').attributes("aria-checked")).toBe("true");
@@ -1385,10 +1390,12 @@ describe("More angles", () => {
     await custom.setValue(" ");
     expect(wrapper.find('[data-testid="la-wide"]').attributes("disabled")).toBeDefined();
     await custom.setValue("heraldic art");
+    // The size picked goes with the prompt; the server answers the canvas.
+    await wrapper.find('[data-testid="la-size-16"]').trigger("click");
     await wrapper.find('[data-testid="la-wide"]').trigger("click");
     await flushPromises();
     expect(api.buildSheetPrompt).toHaveBeenCalledWith(
-      expect.objectContaining({ single: true, style: "custom", custom_style: "heraldic art" }),
+      expect.objectContaining({ single: true, megapixels: 16, style: "custom", custom_style: "heraldic art" }),
     );
     const kept = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
     expect(kept.custom_style).toEqual(["heraldic art", "stained glass"]);

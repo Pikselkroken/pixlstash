@@ -107,10 +107,18 @@ class SheetPromptRequest(BaseModel):
     )
     single: bool = Field(
         False,
-        description="`location` only: one wide photograph of the place at "
-        f"{character_sheet.LOCATION_VIEW_SIZE[0]}x"
-        f"{character_sheet.LOCATION_VIEW_SIZE[1]} instead of a four-view "
-        "sheet, the picture More angles films the other views from.",
+        description="`location` only: one wide photograph of the place, "
+        "sized by `megapixels`, instead of a four-view sheet, the picture "
+        "More angles films the other views from.",
+    )
+    megapixels: character_sheet.LocationViewMegapixels = Field(
+        4,
+        description="With `single`, the wide photograph's size: "
+        + ", ".join(
+            f"{mp} is {w}x{h}"
+            for mp, (w, h) in character_sheet.LOCATION_VIEW_SIZES.items()
+        )
+        + ". Ignored otherwise.",
     )
 
 
@@ -371,7 +379,7 @@ def create_router(server) -> APIRouter:
                     status_code=422,
                     detail="Only a location is drawn as a single wide picture.",
                 )
-            width, height = character_sheet.LOCATION_VIEW_SIZE
+            width, height = character_sheet.LOCATION_VIEW_SIZES[payload.megapixels]
             return SheetPrompt(
                 prompt=character_sheet.location_view_prompt(
                     payload.description, payload.style, payload.custom_style
@@ -383,6 +391,7 @@ def create_router(server) -> APIRouter:
         width, height = character_sheet.item_canvas(payload.kind, payload.size)
         fields = payload.model_dump()
         fields.pop("single")
+        fields.pop("megapixels")
         kind = fields.pop("kind")
         if kind == "character":
             prompt = character_sheet.sheet_prompt(**fields)

@@ -18,6 +18,10 @@
           <FieldLabel>Style</FieldLabel>
           <Segmented v-model="style" aria-label="Style" :options="STYLES" data-testid="la-style" />
         </section>
+        <section class="la-section">
+          <FieldLabel>Size</FieldLabel>
+          <Segmented v-model="megapixels" aria-label="Size" :options="SIZES" data-testid="la-size" />
+        </section>
         <RecentInput
           v-if="style === 'custom'"
           v-model="customStyle"
@@ -121,6 +125,10 @@
           <section class="la-section">
             <FieldLabel>The prompt it draws with</FieldLabel>
             <p class="la-prompt" data-testid="la-prompt-again">{{ widePrompt }}</p>
+          </section>
+          <section class="la-section">
+            <FieldLabel>Size</FieldLabel>
+            <Segmented v-model="megapixels" aria-label="Size" :options="SIZES" data-testid="la-size-again" />
           </section>
           <div class="la-prompt-tools">
             <AppButton
@@ -498,10 +506,15 @@ const style = ref("photo");
 const customStyles = ref(readCustomStyles());
 const customStyle = ref(customStyles.value[0] || "");
 const styleReady = computed(() => style.value !== "custom" || !!customStyle.value.trim());
-/** Every wide-picture prompt this dialog asks for, in the style picked. */
+// The wide pictures' size: MiniMax H3 Image draws little detail below 4 MP.
+// 8 by default here; the server's own default is the smallest, 4.
+const SIZES = [4, 8, 16].map((mp) => ({ id: mp, label: `${mp} MP`, testid: `la-size-${mp}` }));
+const megapixels = ref(8);
+/** Every wide-picture prompt this dialog asks for, in the style and size picked. */
 function buildSheetPrompt(body) {
   return buildAnySheetPrompt({
     ...body,
+    megapixels: megapixels.value,
     style: style.value,
     ...(style.value === "custom" ? { custom_style: customStyle.value.trim() } : {}),
   });

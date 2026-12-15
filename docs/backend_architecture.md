@@ -14979,7 +14979,8 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   of a video is the last kept shot's tail, so no frame is in no shot. A new location
   starts here too: `POST /character-sheets/prompt` with `kind: location,
   single: true` writes one wide establishing photograph
-  (`location_view_prompt`, `LOCATION_VIEW_SIZE` 2560x1440) to film the
+  (`location_view_prompt`, `LOCATION_VIEW_SIZES` by `megapixels`: 4, 8 or
+  16 MP; 16 is *Restore a Frame*'s own 5440x3072) to film the
   views from; `single` on any other kind is a 422. `POST
   /item-sheets/shots/things` offers what each view could show: Florence-2's
   `<DENSE_REGION_CAPTION>` over the chosen picture (`thing_phrases`: biggest
