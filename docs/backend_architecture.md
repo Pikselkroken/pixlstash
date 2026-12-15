@@ -716,6 +716,7 @@ Public guest scoring and shared-link endpoints.
 | PUT    | /api/v1/favourites                                                            | favourites      | Mark or unmark favourites                                     |
 | GET    | /api/v1/insights                                                              | insights        | Findings about the library, read-only                         |
 | POST   | /api/v1/item-sheets/prompt/embellish                                          | workflows       | Rewrite a prompt richer with a workflow's own LLM             |
+| POST   | /api/v1/item-sheets/prompt/embellish/{ask_id}/stop                            | workflows       | Stop a prompt rewrite                                         |
 | POST   | /api/v1/item-sheets/rank                                                      | characters      | Rank drawn outfit, location or prop sheets                    |
 | POST   | /api/v1/item-sheets/shots                                                     | characters      | Take a location's new views out of its shots video            |
 | POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                             |
@@ -14998,6 +14999,12 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+  A request with an `ask_id` can be stopped by `POST
+  /item-sheets/prompt/embellish/{ask_id}/stop` (`prompt_llm.stop`, asks
+  kept per library, a second live ask under one id refused): the
+  prompt is taken off ComfyUI's queue, and interrupted only when the queue
+  lists it as running, since an older ComfyUI interrupts whatever runs. The
+  waiting request then answers 409.
 - **More angles with Qwen-Image 2.1** (`location_angles.turn_window`, ideas
   260, 280 and 297): the exact place, the camera turned 30 degrees left or
   right where it stands. `POST /item-sheets/turns` reads the picture's camera

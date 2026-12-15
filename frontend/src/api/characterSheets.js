@@ -176,10 +176,27 @@ export async function turnLocationPicture(pictureId, sides) {
  *
  * @param {{class_type: string, inputs: Object<string, string>}} loader
  * @param {string} prompt
+ * @param {string} [askId] names it for stopEmbellish
  * @returns {Promise<{prompt: string}>}
  */
-export async function embellishPrompt(loader, prompt) {
+export async function embellishPrompt(loader, prompt, askId) {
   return unwrap(
-    apiClient.post("/item-sheets/prompt/embellish", { loader, prompt }, { timeout: 0 }),
+    apiClient.post(
+      "/item-sheets/prompt/embellish",
+      { loader, prompt, ask_id: askId },
+      { timeout: 0 },
+    ),
+  );
+}
+
+/**
+ * Stop the rewrite embellishPrompt was asked for with *askId*.
+ *
+ * @param {string} askId
+ * @returns {Promise<{stopped: boolean}>}
+ */
+export async function stopEmbellish(askId) {
+  return unwrap(
+    apiClient.post(`/item-sheets/prompt/embellish/${encodeURIComponent(askId)}/stop`),
   );
 }

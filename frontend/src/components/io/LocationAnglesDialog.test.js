@@ -31,6 +31,7 @@ const api = vi.hoisted(() => ({
   locationPictureThings: vi.fn(),
   listPicturesByIds: vi.fn(),
   embellishPrompt: vi.fn(),
+  stopEmbellish: vi.fn(),
   exportWorkflow: vi.fn(),
   getWorkflowFormInputs: vi.fn(),
   turnLocationPicture: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("../../api/characterSheets", () => ({
   checkLocationShots: api.checkLocationShots,
   locationPictureThings: api.locationPictureThings,
   embellishPrompt: api.embellishPrompt,
+  stopEmbellish: api.stopEmbellish,
   turnLocationPicture: api.turnLocationPicture,
 }));
 vi.mock("../../api/pictureSets", () => ({
@@ -562,6 +564,7 @@ describe("More angles", () => {
     expect(api.embellishPrompt).toHaveBeenCalledWith(
       { class_type: "CLIPLoader", inputs: { clip_name: "krea2.safetensors", type: "krea2" } },
       "a pub",
+      expect.stringMatching(/^embellish-/),
     );
     expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe("A richer pub.");
     wrapper.unmount();
@@ -1273,6 +1276,66 @@ describe("More angles", () => {
     answer({ prompt: "A richer pub." });
     await flushPromises();
     expect(place.element.value).toBe("a pub by the sea");
+  });
+
+  it("turns Embellish into Abort while it waits, and Abort stops that rewrite", async () => {
+    let refuse;
+    api.embellishPrompt.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+    api.stopEmbellish.mockResolvedValue({ stopped: true });
+    const wrapper = newLocation();
+    await flushPromises();
+    const place = wrapper.find('[data-testid="la-description"] textarea');
+    await place.setValue("a pub");
+    const button = () => wrapper.find('[data-testid="la-embellish"]');
+    expect(button().text()).toMatch(/Embellish$/);
+    await button().trigger("click");
+    await flushPromises();
+    expect(button().text()).toMatch(/Abort$/);
+    expect(button().attributes("disabled")).toBeUndefined();
+    await button().trigger("click");
+    await flushPromises();
+    // The rewrite it stops is the one it asked for, and no second one starts.
+    const ask = api.embellishPrompt.mock.calls[0][2];
+    expect(api.stopEmbellish).toHaveBeenCalledWith(ask);
+    expect(api.embellishPrompt).toHaveBeenCalledTimes(1);
+    expect(button().text()).toMatch(/Embellish$/);
+    // The stopped request's 409 is the stop itself, not an error to show.
+    refuse(Object.assign(new Error("Stopped."), { response: { status: 409 } }));
+    await flushPromises();
+    expect(wrapper.find(".la-error").exists()).toBe(false);
+    expect(place.element.value).toBe("a pub");
+    expect(button().text()).toMatch(/Embellish$/);
+  });
+
+  it("stops a waiting Embellish when the dialog goes away", async () => {
+    api.embellishPrompt.mockReturnValue(new Promise(() => {}));
+    api.stopEmbellish.mockResolvedValue({ stopped: true });
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+    await flushPromises();
+    expect(api.stopEmbellish).toHaveBeenCalledWith(api.embellishPrompt.mock.calls[0][2]);
+  });
+
+  it("turns Abort back into Embellish once the rewrite comes back", async () => {
+    let answer;
+    api.embellishPrompt.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = newLocation();
+    await flushPromises();
+    await wrapper.find('[data-testid="la-description"] textarea').setValue("a pub");
+    await wrapper.find('[data-testid="la-embellish"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-embellish"]').text()).toMatch(/Abort$/);
+    answer({ prompt: "A richer pub." });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="la-embellish"]').text()).toMatch(/Embellish$/);
+    expect(wrapper.find('[data-testid="la-description"] textarea').element.value).toBe(
+      "A richer pub.",
+    );
+    expect(api.stopEmbellish).not.toHaveBeenCalled();
   });
 
   it("drops an Embellish answer that comes back after the session changed", async () => {
