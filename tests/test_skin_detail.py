@@ -1220,3 +1220,25 @@ def test_character_fade_survives_a_cropped_hairline_and_respects_local_hair(
     assert records[0]["hairline_row"] == HAIR_ROW
     assert np.any(clear[mask] != img[mask])
     np.testing.assert_array_equal(covered[mask], img[mask])
+
+
+def test_a_program_freckle_is_lopsided_frayed_mottled_and_its_own_colour():
+    # They were flat-topped ellipses of one colour, all alike.
+    m = default_rule("freckles")["marks"]
+    S = np.diag([30.0**2, 22.0**2])
+    looks = [L.freckle_look(np.random.default_rng(s), 0.1) for s in range(6)]
+    for look in looks:
+        D = np.zeros((161, 161), np.float32)
+        fields = L.colour_fields(D.shape)
+        assert L._stamp(D, 80.0, 80.0, S, 0.2, m, look, fields)
+        assert np.abs(D - D[::-1, ::-1]).sum() > 0.2 * D.sum()  # not point-symmetric
+        core = D > 0.8 * D.max()
+        assert (
+            D[core].std() > 0.04 * D[core].mean()
+        )  # not flat inside (a flat top: 0.023)
+        top = D == D.max()
+        assert np.isclose(fields[0][top].item(0), look[4], rtol=1e-6)
+        assert np.isclose(fields[1][top].item(0), look[5], rtol=1e-6)
+    assert len({round(lk[4], 3) for lk in looks}) == len(
+        looks
+    )  # each its own colour strength

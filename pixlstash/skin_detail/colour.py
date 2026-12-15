@@ -68,9 +68,10 @@ def add_lab(img_bgr, d):
     return np.clip(np.round(out), 0, 255).astype(np.uint8)
 
 
-def apply_drop(img_bgr, D, tint, exponent=2.2):
+def apply_drop(img_bgr, D, tint, exponent=2.2, chroma=None, hue=None):
     """A picture-sized drop D (0..1) of the sRGB-encoded value as a CIELAB change: encoded x (1 - D) is about
     Y x (1 - D)^2.2, so L* + 16 scales by (1 - D)^(2.2 / 3); a* and b* move by tint per unit of dL*.
+    chroma, hue: optional picture-sized fields that scale the tint and turn it by hue degrees, per pixel.
 
     Only the box where D is not zero is converted: where D is zero the CIELAB round trip gives back every
     8-bit colour exactly, so the pixels outside it are copied as they are."""
@@ -83,8 +84,14 @@ def apply_drop(img_bgr, D, tint, exponent=2.2):
     lab = bgr_to_lab(img_bgr[box]).astype(np.float64)
     dL = (lab[..., 0] + 16.0) * (np.power(1.0 - d, exponent / 3.0) - 1.0)
     lab[..., 0] += dL
-    lab[..., 1] += tint[0] * dL
-    lab[..., 2] += tint[1] * dL
+    ta, tb = tint
+    if hue is not None:
+        h = np.radians(hue[box])
+        ta, tb = ta * np.cos(h) - tb * np.sin(h), ta * np.sin(h) + tb * np.cos(h)
+    if chroma is not None:
+        ta, tb = ta * chroma[box], tb * chroma[box]
+    lab[..., 1] += ta * dL
+    lab[..., 2] += tb * dL
     out[box] = np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
     return out
 
