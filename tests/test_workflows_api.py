@@ -2627,6 +2627,7 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("GET", f"{API}/picture_sets"): (f"{API}/picture_sets", None),
     ("GET", f"{API}/characters"): (f"{API}/characters", None),
     ("GET", f"{API}/sort_mechanisms"): (f"{API}/sort_mechanisms", None),
+    ("GET", f"{API}/studio/overview"): (f"{API}/studio/overview", None),
     ("GET", f"{API}/pictures"): (f"{API}/pictures", None),
     ("GET", f"{API}/pictures/count"): (f"{API}/pictures/count", None),
     ("GET", f"{API}/pictures/comfyui_models"): (
@@ -2737,6 +2738,14 @@ _COMFYUI_SCOPE_REFUSED = (
     # A sibling of the admitted count, with its policy and its prefix: the
     # admission is that one route, not the listing family.
     ("GET", f"{API}/pictures/stats", f"{API}/pictures/stats", None),
+    # The Studio's overview is admitted, not the Studio: a scene is another
+    # route under the same prefix.
+    (
+        "GET",
+        f"{API}/studio/scenes/{{scene_id}}",
+        f"{API}/studio/scenes/{_NO_ROW}",
+        None,
+    ),
     # The shape of an admitted template (a character's field), another route.
     (
         "GET",

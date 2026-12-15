@@ -989,7 +989,7 @@ Declared and armed behind the report-only gate (`AUTHZ_GATE_ENFORCING` stays `Fa
 
 ## The ComfyUI scope (#1811)
 
-A token with scope `COMFYUI` (the ComfyUI link key) is the owner on the 31 routes below and is refused on every other route that asks for a credential. This is a property of the token, not a new access policy: the route keeps the policy in the matrix above, and `AuthzGate._admit_comfyui_scope` runs before it. On a listed route the gate clears the request's `token_scope`, so the route's own policy then sees the owner (locality and the library pin still apply). On any other route it answers 403. Admission is by the matched route's identity and method.
+A token with scope `COMFYUI` (the ComfyUI link key) is the owner on the 32 routes below and is refused on every other route that asks for a credential. This is a property of the token, not a new access policy: the route keeps the policy in the matrix above, and `AuthzGate._admit_comfyui_scope` runs before it. On a listed route the gate clears the request's `token_scope`, so the route's own policy then sees the owner (locality and the library pin still apply). On any other route it answers 403. Admission is by the matched route's identity and method.
 
 The list is `auth.COMFYUI_SCOPE_ROUTES`. It is every route the ComfyUI-PixlStash pack calls and nothing else: `tests/test_architecture_guardrails.py::test_the_comfyui_scope_admits_every_route_the_pack_calls` reads the pack's source and fails in both directions, and `test_the_comfyui_scope_section_of_the_matrix_matches_the_code` holds this table to the list. `GET /version` is public and needs no entry.
 
@@ -1026,6 +1026,7 @@ The middleware checks the same list first, by the path's shape (`auth.comfyui_sc
 | GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | The loader and search nodes read the format before the file |
 | GET | `/api/v1/projects` | scoped_list | Project picker |
 | GET | `/api/v1/sort_mechanisms` | any_token | Sort orders; also the link's round-trip check (`TOKEN_BIND_CHECK`) |
+| GET | `/api/v1/studio/overview` | owner_only | The Location, Wardrobe, Prop and Cast loaders: card and angle pickers, and the run-time check that the angle is still on its card. Returns everything the Studio lists in the scope, which the owner already reaches through the admitted set, character and picture routes |
 | GET | `/api/v1/workflows/{workflow_id}/graph` | owner_only | Open in ComfyUI |
 | PUT | `/api/v1/workflows/{workflow_id}/graph` | owner_only | Save back from ComfyUI; ComfyUI-scoped and bound keys always save as `comfyui`, with their own version retention limit |
 | GET | `/api/v1/workflows/{workflow_id}/people` | owner_only | People picker for the opened workflow |
