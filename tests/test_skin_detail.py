@@ -369,7 +369,7 @@ def test_strength_at_the_approved_limits_is_accepted():
         ("freckles", ("nose",), 2.01),
         ("freckles", ("seeds", "nose"), 1.5),
         ("freckles", ("size",), 1.01),
-        ("freckles", ("size",), -0.11),
+        ("freckles", ("size",), -0.61),
         ("blemishes", ("size_scale",), 1.76),
         ("blemishes", ("size_scale",), 0.99),
         ("freckles", ("uneven",), -0.01),
@@ -602,7 +602,7 @@ def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
     small = face_marks(1.10, 96, 98, rule, dials)[:, 2]
     large = face_marks(1.10, 96, 98, rule, dict(dials, size=1.0))[:, 2]
     assert (
-        small.max() <= 1.5
+        small.max() <= rule["scatter"]["d250"][1]
         and large.max() > 3.5
         and np.median(large) > 1.3 * np.median(small)
     )

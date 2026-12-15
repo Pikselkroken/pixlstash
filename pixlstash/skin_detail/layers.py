@@ -56,8 +56,14 @@ FRECKLE_RULE = dict(
     marks=dict(
         face_mm=135.0, chroma=0.19, hue_deg=45.0, psf_px=0.5, subsamples=8, exponent=2.2
     ),
+    # A saved layer keeps the ranges it was made with; they were d250 [1.1, 1.5] mm and depth [0.10, 0.15], which
+    # drew every freckle alike.
     scatter=dict(
-        d250=[1.1, 1.5], depth=[0.10, 0.15], min_gap_mm=2.5, elong_sd=0.2, elong_max=1.6
+        d250=[0.5, 2.0],
+        depth=[0.04, 0.20],
+        min_gap_mm=2.5,
+        elong_sd=0.2,
+        elong_max=1.6,
     ),
     nose_scatter=dict(
         cheek_per_cm2=0.63,
@@ -232,7 +238,7 @@ STRENGTH_LIMITS = {
 FRECKLE_LIMITS = {
     "amount": (0.0, 1.96, 0.24),
     "nose": (0.0, 2.0, 0.3),
-    "size": (-0.1, 1.0, 0.4),
+    "size": (-0.6, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
     "colour": (0.0, 1.0, 0.6),
 }
