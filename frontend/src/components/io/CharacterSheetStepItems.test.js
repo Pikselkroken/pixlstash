@@ -188,6 +188,34 @@ async function drawOne(wrapper) {
   await flushPromises();
 }
 
+describe("CharacterSheetStep: switching from New location", () => {
+  const locationDraft = {
+    name: "Garden",
+    description: "a walled garden",
+    style: "custom",
+    custom_style: "ink wash",
+  };
+
+  it("builds the sheet prompt from the current location draft", async () => {
+    const wrapper = mount(CharacterSheetStep, {
+      props: { kind: "location", locationDraft },
+    });
+    await flushPromises();
+    const field = wrapper.get('[data-testid="cs-description"] textarea');
+    expect(field.element.rows).toBeGreaterThanOrEqual(5);
+    expect(field.element.value).toBe(locationDraft.description);
+    expect(wrapper.vm.form.name).toBe(locationDraft.name);
+    await wrapper.vm.footer.primary.run();
+    expect(api.buildSheetPrompt).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "location",
+      description: "a walled garden",
+      style: "custom",
+      custom_style: "ink wash",
+    }));
+    wrapper.unmount();
+  });
+});
+
 describe("CharacterSheetStep: an outfit", () => {
   it("draws in prose, ranks without faces and files the panels in a set", async () => {
     const wrapper = mountOutfit();

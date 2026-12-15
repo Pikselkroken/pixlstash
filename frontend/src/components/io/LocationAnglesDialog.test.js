@@ -73,6 +73,7 @@ import LocationAnglesDialog from "./LocationAnglesDialog.vue";
 import BaseModelInput from "../widgets/BaseModelInput.vue";
 import { useLocationDrawStore } from "../../stores/useLocationDrawStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useSheetDrawsStore } from "../../stores/useSheetDrawsStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import ZoomPopout from "../widgets/ZoomPopout.vue";
 
@@ -830,8 +831,40 @@ describe("More angles", () => {
 
   it("offers the 2×2 sheet instead of a new location's video", async () => {
     const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
-    await wrapper.find('[data-testid="la-sheet"]').trigger("click");
-    expect(wrapper.emitted("sheet")).toHaveLength(1);
+    const field = wrapper.get('[data-testid="la-description"] textarea');
+    expect(field.element.rows).toBeGreaterThanOrEqual(5);
+    await field.setValue("a walled garden");
+    await wrapper.get('[data-testid="la-name"] input').setValue("Garden");
+    await wrapper.get('[data-testid="la-style-custom"]').trigger("click");
+    await wrapper.get('[data-testid="la-custom-style"] input').setValue("ink wash");
+    await wrapper.get('[data-testid="la-sheet"]').trigger("click");
+    expect(wrapper.emitted("sheet")).toEqual([[{
+      name: "Garden", description: "a walled garden", style: "custom", custom_style: "ink wash",
+    }]]);
+    await wrapper.setProps({ open: false });
+    useSheetDrawsStore().keep("location:", {
+      snapshot: { phase: "describe", form: { description: "a winter garden" } },
+    });
+    await wrapper.setProps({ open: true });
+    await wrapper.get('[data-testid="la-sheet"]').trigger("click");
+    expect(wrapper.emitted("sheet").at(-1)).toEqual([null]);
+    wrapper.unmount();
+  });
+
+  it.each([
+    { phase: "drawing" },
+    { phase: "pick" },
+    { phase: "describe", runs: [{ key: "run-1" }] },
+    { phase: "describe", order: [41] },
+  ])("resumes a sheet without replacing its prompt or losing the draft ($phase)", async (snapshot) => {
+    useSheetDrawsStore().keep("location:", { snapshot });
+    const wrapper = mount(LocationAnglesDialog, { props: { open: true, location: null } });
+    const field = wrapper.get('[data-testid="la-description"] textarea');
+    await field.setValue("a garden");
+    await wrapper.get('[data-testid="la-sheet"]').trigger("click");
+    expect(wrapper.emitted("sheet")).toEqual([[null]]);
+    expect(field.element.value).toBe("a garden");
+    wrapper.unmount();
   });
 
   it("keeps the views a video with too few shots made, numbered rather than misnamed", async () => {
