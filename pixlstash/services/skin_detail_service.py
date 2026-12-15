@@ -47,6 +47,7 @@ from pixlstash.skin_detail.layers import (
     freckle_dials,
     freckle_swatches,
     light_angle,
+    pin_freckle_rule,
     set_light_angle,
 )
 from pixlstash.utils import insightface_landmarks as IL
@@ -561,6 +562,8 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     for k in FRECKLE_LIMITS:
         if k in draft:
             out[k] = float(draft[k])
+    if kind == "freckles" and draft:
+        pin_freckle_rule(out)  # as the save will: the preview shows what saving draws
     if "moles" in draft:
         out["moles"] = [
             dict(
