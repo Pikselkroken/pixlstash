@@ -61,15 +61,6 @@
         </svg>
       </div>
       <p class="skin-layer__hint">Click the face to add a mole. Up to {{ maxMoles }}.</p>
-      <button
-        type="button"
-        class="skin-layer__copy"
-        :disabled="moles.length >= maxMoles"
-        data-testid="skin-layer-add-mole"
-        @click="addMoleAtCentre"
-      >
-        Add a mole at the face centre
-      </button>
       <ol class="skin-layer__moles" aria-label="Moles">
         <li
           v-for="(mole, index) in moles"
@@ -394,12 +385,6 @@ async function onStageClick(event) {
   const x = ((event.clientX - rect.left) / rect.width) * natural.value.w;
   const y = ((event.clientY - rect.top) / rect.height) * natural.value.h;
   await addMoleAt(x, y);
-}
-
-/** Keyboard route to add a mole: the centre of the picture, moved after. */
-async function addMoleAtCentre() {
-  if (!natural.value.w) return;
-  await addMoleAt(natural.value.w / 2, natural.value.h / 2);
 }
 
 async function addMoleAt(x, y) {

@@ -126,6 +126,31 @@ describe("SkinDetailLayerEditor", () => {
     expect(mark()).toContain("--swatch: #000000");
   });
 
+  it("places a mole where the face is clicked without a separate add button", async () => {
+    const layer = { id: 5, kind: "moles", set_ids: [1], moles: [] };
+    const wrapper = mount(SkinDetailLayerEditor, {
+      props: { layer, kind: "moles", characterId: 3, pictureId: 7, pictureSrc: "x.png", limits: LIMITS },
+    });
+    expect(wrapper.findAll("button").some((button) => /add a mole/i.test(button.text()))).toBe(false);
+
+    const image = wrapper.get("img");
+    Object.defineProperty(image.element, "naturalWidth", { value: 1000 });
+    Object.defineProperty(image.element, "naturalHeight", { value: 1200 });
+    image.element.getBoundingClientRect = () => ({ left: 10, top: 20, width: 500, height: 600 });
+    await image.trigger("load");
+    const mole = { u: 0.2, v: 0.6, d_mm: 2 };
+    faceMapForPicture.mockResolvedValueOnce({ to_map: [mole] }).mockResolvedValueOnce({
+      to_picture: [{ x: 200, y: 720, d_px: 4 }],
+    });
+    await image.trigger("click", { clientX: 110, clientY: 380 });
+    await flushPromises();
+    expect(faceMapForPicture).toHaveBeenCalledWith(7, {
+      character_id: 3,
+      to_map: [{ x: 200, y: 720, d_px: 1 }],
+    });
+    expect(wrapper.emitted("draft").at(-1)[0]).toEqual({ moles: [mole] });
+  });
+
   // The selected mole is obvious in both places: its list row carries the
   // selection mark, and on the picture its mark is the one drawn selected,
   // larger than its tiny ring and larger than the others. Both follow a click.
