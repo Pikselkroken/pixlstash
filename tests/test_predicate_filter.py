@@ -12,7 +12,7 @@ import json
 import pytest
 from fastapi import HTTPException
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import event
+from sqlalchemy import event, func, or_
 from sqlalchemy.pool import NullPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -198,6 +198,27 @@ def test_unscored_covers_null_and_zero(session):
 
     flt = PredicateFilter(unscored=True)
     _assert_matches_agrees(session, flt, {never.id, cleared.id})
+
+
+@pytest.mark.parametrize("count_only", [False, True])
+@pytest.mark.parametrize("grid", [False, True])
+def test_unscored_uses_partial_index(session, count_only, grid):
+    # Keep bound parameters as the driver sees them. Inlining them for EXPLAIN
+    # can make a partial index look usable when the actual query cannot use it.
+    flt = PredicateFilter(unscored=True, include_unimported=grid)
+    if count_only:
+        stmt = flt.apply(select(func.count(Picture.id)))
+    else:
+        stmt = flt.apply(select(Picture.id)).order_by(
+            Picture.created_at.desc(), Picture.id.desc()
+        )
+    if grid:
+        stmt = stmt.where(or_(Picture.stack_id.is_(None), Picture.stack_position == 0))
+    conn = session.connection()
+    compiled = stmt.compile(dialect=conn.dialect)
+    params = tuple(compiled.params[key] for key in compiled.positiontup)
+    plan = conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {compiled}", params).all()
+    assert any("ix_picture_unscored" in row[3] for row in plan), plan
 
 
 def test_unscored_off_by_default_filters_nothing(session):

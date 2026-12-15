@@ -2565,6 +2565,7 @@ _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
 
 # Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
 _DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
