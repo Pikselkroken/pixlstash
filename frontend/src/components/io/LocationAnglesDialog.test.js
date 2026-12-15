@@ -673,9 +673,11 @@ describe("More angles", () => {
     }));
     const wrapper = mountDialog();
     expect(wrapper.text()).toContain("From these pictures");
+    expect(wrapper.text()).toContain("8 s of video");
     await wrapper.find('[data-testid="la-source-2"]').trigger("click", { ctrlKey: true });
     const badges = wrapper.findAll(".la-source__end").map((b) => b.text());
     expect(badges).toEqual(["Start", "End"]);
+    expect(wrapper.text()).toContain("10 s of video");
 
     await wrapper.find('[data-testid="la-draw"]').trigger("click");
     await flushPromises();
