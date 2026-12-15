@@ -7705,7 +7705,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-map-marker-outline</v-icon>
-          <span data-guide="studio.location-sheets">Draw location sheets…</span>
+          <span data-guide="studio.location-sheets">Create location…</span>
         </button>
         <button
           class="ctx-item"
