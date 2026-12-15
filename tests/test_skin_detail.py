@@ -999,6 +999,33 @@ def test_the_hairline_is_the_lowest_hair_over_the_forehead(tall):
     assert L.fade_share(row, row, hl) == 0.0
 
 
+def test_turning_the_head_and_lowering_the_hairline_only_hides_freckles(
+    tall, monkeypatch
+):
+    """A different hairline may hide marks but must preserve their map positions and shapes."""
+    layer = _freckle_layer(tall, amount=1.5, uneven=0.5)
+    img = tall["img"]
+    hair = np.zeros(img.shape[:2], bool)
+    captured = []
+
+    def capture(marks, face, shape, *args):
+        captured.append(marks.copy())
+        return np.zeros(shape[:2], np.float32), 0
+
+    monkeypatch.setattr(L, "upper_darkness", capture)
+    for yaw, row in [(0, HAIR_ROW), (75, HAIR_ROW + 20)]:
+        lm = _shifted(synthetic_face_landmarks(yaw), TALL_PAD)
+        face = G.fit_face(lm.lm68, lm.lm106)
+        L.draw_freckles(img, face, layer, tall["maps"], 1.0, 0.0, (hair, row))
+
+    front, profile = captured
+    visible = profile[:, 5] > 0
+    assert visible.any()
+    # Keep even hidden rows in place so the seeded outlines stay with their marks.
+    np.testing.assert_array_equal(front[:, :5], profile[:, :5])
+    np.testing.assert_array_equal(front[visible], profile[visible])
+
+
 def test_freckles_fade_into_the_hairline_and_none_lands_on_hair(tall, monkeypatch):
     """Idea 66: freckles run up past the forehead part's top and thin out to almost none at the hairline,
     no pixel of hair changes (a strand across a freckled cheek included), and below the fade (and the part's
@@ -1123,3 +1150,23 @@ def test_a_parser_that_cannot_be_had_is_not_fetched_again_at_once(
     with pytest.raises(ValueError):
         FP._net()
     assert len(calls) == 2
+
+
+def test_character_fade_survives_a_cropped_hairline_and_respects_local_hair(
+    tall, monkeypatch
+):
+    img, face = tall["img"], tall["face"]
+    layer = _freckle_layer(tall, amount=1.5, character_hairline=HAIR_ROW)
+    stack = [StackEntry(layer, 1.0, tall["maps"])]
+    mask = np.zeros(img.shape[:2], bool)
+    monkeypatch.setattr(A, "parse_hair", lambda *args: mask)
+    monkeypatch.setattr(A, "hairline_row", lambda *args: pytest.fail("remeasured"))
+    clear, records = draw_face(img, face, stack)
+    assert records[0]["hairline_row"] == HAIR_ROW
+    assert records[0]["upper_marks"] > 0
+    uv, cover = _map_rows(img, face)
+    mask[:] = cover & (uv[..., 1] < 170)
+    covered, records = draw_face(img, face, stack)
+    assert records[0]["hairline_row"] == HAIR_ROW
+    assert np.any(clear[mask] != img[mask])
+    np.testing.assert_array_equal(covered[mask], img[mask])

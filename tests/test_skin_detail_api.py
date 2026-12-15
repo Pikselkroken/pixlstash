@@ -1232,3 +1232,42 @@ def test_a_result_and_its_original_applied_together_make_one_result(env, renders
     assert run["replaced_picture_ids"] == [second]
     assert not _deleted(env, made)
     assert _deleted(env, second)
+
+
+def test_character_hairline_prefers_frontal_views_and_survives_a_new_context(
+    tmp_path, monkeypatch
+):
+    readings = [(80, 150), (2, -60), (15, -55), (25, 100), (0, None)]
+    sources = []
+    for i in range(len(readings)):
+        source = tmp_path / f"{i}.png"
+        source.touch()
+        sources.append((i, "[]", str(source)))
+    monkeypatch.setattr(S, "_reference_hairline", lambda p, t, s, i, box: readings[i])
+    saved = str(tmp_path / "character" / "hairline.txt")
+    assert S._character_hairline(saved, sources[-1:]) is None
+    assert not os.path.exists(saved)
+    assert S._character_hairline(saved, sources) == -55
+    assert S._character_hairline(saved, []) == -55
+
+
+def test_preview_and_plugin_share_a_character_hairline(env, monkeypatch):
+    mine = _make_set(env, env.Alder, "Shared hairline")
+    lid = _freckle(env, env.Alder, set_id=mine["id"])
+    calls = []
+
+    def reference(path, mtime, size, fid, bbox):
+        calls.append(path)
+        return 10, -45.0
+
+    monkeypatch.setattr(S, "_reference_hairline", reference)
+    choice = {"set_id": mine["id"], "layers": {str(lid): {"amount": 1.5}}}
+    assert _preview(env, env.Alder, choice).status_code == 200
+    assert 1 <= len(calls) <= 8
+    calls.clear()
+    _, img = S.picture_bgr(env.server, env.picture)
+    person = S.picture_context(env.server, env.picture, img)["people"][str(env.Alder)]
+    assert person["references"] == []
+    stack = S._stack(person, {"set_id": mine["id"]})
+    assert stack[0][1].layer["character_hairline"] == -45.0
+    assert not calls

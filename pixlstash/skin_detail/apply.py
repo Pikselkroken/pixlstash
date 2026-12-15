@@ -379,7 +379,12 @@ def _hair_measurer(img, face):
         key = json.dumps(rule, sort_keys=True)
         if key not in found:
             mask = parse_hair(img, face, rule["classes"])
-            found[key] = (mask, hairline_row(mask, face, img.shape, rule))
+            row = (
+                rule["character_row"]
+                if "character_row" in rule
+                else hairline_row(mask, face, img.shape, rule)
+            )
+            found[key] = (mask, row)
         return found[key]
 
     return hair
@@ -418,6 +423,8 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None, hair=None
         if kind == "freckles":
             s_face = face_blur(False, layer["draw"]["face_blur"])
             hl = layer["draw"].get("hairline")
+            if hl is not None and "character_hairline" in layer:
+                hl = dict(hl, character_row=layer["character_hairline"])
             out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face,
                                      None if hl is None else hair(hl))  # fmt: skip
             cover = None

@@ -97,7 +97,7 @@ FRECKLE_RULE = dict(
     # weighted random order; an amount takes as many from its front as face_scatter's counts would. A layer saved
     # without this entry draws by face_scatter's fixed counts per part.
     centre=dict(vertex=197, sx_mm=40.0, sy_mm=90.0, pool_f=2.0),
-    # Every freckle fades from mid-forehead to the picture's own hairline (research idea 66), and none lands on
+    # Every freckle fades from mid-forehead to the character's hairline (research idea 66), and none lands on
     # hair. The face parser's hair (classes) gives the hairline: per central map column (|u - 511.5| <= columns)
     # the lowest map row of hair above the brows' row - brow_gap, median over the columns (at least min_columns of
     # min_px pixels each). The keep share is 1 below fade_start of the way from the brows to the hairline and
@@ -673,8 +673,8 @@ def _upper_part(top_row):
     return (ext > 0) & near & (yy < top_row) & ~part & (skin <= 0.5)
 
 
-def upper_marks(face_mk, v_hair, seed, dials, r):
-    """Program freckles (u, v, d250, aspect, angle, depth) above the forehead part, below map row v_hair, at the
+def upper_marks(face_mk, seed, dials, r):
+    """Program freckles (u, v, d250, aspect, angle, depth) above the forehead part, at the
     density the layer's own marks have on the forehead part (by area, and by the centre weight when the rule
     has one), with the size and uneven dials' size, shape and depth. No clumping field.
     ponytail: a flat cm2 per map px above the mesh (the forehead's median); add one if the sheets show it."""
@@ -687,9 +687,8 @@ def upper_marks(face_mk, v_hair, seed, dials, r):
     per_w = n_fh / float(
         np.sum(SM.area()[fh] * w_fh)
     )  # freckles per cm2 of skin, per unit of weight
-    m = _upper_part(float(hl["top_row"])) & (
-        (np.arange(G.EXT_N)[:, None] - G.PAD) >= v_hair
-    )
+    # Sample the entire extension. Changing the fade must never move or restyle a mark.
+    m = _upper_part(float(hl["top_row"]))
     idx = np.flatnonzero(m)
     if not len(idx) or n_fh == 0:
         return np.zeros((0, 6))
@@ -890,7 +889,7 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
     dials = freckle_dials(layer)
     up = np.zeros((0, 6))
     if v_hair is not None:
-        up = upper_marks(face_mk, v_hair, [hl["seeds"][0], seeds["face"]], dials, r)
+        up = upper_marks(face_mk, [hl["seeds"][0], seeds["face"]], dials, r)
         allm = np.vstack([marks, up])
         rng = np.random.default_rng([hl["seeds"][2], seeds["face"]])
         keep = rng.random(len(allm)) < fade_share(allm[:, 1], v_hair, hl)

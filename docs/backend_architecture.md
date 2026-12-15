@@ -1949,10 +1949,19 @@ combined, 0 pixels different.
   keeps every lower amount's freckles where they were. Edge over centre density goes 0.63, 0.54, 0.48 at amounts
   0.47, 0.9, 1.5 (`face_scatter` gave 0.85, 0.98, 1.14; real freckled faces about 0.43). The stored map's own dots are
   not moved.
-- **Freckles fade into the picture's own hairline** (the rule's `hairline` entry, research idea 66). The program
+- **Freckles fade into the character's hairline** (the rule's `hairline` entry, research idea 66).
+  On first use, the preview and plugin share a measurement from up to eight original face records for
+  that character, skipping deleted pictures and Skin Detail renders. The service takes the median of up to
+  five visible hairlines closest to head-on within 35° of yaw. If only angled views show hair, it uses
+  the least turned one. It saves the map row in `skin_detail/<character_id>/hairline.txt` alongside the
+  character's maps. All sets use that row, even on pictures cropped below the hairline. Each picture
+  still gets its own hair mask. Without a usable reference the renderer falls back to the picture's
+  measurement and leaves the character measurement open for a later attempt.
+  The program
   forehead part stops at map row 150, about a third of the way up a high forehead, which drew a line there. Now
   `upper_marks` adds program freckles above it on the grown rings (drawn by `upper_darkness` through the rigid mesh
-  grown by the same rings), at the forehead part's own density. Every freckle (map dot and program freckle) is then
+  grown by the same rings), at the forehead part's own density. The seeded positions and outlines cover
+  the full extension so the detected row can only hide marks. Every freckle (map dot and program freckle) is then
   kept with `fade_share`: 1 below halfway from the brows to the hairline, a half cosine to 0 at it. No freckle is
   drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
   `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
@@ -1964,8 +1973,8 @@ combined, 0 pixels different.
   not tried again for `RETRY_AFTER_FAILURE_S` (5 minutes). Only the part of the parser's square inside the picture
   is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
   when a layer has the entry. The hair is measured on the whole picture (the parser's square is larger than the
-  crop) and cached like the blur. A picture where no hairline shows (a cut-off forehead, no hair) draws no fade and
-  no upper freckles, but still keeps hair clear. Checked on 7 library faces: the hairline is within 1 map row of the
+  crop) and cached like the blur. When neither a saved nor a local hairline is available, the renderer skips
+  the fade and upper freckles and still keeps hair clear. In the original parser checks on 7 library faces, the hairline is within 1 map row of the
   research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
   2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
   amounts 0.47 and 1.5).
