@@ -721,6 +721,7 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/item-sheets/shots/check                                               | characters      | Check a location's restored views                             |
 | POST   | /api/v1/item-sheets/shots/prompt                                              | characters      | Write a location's shots prompt                               |
 | POST   | /api/v1/item-sheets/shots/things                                              | characters      | The things in a location's picture, for its new views         |
+| POST   | /api/v1/item-sheets/turns                                                     | characters      | Turn a location's picture left or right, for Qwen-Image 2.1   |
 | POST   | /api/v1/item-sheets/use                                                       | characters      | Use outfit, location or prop sheets                           |
 | GET    | /api/v1/libraries                                                             | libraries       | List registered libraries                                     |
 | POST   | /api/v1/libraries                                                             | libraries       | Add a library                                                 |
@@ -14997,6 +14998,23 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   `routes/workflows.py` for that helper). A loader whose `type` is in
   `CANNOT_WRITE` is a 409: MiniMax H3's Qwen3-VL 32B ends at layer 50 with
   no final norm or output head, so Generate Text gets commas from it.
+- **More angles with Qwen-Image 2.1** (`location_angles.turn_window`, ideas
+  260, 280 and 297): the exact place, the camera turned 30 degrees left or
+  right where it stands. `POST /item-sheets/turns` reads the picture's camera
+  from the room reading the 3D-figure route caches per frame (`_room_camera`:
+  the focal length and horizon row, read once per picture; a focal outside 40-100 degrees across
+  falls back to the default), warps the picture by the pure turn K R K^-1
+  about the horizon (no depth needed, so the photo part is the photo), makes
+  what it does not show white, and imports the result in no set, as RGBA:
+  alpha 255 on the photo, 0 on the new part, fading over `TURN_FEATHER` px.
+  The camera is read at the room's size and scaled to the picture's, so the
+  turn keeps every pixel. The built-in *Qwen-Image 2.1 Location Turn* is the
+  *Outpaint* graph with a zero pad, the research's "continue the same room" words, and its *Keep the
+  photo* composite masked by that alpha, so Qwen redraws only what came into
+  view. The research turned two rooms cleanly to 30 degrees; wider turns
+  (a second outpaint step) showed faults, and closer views by re-projecting
+  Depth Pro's depth (ideas 248, 268) need a mesh renderer the app does not
+  have, so neither is offered.
 - **The 3D-figure route** (`pixlstash/studio_figures/`, the research
   notebook's ideas 117 to 282). `POST /studio/scenes/{id}/figure-shoot`
   plans the scene in the request (`shoot.plan_scene`: the location's view

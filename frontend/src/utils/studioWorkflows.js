@@ -19,6 +19,7 @@ export const STUDIO_PIPELINE_WORKFLOWS = new Set([
   "MiniMax H3 Image Inpaint (PixlStash)",
   "MiniMax H3 Image T2I (PixlStash)",
   "Qwen-Image 2.1 Face Edit (PixlStash)",
+  "Qwen-Image 2.1 Location Turn (PixlStash)",
 ]);
 
 const IMAGE_TYPES = new Set(["img2img", "txt2img"]);

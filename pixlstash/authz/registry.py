@@ -1625,6 +1625,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _OWNER,
         justification="Check a location's restored views; POST blocked for READ tokens; owner only",
     ),
+    ("POST", "/api/v1/item-sheets/turns"): RoutePolicy(
+        _OWNER,
+        justification="Turn a location's picture left or right and import it; POST blocked for READ tokens; owner only",
+    ),
     # ── studio.py ───────────────────────────────────────────────────────────
     ("GET", "/api/v1/studio/overview"): RoutePolicy(
         _OWNER,

@@ -17,12 +17,17 @@ framing. A restore from noise can flip back to the original, which
 from __future__ import annotations
 
 import io
+import math
+from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
-from pixlstash.image_plugins.service import import_derived_outputs
+from pixlstash.image_plugins.service import (
+    _import_output_images,
+    import_derived_outputs,
+)
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.character_sheet import (
     SheetNotFound,
@@ -30,6 +35,7 @@ from pixlstash.services.character_sheet import (
     pictures_in_session,
     unlink_from_sheet_in_session,
 )
+from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 logger = get_logger(__name__)
@@ -77,6 +83,13 @@ THINGS_MAX_AREA = 0.6
 # in dimly lit room"): the "in ..." tail is the room again, and a phrase still
 # longer than this is a description, not a thing to point a camera at.
 THINGS_MAX_WORDS = 5
+# Qwen-Image 2.1's turned views (ideas 260, 280, 297): the photo's own camera
+# turned this far left or right about the horizon's vertical axis. Both rooms
+# tested held at 30 degrees; wider turns showed faults.
+TURNS = {"left": -30.0, "right": 30.0}
+# The photo fades into Qwen's picture over this many px, as ((F - d) / F)^2:
+# the Outpaint built-in's own feathering.
+TURN_FEATHER = 40
 
 
 class ShotsNotFound(ValueError):
@@ -425,3 +438,142 @@ def things_in_picture(server, picture_id: int) -> list[str]:
         logger.warning("Couldn't describe picture %s at %s: %s", picture_id, path, exc)
         raise SheetUnreadable(f"Picture {picture_id} can't be described.") from exc
     return thing_phrases(regions, width, height)
+
+
+def turn_window(
+    photo: np.ndarray, f_px: float, horizon_row: float, degrees: float
+) -> np.ndarray:
+    """The photo as its own camera sees it turned *degrees* to the right
+    (negative: left), for Qwen-Image 2.1 to outpaint (ideas 260 and 297).
+
+    The camera is level, its centre on the frame's middle column and the
+    horizon row, so a pure turn is the homography K R K^-1: no depth needed,
+    and the photo part stays exactly the photo. What the photo does not show
+    is white. The alpha says how much of the photo the finished view keeps:
+    0 on the new part, 255 on the photo, fading over :data:`TURN_FEATHER` px
+    into it, which the *Qwen-Image 2.1 Location Turn* built-in composites
+    with. Returns an RGBA array the photo's size.
+    """
+    h, w = photo.shape[:2]
+    cx, cy = w / 2, float(horizon_row)
+    k = np.array([[f_px, 0.0, cx], [0.0, f_px, cy], [0.0, 0.0, 1.0]])
+    turn = math.radians(degrees)
+    rot = np.array(
+        [
+            [math.cos(turn), 0.0, math.sin(turn)],
+            [0.0, 1.0, 0.0],
+            [-math.sin(turn), 0.0, math.cos(turn)],
+        ]
+    )
+    # Turned-view pixel to photo pixel.
+    view_to_photo = k @ rot @ np.linalg.inv(k)
+    flags = cv2.WARP_INVERSE_MAP
+    view = cv2.warpPerspective(
+        photo,
+        view_to_photo,
+        (w, h),
+        flags=cv2.INTER_LANCZOS4 | flags,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+    cover = cv2.warpPerspective(
+        np.full((h, w), 255, np.uint8),
+        view_to_photo,
+        (w, h),
+        flags=cv2.INTER_LINEAR | flags,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    # A ray behind the photo's camera lands on the photo through the
+    # homography's sign flip: it is never part of the photo.
+    ahead = (np.cos(turn) - np.sin(turn) * (np.arange(w) - cx) / f_px) > 0.01
+    known = (cover >= 250) & ahead[None, :]
+    view[~known] = 255
+    # Distance of each photo pixel to the nearest new one.
+    near = cv2.distanceTransform(known.astype(np.uint8), cv2.DIST_L2, 5)
+    new = np.where(known, np.clip((TURN_FEATHER - near) / TURN_FEATHER, 0, 1) ** 2, 1)
+    alpha = np.round(255 * (1 - new)).astype(np.uint8)
+    return np.dstack([view, alpha])
+
+
+def _room_camera(frame: Image.Image) -> tuple[float, float]:
+    """The frame's focal length and horizon row, from the room reading cached
+    per frame (read once: Depth Pro takes about a minute on the CPU; a
+    3D-figure shoot of the same framing shares it). A focal length outside
+    the believable field of view is replaced by the default one, and logged.
+    Raises what the room reading or its cache raise."""
+    # Here, not at the top: room imports torch, and the server must start
+    # without it.
+    from pixlstash.studio_figures import room as room_mod
+
+    cached = figure_shoot.room_cache_path(frame)
+    room = room_mod.load_room(cached) if cached.is_file() else None
+    if room is None:
+        room = room_mod.read_room(frame)
+        room_mod.save_room(room, cached)
+    low, high = room_mod.FOV_RANGE_DEG
+    if low <= room_mod.fov_deg(frame.width, room.f_px) <= high:
+        return room.f_px, room.vp_y
+    focal = room_mod.FOCAL_PER_WIDTH * frame.width
+    logger.warning(
+        "The room's focal length %.0f px gives %.0f degrees across a %d px "
+        "frame, outside %s; turning the view with the default %.0f px",
+        room.f_px,
+        room_mod.fov_deg(frame.width, room.f_px),
+        frame.width,
+        room_mod.FOV_RANGE_DEG,
+        focal,
+    )
+    return focal, room.vp_y
+
+
+def turn_windows(server, picture_id: int, sides: list[str]) -> list[int]:
+    """Import :func:`turn_window` of the picture for each of *sides* (keys of
+    :data:`TURNS`), in order, as pictures a run can take: the inputs of the
+    *Qwen-Image 2.1 Location Turn* runs. Filed in no set, so a location does
+    not show them; the dialog sends them to the Scrapheap when it is done.
+    Raises :class:`SheetNotFound` or :class:`SheetUnreadable`."""
+    found = server.vault.db.run_immediate_read_task(pictures_in_session, [picture_id])
+    if found is None:
+        raise SheetNotFound(f"No picture {picture_id}.")
+    path = server.vault.library_picture_path(found[0].file_path)
+    if not path or VideoUtils.is_video_file(path):
+        raise SheetUnreadable(f"Picture {picture_id} is not a picture to turn.")
+    try:
+        frame = figure_shoot.frame_of(Path(path), None)
+        with Image.open(path) as opened:
+            full = ImageOps.exif_transpose(opened).convert("RGB")
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Couldn't read picture %s at %s to turn it: %s", picture_id, path, exc
+        )
+        raise SheetUnreadable(f"Picture {picture_id} can't be read.") from exc
+    try:
+        focal, horizon = _room_camera(frame)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning(
+            "Couldn't read the camera of picture %s at %s: %s", picture_id, path, exc
+        )
+        raise SheetUnreadable(
+            f"The camera of picture {picture_id} can't be read."
+        ) from exc
+    # The camera is read at the room's size (long side 2560); the turn keeps
+    # every pixel of the picture.
+    scale = full.width / frame.width
+    photo = np.asarray(full)
+    entries = []
+    for side in sides:
+        window = turn_window(photo, focal * scale, horizon * scale, TURNS[side])
+        buffer = io.BytesIO()
+        Image.fromarray(window, "RGBA").save(buffer, format="PNG")
+        entries.append((buffer.getvalue(), ".png"))
+    _new, _duplicates, made = _import_output_images(server, entries)
+    logger.info(
+        "Picture %s turned %s (focal %.0f px, horizon row %.0f): windows %s",
+        picture_id,
+        sides,
+        focal,
+        horizon,
+        made,
+    )
+    return made

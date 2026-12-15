@@ -155,6 +155,22 @@ export async function locationPictureThings(pictureId) {
 }
 
 /**
+ * The picture as its own camera sees it turned 30 degrees to each side asked,
+ * imported in no set, for *Qwen-Image 2.1 Location Turn* to outpaint: the
+ * photo part kept (opaque), the rest white (transparent). Reads the room's
+ * camera the first time, which can take a minute, so no timeout.
+ *
+ * @param {number} pictureId
+ * @param {Array<"left"|"right">} sides
+ * @returns {Promise<{picture_ids: number[]}>} in the order of *sides*.
+ */
+export async function turnLocationPicture(pictureId, sides) {
+  return unwrap(
+    apiClient.post("/item-sheets/turns", { picture_id: pictureId, sides }, { timeout: 0 }),
+  );
+}
+
+/**
  * A prompt rewritten richer by the LLM a workflow already loads as its text
  * encoder (its CLIPLoader node), run on ComfyUI's Generate Text node.
  *

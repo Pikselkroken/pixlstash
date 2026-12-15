@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   embellishPrompt: vi.fn(),
   exportWorkflow: vi.fn(),
   getWorkflowFormInputs: vi.fn(),
+  turnLocationPicture: vi.fn(),
 }));
 vi.mock("../../api/characterSheets", () => ({
   buildLocationShotsPrompt: api.buildLocationShotsPrompt,
@@ -41,6 +42,7 @@ vi.mock("../../api/characterSheets", () => ({
   checkLocationShots: api.checkLocationShots,
   locationPictureThings: api.locationPictureThings,
   embellishPrompt: api.embellishPrompt,
+  turnLocationPicture: api.turnLocationPicture,
 }));
 vi.mock("../../api/pictureSets", () => ({
   bulkAddPicturesToSet: api.bulkAddPicturesToSet,
@@ -83,6 +85,8 @@ const OUTPUTS = { "run-video": [500], "run-r1": [601], "run-r2": [602], "run-r3"
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  // The MiniMax H3 video draws below; Qwen-Image 2.1's turns have their own block.
+  localStorage.setItem("pixlstash:locationAnglesModel", "minimax");
   for (const fn of Object.values(api)) fn.mockReset();
   api.listWorkflowCards.mockResolvedValue({
     cards: [
@@ -1400,5 +1404,105 @@ describe("More angles", () => {
     const kept = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
     expect(kept.custom_style).toEqual(["heraldic art", "stained glass"]);
     localStorage.clear();
+  });
+});
+
+// Qwen-Image 2.1's turned views (ideas 260, 297): the server turns the
+// picture's camera and imports each turned picture; one Location Turn run
+// outpaints each, held until kept. No video, layout or light.
+describe("More angles with Qwen-Image 2.1", () => {
+  beforeEach(() => {
+    localStorage.removeItem("pixlstash:locationAnglesModel");
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:turn", name: "Qwen-Image 2.1 Location Turn (PixlStash)" }],
+    });
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [
+        {
+          reasons: [{ code: "picture_input_unfilled" }],
+          picture_inputs: [
+            { slot_label: "core:t1", title: "The turned view", input_name: "image", mode: "picker" },
+          ],
+        },
+      ],
+    });
+    api.turnLocationPicture.mockImplementation(async (_id, sides) => ({
+      picture_ids: sides.map((side) => (side === "left" ? 901 : 902)),
+    }));
+  });
+
+  it("turns the picture both ways, outpaints each turn, and keeps the views with no video", async () => {
+    const wrapper = mountDialog();
+    // Opens on Qwen-Image 2.1: only the way to turn is asked.
+    expect(wrapper.find('[data-testid="la-turn"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="la-light"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="la-draw"]').text()).toBe("Draw 2 new views");
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+
+    expect(api.turnLocationPicture).toHaveBeenCalledWith(31, ["left", "right"]);
+    const runs = api.runWorkflowCard.mock.calls.map(([body]) => body);
+    expect(runs).toHaveLength(2);
+    expect(runs[0]).toMatchObject({
+      workflow_id: "manual:turn",
+      hold: true,
+      inputs: [{ slot_label: "core:t1", input_name: "image", picture_id: 901 }],
+    });
+    expect(runs[1].inputs[0].picture_id).toBe(902);
+    expect(api.buildLocationShotsPrompt).not.toHaveBeenCalled();
+    expect(api.takeLocationShots).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Turned left");
+    expect(wrapper.text()).toContain("Turned right");
+
+    await wrapper.find('[data-testid="la-use"]').trigger("click");
+    await flushPromises();
+    expect(api.restoreScrapheap).toHaveBeenCalledWith([601, 602]);
+    // No video to file beside them.
+    expect(api.bulkAddPicturesToSet).toHaveBeenCalledWith(30, [601, 602]);
+    // The turned pictures were only the runs' inputs.
+    expect(api.deletePictures).toHaveBeenCalledWith([901, 902]);
+    expect(wrapper.emitted("done")[0]).toEqual([2]);
+    expect(localStorage.getItem("pixlstash:locationAnglesModel")).toBe("qwen");
+  });
+
+  it("turns one way only when one is picked", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-turn-right"]').trigger("click");
+    expect(wrapper.find('[data-testid="la-draw"]').text()).toBe("Draw 1 new view");
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    expect(api.turnLocationPicture).toHaveBeenCalledWith(31, ["right"]);
+    expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("Turned right");
+  });
+
+  it("sends the turned pictures of a discarded draw to the Scrapheap", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    await wrapper.find('[data-testid="la-discard"]').trigger("click");
+    await flushPromises();
+    expect(api.deletePictures).toHaveBeenCalledWith([901, 902]);
+  });
+
+  it("takes no end picture: only the video is filmed between two", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-source-2"]').trigger("click", { ctrlKey: true });
+    expect(wrapper.find('[data-testid="la-source-0"]').attributes("aria-checked")).toBe("false");
+    expect(wrapper.find('[data-testid="la-source-2"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.text()).not.toContain("End");
+  });
+
+  it("films with MiniMax H3 again once it is picked, and opens on it next time", async () => {
+    const wrapper = mountDialog();
+    await wrapper.find('[data-testid="la-model-minimax"]').trigger("click");
+    expect(wrapper.find('[data-testid="la-light"]').exists()).toBe(true);
+    api.listWorkflowCards.mockResolvedValue({ cards: [] });
+    await wrapper.find('[data-testid="la-draw"]').trigger("click");
+    await flushPromises();
+    expect(api.turnLocationPicture).not.toHaveBeenCalled();
+    expect(localStorage.getItem("pixlstash:locationAnglesModel")).toBe("minimax");
+    wrapper.unmount();
+    expect(mountDialog().find('[data-testid="la-light"]').exists()).toBe(true);
   });
 });
