@@ -2137,8 +2137,7 @@ describe("the sheet tiles", () => {
 });
 
 describe("the shelf under a scene's stage", () => {
-  // Ivo is in no project and no favourite: Any project keeps him off the
-  // shelf until Find asks for him.
+  // Ivo is in no project and no favourite: the shelf lists him all the same.
   const IVO = { id: 7, name: "Ivo", outfit_ids: [25], favourite: false, thumbnail_picture_id: 70, project_ids: [] };
   const withIvo = (ivo = IVO) => {
     const overview = structuredClone(OVERVIEW);
@@ -2166,8 +2165,8 @@ describe("the shelf under a scene's stage", () => {
     withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     const shelf = wrapper.find('[data-testid="scene-shelf"]');
-    // Any project: favourites and whoever is in the scene, until Find.
-    expect(shelf.find('[data-testid="scene-shelf-cast-7"]').exists()).toBe(false);
+    // Any project: everyone, favourite or not, until Find narrows it.
+    expect(shelf.find('[data-testid="scene-shelf-cast-7"]').exists()).toBe(true);
     expect(shelf.find('[data-testid="scene-shelf-cast-5"]').attributes("aria-label")).toContain("in the scene");
     expect(shelf.find('[data-testid="scene-shelf-prop-40"]').attributes("aria-label")).toContain("placed 1×");
     expect(shelf.find('[data-testid="scene-shelf-prop-45"]').attributes("aria-label")).not.toContain("placed");

@@ -9116,9 +9116,9 @@ inside its lightboxes, so the rail is empty on `/studio`.
   headshot, a prop's first angle) that scroll on their own, a neutral check
   on whoever is in the scene and a count on each placed prop, Find over both,
   and New… (Media's new-person editor, through `new-person` on `StudioView`
-  to `App`, then the person joins the scene; a prop's sheet dialog). With
-  Any project it lists favourites, whoever is in the scene and the scene's
-  project until Find asks for everyone. The shelf only says what is dragged
+  to `App`, then the person joins the scene; a prop's sheet dialog). It
+  lists every person and prop in the Studio's scope, Any project included;
+  Find is the only filter. The shelf only says what is dragged
   (`drag`) and what Enter asks for (`add`, Shift+Enter `recast`); the stage
   does the rest. A thumbnail dropped on the bare stage opens a box there,
   its picture's shape (the first outfit's or the prop's `aspect`), taller
