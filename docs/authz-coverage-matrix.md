@@ -1026,7 +1026,7 @@ The middleware checks the same list first, by the path's shape (`auth.comfyui_sc
 | GET | `/api/v1/pictures/{id}/metadata` | picture_scoped | The loader and search nodes read the format before the file |
 | GET | `/api/v1/projects` | scoped_list | Project picker |
 | GET | `/api/v1/sort_mechanisms` | any_token | Sort orders; also the link's round-trip check (`TOKEN_BIND_CHECK`) |
-| GET | `/api/v1/studio/overview` | owner_only | The Location, Wardrobe, Prop and Cast loaders: card and angle pickers, and the run-time check that the angle is still on its card. Returns everything the Studio lists in the scope, which the owner already reaches through the admitted set, character and picture routes |
+| GET | `/api/v1/studio/overview` | owner_only | The Location, Wardrobe, Prop and Cast loaders: card and angle pickers, and the run-time check that the angle is still on its card. Returns everything the Studio lists in the scope. Its cast, outfits, locations and props are sets, characters and pictures the key already reads. Its scenes are not: the key learns each scene's name, projects, cast and item links, take count, cover and favourite flag, but no prompt, shot or run content. Accepted on 2026-12-15 to keep one route for the loaders; split the scenes out if the scene fields grow |
 | GET | `/api/v1/workflows/{workflow_id}/graph` | owner_only | Open in ComfyUI |
 | PUT | `/api/v1/workflows/{workflow_id}/graph` | owner_only | Save back from ComfyUI; ComfyUI-scoped and bound keys always save as `comfyui`, with their own version retention limit |
 | GET | `/api/v1/workflows/{workflow_id}/people` | owner_only | People picker for the opened workflow |
