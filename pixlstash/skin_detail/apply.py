@@ -41,6 +41,8 @@ from .layers import (
     draw_freckles,
     default_rule,
     hairline_row,
+    keep_on_skin,
+    NOT_SKIN_CLASSES,
     draw_moles,
     freckle_dials,
     light_angle,
@@ -390,7 +392,9 @@ def _hair_measurer(img, face):
     return hair
 
 
-def draw_face(img, face, stack, cache=None, face_blur=None, base=None, hair=None):
+def draw_face(
+    img, face, stack, cache=None, face_blur=None, base=None, hair=None, not_skin=None
+):
     """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
 
     cache: an optional ArrayCache. A layer drawn before on the same pixels and face, with the same dict and
@@ -399,6 +403,8 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None, hair=None
     base: the cache key of everything the drawing reads besides the layer (None: img and face). A caller that
     measures the blur elsewhere names what it read there too.
     hair: how the hair is measured, rule -> (mask on img, hairline row). None measures it on img.
+    not_skin: () -> where the face parser sees no skin on img, which freckles are kept off. None parses img,
+    once, for the first freckle layer.
     """
     if cache is not None and base is None:
         base = _content_key(img, face)
@@ -406,6 +412,13 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None, hair=None
         face_blur = _measurer(img, face)
     if hair is None:
         hair = _hair_measurer(img, face)
+    if not_skin is None:
+        parsed = []
+
+        def not_skin():
+            if not parsed:
+                parsed.append(parse_hair(img, face, NOT_SKIN_CLASSES))
+            return parsed[0]
 
     drawn, records = [], []
     for entry in stack:
@@ -427,6 +440,7 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None, hair=None
                 hl = dict(hl, character_row=layer["character_hairline"])
             out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face,
                                      None if hl is None else hair(hl))  # fmt: skip
+            out = keep_on_skin(img, out, not_skin(), face)
             cover = None
         else:
             s_face = face_blur(True, layer["draw"]["face_blur"])
@@ -503,6 +517,19 @@ def draw_face_cropped(img, face, stack, cache=None):
             mask, row = hit
         return mask[y0:y1, x0:x1], row
 
+    parsed = []
+
+    def not_skin():
+        if not parsed:
+            key = ("not skin", whole)
+            hit = cache.get(key) if cache is not None else None
+            if hit is None:
+                hit = (parse_hair(img, face, NOT_SKIN_CLASSES),)
+                if cache is not None:
+                    cache.put(key, hit)
+            parsed.append(hit[0][y0:y1, x0:x1])
+        return parsed[0]
+
     part = np.ascontiguousarray(img[y0:y1, x0:x1])
     drawn, records = draw_face(
         part,
@@ -512,6 +539,7 @@ def draw_face_cropped(img, face, stack, cache=None):
         face_blur,
         base=(whole, box),
         hair=hair,
+        not_skin=not_skin,
     )
     out = img.copy()
     out[y0:y1, x0:x1] = drawn

@@ -242,6 +242,35 @@ FRECKLE_LIMITS = {
     "uneven": (0.0, 1.0, 0.5),
     "colour": (0.0, 1.0, 0.6),
 }
+# The size dial grows a freckle by at most this factor. Past it, the largest few read as flat ovals. A code limit,
+# not a stored number, so it holds for saved layers too.
+MAX_GROWTH = 2.0
+# The face parser's classes that are not skin (CelebAMask-HQ): background, brows, eyes, glasses, earring, mouth,
+# lips, necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears and neck keep them.
+NOT_SKIN_CLASSES = [0, 2, 3, 4, 5, 6, 9, 11, 12, 13, 15, 16, 17, 18]
+SKIN_FEATHER = (
+    0.01  # x the face's width: how far freckles fade in from where the skin ends
+)
+
+
+def grown(d250, size, t, sz):
+    """A program freckle's d250 at the size dial: shrunk by size below 0; above it grown by size x (grow + tail x
+    t^power), t its place in d250's range, and by at most MAX_GROWTH."""
+    if size < 0:
+        return d250 * (1.0 + size)
+    if size > 0:
+        return d250 * min(
+            1.0 + size * (sz["grow"] + sz["tail"] * t ** sz["power"]), MAX_GROWTH
+        )
+    return d250
+
+
+def keep_on_skin(img, out, not_skin, face):
+    """out, with img put back where the face parser sees no skin, feathered by SKIN_FEATHER x the face's width."""
+    c = hair_clear(not_skin, face, dict(feather=SKIN_FEATHER))[..., None]
+    return np.clip(np.round(img * (1.0 - c) + out * c), 0, 255).astype(np.uint8)
+
+
 # A freckle layer saved before a dial existed draws as that dial at this value: exactly as it did then.
 FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0}
 # Light angle is its light rule's lift_deg (none on a layer saved before the rule).
@@ -399,11 +428,10 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
                 rng.uniform(0, np.pi),
                 rng.uniform(*s["depth"]),
             ]
-            if size < 0:
-                row[2] *= 1.0 + size
-            elif size > 0:  # a few freckles grow much more than the rest
-                t = (row[2] - lo) / (hi - lo)
-                row[2] *= 1.0 + size * (sz["grow"] + sz["tail"] * t ** sz["power"])
+            if (
+                size != 0
+            ):  # a few freckles grow much more than the rest, up to MAX_GROWTH
+                row[2] = grown(row[2], size, (row[2] - lo) / (hi - lo), sz)
             if uneven > 0:
                 z = vary["rng"].standard_normal()
                 row[5] = min(
@@ -734,11 +762,7 @@ def upper_marks(face_mk, seed, dials, r):
                 break
         cv2.circle(taken, (xi, yi), gap, 1, -1)
         d250 = rng.uniform(lo, hi)
-        t = (d250 - lo) / (hi - lo)
-        if size < 0:
-            d250 *= 1 + size
-        elif size > 0:
-            d250 *= 1 + size * (sz["grow"] + sz["tail"] * t ** sz["power"])
+        d250 = grown(d250, size, (d250 - lo) / (hi - lo), sz)
         dep = rng.uniform(*s["depth"])
         if uneven > 0:
             dep = min(dep * np.exp(un["depth_sd"] * uneven * rng.standard_normal()), un["depth_max"])  # fmt: skip

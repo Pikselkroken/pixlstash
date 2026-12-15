@@ -605,6 +605,7 @@ def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
         small.max() <= rule["scatter"]["d250"][1]
         and large.max() > 3.5
         and np.median(large) > 1.3 * np.median(small)
+        and (large / small).max() <= 2.0 + 1e-9  # no freckle grows past twice its size
     )
 
     # Uneven takes away the 2.5 mm minimum gap, so freckles now sit closer than 1.5 mm, where none did.
@@ -977,7 +978,8 @@ def test_the_centre_rule_draws_todays_count_and_gathers_toward_the_middle():
 def test_a_freckle_layer_saved_before_the_centre_and_hairline_rules_draws_as_it_did(
     scene, monkeypatch
 ):
-    """A layer stored without the two entries still checks and never asks for the picture's hair. Its program
+    """A layer stored without the two entries still checks and never asks for the picture's hair (only where its
+    skin ends, which every freckle layer asks). Its program
     freckles are face_scatter's fixed counts, as they were. (Byte-identity with the drawing before this change
     was checked on real faces when it was made.)"""
     layer = _freckle_layer(scene)
@@ -985,7 +987,9 @@ def test_a_freckle_layer_saved_before_the_centre_and_hairline_rules_draws_as_it_
     check_layer(old)
 
     def refuse(img, face, classes):
-        raise AssertionError("an old layer read the picture's hair")
+        if list(classes) != L.NOT_SKIN_CLASSES:
+            raise AssertionError("an old layer read the picture's hair")
+        return np.zeros(img.shape[:2], bool)
 
     monkeypatch.setattr(A, "parse_hair", refuse)
     out = draw_face(scene["img"], scene["face"], [StackEntry(old, 1.0, scene["maps"])])[
@@ -1048,7 +1052,15 @@ def test_freckles_fade_into_the_hairline_and_none_lands_on_hair(tall, monkeypatc
     uv, cover = _map_rows(img, face)
     strand = cover & (np.abs(uv[..., 1] - 560) < 25) & (uv[..., 0] < 420)
     above = _hair_above(HAIR_ROW)
-    monkeypatch.setattr(A, "parse_hair", lambda i, f, c: above(i, f, c) | strand)
+
+    def parse(
+        i, f, c
+    ):  # the strand is hair to the hairline rule; this test leaves the skin edge out
+        if list(c) == L.NOT_SKIN_CLASSES:
+            return np.zeros(i.shape[:2], bool)
+        return above(i, f, c) | strand
+
+    monkeypatch.setattr(A, "parse_hair", parse)
     hl = default_rule("freckles")["hairline"]
     layer = _freckle_layer(tall, amount=1.5)
     out, rec = draw_face(img, face, [StackEntry(layer, 1.0, tall["maps"])])
@@ -1079,6 +1091,30 @@ def test_freckles_fade_into_the_hairline_and_none_lands_on_hair(tall, monkeypatc
     assert (plain != img).any(-1)[strand].any()  # the strand lies on freckles
     np.testing.assert_array_equal(out[below], plain[below])
     assert not np.array_equal(out, plain)
+
+
+def test_freckles_keep_off_what_the_parser_says_is_not_skin(scene, monkeypatch):
+    # On a turned face the mesh hangs past the cheek: map and program freckles landed on background and hair.
+    img, face = scene["img"], scene["face"]
+    base = scene["alone"]["freckles"]
+    changed = (base != img).any(-1)
+    band = np.zeros(img.shape[:2], bool)
+    band[:, img.shape[1] // 2 :] = True  # the right half of the picture is not skin
+    assert changed[band].any()
+    monkeypatch.setattr(
+        A,
+        "parse_hair",
+        lambda i, f, c: (
+            band if list(c) == L.NOT_SKIN_CLASSES else np.zeros(i.shape[:2], bool)
+        ),
+    )
+    layer = next(e for e in scene["stack"] if e.layer["kind"] == "freckles")
+    out = draw_face(img, face, [layer])[0]
+    assert not (out != img).any(-1)[band].any()
+    inside = ~cv2.dilate(band.astype(np.uint8), np.ones((41, 41), np.uint8)).astype(
+        bool
+    )
+    np.testing.assert_array_equal(out[inside], base[inside])
 
 
 def test_a_picture_without_a_hairline_draws_the_centre_rule_alone(scene):
