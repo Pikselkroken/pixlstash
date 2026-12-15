@@ -2200,7 +2200,7 @@ describe("the shelf under a scene's stage", () => {
   });
 
   it("adds a box where a thumbnail is dropped, bigger the lower it lands", async () => {
-    withIvo({ ...IVO, favourite: true });
+    withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     sizeStage(wrapper);
     await drag(wrapper, "scene-shelf-cast-7", "scene-stage", { clientX: 400, clientY: 240 });
@@ -2234,7 +2234,7 @@ describe("the shelf under a scene's stage", () => {
   });
 
   it("recasts a box a thumbnail is dropped on, keeping its place, pose and what it holds", async () => {
-    withIvo({ ...IVO, favourite: true });
+    withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     sizeStage(wrapper);
     await drag(wrapper, "scene-shelf-cast-7", "scene-mark-person-1", { clientX: 300, clientY: 150 });
@@ -2346,7 +2346,7 @@ describe("the shelf under a scene's stage", () => {
   });
 
   it("recasts the selected box with Shift+Enter on a thumbnail, and adds with Enter", async () => {
-    withIvo({ ...IVO, favourite: true });
+    withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
     await wrapper.find('[data-testid="scene-shelf-cast-7"]').trigger("keydown", { key: "Enter", shiftKey: true });
