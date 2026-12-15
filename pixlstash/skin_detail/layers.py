@@ -840,6 +840,9 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
     ext = thin_map(maps["ext"], amount, seeds["map_thin"], r)
     if share is not None:
         ext = thin_map_by(ext, share, [hl["seeds"][1], seeds["map_thin"]], r)
+    # Pigment only darkens. The map is high-passed, so about half of it lightens; drawn, that lighter half read
+    # as a crust of pale flecks between the freckles.
+    ext = np.where(ext[..., :1] > 0, 0.0, ext).astype(np.float32)
     e = ext * k
     if (
         colour > 0

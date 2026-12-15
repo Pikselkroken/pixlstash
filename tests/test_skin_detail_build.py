@@ -259,6 +259,16 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     assert np.array_equal(out[far], img[far])
 
 
+def test_a_freckle_layer_never_lightens_the_skin(scene, tmp_path):
+    # The map is high-passed; drawn whole, its lighter half was a crust of pale flecks between the freckles.
+    out, _ = _applied(scene, tmp_path)
+
+    def lightness(bgr):
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)[..., 0].astype(int)
+
+    assert (lightness(out) - lightness(scene["img"])).max() <= 1
+
+
 def test_a_freckle_layer_at_no_amount_leaves_the_skin_as_it_was(scene, tmp_path):
     # The map's grain between the dots once drew at every amount: a crust that came and went with the layer.
     out, report = _applied(scene, tmp_path, amount=0.0, nose=0.0)
