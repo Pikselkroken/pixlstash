@@ -1757,12 +1757,12 @@ export const CONCEPTS = [
         id: "locations",
         name: "Locations",
         sentence: "Draw a location from four views, or add a picture set as one.",
-        entry: "Studio › Locations › Add a set… or New sheets…; or right-click the Media Sets heading › Draw location sheets…",
+        entry: "Studio › Locations › Add a set… or Create location…; or right-click the Media Sets heading › Create location…",
         needs: [],
         unstable: true,
         steps: [
           { go: "/studio", target: '[data-testid="studio-row-locations"]', say: "Click Locations in the Studio sidebar." },
-          { target: '[data-testid="studio-draw-sheets"]', say: "Click Draw location sheets…, or Add a set… to use a set of pictures you already have." },
+          { target: '[data-testid="studio-draw-sheets"]', say: "Click Create location…, or Add a set… to use a set of pictures you already have." },
         ],
       },
       {

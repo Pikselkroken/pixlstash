@@ -9354,8 +9354,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
   ways (`POST /item-sheets/turns`, then one held *Qwen-Image 2.1 Location
   Turn* run per turned picture). No layout, light, words or end picture; the
   turned pictures go like a video's frames, and *Use* files no video.
-- **A new location starts from a video, not a sheet.** *Draw location
-  sheets…* (`openSheets` in `App.vue`) opens `LocationAnglesDialog` with no
+- **A new location starts from a video, not a sheet.** *Create
+  location…* (`openSheets` in `App.vue`) opens `LocationAnglesDialog` with no
   location: a name and a description, then four wide pictures (the
   *MiniMax H3 Image T2I* built-in, `POST /character-sheets/prompt` with
   `single: true` and the *Size* toggle's `megapixels`, 4, 8 (the default) or

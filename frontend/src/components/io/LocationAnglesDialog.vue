@@ -518,8 +518,8 @@ import { CUSTOM_STYLE_EXAMPLE, SHEET_STYLES } from "../../utils/sheetKinds";
 const props = defineProps({
   open: { type: Boolean, default: false },
   /** The Studio's location: `{id, name, description, picture_ids}`. None
-   * makes a new location: its wide pictures are drawn first (*Draw location
-   * sheets…*), and *Use* makes its set. */
+   * makes a new location: its wide pictures are drawn first (*Create
+   * location…*), and *Use* makes its set. */
   location: { type: Object, default: null },
 });
 const emit = defineEmits(["close", "done", "sheet"]);
