@@ -743,6 +743,8 @@ function switchToSheet() {
   void abortEmbellish();
   name.value = "";
   description.value = "";
+  style.value = "photo";
+  customStyle.value = "";
 }
 
 const noticeStore = useNoticeStore();

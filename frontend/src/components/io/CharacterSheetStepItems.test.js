@@ -196,6 +196,31 @@ describe("CharacterSheetStep: switching from New location", () => {
     custom_style: "ink wash",
   };
 
+  it.each([
+    ["Garden", "", "Garden", "a winter garden"],
+    ["Garden", "  ", "Garden", "a winter garden"],
+    ["", "a walled garden", "Courtyard", "a walled garden"],
+  ])("merges a partial draft (%s, %s) with the saved sheet", async (name, description, expectedName, expectedDescription) => {
+    const saved = {
+      phase: "describe",
+      form: { name: "Courtyard", description: "a winter garden", style: "custom", custom_style: "ink wash" },
+    };
+    const wrapper = mount(CharacterSheetStep, {
+      props: {
+        kind: "location",
+        saved,
+        locationDraft: { name, description, style: "custom", custom_style: "" },
+      },
+    });
+    await flushPromises();
+    expect(wrapper.vm.form).toMatchObject({
+      name: expectedName,
+      description: expectedDescription,
+      custom_style: "ink wash",
+    });
+    wrapper.unmount();
+  });
+
   it("builds the sheet prompt from the current location draft", async () => {
     const wrapper = mount(CharacterSheetStep, {
       props: { kind: "location", locationDraft },

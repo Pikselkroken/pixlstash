@@ -846,6 +846,9 @@ describe("More angles", () => {
       snapshot: { phase: "describe", form: { description: "a winter garden" } },
     });
     await wrapper.setProps({ open: true });
+    expect(wrapper.find('[data-testid="la-custom-style"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="la-style-custom"]').trigger("click");
+    expect(wrapper.get('[data-testid="la-custom-style"] input').element.value).toBe("");
     await wrapper.get('[data-testid="la-sheet"]').trigger("click");
     expect(wrapper.emitted("sheet").at(-1)).toEqual([null]);
     wrapper.unmount();

@@ -3150,7 +3150,10 @@ async function reloadReferences() {
 
 restoreState(props.saved);
 if (props.kind === "location" && props.locationDraft) {
-  Object.assign(form, props.locationDraft);
+  // A partial draft must not erase edits kept when the sheet was closed.
+  for (const [key, value] of Object.entries(props.locationDraft)) {
+    if (value.trim()) form[key] = value;
+  }
 }
 onMounted(() => {
   load();
