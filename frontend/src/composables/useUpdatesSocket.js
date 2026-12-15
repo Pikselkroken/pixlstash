@@ -163,6 +163,8 @@ export function vramOomNotice({
  * @param {Function} deps.refreshSidebar
  * @param {Function} deps.refreshSidebarDebounced
  * @param {Function} deps.refreshSidebarPicturesDebounced
+ * @param {() => void} [deps.onCharactersChanged] - a person's pictures or
+ *   faces changed: the Studio re-reads its cast cards.
  * @param {(modelId: number) => void} [deps.openModel] - opens the shelf on that
  *   model, the "Show" of the notice a Downloads arrival raises.
  */
@@ -171,6 +173,7 @@ export function useUpdatesSocket({
   refreshSidebar,
   refreshSidebarDebounced,
   refreshSidebarPicturesDebounced,
+  onCharactersChanged,
   openModel,
 }) {
   const wsStore = useWsStore();
@@ -554,6 +557,9 @@ export function useUpdatesSocket({
       } else if (payload?.type === "characters_changed") {
         // A face auto-assignment arrives as two of these back to back.
         refreshSidebarDebounced();
+        // A sheet's panels join their person only once face extraction has
+        // read them, after the Studio's own re-read: its cast card follows.
+        onCharactersChanged?.();
         // The open Skin detail section re-reads its person (useSkinDetail).
         window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
       } else if (payload?.type === "tags_changed") {
