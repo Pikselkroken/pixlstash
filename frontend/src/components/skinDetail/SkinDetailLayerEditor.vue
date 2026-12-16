@@ -274,6 +274,8 @@ const FRECKLE_DIALS = [
   { key: "nose", label: "Nose" },
   { key: "size", label: "Size" },
   { key: "uneven", label: "Unevenness" },
+  { key: "edges", label: "Edges (smooth to frayed)" },
+  { key: "paler", label: "Large ones paler" },
   { key: "colour", label: "Colour" },
 ];
 const FRECKLE_RANGES = [
@@ -313,12 +315,12 @@ function rangeFill(key) {
 function singleFill(key) {
   return { "--lo": 0, "--hi": fracOf(key, dials[key]) };
 }
-// The freckle colour at each end of the Colour range, from the server's swatches (one per 0.01 step).
+// The freckle colour at each end of the Colour range, from the server's swatches (one per 0.01 step from 0).
 const rangeSwatches = computed(() => {
   const swatches = props.layer?.colour_swatches;
   if (!Array.isArray(swatches) || !swatches.length) return null;
   return ranges.colours.map((c) => {
-    const i = Math.round(Number(c) * (swatches.length - 1));
+    const i = Math.round(Number(c) * 100);
     return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
   });
 });
@@ -331,7 +333,7 @@ const dials = reactive(
 const colourSwatch = computed(() => {
   const swatches = props.layer?.colour_swatches;
   if (!Array.isArray(swatches) || !swatches.length) return "";
-  const i = Math.round(Number(dials.colour) * (swatches.length - 1));
+  const i = Math.round(Number(dials.colour) * 100);
   return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
 });
 const count = ref(props.limits.blemish_count?.[2] ?? 3);
@@ -393,8 +395,10 @@ watch(
     moles.value = (layer?.moles ?? []).map((m) => ({ ...m }));
     selected.value = 0;
     if (layer) {
-      for (const { key } of FRECKLE_DIALS) dials[key] = layer[key] ?? dials[key];
-      for (const { key } of FRECKLE_RANGES) if (Array.isArray(layer[key])) ranges[key] = [...layer[key]];
+      // A layer without a setting opens at the default, never at the last layer's value: saving would copy it.
+      for (const { key } of FRECKLE_DIALS) dials[key] = layer[key] ?? props.limits.freckles?.[key]?.[2] ?? 0;
+      for (const { key } of FRECKLE_RANGES)
+        ranges[key] = [...(Array.isArray(layer[key]) ? layer[key] : (props.limits.freckles?.[key]?.[2] ?? [0, 0]))];
       // An existing blemish layer opens at its own count, so saving keeps it.
       if (Array.isArray(layer.blemishes)) count.value = layer.blemishes.length;
       if (layer.kind === "blemishes") {

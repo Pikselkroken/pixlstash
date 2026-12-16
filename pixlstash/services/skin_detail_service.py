@@ -206,7 +206,9 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
         out.update(freckle_dials(layer))
         out.update(freckle_ranges(layer))
         # The colour slider's mark at each 0.01 step, from the layer's own stored rule.
-        out["colour_swatches"] = freckle_swatches(layer["draw"])
+        out["colour_swatches"] = freckle_swatches(
+            layer["draw"], FRECKLE_RANGES["colours"][1]
+        )
     elif row.kind == "moles":
         out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
     else:
@@ -683,7 +685,7 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
 def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
 
-    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles), or ``count``
+    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``, ``paler``, ``edges``), ``moles`` as face-map points (moles), or ``count``
     (blemishes, placed with the layer's own seed away from ``avoid`` as a save would) and ``size_scale``, ``light_angle``
     (blemishes, BLEMISH_LIMITS; a layer saved before the light rule takes today's rule). ValueError for a setting the
     layer's kind does not have, or one outside its limits."""

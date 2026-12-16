@@ -157,6 +157,34 @@ describe("SkinDetailLayerEditor", () => {
     expect(wrapper.emitted("draft").at(-1)[0].sizes_mm).toEqual([3, 3]);
   });
 
+  it("shows the Edges and Large ones paler dials, marks Colour past 1, and opens another layer at the defaults", async () => {
+    const limits = {
+      ...LIMITS,
+      freckles: {
+        ...LIMITS.freckles,
+        paler: [0, 1, 0],
+        edges: [0, 1, 0.5],
+        sizes_mm: [0.2, 5, [0.3, 3.5]],
+        darkness: [0, 0.4, [0.03, 0.16]],
+        colours: [0, 2.5, [0.3, 1.1]],
+      },
+    };
+    // One swatch per 0.01 step from 0 to 2.5, each named by its step.
+    const swatches = Array.from({ length: 251 }, (_, i) => `#${i.toString(16).padStart(6, "0")}`);
+    const first = { id: 9, kind: "freckles", set_ids: [1], amount: 0.5, paler: 0.4, edges: 0.9, colours: [0.3, 2], colour_swatches: swatches };
+    const wrapper = mount(SkinDetailLayerEditor, { props: { layer: first, kind: "freckles", characterId: 3, limits } });
+    expect(wrapper.get('[data-testid="skin-layer-paler"]').element.value).toBe("0.4");
+    expect(wrapper.get('[data-testid="skin-layer-edges"]').element.value).toBe("0.9");
+    // The high end, 2.0, is step 200 of the swatches, not 2.0 x 250.
+    const marks = wrapper.findAll(".skin-layer__colour-mark").map((m) => m.attributes("style"));
+    expect(marks.at(-1)).toContain(swatches[200]);
+    // A layer that carries none of the settings opens at the defaults, not at the last layer's values.
+    await wrapper.setProps({ layer: { id: 10, kind: "freckles", set_ids: [1], amount: 0.24 } });
+    await wrapper.get('[data-testid="skin-layer-amount"]').setValue(0.3);
+    const draft = wrapper.emitted("draft").at(-1)[0];
+    expect([draft.paler, draft.edges, draft.colours, draft.sizes_mm]).toEqual([0, 0.5, [0.3, 1.1], [0.3, 3.5]]);
+  });
+
   it("places a mole where the face is clicked without a separate add button", async () => {
     const layer = { id: 5, kind: "moles", set_ids: [1], moles: [] };
     const wrapper = mount(SkinDetailLayerEditor, {

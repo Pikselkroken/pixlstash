@@ -116,6 +116,8 @@ class LayerPatch(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
     sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
@@ -156,6 +158,8 @@ class LayerDraft(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
     sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
@@ -631,7 +635,7 @@ def create_router(server) -> APIRouter:
             }
             if dials and kind != "freckles":
                 raise ValueError(
-                    "Only a freckle layer has amount, nose, size, uneven, colour and the size, darkness and colour ends."
+                    "Only a freckle layer has amount, nose, size, uneven, colour, paler, edges and the size, darkness and colour ends."
                 )
             if (
                 body.count is not None

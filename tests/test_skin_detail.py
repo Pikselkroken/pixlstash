@@ -958,10 +958,94 @@ def _map_rows(img, face):
     return uv, landed > 0.5
 
 
+def _per_cm2(rule, parts):
+    """Program freckles per cm2 of each part at amount 1.96, over three seeds."""
+    area, masks, seeds = SM.area(), SM.part_masks(), ((96, 98), (11, 12), (5, 6))
+    labels = [L._labels(face_marks(1.96, a, b, rule)) for a, b in seeds]
+    return {
+        p: sum(np.sum(x == p) for x in labels)
+        / float(area[masks[p]].sum())
+        / len(seeds)
+        for p in parts
+    }
+
+
+def test_the_measured_density_places_freckles_as_real_faces_have_them():
+    """Real faces (18,000 freckles, 24 people): the nose wing and tip hold well under half the inner cheek's
+    density, and the side of the face about as much as the outer cheek. The centre rule had the wing above the
+    cheek and the side cheek at a third of it."""
+    d = _per_cm2(
+        default_rule("freckles"),
+        ["inner cheek", "outer cheek", "side cheek", "wing", "tip"],
+    )
+    assert max(d["wing"], d["tip"]) < 0.5 * d["inner cheek"], d
+    assert d["side cheek"] > 0.8 * d["outer cheek"], d
+
+
+def test_the_measured_sizes_lean_small_from_one_draw_each():
+    """Between 0.3 and 3.5 mm about a third are over 1 mm, as measured, where log-uniform gave half. A layer saved
+    before the measured entry draws log-uniform, and each size takes one draw either way, so the freckles after it
+    keep their places."""
+    rule = default_rule("freckles")
+    old = _without({"draw": rule}, "measured")["draw"]
+
+    def sizes(r):
+        rng = np.random.default_rng(1)
+        s = np.array([L.size_draw(rng, 0.3, 3.5, r) for _ in range(4000)])
+        return s, rng.random()
+
+    new, after_new = sizes(rule)
+    flat, after_flat = sizes(old)
+    assert 0.25 < (new >= 1.0).mean() < 0.45 and (flat >= 1.0).mean() > 0.45
+    assert new.min() >= 0.3 and new.max() <= 3.5 and after_new == after_flat
+
+
+def test_equal_size_ends_draw_instead_of_dividing_by_zero():
+    """Both ends of the Size slider on one value, with the size dial grown: every freckle takes that size."""
+    r = default_rule("freckles")
+    r["scatter"]["d250"] = [1.0, 1.0]
+    dials = dict(
+        amount=1.96, nose=0.3, size=0.4, uneven=0.0, colour=0.6, paler=0.0, edges=0.5
+    )
+    face_mk = face_marks(1.96, 96, 98, r, dials)
+    up = L.upper_marks(face_mk, [7, 96], dials, r)
+    assert len(face_mk) and len(up)
+    assert np.allclose(
+        np.r_[face_mk[:, 2], up[:, 2]], L.grown(1.0, 0.4, 0.0, L.dial_rule(r)["size"])
+    )
+
+
+def test_large_ones_paler_and_the_edges_dial():
+    """Paler 1: a freckle twice the layer's middle size is half as dark and one half the size twice as dark; 0
+    leaves them. Edges 0, 0.5 and 1 are the smooth look, today's and the frayed look."""
+    r = default_rule("freckles")
+    r["scatter"]["d250"] = [0.5, 2.0]  # middle (geometric) 1.0 mm
+    marks = np.array(
+        [
+            [500, 500, 2.0, 1, 0, 0.2],
+            [500, 500, 0.5, 1, 0, 0.2],
+            [500, 500, 1.0, 1, 0, 0.2],
+        ]
+    )
+    np.testing.assert_allclose(L.paler_depth(marks, 1.0, r)[:, 5], [0.1, 0.4, 0.2])
+    np.testing.assert_array_equal(L.paler_depth(marks, 0.0, r), marks)
+    assert L.edge_look(0.5) == (L.EDGE_NOISE, L.EDGE_SOFT, L.MOTTLE)
+    assert L.edge_look(0.0) == L.EDGE_ENDS[0] and L.edge_look(1.0) == L.EDGE_ENDS[2]
+
+
+def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when_changed():
+    layer = _without(_layers("0" * 64)[0], "measured")
+    check_layer(layer)
+    L.pin_freckle_rule(layer)
+    assert layer["draw"]["measured"] == default_rule("freckles")["measured"]
+    check_layer(layer)
+
+
 def test_the_centre_rule_draws_todays_count_and_gathers_toward_the_middle():
     """Idea 64: as many program freckles as today's rule at every amount, a higher amount keeps every lower
-    amount's freckles where they were, and the side of the face holds a smaller share than today's."""
-    rule = default_rule("freckles")
+    amount's freckles where they were, and the side of the face holds a smaller share than today's. A layer saved
+    with the centre rule and before the measured density draws by it."""
+    rule = _without({"draw": default_rule("freckles")}, "measured")["draw"]
     today = _without({"draw": rule}, "centre")["draw"]
     edge = ["temple", "side cheek", "jaw"]
     centre = ["bridge", "upper side", "lower side", "tip", "wing", "under eye", "inner cheek", "cheek rest"]  # fmt: skip
@@ -1084,7 +1168,9 @@ def test_freckles_fade_into_the_hairline_and_none_lands_on_hair(tall, monkeypatc
 
     lower = share(0.1, 0.5)
     assert lower > 0
-    assert share(0.6, 0.9) > 0.15 * lower  # they reach the upper forehead
+    # They reach the upper forehead: with the measured density the lower forehead is dense (1.18 of the face's
+    # mean), so the band from 0.6 to 0.9 holds about 0.14 of it, and none at all without the upper freckles.
+    assert share(0.6, 0.9) > 0.1 * lower
     assert share(0.92, 1.0) < 0.25 * lower  # and are nearly gone at the hairline
 
     centre_only = _without(layer, "hairline")

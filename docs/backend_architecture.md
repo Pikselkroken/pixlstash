@@ -1923,7 +1923,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-4.0, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), and the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness) and `colour` (warmer, more saturated freckles and map) dials. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-4.0, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 40 records (faded / red / healed, each with a seed).
   `size_scale` multiplies the diameter after seeded variation, from 1 (also for older layers) to 1.75.
   `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
@@ -1943,6 +1943,16 @@ combined, 0 pixels different.
   tint and edge (`soft_variation`, seeded by each mark's seed). Moles are drawn as before. A blemish layer saved
   without the block passes `check_layer` and draws its old bytes; setting its Light angle (the editor sends it on
   every save) gives it today's block, so an old layer opened and saved unchanged is re-lit.
+- **Freckles sit where real faces have them** (the freckle rule's `measured` entry). 18,000 freckles were measured on
+  34 openly licensed photos of 24 people: each found by a black top-hat on the skin's lightness, placed on the face
+  map through the fitted mesh and sized on the skin. Their density, relative to each face's mean, is stored as 35
+  circular-harmonic coefficients around the nose tip (`layers.density_weight`; held at its value past `hold_mm`, 75
+  mm, where the photos had no skin), and it replaces the centre rule's Gaussian as the program freckles' weight
+  (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
+  log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
+  shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
+  take Size 0.3-3.5 mm, Darkness 0.03-0.16 and Colour 0.3-1.1 (Colour now reaches 2.5, and its warm end's hue is
+  48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
 - **Freckles gather toward the middle of the face** (the freckle rule's `centre` entry, research idea 64). The
   program freckles outside the nose dial come from one pool of `pool_f` x the full face's count, scattered over every
   face part by skin area x w, where w is a Gaussian of the distance from the nose's middle (vertex 197; 40 mm
@@ -2045,7 +2055,8 @@ combined, 0 pixels different.
   second, inside the request, and answers 201 like the other kinds. No picture, no ComfyUI and no image
   model take part. The generator places Gaussian pigment dots and banded skin grain by a 12 x 12 placement
   grid, colours them, and applies the high-pass and soft cap a model-made map had. Below the map's own amount (`map_amount`), `layers.thin_map` drops dots at random and fades the fine specks between them by the same share, so amount 0 draws nothing from the map. The specks once stayed at full strength (a crust at amount 0); removed outright, the freckles left were all one size and depth. Only the map's darkening is drawn (`draw_freckles` zeroes every pixel whose dL* is positive): the map is high-passed, and its lighter half drew as pale flecks between the freckles. Every freckle layer is then kept off what the face parser calls not skin (`layers.NOT_SKIN_CLASSES`: background, hair, hat, brows, eyes, glasses, lips, mouth, clothes, jewellery), feathered by `SKIN_FEATHER`: on a turned face the mesh hangs past the cheek onto the background. So every freckle layer now loads the parser, not only one with a hairline rule. The size dial grows a freckle by at most `MAX_GROWTH` (2x), a code limit that holds for saved layers too. Each program freckle has its own look (`layers.freckle_look`): a lopsided outline of 12 harmonics, an edge frayed by fractal noise and softened by its size, a mottled depth, and its own colour strength and hue (`colour_fields`, read per pixel by `colour.apply_drop`). Sizes are drawn log-uniformly within the rule's `d250`, so most are small. These are code, so saved layers change too; their stored size and depth ranges do not. A freckle layer may also hold three two-ended sliders (`layers.FRECKLE_RANGES`): `sizes_mm`, `darkness` and `colours`, each `[low, high]`. Each program freckle takes its own size (log-uniformly), darkness and colour between the ends; `ranged_rule` puts the first two in place of the rule's `d250` and `depth`, and `sizes_mm` turns the size dial off. New layers get the default ends. `GET .../skin-detail` gives their limits as `[min, max, [low, high]]`, a layer's view gives its ends (for one saved without them, the ends it draws between today: `freckle_ranges`), and `PATCH .../layers/{id}` and the preview's draft take them. The editor shows them as two-ended sliders in place of the single Size and Colour dials. Its numbers are
-  `data/skin_detail/freckle_program.json`, set once against a model-made map; the same seed gives the same
+  `data/skin_detail/freckle_program.json`, set once against a model-made map (its placement grid, since v6, is the
+  freckle density measured on real faces); the same seed gives the same
   bytes. The port was checked byte-identical to the research generator for one seed. The
   service saves the file first and removes it when the layer row does not save.
 - **The plugin** (`image_plugins/built-in/skin_detail.py`, "Skin detail") sets `needs_picture_context = True`.
@@ -2064,7 +2075,7 @@ combined, 0 pixels different.
   face detection and `SourceFaceLikenessTask`. An output whose size differs from its input is logged and
   detected again as before.
 - **The preview** (`POST /pictures/{id}/skin-detail/preview`) uses the same `draw_people` as the plugin, plus a
-  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose, size, uneven, colour} | {moles} | {count, size_scale, light_angle}}`,
+  layer's unsaved settings while it is edited (`layers: {layer_id: {amount, nose, size, uneven, colour, edges, paler, sizes_mm, darkness, colours} | {moles} | {count, size_scale, light_angle}}`,
   applied by `_drafted` to a copy of the layer and checked by `check_layer`; a blemish count is placed with the
   layer's seed away from the person's moles, as a save places it). `hidden: [layer_id]` leaves those layers of the
   set out of the drawing; the plugin's `people` takes it too, and a layer not in the set is a 422. It saves nothing, and returns a JPEG with `X-Skin-Detail-Drawn` and `X-Skin-Detail-Skipped` (exposed through

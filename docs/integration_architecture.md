@@ -2348,8 +2348,9 @@ backend §8.3.
 ```
 Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
           set_ids: [set id...],                 // [] = Not in a set
-          amount, nose, size, uneven, colour,   // freckles only
-          colour_swatches: ["#rrggbb" x 101],   // freckles only: the colour dial's mark per 0.01 step
+          amount, nose, size, uneven, colour, edges, paler,   // freckles only
+          sizes_mm, darkness, colours,          // freckles only: [low, high] ends
+          colour_swatches: ["#rrggbb" x 251],   // freckles only: the colour dial's mark per 0.01 step, 0 to 2.5
           moles: [{id, u, v, d_mm, part}],      // moles only
           blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
           light_angle,                          // blemishes only: degrees; null on a layer saved before it
@@ -2358,7 +2359,8 @@ Set   = { id, character_id, name, colour: int,  // index into the set palette
           layers: [{layer_id, strength}],       // display order
           created_at, updated_at }
 Limits = { strength: {freckles: [min,max,default], moles: [...], blemishes: [...]},
-           freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...]},
+           freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...], edges: [...], paler: [...],
+                      sizes_mm: [min, max, [low, high]], darkness: [...], colours: [...]},
            blemishes: {light_angle: [...]},
            moles_d_mm: [min, max, default], max_moles, max_blemishes,
            blemish_count: [min, max, default] }
@@ -2378,10 +2380,10 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | PATCH | `/characters/{character_id}/skin-detail/sets/{set_id}` | Set. Body `{name?, colour?, layers?: [{layer_id, strength}]}`; `layers` replaces the list |
 | DELETE | `/characters/{character_id}/skin-detail/sets/{set_id}?delete_layers=true\|false` | `{deleted_set, deleted_layers: [ids]}`; `true` also deletes layers used by no other set |
 | POST | `/characters/{character_id}/skin-detail/layers` | 201 Layer. Freckles and blemishes take an optional `seed`; a freckle map is made on the server from stored numbers in about a second, with no picture. Optional `set_id` adds the layer to that set at the kind's default strength |
-| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, size?, uneven?, colour?, moles?, count?, reshuffle?, light_angle?}`. A blemish layer saved before the light rule takes it when `light_angle` is set |
+| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?, moles?, count?, reshuffle?, light_angle?}` (the three ends are `[low, high]`). A blemish layer saved before the light rule takes it when `light_angle` is set |
 | POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
-| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format}`: the picture a skin-detail result was drawn on; both null for any other picture, and `original_id` null to a token that cannot see the original |
 | POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
 

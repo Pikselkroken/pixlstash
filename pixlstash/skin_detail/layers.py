@@ -28,6 +28,7 @@ import hashlib
 import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates
+from scipy.special import ndtr, ndtri
 
 from . import geometry as G
 from . import skin_map as SM
@@ -69,14 +70,14 @@ FRECKLE_RULE = dict(
         cheek_per_cm2=0.63,
         recall=0.82,
         tries=20,
-        part_share={
-            "bridge": 0.5,
-            "upper side": 1.0,
-            "lower side": 1.0,
-            "tip": 0.5,
-            "wing": 1.0,
-            "under eye": 1.0,
-            "inner cheek": 1.0,
+        part_share={  # measured on real faces, against the outer cheek (research: freckles measured on real faces)
+            "bridge": 0.72,
+            "upper side": 0.83,
+            "lower side": 0.53,
+            "tip": 0.40,
+            "wing": 0.39,
+            "under eye": 1.18,
+            "inner cheek": 1.29,
         },  # fmt: skip
     ),
     face_scatter=dict(
@@ -103,6 +104,60 @@ FRECKLE_RULE = dict(
     # weighted random order; an amount takes as many from its front as face_scatter's counts would. A layer saved
     # without this entry draws by face_scatter's fixed counts per part.
     centre=dict(vertex=197, sx_mm=40.0, sy_mm=90.0, pool_f=2.0),
+    # Measured on real faces (research: 18,000 freckles on 34 photos of 24 people). density: where freckles sit,
+    # relative to the face's mean, as circular harmonics around the nose tip (map vertex ``vertex``): the sum over
+    # radii r_j and harmonics m of coef x exp(-(r - r_j)^2 / 2 sigma^2) x cos(m theta), r in mm on the face, theta
+    # from straight up (cosines only: the face is folded left onto right). It replaces the centre rule's Gaussian
+    # as the program freckles' weight; past hold_mm it keeps its value there. size_t: each program freckle's size sits at t of the way from the Size
+    # range's low end to its high end in log mm, t a normal (mean, sd) cut to 0..1, so most are small and a few
+    # large, as measured (a quarter over 1 mm). A layer saved without this entry draws as before it.
+    measured=dict(
+        density=dict(
+            vertex=4,
+            radii_mm=[0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0],
+            sigma_mm=9.0,
+            harmonics=5,
+            hold_mm=75.0,
+            coef=[
+                -1.1294,
+                2.5086,
+                -2.4485,
+                1.2292,
+                -0.2173,
+                0.7303,
+                -0.4429,
+                1.0161,
+                -0.1386,
+                -0.1654,
+                0.7361,
+                0.3483,
+                -0.8100,
+                -0.3398,
+                0.0013,
+                0.6712,
+                -0.0313,
+                -0.0336,
+                0.0886,
+                0.2311,
+                0.5084,
+                -0.2043,
+                -0.3057,
+                0.3478,
+                0.1382,
+                0.8430,
+                0.6995,
+                0.0735,
+                0.2722,
+                0.2528,
+                0.4390,
+                -1.7269,
+                -0.2289,
+                -1.0785,
+                -0.3985,
+            ],
+        ),
+        size_t=[0.3, 0.4],
+    ),  # fmt: skip
     # Every freckle fades from mid-forehead to the character's hairline (research idea 66), and none lands on
     # hair. The face parser's hair (classes) gives the hairline: per central map column (|u - 511.5| <= columns)
     # the lowest map row of hair above the brows' row - brow_gap, median over the columns (at least min_columns of
@@ -140,7 +195,7 @@ FRECKLE_RULE = dict(
             depth_max=0.4,
         ),
         # colour: at colour 1 the freckles' chroma per unit of darkening and their hue (colour 0 is marks')
-        colour=dict(chroma=0.85, hue_deg=62.0),
+        colour=dict(chroma=0.85, hue_deg=48.0),
     ),
 )
 
@@ -241,7 +296,9 @@ FRECKLE_LIMITS = {
     "nose": (0.0, 2.0, 0.3),
     "size": (-0.6, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
-    "colour": (0.0, 1.0, 0.6),
+    "colour": (0.0, 2.5, 0.6),
+    "paler": (0.0, 1.0, 0.0),
+    "edges": (0.0, 1.0, 0.5),
 }
 # The size dial grows a freckle by at most this factor. Past it, the largest few read as flat ovals. A code limit,
 # not a stored number, so it holds for saved layers too.
@@ -268,6 +325,27 @@ MOTTLE = 0.25
 CHROMA = (0.6, 1.6)
 HUE_DEG = 12.0
 LOOK_SEED = 125  # a look's generator when the layer gives none
+# The edges dial's (EDGE_NOISE, EDGE_SOFT, MOTTLE) at 0 (smooth, soft-edged, even), 0.5 (the numbers above) and 1
+# (frayed, crisp); linear between them.
+EDGE_ENDS = ((0.15, 0.22, 0.15), (EDGE_NOISE, EDGE_SOFT, MOTTLE), (0.45, 0.06, 0.25))
+
+
+def edge_look(edges):
+    """(fray, softness, mottle) of the edges dial."""
+    i, t = (0, edges / 0.5) if edges <= 0.5 else (1, (edges - 0.5) / 0.5)
+    a, b = EDGE_ENDS[i], EDGE_ENDS[i + 1]
+    return tuple(x + (y - x) * t for x, y in zip(a, b))
+
+
+def paler_depth(marks, paler, r):
+    """marks with each one's depth scaled by (its size / the middle of the layer's sizes) ** -paler: at 1 a freckle
+    twice the middle size is half as dark, one half the size twice as dark; 0 leaves them as they are."""
+    if paler <= 0 or not len(marks):
+        return marks
+    ref = float(np.sqrt(np.prod(r["scatter"]["d250"])))
+    out = marks.copy()
+    out[:, 5] *= (np.maximum(out[:, 2], 1e-3) / ref) ** -paler
+    return out
 
 
 def freckle_look(rng, share, colours=(0.0, 0.0)):
@@ -338,9 +416,9 @@ def keep_on_skin(img, out, not_skin, face):
 # own size in mm (log-uniformly), darkness (its peak drop) and colour (the colour dial's scale) between the ends. A
 # layer saved without them draws by its rule's d250 and depth ranges, the size dial and the colour dial.
 FRECKLE_RANGES = {
-    "sizes_mm": (0.2, 5.0, (0.3, 2.5)),
-    "darkness": (0.0, 0.4, (0.03, 0.28)),
-    "colours": (0.0, 1.0, (0.3, 0.9)),
+    "sizes_mm": (0.2, 5.0, (0.3, 3.5)),
+    "darkness": (0.0, 0.4, (0.03, 0.16)),
+    "colours": (0.0, 2.5, (0.3, 1.1)),
 }
 
 
@@ -364,7 +442,7 @@ def freckle_ranges(layer):
     r, dials = layer["draw"], freckle_dials(layer)
     lo, hi = r["scatter"]["d250"]
     sz, size = dial_rule(r)["size"], dials["size"]
-    small = lo * (1 + size) if size < 0 else lo * (1 + size * sz["grow"])
+    small = lo * (1 + size) if size < 0 else lo * min(1 + size * sz["grow"], MAX_GROWTH)
     large = grown(hi, size, 1.0, sz)
     today = {
         "sizes_mm": [small, large],
@@ -379,7 +457,7 @@ def freckle_ranges(layer):
 
 
 # A freckle layer saved before a dial existed draws as that dial at this value: exactly as it did then.
-FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0}
+FRECKLE_LEGACY = {"size": 0.0, "uneven": 0.0, "colour": 0.0, "paler": 0.0, "edges": 0.5}
 # Light angle is its light rule's lift_deg (none on a layer saved before the rule).
 BLEMISH_LIMITS = {"light_angle": (0.0, 40.0, 20.0), "size_scale": (1.0, 1.75, 1.0)}
 MAX_MOLES = 3
@@ -433,14 +511,15 @@ SWATCH_SKIN_LAB = (72.0, 13.0, 17.0)
 SWATCH_DROP = 0.3
 
 
-def freckle_swatches(r, n=101):
-    """'#rrggbb' of a freckle on SWATCH_SKIN_LAB at n even steps of the colour dial from 0 to 1, drawn with the
-    rule r's own numbers, for the colour slider's mark."""
+def freckle_swatches(r, top=1.0):
+    """'#rrggbb' of a freckle on SWATCH_SKIN_LAB at every 0.01 step of the colour dial from 0 to top, drawn with
+    the rule r's own numbers, for the colour slider's mark."""
+    n = int(round(top * 100)) + 1
     skin = lab_to_bgr255(np.tile(np.asarray(SWATCH_SKIN_LAB, np.float64), (1, n, 1)))
     skin = np.clip(np.round(skin), 0, 255).astype(np.uint8)
     D = np.full((1, n), SWATCH_DROP)
     bgr = apply_drop(
-        skin, D, freckle_tint(r, np.linspace(0.0, 1.0, n)), r["marks"]["exponent"]
+        skin, D, freckle_tint(r, np.linspace(0.0, top, n)), r["marks"]["exponent"]
     )[0]
     return [f"#{int(c[2]):02x}{int(c[1]):02x}{int(c[0]):02x}" for c in bgr]
 
@@ -533,7 +612,9 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
             row = [
                 x + rng.uniform(-0.5, 0.5),
                 y + rng.uniform(-0.5, 0.5),
-                float(np.exp(rng.uniform(log_lo, log_hi))),
+                float(np.exp(rng.uniform(log_lo, log_hi)))
+                if "measured" not in r
+                else size_draw(rng, lo, hi, r),
                 float(
                     np.clip(
                         np.exp(elong_sd * abs(rng.standard_normal())),
@@ -547,7 +628,9 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
             if (
                 size != 0
             ):  # a few freckles grow much more than the rest, up to MAX_GROWTH
-                row[2] = grown(row[2], size, (row[2] - lo) / (hi - lo), sz)
+                row[2] = grown(
+                    row[2], size, (row[2] - lo) / (hi - lo) if hi > lo else 0.0, sz
+                )
             if uneven > 0:
                 z = vary["rng"].standard_normal()
                 row[5] = min(
@@ -605,6 +688,46 @@ def centre_weight(u, v, c):
     return np.exp(-0.5 * ((dx / c["sx_mm"]) ** 2 + (dy / c["sy_mm"]) ** 2))
 
 
+def density_weight(u, v, d):
+    """The measured density d's weight at map points (u, v) (arrays; any map px), floored at a tenth. Past
+    hold_mm from the vertex it keeps its value there: the photos showed little skin beyond it (the upper forehead
+    lies above the fitted face), and the fit falls to nothing where it had no data."""
+    mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+    cx, cy = G.UV_PX[d["vertex"]]
+    dx, dy = (
+        (np.asarray(u, np.float64) - cx) * mm,
+        (np.asarray(v, np.float64) - cy) * mm,
+    )
+    rr, th = np.minimum(np.hypot(dx, dy), d["hold_mm"]), np.arctan2(dx, -dy)
+    out = np.zeros(np.shape(rr))
+    c = iter(d["coef"])
+    for rj in d["radii_mm"]:
+        g = np.exp(-((rr - rj) ** 2) / (2 * d["sigma_mm"] ** 2))
+        for m in range(d["harmonics"]):
+            out += next(c) * g * np.cos(m * th)
+    return np.clip(out, 0.1, None)
+
+
+def face_weight(u, v, r):
+    """Where the rule's program freckles gather: the measured density, else the centre rule's Gaussian, else 1."""
+    if "measured" in r:
+        return density_weight(u, v, r["measured"]["density"])
+    if "centre" in r:
+        return centre_weight(u, v, r["centre"])
+    return np.ones(np.shape(u))
+
+
+def size_draw(rng, lo, hi, r):
+    """One program freckle's size in mm between lo and hi from one draw of rng: log-uniform, or by the measured
+    rule's size_t skew."""
+    if "measured" not in r:
+        return float(np.exp(rng.uniform(np.log(lo), np.log(hi))))
+    mean, sd = r["measured"]["size_t"]
+    a, b = ndtr(-mean / sd), ndtr((1 - mean) / sd)
+    t = mean + sd * ndtri(a + rng.uniform(0.0, 1.0) * (b - a))
+    return float(np.exp(np.log(lo) + t * (np.log(hi) - np.log(lo))))
+
+
 def _centre_marks(f, seed, thin_seed, r, dials):
     """face_marks by the centre rule: as many freckles as face_scatter's counts give at f, taken from the front
     of a weighted random order of one pool over every face part. A higher amount keeps every freckle of a lower
@@ -617,7 +740,7 @@ def _centre_marks(f, seed, thin_seed, r, dials):
     for m in masks.values():
         allp |= m
     yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
-    w = centre_weight(xx, yy, c)
+    w = face_weight(xx, yy, r)
     pool = _scatter(np.random.default_rng(seed), [("all", int(round(c["pool_f"] * full)))], {"all": allp},
                     r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
     px = np.clip(np.round(pool[:, :2]).astype(int), 0, G.MAP - 1)
@@ -694,18 +817,20 @@ def _inv_sqrt(g):
     return v @ np.diag(1 / np.sqrt(w)) @ v.T
 
 
-def _stamp(D, x, y, S, dep, m, outline=None, fields=None):
+def _stamp(D, x, y, S, dep, m, outline=None, fields=None, edging=None):
     """A disc (picture ellipse S, peak dep) by pixel coverage, then the sharpest blur, into D by max.
     outline: None for a smooth flat-topped ellipse, (k, amps, phases) of harmonics that make its radius uneven, or
     a freckle_look, whose edge is also frayed and softened, whose depth is mottled and whose colour goes into
-    fields (chroma, hue) where it is the deepest mark. Returns False, drawing nothing, when its window runs off
+    fields (chroma, hue) where it is the deepest mark. edging: a look's (fray, softness, mottle), edge_look's;
+    None for the edges dial's middle. Returns False, drawing nothing, when its window runs off
     the picture."""
     Si = np.linalg.inv(S)
     look = outline is not None and len(outline) > 3
+    fray_by, soft_by, mottle_by = edging or (EDGE_NOISE, EDGE_SOFT, MOTTLE)
     r_px = max(float(np.sqrt(np.linalg.eigvalsh(S).max())), 1.0)
-    soft = max(m["psf_px"], EDGE_SOFT * r_px) if look else m["psf_px"]
+    soft = max(m["psf_px"], soft_by * r_px) if look else m["psf_px"]
     grow = 1.0 + (float(np.sum(outline[1])) if outline is not None else 0.0)
-    grow += 2 * EDGE_NOISE if look else 0.0
+    grow += 2 * fray_by if look else 0.0
     h = int(np.ceil(grow * np.sqrt(S.diagonal().max()) + 3 * soft + 2))
     x0, y0 = int(round(x)) - h, int(round(y)) - h
     if x0 < 0 or y0 < 0 or x0 + 2 * h + 1 > D.shape[1] or y0 + 2 * h + 1 > D.shape[0]:
@@ -723,14 +848,17 @@ def _stamp(D, x, y, S, dep, m, outline=None, fields=None):
         th = np.arctan2(yy - y, xx - x)
         edge = 1.0 + sum(a * np.cos(k * th + p) for k, a, p in zip(*outline[:3]))
         rng = np.random.default_rng(outline[3])
-        fray = np.clip(1.0 + EDGE_NOISE * fractal_noise(rng, xx.shape, r_px), 0.3, None)
+        # Clipped above to the window's budget (grow), so a frayed edge is never cut straight by the window.
+        fray = np.clip(
+            1.0 + fray_by * fractal_noise(rng, xx.shape, r_px), 0.3, 1.0 + 2 * fray_by
+        )
         lim = ((edge * fray) ** 2)[..., None, None]
     elif outline is not None:
         th = np.arctan2(dy, dx)
         lim = (1.0 + sum(a * np.cos(k * th + p) for k, a, p in zip(*outline[:3]))) ** 2
     g = cv2.GaussianBlur((q <= lim).mean(axis=(2, 3)), (0, 0), soft)
     if look:
-        g = g * np.clip(1.0 + MOTTLE * fractal_noise(rng, g.shape, r_px), 0.3, 1.7)
+        g = g * np.clip(1.0 + mottle_by * fractal_noise(rng, g.shape, r_px), 0.3, 1.7)
     g = (g * dep).astype(np.float32)
     win = D[y0 : y0 + 2 * h + 1, x0 : x0 + 2 * h + 1]
     if look and fields is not None:
@@ -742,11 +870,20 @@ def _stamp(D, x, y, S, dep, m, outline=None, fields=None):
 
 
 def marks_darkness(
-    marks, face, shape, s_face, r, outline=None, fields=None, colours=(0.0, 0.0)
+    marks,
+    face,
+    shape,
+    s_face,
+    r,
+    outline=None,
+    fields=None,
+    colours=(0.0, 0.0),
+    edge=None,
 ):
     """Picture-sized drop of program freckles: each of its size in mm, round on the posed 3D skin, with its own
     freckle_look, blurred to the face. outline: None, or (share, seed): the uneven dial's share of the radius
-    added to the outline's, and the looks' seed. fields: colour_fields to fill. Returns (D, number drawn)."""
+    added to the outline's, and the looks' seed. fields: colour_fields to fill. edge: _stamp's. Returns (D, number
+    drawn)."""
     m = r["marks"]
     share, seed = outline if outline is not None else (0.0, LOOK_SEED)
     orng = np.random.default_rng(seed)
@@ -771,7 +908,7 @@ def marks_darkness(
         rad = d250 * px_per_mm / 2
         Rm = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
         C = rad * rad * Gi @ Rm @ np.diag([asp, 1 / asp]) @ Rm.T @ Gi
-        n += _stamp(D, x, y, J @ C @ J.T, dep, m, ol, fields)
+        n += _stamp(D, x, y, J @ C @ J.T, dep, m, ol, fields, edge)
     if extra > r["extra_blur_min"]:
         D = cv2.GaussianBlur(D, (0, 0), extra)
     return D, n
@@ -876,8 +1013,7 @@ def upper_marks(face_mk, seed, dials, r):
     hl, s = r["hairline"], r["scatter"]
     fh = SM.part_masks()["forehead"]
     yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
-    c = r.get("centre")
-    w_fh = centre_weight(xx[fh], yy[fh], c) if c is not None else 1.0
+    w_fh = face_weight(xx[fh], yy[fh], r)
     n_fh = int(np.sum(_labels(face_mk) == "forehead")) if len(face_mk) else 0
     per_w = n_fh / float(
         np.sum(SM.area()[fh] * w_fh)
@@ -888,7 +1024,7 @@ def upper_marks(face_mk, seed, dials, r):
     if not len(idx) or n_fh == 0:
         return np.zeros((0, 6))
     y, x = np.divmod(idx, G.EXT_N)
-    w = centre_weight(x - G.PAD, y - G.PAD, c) if c is not None else np.ones(len(idx))
+    w = face_weight(x - G.PAD, y - G.PAD, r)
     n = int(round(per_w * float(np.median(SM.area()[fh])) * float(w.sum())))
     if n <= 0:
         return np.zeros((0, 6))
@@ -911,8 +1047,8 @@ def upper_marks(face_mk, seed, dials, r):
             if not taken[yi, xi]:
                 break
         cv2.circle(taken, (xi, yi), gap, 1, -1)
-        d250 = float(np.exp(rng.uniform(np.log(lo), np.log(hi))))
-        d250 = grown(d250, size, (d250 - lo) / (hi - lo), sz)
+        d250 = size_draw(rng, lo, hi, r)
+        d250 = grown(d250, size, (d250 - lo) / (hi - lo) if hi > lo else 0.0, sz)
         dep = rng.uniform(*s["depth"])
         if uneven > 0:
             dep = min(dep * np.exp(un["depth_sd"] * uneven * rng.standard_normal()), un["depth_max"])  # fmt: skip
@@ -925,7 +1061,7 @@ def upper_marks(face_mk, seed, dials, r):
 
 
 def upper_darkness(
-    marks, face, shape, r, ragged, seed, fields=None, colours=(0.0, 0.0)
+    marks, face, shape, r, ragged, seed, fields=None, colours=(0.0, 0.0), edge=None
 ):
     """Picture-sized drop, unblurred, of marks on the grown rings above the mesh: as marks_darkness, but each
     mark's ellipse is taken through the grown triangle that holds it (2D: the bent rings; 3D: the rigid mesh grown
@@ -964,7 +1100,7 @@ def upper_darkness(
         rad = d250 * px_per_mm / 2
         Rm = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
         C = rad * rad * Gi @ Rm @ np.diag([asp, 1 / asp]) @ Rm.T @ Gi
-        n += _stamp(D, p[0], p[1], J @ C @ J.T, dep, m, ol, fields)
+        n += _stamp(D, p[0], p[1], J @ C @ J.T, dep, m, ol, fields, edge)
     return D, n
 
 
@@ -992,7 +1128,7 @@ def pin_freckle_rule(layer):
     """Give a freckle layer saved before the dials, the centre rule or the hairline fade today's numbers for
     them: a saved layer takes them when it is changed, and keeps them from then on."""
     today = default_rule("freckles")
-    for key in ("dials", "centre", "hairline"):
+    for key in ("dials", "centre", "hairline", "measured"):
         layer["draw"].setdefault(key, today[key])
 
 
@@ -1061,7 +1197,7 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
     if hl is not None:
         return _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, clear, v_hair, ps, rec)  # fmt: skip
     if len(marks):
-        marks = marks.copy()
+        marks = paler_depth(marks, dials["paler"], r).copy()
         marks[:, 5] *= strength
         outline = None
         if dials["uneven"] > 0:
@@ -1070,7 +1206,7 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
                 [seeds["nose"], seeds["face"], 2],
             )
         F = colour_fields(img.shape, colour)
-        D, n = marks_darkness(marks, face, img.shape, s_face, r, outline, F, colours)
+        D, n = marks_darkness(marks, face, img.shape, s_face, r, outline, F, colours, edge_look(dials["edges"]))  # fmt: skip
         out = fields_drop(out, D, r, m["exponent"], F)
         rec["program_marks_drawn"] = n
     return out, rec
@@ -1095,7 +1231,10 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
     rec.update(hairline_row=v_hair, upper_marks=int(np.sum(up[:, 5] > 0)))
     if not len(marks) and not len(up):
         return out, rec
-    marks, up = marks.copy(), up.copy()
+    marks, up = (
+        paler_depth(marks, dials["paler"], r).copy(),
+        paler_depth(up, dials["paler"], r).copy(),
+    )
     marks[:, 5] *= strength
     up[:, 5] *= strength
     ragged = dial_rule(r)["uneven"]["outline"] * dials["uneven"]
@@ -1104,11 +1243,12 @@ def _hairline_marks(out, img, face, layer, marks, face_mk, strength, s_face, cle
     )
     colours = tuple(layer.get("colours") or (dials["colour"], dials["colour"]))
     F = colour_fields(img.shape, dials["colour"])
+    edge = edge_look(dials["edges"])
     D, n = marks_darkness(
-        marks, face, img.shape, 0.0, r, outline, F, colours
+        marks, face, img.shape, 0.0, r, outline, F, colours, edge
     )  # blurred once, below
     if len(up):
-        Du, nu = upper_darkness(up, face, img.shape, r, ragged, [hl["seeds"][0], seeds["face"], 2], F, colours)  # fmt: skip
+        Du, nu = upper_darkness(up, face, img.shape, r, ragged, [hl["seeds"][0], seeds["face"], 2], F, colours, edge)  # fmt: skip
         # Above the mesh the picture's own skin (ps, the map's) keeps them off the background, as it does the map.
         D = np.maximum(D, Du * ps)
         n += nu

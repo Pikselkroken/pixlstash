@@ -204,27 +204,31 @@ def test_the_map_has_freckles_on_a_zero_mean_skin(scene):
 
 
 def test_the_placement_grid_puts_the_freckles_where_it_says(scene):
-    # Per grid cell with skin, the share of skin in a dark spot follows the stored grid. A transposed or flipped
-    # grid would follow its own copy instead (seed 5: 0.72 against the grid, at most 0.60 against a flip, since the
-    # features keep only a thin edge clear).
+    # Per grid cell with skin, the share of skin in a dark spot, over four seeds, follows the stored grid (the
+    # density measured on real faces). A transposed or upside-down grid would follow its own copy instead (0.54
+    # against the grid, at most 0.13 against those). The grid is its own mirror image: the measured density was
+    # folded left onto right.
     grid = np.asarray(B.program()["grid"]["dots"])
     n = grid.shape[0]
     c = G.MAP // n
     skin = SM.skin_mask() > 0.5
-    dark = cv2.GaussianBlur(scene["lab"][..., 0], (0, 0), 1.5) < -2.5
-    rate = np.full((n, n), np.nan)
-    for i in range(n):
-        for j in range(n):
-            sl = (slice(i * c, (i + 1) * c), slice(j * c, (j + 1) * c))
-            if skin[sl].mean() > 0.5:
-                rate[i, j] = dark[sl][skin[sl]].mean()
+    rate = np.zeros((n, n))
+    for seed in (5, 6, 7, 8):
+        lab = scene["lab"] if seed == 5 else B.freckle_maps(seed)[0]
+        dark = cv2.GaussianBlur(lab[..., 0], (0, 0), 1.5) < -2.5
+        for i in range(n):
+            for j in range(n):
+                sl = (slice(i * c, (i + 1) * c), slice(j * c, (j + 1) * c))
+                rate[i, j] += (
+                    dark[sl][skin[sl]].mean() if skin[sl].mean() > 0.5 else np.nan
+                )
     ok = ~np.isnan(rate)
 
     def corr(g):
         return float(np.corrcoef(g[ok], rate[ok])[0, 1])
 
-    others = [corr(grid.T), corr(grid[:, ::-1]), corr(grid[::-1])]
-    assert corr(grid) > 0.5 and corr(grid) > max(others) + 0.1, (corr(grid), others)
+    others = [corr(grid.T), corr(grid[::-1])]
+    assert corr(grid) > 0.45 and corr(grid) > max(others) + 0.2, (corr(grid), others)
 
 
 def _applied(scene, tmp_path, amount=None, nose=None):
