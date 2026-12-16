@@ -22321,6 +22321,103 @@ def test_the_runs_pictures_are_linked_to_the_person(runnable, person_lora):
         runnable.owner.delete(f"{API}/characters/{other}")
 
 
+def test_an_edit_names_the_face_where_its_source_shows_the_person(
+    runnable, person_lora
+):
+    """Detail face on the smaller of two people: their LoRA's name goes on the
+    face where the source shows them, not on the larger face beside it. A
+    source of another size says nothing about where anyone is."""
+    server, picture_id = runnable.server, runnable.picture_id
+    created = runnable.owner.post(f"{API}/characters", json={"name": "Someone"})
+    assert created.status_code == 200, created.text
+    other = created.json()["character"]["id"]
+    small, large = [100, 100, 200, 200], [600, 100, 900, 400]
+    source_ids: list[int] = []
+    before: dict = {}
+
+    def seed(session, source_size):
+        picture = session.get(Picture, picture_id)
+        before.setdefault(
+            "fields",
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ),
+        )
+        source = Picture(
+            file_path=f"source_{len(source_ids)}.png",
+            width=source_size[0],
+            height=source_size[1],
+            deleted=False,
+        )
+        session.add(source)
+        session.commit()
+        source_ids.append(source.id)
+        session.add(
+            Face(
+                picture_id=source.id,
+                face_index=0,
+                character_id=person_lora,
+                bbox=small,
+            )
+        )
+        session.add(
+            Face(picture_id=source.id, face_index=1, character_id=other, bbox=large)
+        )
+        session.exec(delete(Face).where(Face.picture_id == picture_id))
+        picture.width, picture.height = 1000, 500
+        picture.source_picture_id = source.id
+        picture.pending_character_id = person_lora
+        session.add(picture)
+        # The person's face is neither the first nor the largest.
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=large))
+        session.add(Face(picture_id=picture_id, face_index=1, bbox=small))
+        session.commit()
+
+    def faces(session):
+        return {
+            face.face_index: face.character_id
+            for face in session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all()
+        }
+
+    def clear(session):
+        ids = [picture_id, *source_ids]
+        session.exec(delete(Face).where(Face.picture_id.in_(ids)))
+        picture = session.get(Picture, picture_id)
+        if "fields" in before:
+            # Before the sources go: the picture's source is a foreign key.
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ) = before["fields"]
+            session.add(picture)
+        session.flush()
+        session.exec(delete(Picture).where(Picture.id.in_(source_ids)))
+        session.commit()
+
+    try:
+        server.vault.db.run_task(lambda session: seed(session, (1000, 500)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: None, 1: person_lora}
+
+        server.vault.db.run_task(lambda session: seed(session, (2000, 1000)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: person_lora, 1: None}
+    finally:
+        server.vault.db.run_task(clear)
+        runnable.owner.delete(f"{API}/characters/{other}")
+
+
 def test_a_deleted_person_keeps_no_lora_and_no_pending_picture(runnable, person_lora):
     """The next person created gets the id, and must get neither with it."""
     server, picture_id = runnable.server, runnable.picture_id

@@ -40,6 +40,7 @@ from pixlstash.startup_permissions import mkdir_private
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
+from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
 from .tasks.likeness_task import LikenessTask
 from .tasks.ocr_task import OcrTask
@@ -116,6 +117,45 @@ YIELD_WAIT_S = 2.0
 #: The GPU worker task that unloads the models and suspends the CUDA context
 #: while a training run has the card (#2557).
 CUDA_SUSPEND_TASK = "SuspendCuda"
+
+#: A face of an edit's picture overlapping its source's face of a person by at
+#: least this much is taken to be that person's face.
+SOURCE_FACE_MIN_IOU = 0.3
+
+
+def _face_where_the_source_has(
+    session: Session, picture: Picture, character_id: int, faces: list[Face]
+) -> Optional[Face]:
+    """Of *faces*, the one where *picture*'s source shows *character_id*.
+
+    An edit of a picture, such as Detail face, keeps its size and leaves its
+    people where they were, so the person its LoRA names is the face over
+    theirs in the source, whatever its size. The largest face is the wrong
+    one when that person is not the largest in the picture. None when the
+    picture has no source, the sizes differ, or no face overlaps theirs.
+    """
+    if picture.source_picture_id is None:
+        return None
+    source = session.get(Picture, picture.source_picture_id)
+    if source is None or not picture.width or not picture.height:
+        return None
+    if (source.width, source.height) != (picture.width, picture.height):
+        return None
+    theirs = [
+        face.bbox
+        for face in Face.find(
+            session, picture_id=source.id, character_id=character_id, frame_index=0
+        )
+    ]
+    best, best_iou = None, SOURCE_FACE_MIN_IOU
+    for face in faces:
+        if face.frame_index != 0:
+            continue
+        for box in theirs:
+            iou = _bbox_iou(face.bbox, box)
+            if iou >= best_iou:
+                best, best_iou = face, iou
+    return best
 
 
 def _move_trained_attachment(
@@ -2426,7 +2466,9 @@ class Vault:
         Picture.pending_character_id.  This method is called after
         FaceExtractionTask completes and queues a write that runs once the face
         rows the task queued are written. That write gives the stored character
-        the picture's largest face that names nobody, then clears the field. A face
+        the face that names nobody where the picture's source shows them (an
+        edit of the same size, such as Detail face), else the picture's largest
+        face that names nobody, then clears the field. A face
         that names someone else is never taken, and a picture with a face
         already naming the character is left as it is.
 
@@ -2477,7 +2519,22 @@ class Vault:
                             character_id,
                         )
                     continue
-                best_face = max(unnamed, key=lambda f: (f.width or 0) * (f.height or 0))
+                best_face = _face_where_the_source_has(
+                    session, pic, character_id, unnamed
+                )
+                if best_face is not None:
+                    logger.info(
+                        "Picture %s: pending person %s goes to face %s, where "
+                        "source picture %s shows them.",
+                        pic.id,
+                        character_id,
+                        best_face.id,
+                        pic.source_picture_id,
+                    )
+                else:
+                    best_face = max(
+                        unnamed, key=lambda f: (f.width or 0) * (f.height or 0)
+                    )
                 best_face.character_id = character_id
                 session.add(best_face)
                 assigned_any = True

@@ -850,7 +850,9 @@ whole answer, whatever the LoRAs say (`[]` is nobody): the Run popup's
 *Pictures are of* list, which the owner can shorten or add to. Left out, the
 people whose LoRAs the graph loads are linked, or else `character_id`, the
 older single person, for a graph whose LoRAs name nobody. One person is linked
-as a drop onto a person links them (their largest face, once faces are read);
+as a drop onto a person links them (their largest face, once faces are read;
+on a same-size edit of a picture, such as Detail face, the face where the
+source shows them);
 several are each given the face they look most like, strongest pair first,
 once faces are read, and anyone left without one takes the largest face nobody
 took. Neither is
