@@ -329,9 +329,10 @@ LEGACY_AMOUNT_TOP = 4.0
 # The size dial grows a freckle by at most this factor. Past it, the largest few read as flat ovals. A code limit,
 # not a stored number, so it holds for saved layers too.
 MAX_GROWTH = 2.0
-# The face parser's classes that are not skin (CelebAMask-HQ): background, brows, eyes, glasses, earring, mouth,
-# lips, necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears and neck keep them.
-NOT_SKIN_CLASSES = [0, 2, 3, 4, 5, 6, 9, 11, 12, 13, 15, 16, 17, 18]
+# The face parser's classes that are not skin (CelebAMask-HQ): background, eyes, glasses, earring, mouth, lips,
+# necklace, clothes, hair and hat. Freckles are kept off them; skin, nose, ears, neck and brows keep them: real
+# freckles carry on under the brows and show between the hairs (fade_on_brow_hair keeps the hairs themselves).
+NOT_SKIN_CLASSES = [0, 4, 5, 6, 9, 11, 12, 13, 15, 16, 17, 18]
 SKIN_FEATHER = (
     0.01  # x the face's width: how far freckles fade in from where the skin ends
 )
@@ -502,6 +503,58 @@ def fade_in_nostrils(img, out, face):
     )
     res[y0:y1, x0:x1] = np.clip(np.round(blend), 0, 255).astype(np.uint8)
     return res
+
+
+# Freckles carry on under the brows, between the hairs. Over each brow (its mesh outline widened by pad x the face's
+# width) a pixel keeps its change by (L* / lit - dark) / (light - dark), clipped to 0..1 and blurred by blur px,
+# where lit is the skin's L* around the brow (a grey closing over span x the face's width, wider than a brow): a
+# hair, much darker than the skin, keeps the picture as it was (widened by a px, as hairs are 1-3 px wide), and the
+# skin between the hairs takes the freckles.
+BROW_FADE = dict(pad=0.03, span=0.15, dark=0.6, light=0.85, blur=0.5)
+
+
+def fade_on_brow_hair(img, out, face):
+    """out, blended back towards img on the brows' hairs (BROW_FADE), so freckles show only between them."""
+    f = BROW_FADE
+    pad = max(int(round(f["pad"] * face.width)), 1)
+    k = max(int(round(f["span"] * face.width)) | 1, 3)
+    h, w = img.shape[:2]
+    res = None
+    for name in ("brow_l", "brow_r"):
+        poly = face.pts[SM.LOOPS[name], :2]
+        x0, y0 = np.maximum(np.floor(poly.min(0)).astype(int) - pad - k, 0)
+        x1, y1 = np.minimum(np.ceil(poly.max(0)).astype(int) + pad + k + 1, [w, h])
+        if x1 - x0 < 3 or y1 - y0 < 3:
+            continue
+        region = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillPoly(region, [np.round(poly - [x0, y0]).astype(np.int32)], 1)
+        region = (
+            cv2.dilate(
+                region, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1,) * 2)
+            )
+            > 0
+        )
+        if region.sum() < 20:
+            continue
+        crop = img[y0:y1, x0:x1]
+        L = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)
+        lit = cv2.morphologyEx(
+            L, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        )
+        keep = np.clip(
+            (L / np.maximum(lit, 1.0) - f["dark"]) / (f["light"] - f["dark"]), 0.0, 1.0
+        )
+        keep = np.where(region, keep, 1.0).astype(np.float32)
+        # A hair is 1-3 px wide: the skin beside it must not bleed the freckles back onto it through the blur.
+        keep = cv2.erode(keep, np.ones((3, 3), np.uint8))
+        keep = cv2.GaussianBlur(keep, (0, 0), f["blur"])[..., None]
+        if res is None:
+            res = np.array(out, copy=True)
+        cur = res[y0:y1, x0:x1].astype(np.float32)
+        res[y0:y1, x0:x1] = np.clip(
+            np.round(crop.astype(np.float32) * (1.0 - keep) + cur * keep), 0, 255
+        ).astype(np.uint8)
+    return out if res is None else res
 
 
 def keep_on_skin(img, out, not_skin, face):

@@ -2002,6 +2002,12 @@ combined, 0 pixels different.
   brows. The face freckles' ground, the haze and the outer freckles' reach (`map_weight(FRECKLE_CUT)`) now cut
   only the eyes and lips; the face parser keeps freckles off the brow hair itself. Moles and blemishes keep the
   full cut (`skin_mask()`), and so does `build.generate`, so stored maps stay byte for byte.
+- **Freckles carry on under the brows** (`layers.fade_on_brow_hair`, `BROW_FADE`): the face parser's brow classes
+  are no longer in `NOT_SKIN_CLASSES`. Over each brow (its mesh outline widened by `pad` x the face's width) a
+  pixel keeps the layer's change by its L* against the skin's round the brow (a grey closing over `span` x the
+  face's width): a hair, much darker, keeps the picture (widened by a px, as hairs are 1-3 px wide), and the skin
+  between the hairs takes the freckles. On 11283 at Full-on the skin between the hairs darkens 2.6 L* (0 before),
+  the hairs 0.
 - **Below Full-on, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).

@@ -717,6 +717,38 @@ def test_layers_fade_out_in_the_nostrils_dark_and_nowhere_else():
         assert np.array_equal(res[y, x], out[y, x]), (x, y)
 
 
+def test_freckles_show_between_the_brow_hairs_and_not_on_them():
+    """Real freckles carry on under the brows: over a brow a layer keeps its change on the skin between the hairs
+    and gives the hairs back as they were; off the brows nothing changes. The parser no longer calls brows not
+    skin."""
+    assert 2 not in L.NOT_SKIN_CLASSES and 3 not in L.NOT_SKIN_CLASSES
+    lm = synthetic_face_landmarks()
+    face = G.fit_face(lm.lm68, lm.lm106)
+    img = np.full(
+        (SYNTHETIC_FACE_SIZE, SYNTHETIC_FACE_SIZE, 3), (150, 170, 205), np.uint8
+    )
+    brow = np.round(face.pts[SM.LOOPS["brow_l"], :2]).astype(np.int32)
+    x0, y0 = brow.min(0)
+    x1, y1 = brow.max(0)
+    for x in range(x0, x1, 8):  # brow hairs: dark strokes with skin between them
+        cv2.line(img, (x, y0), (x + 2, y1), (40, 45, 55), 1)
+    out = np.clip(img.astype(int) - 30, 0, 255).astype(
+        np.uint8
+    )  # a layer that darkens everywhere
+    res = L.fade_on_brow_hair(img, out, face)
+    inside = np.zeros(img.shape[:2], np.uint8)
+    cv2.fillPoly(inside, [brow], 1)
+    hair = (inside > 0) & (img[..., 0] < 60)
+    skin = (inside > 0) & (img[..., 0] == 150)
+    # Away from the hairs' kept edge (a hair is kept a px wider than it is, then softened).
+    skin &= cv2.erode(skin.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    assert hair.sum() > 20 and skin.sum() > 20
+    assert np.abs(res[hair].astype(int) - img[hair]).max() <= 3
+    assert (res[skin].astype(int) - out[skin]).max() <= 2
+    forehead = tuple(np.round(face.pts[10]).astype(int))
+    assert np.array_equal(res[forehead[1], forehead[0]], out[forehead[1], forehead[0]])
+
+
 def test_every_freckle_part_has_skin_to_place_marks_on():
     """The program freckles spread each part's count over its area; the parts are fixed regions of the
     face map (not of a picture), so none may be empty."""

@@ -44,6 +44,7 @@ from .layers import (
     hairline_row,
     keep_on_skin,
     fade_in_nostrils,
+    fade_on_brow_hair,
     NOT_SKIN_CLASSES,
     draw_moles,
     freckle_dials,
@@ -465,7 +466,8 @@ def draw_face(
             cache.put(key, (out, cover, rec))
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
-    return fade_in_nostrils(img, compose(img, drawn), face), records
+    out = fade_on_brow_hair(img, compose(img, drawn), face)
+    return fade_in_nostrils(img, out, face), records
 
 
 def _crop_box(face, shape):
