@@ -102,18 +102,40 @@
       </label>
     </template>
 
-    <!-- Freckles: one slider per dial the server gives limits for. -->
+    <!-- Freckles: one slider per dial the server gives limits for, then the two-ended sliders (each freckle
+         takes its own size, darkness and colour between the two ends). Each row: its name and value on one
+         line, the slider the panel's full width below; all drawn alike. -->
     <template v-if="kind === 'freckles'">
-      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field">
+      <!-- The four looks measured on real faces (Subtle, Mild, Medium, Full-on) set every slider below; moving any
+           slider makes it Custom. -->
+      <Segmented
+        v-if="presetOptions"
+        v-model="preset"
+        :options="presetOptions"
+        full
+        aria-label="Freckle look"
+        class="skin-layer__presets"
+        data-testid="skin-layer-presets"
+      />
+      <p v-if="presetOptions" class="skin-layer__about">
+        <a :href="FRECKLE_RESEARCH_URL" target="_blank" rel="noopener noreferrer" data-testid="skin-layer-presets-about">
+          How these were measured · pixlstash.dev
+          <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
+        </a>
+        <span aria-hidden="true">·</span>
+        <a
+          :href="FRECKLE_RESEARCH_PDF"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="The measurements as a PDF, on pixlstash.dev"
+          data-testid="skin-layer-presets-pdf"
+        >
+          PDF
+          <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
+        </a>
+      </p>
+      <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
         <span>{{ dial.label }}</span>
-        <input
-          v-model.number="dials[dial.key]"
-          type="range"
-          :min="limits.freckles[dial.key][0]"
-          :max="limits.freckles[dial.key][1]"
-          step="0.01"
-          :data-testid="`skin-layer-${dial.key}`"
-        />
         <output>
           <span
             v-if="dial.key === 'colour' && colourSwatch"
@@ -124,7 +146,53 @@
           ></span>
           {{ fmt(dials[dial.key]) }}
         </output>
+        <span class="skin-layer__range skin-layer__range--single" :style="singleFill(dial.key)">
+          <input
+            v-model.number="dials[dial.key]"
+            type="range"
+            :min="limits.freckles[dial.key][0]"
+            :max="limits.freckles[dial.key][1]"
+            step="0.01"
+            :data-testid="`skin-layer-${dial.key}`"
+          />
+        </span>
       </label>
+      <div
+        v-for="dial in freckleRanges"
+        :key="dial.key"
+        class="skin-layer__field skin-layer__field--stacked"
+        role="group"
+        :aria-label="dial.label"
+      >
+        <span>{{ dial.label }}</span>
+        <output>
+          <template v-if="dial.key === 'colours' && rangeSwatches">
+            <span
+              v-for="(swatch, i) in rangeSwatches"
+              :key="i"
+              class="colour-mark skin-layer__colour-mark"
+              :style="{ '--swatch': swatch }"
+              aria-hidden="true"
+            ></span>
+          </template>
+          <template v-else>{{ fmt(ranges[dial.key][0]) }}–{{ fmt(ranges[dial.key][1]) }}</template>
+        </output>
+        <div class="skin-layer__range" :style="rangeFill(dial.key)">
+          <input
+            v-for="end in [0, 1]"
+            :key="end"
+            v-model.number="ranges[dial.key][end]"
+            type="range"
+            :min="limits.freckles[dial.key][0]"
+            :max="limits.freckles[dial.key][1]"
+            step="0.01"
+            :class="{ 'skin-layer__range-end--passive': end === 1 && endsMeet(dial.key) }"
+            :aria-label="`${dial.label}, ${end ? 'high' : 'low'} end`"
+            :data-testid="`skin-layer-${dial.key}-${end ? 'high' : 'low'}`"
+            @input="keepOrder(dial.key, end)"
+          />
+        </div>
+      </div>
     </template>
 
     <!-- Blemishes: a count, size, light angle and a reshuffle. -->
@@ -196,6 +264,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
+import Segmented from "../widgets/Segmented.vue";
 import { faceMapForPicture } from "../../api/skinDetail.js";
 import { errorMessage } from "../../utils/apiError.js";
 
@@ -228,15 +297,70 @@ const selected = ref(0);
 const error = ref("");
 const rings = ref([]);
 const moles = ref([]);
-// The freckle dials in the order they are shown; one the server gives no limits for is left out.
+// The freckle dials in the order they are shown; one the server gives no limits for is left out. Size and
+// Colour are two-ended sliders when the server gives their ranges (FRECKLE_RANGES); the single dials then hide.
 const FRECKLE_DIALS = [
   { key: "amount", label: "Amount" },
   { key: "nose", label: "Nose" },
   { key: "size", label: "Size" },
   { key: "uneven", label: "Unevenness" },
+  { key: "edges", label: "Edges (smooth to frayed)" },
+  { key: "paler", label: "Large ones paler" },
   { key: "colour", label: "Colour" },
 ];
-const freckleDials = computed(() => FRECKLE_DIALS.filter((d) => Array.isArray(props.limits.freckles?.[d.key])));
+const FRECKLE_RANGES = [
+  { key: "sizes_mm", label: "Size (mm)", replaces: "size" },
+  { key: "darkness", label: "Darkness" },
+  { key: "colours", label: "Colour", replaces: "colour" },
+];
+const isRange = (key) => Array.isArray(props.limits.freckles?.[key]?.[2]);
+const freckleRanges = computed(() => FRECKLE_RANGES.filter((d) => isRange(d.key)));
+const freckleDials = computed(() =>
+  FRECKLE_DIALS.filter(
+    (d) =>
+      Array.isArray(props.limits.freckles?.[d.key]) &&
+      !freckleRanges.value.some((r) => r.replaces === d.key),
+  ),
+);
+const ranges = reactive(
+  Object.fromEntries(
+    FRECKLE_RANGES.map(({ key }) => [key, [...(props.layer?.[key] ?? props.limits.freckles?.[key]?.[2] ?? [0, 0])]]),
+  ),
+);
+/** Keep the low end at or below the high end: the end being dragged pushes the other. */
+function keepOrder(key, end) {
+  const r = ranges[key];
+  if (r[0] > r[1]) r[end ? 0 : 1] = r[end];
+}
+/** The two ends sit on one value above the slider's bottom: the high end's thumb, drawn on top, lets the pointer
+ * through to the low end's, so the pair can be pulled apart from either side (at the bottom only the high end
+ * can move, and keeps it). */
+function endsMeet(key) {
+  const r = ranges[key];
+  return Number(r[0]) >= Number(r[1]) && Number(r[1]) > props.limits.freckles[key][0];
+}
+/** v's place along the slider, 0..1. */
+function fracOf(key, v) {
+  const [min, max] = props.limits.freckles[key];
+  return Math.min(Math.max((Number(v) - min) / (max - min || 1), 0), 1);
+}
+/** The track's filled span between the two ends, as places along the slider. */
+function rangeFill(key) {
+  return { "--lo": fracOf(key, ranges[key][0]), "--hi": fracOf(key, ranges[key][1]) };
+}
+/** A single slider's track, filled from its start to its value: drawn as the two-ended ones are. */
+function singleFill(key) {
+  return { "--lo": 0, "--hi": fracOf(key, dials[key]) };
+}
+// The freckle colour at each end of the Colour range, from the server's swatches (one per 0.01 step from 0).
+const rangeSwatches = computed(() => {
+  const swatches = props.layer?.colour_swatches;
+  if (!Array.isArray(swatches) || !swatches.length) return null;
+  return ranges.colours.map((c) => {
+    const i = Math.round(Number(c) * 100);
+    return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
+  });
+});
 const dials = reactive(
   Object.fromEntries(
     FRECKLE_DIALS.map(({ key }) => [key, props.layer?.[key] ?? props.limits.freckles?.[key]?.[2] ?? 0]),
@@ -246,7 +370,7 @@ const dials = reactive(
 const colourSwatch = computed(() => {
   const swatches = props.layer?.colour_swatches;
   if (!Array.isArray(swatches) || !swatches.length) return "";
-  const i = Math.round(Number(dials.colour) * (swatches.length - 1));
+  const i = Math.round(Number(dials.colour) * 100);
   return swatches[Math.min(Math.max(i, 0), swatches.length - 1)];
 });
 const count = ref(props.limits.blemish_count?.[2] ?? 3);
@@ -308,7 +432,10 @@ watch(
     moles.value = (layer?.moles ?? []).map((m) => ({ ...m }));
     selected.value = 0;
     if (layer) {
-      for (const { key } of FRECKLE_DIALS) dials[key] = layer[key] ?? dials[key];
+      // A layer without a setting opens at the default, never at the last layer's value: saving would copy it.
+      for (const { key } of FRECKLE_DIALS) dials[key] = layer[key] ?? props.limits.freckles?.[key]?.[2] ?? 0;
+      for (const { key } of FRECKLE_RANGES)
+        ranges[key] = [...(Array.isArray(layer[key]) ? layer[key] : (props.limits.freckles?.[key]?.[2] ?? [0, 0]))];
       // An existing blemish layer opens at its own count, so saving keeps it.
       if (Array.isArray(layer.blemishes)) count.value = layer.blemishes.length;
       if (layer.kind === "blemishes") {
@@ -330,7 +457,10 @@ watch(
 function settings() {
   if (props.kind === "moles") return { moles: moles.value.map(({ u, v, d_mm }) => ({ u, v, d_mm })) };
   if (props.kind === "freckles") {
-    return Object.fromEntries(freckleDials.value.map(({ key }) => [key, Number(dials[key])]));
+    return {
+      ...Object.fromEntries(freckleDials.value.map(({ key }) => [key, Number(dials[key])])),
+      ...Object.fromEntries(freckleRanges.value.map(({ key }) => [key, ranges[key].map(Number)])),
+    };
   }
   const body = { count: Number(count.value) };
   if (scaleRange.value) body.size_scale = Number(sizeScale.value);
@@ -342,6 +472,46 @@ watch(
   () => JSON.stringify(settings()),
   () => emit("draft", settings()),
 );
+
+// The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
+const PRESET_LABELS = { subtle: "Subtle", mild: "Mild", medium: "Medium", full: "Full-on" };
+// The research the presets were fitted from, on the website: opens outside the app.
+const FRECKLE_RESEARCH_URL = "https://pixlstash.dev/freckle-distributions.html";
+const FRECKLE_RESEARCH_PDF = "https://pixlstash.dev/freckle-distributions.pdf";
+const presetOptions = computed(() => {
+  const presets = props.limits.freckle_presets;
+  if (!presets || !Object.keys(presets).length) return null;
+  return [
+    ...Object.keys(presets).map((id) => ({ id, label: PRESET_LABELS[id] ?? id, testid: `skin-layer-preset-${id}` })),
+    { id: "custom", label: "Custom", testid: "skin-layer-preset-custom" },
+  ];
+});
+const same = (a, b) =>
+  Array.isArray(b) ? Array.isArray(a) && b.every((x, i) => Math.abs(Number(a[i]) - x) < 1e-6) : Math.abs(Number(a) - b) < 1e-6;
+/** The preset the sliders show now, or custom. */
+function matchingPreset() {
+  const presets = props.limits.freckle_presets ?? {};
+  const found = Object.entries(presets).find(([, values]) =>
+    Object.entries(values).every(([key, v]) => same(key in ranges ? ranges[key] : dials[key], v)),
+  );
+  return found ? found[0] : "custom";
+}
+const preset = ref(matchingPreset());
+// Any slider move re-reads the preset, so a change from a preset's values shows Custom.
+watch(
+  () => JSON.stringify(settings()),
+  () => {
+    preset.value = matchingPreset();
+  },
+);
+watch(preset, (id) => {
+  const values = props.limits.freckle_presets?.[id];
+  if (!values) return;
+  for (const [key, v] of Object.entries(values)) {
+    if (Array.isArray(v)) ranges[key] = [...v];
+    else dials[key] = v;
+  }
+});
 
 // Only the newest asking may set the rings: a slider drag sends several.
 let ringsSeq = 0;
@@ -613,6 +783,122 @@ function save() {
 .skin-layer__field output {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* A freckle row: the name and the value on one line, the slider the panel's full width below. */
+.skin-layer__presets {
+  margin-bottom: var(--space-1);
+}
+
+.skin-layer__about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-2);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: var(--text-xs);
+}
+.skin-layer__about a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: inherit;
+  text-decoration: underline;
+}
+
+.skin-layer__field--stacked {
+  grid-template-columns: 1fr auto;
+  row-gap: var(--space-2);
+}
+.skin-layer__field--stacked .skin-layer__range {
+  grid-column: 1 / -1;
+}
+
+/* A freckle slider: one or two native range inputs over one track. The wrapper draws the track and the filled
+   span between --lo and --hi (places along the slider, 0..1); the inputs keep only their handles, which alone
+   take the pointer. */
+.skin-layer__range {
+  display: block;
+  position: relative;
+  height: var(--space-5);
+  --range-track: 7px;
+  --range-thumb: 16px;
+}
+.skin-layer__range::before,
+.skin-layer__range::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  height: var(--range-track);
+  transform: translateY(-50%);
+  border-radius: var(--radius-pill);
+}
+.skin-layer__range::before {
+  left: 0;
+  right: 0;
+  background: var(--drive-meter-track);
+}
+/* A handle's centre travels from half a handle in to half a handle short of the end; the fill follows it. */
+.skin-layer__range::after {
+  left: calc(var(--range-thumb) / 2 + (100% - var(--range-thumb)) * var(--lo));
+  right: calc(var(--range-thumb) / 2 + (100% - var(--range-thumb)) * (1 - var(--hi)));
+  background: rgb(var(--v-theme-primary));
+}
+.skin-layer__range--single::after {
+  left: 0;
+}
+.skin-layer__range input {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-raised);
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: none;
+  pointer-events: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.skin-layer__range input.skin-layer__range-end--passive::-webkit-slider-thumb {
+  pointer-events: none;
+}
+.skin-layer__range input.skin-layer__range-end--passive::-moz-range-thumb {
+  pointer-events: none;
+}
+.skin-layer__range input::-webkit-slider-runnable-track {
+  background: none;
+}
+.skin-layer__range input::-moz-range-track {
+  background: none;
+}
+.skin-layer__range input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: var(--range-thumb);
+  height: var(--range-thumb);
+  border-radius: var(--radius-pill);
+  background: rgb(var(--v-theme-primary));
+  border: none;
+  pointer-events: auto;
+  cursor: grab;
+}
+.skin-layer__range input::-moz-range-thumb {
+  width: var(--range-thumb);
+  height: var(--range-thumb);
+  border-radius: var(--radius-pill);
+  background: rgb(var(--v-theme-primary));
+  border: none;
+  pointer-events: auto;
+  cursor: grab;
+}
+.skin-layer__range input:focus-visible::-webkit-slider-thumb {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: 2px;
+}
+.skin-layer__range input:focus-visible::-moz-range-thumb {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: 2px;
 }
 
 .skin-layer__colour-mark {

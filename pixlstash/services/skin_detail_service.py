@@ -44,12 +44,15 @@ from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
     BLEMISH_LIMITS,
     FRECKLE_LIMITS,
+    FRECKLE_PRESETS,
+    FRECKLE_RANGES,
     MAX_BLEMISHES,
     MAX_MOLES,
     STRENGTH_LIMITS,
     default_rule,
     hairline_row,
     freckle_dials,
+    freckle_ranges,
     freckle_swatches,
     light_angle,
     pin_freckle_rule,
@@ -170,10 +173,15 @@ def iso(value: datetime) -> str:
 
 
 def limits() -> dict[str, Any]:
-    """The dial and strength ranges as [min, max, default], straight from the core."""
+    """The dial and strength ranges as [min, max, default], straight from the core. A two-ended freckle slider's
+    default is its [low end, high end]."""
     return {
         "strength": {k: list(v) for k, v in STRENGTH_LIMITS.items()},
-        "freckles": {k: list(v) for k, v in FRECKLE_LIMITS.items()},
+        "freckles": {
+            **{k: list(v) for k, v in FRECKLE_LIMITS.items()},
+            **{k: [lo, hi, list(d)] for k, (lo, hi, d) in FRECKLE_RANGES.items()},
+        },
+        "freckle_presets": copy.deepcopy(FRECKLE_PRESETS),
         "blemishes": {k: list(v) for k, v in BLEMISH_LIMITS.items()},
         "max_moles": MAX_MOLES,
         "max_blemishes": MAX_BLEMISHES,
@@ -198,8 +206,11 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
     }
     if row.kind == "freckles":
         out.update(freckle_dials(layer))
+        out.update(freckle_ranges(layer))
         # The colour slider's mark at each 0.01 step, from the layer's own stored rule.
-        out["colour_swatches"] = freckle_swatches(layer["draw"])
+        out["colour_swatches"] = freckle_swatches(
+            layer["draw"], FRECKLE_RANGES["colours"][1]
+        )
     elif row.kind == "moles":
         out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
     else:
@@ -676,13 +687,13 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
 def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
 
-    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles), or ``count``
+    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``, ``paler``, ``edges``), ``moles`` as face-map points (moles), or ``count``
     (blemishes, placed with the layer's own seed away from ``avoid`` as a save would) and ``size_scale``, ``light_angle``
     (blemishes, BLEMISH_LIMITS; a layer saved before the light rule takes today's rule). ValueError for a setting the
     layer's kind does not have, or one outside its limits."""
     kind = layer["kind"]
     allowed = {
-        "freckles": set(FRECKLE_LIMITS),
+        "freckles": set(FRECKLE_LIMITS) | set(FRECKLE_RANGES),
         "moles": {"moles"},
         "blemishes": {"count", *BLEMISH_LIMITS},
     }
@@ -693,6 +704,9 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     for k in FRECKLE_LIMITS:
         if k in draft:
             out[k] = float(draft[k])
+    for k in FRECKLE_RANGES:
+        if k in draft:
+            out[k] = [float(x) for x in draft[k]]
     if kind == "freckles" and draft:
         pin_freckle_rule(out)  # as the save will: the preview shows what saving draws
     if "moles" in draft:

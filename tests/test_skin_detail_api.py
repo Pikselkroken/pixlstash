@@ -26,7 +26,7 @@ from pixlstash.services import skin_detail_service as S
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
-from pixlstash.skin_detail.layers import default_rule
+from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -50,6 +50,8 @@ def _fakes():
             nose=0.3,
             seeds=dict(nose=1, face=2, face_thin=3, map_thin=4),
             map=dict(master_blur_map_px=1.4),
+            # the two-ended sliders' default ends, as the real builder gives a new layer
+            **{k: list(lim[2]) for k, lim in FRECKLE_RANGES.items()},
         )
         return lab, ext, fields
 
@@ -197,7 +199,7 @@ def test_a_new_person_has_the_limits_and_nothing_saved(env):
     assert body["limits"]["strength"]["moles"] == [0.4, 0.85, 0.5]
     assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 40
     assert body["limits"]["blemish_count"] == [0, 40, 3]
-    assert body["limits"]["freckles"]["colour"] == [0.0, 1.0, 0.6]
+    assert body["limits"]["freckles"]["colour"] == [0.0, 2.5, 0.6]
 
 
 def test_a_set_takes_the_next_colour_and_can_copy_another(env):
@@ -326,9 +328,18 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     def make_old(session):
         row = session.get(SkinDetailLayer, lid)
         layer = json.loads(row.layer_json)
-        for k in ("dials", "centre", "hairline"):
+        for k in ("dials", "centre", "hairline", "measured"):
             del layer["draw"][k]
-        for k in ("size", "uneven", "colour"):
+        for k in (
+            "size",
+            "uneven",
+            "colour",
+            "paler",
+            "edges",
+            "sizes_mm",
+            "darkness",
+            "colours",
+        ):
             layer.pop(k, None)
         row.layer_json = json.dumps(layer)
         session.add(row)
@@ -340,8 +351,9 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
         x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
     )
     assert (view["size"], view["uneven"], view["colour"]) == (0.0, 0.0, 0.0)
-    # The colour slider's mark, one swatch per 0.01 step, even for a layer saved before the dials.
-    assert len(view["colour_swatches"]) == 101
+    # The colour slider's mark, one swatch per 0.01 step to the Colour range's top (2.5), even for a layer saved
+    # before the dials.
+    assert len(view["colour_swatches"]) == 251
     r = env.client.patch(
         _url(env.Birch, f"/layers/{lid}"), json={"colour": 0.8, "size": 0.4}
     )
@@ -351,12 +363,67 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     assert layer["colour"] == 0.8
     for k in ("dials", "centre", "hairline"):
         assert layer["draw"][k] == default_rule("freckles")[k]
-    for bad in ({"colour": 1.5}, {"uneven": -0.1}):
+    for bad in ({"colour": 2.6}, {"uneven": -0.1}):
         r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
         assert r.status_code == 422, (bad, r.text)
     moles = _make_moles(env, env.Birch, env.picture)
     r = env.client.patch(_url(env.Birch, f"/layers/{moles['id']}"), json={"size": 0.5})
     assert r.status_code == 422, r.text
+
+
+def test_every_freckle_preset_saves_as_given(env):
+    limits = env.client.get(_url(env.Birch)).json()["limits"]
+    presets = limits["freckle_presets"]
+    assert list(presets) == ["subtle", "mild", "medium", "full"]
+    lid = _freckle(env, env.Birch)
+    for name, values in presets.items():
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=values)
+        assert r.status_code == 200, (name, r.text)
+        view = next(
+            x
+            for x in env.client.get(_url(env.Birch)).json()["layers"]
+            if x["id"] == lid
+        )
+        assert {k: view[k] for k in values} == values, name
+
+
+def test_a_freckle_layer_takes_the_paler_and_edges_dials(env):
+    lid = _freckle(env, env.Birch)
+    limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
+    assert limits["paler"] == [0.0, 1.0, 0.0] and limits["edges"] == [0.0, 1.0, 0.5]
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{lid}"), json={"paler": 0.6, "edges": 0.2}
+    )
+    assert r.status_code == 200, r.text
+    view = next(
+        x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
+    )
+    assert (view["paler"], view["edges"]) == (0.6, 0.2)
+    for bad in ({"paler": 1.2}, {"edges": -0.1}):
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
+        assert r.status_code == 422, (bad, r.text)
+
+
+def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
+    lid = _freckle(env, env.Birch)
+    limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
+    assert limits["sizes_mm"] == [0.2, 5.0, [0.3, 3.5]]
+
+    def view():
+        return next(
+            x
+            for x in env.client.get(_url(env.Birch)).json()["layers"]
+            if x["id"] == lid
+        )
+
+    assert view()["sizes_mm"] == [0.3, 3.5]  # a new layer has the default ends
+    ends = {"sizes_mm": [0.4, 3.0], "darkness": [0.05, 0.3], "colours": [0.2, 0.7]}
+    r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=ends)
+    assert r.status_code == 200, r.text
+    assert {k: view()[k] for k in ends} == ends
+    for bad in ({"sizes_mm": [2.0, 1.0]}, {"darkness": [0.0, 0.9]}, {"colours": [0.1]}):
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
+        assert r.status_code == 422, (bad, r.text)
 
 
 def _map_files(env, cid):
@@ -1001,16 +1068,13 @@ def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):
     assert layer["id"] in _applied(env, out)
     assert layer["id"] not in _applied(env, env.picture)
 
-    # The output's own face, as face extraction would find it. It is made a picture with the record that is not a
-    # result (as a filtered copy of a result is): a run on a result draws on its original instead.
-    def add_face(session):
-        session.add(
-            Face(picture_id=out, face_index=0, character_id=env.Alder, bbox=BOX)
-        )
+    # The output has its original's faces already (the plugin keeps faces). It is made a picture with the record
+    # that is not a result (as a filtered copy of a result is): a run on a result draws on its original instead.
+    def not_a_result(session):
         session.delete(session.get(SkinDetailRender, out))
         session.commit()
 
-    env.server.vault.db.run_task(add_face)
+    env.server.vault.db.run_task(not_a_result)
 
     def preview(choice):
         return env.client.post(
@@ -1165,6 +1229,21 @@ def test_applying_from_a_result_draws_on_the_original_and_replaces_the_result(
     assert again["output_picture_ids"] == [second]
     assert again["replaced_picture_ids"] == []
     assert not _deleted(env, second)
+
+
+def test_a_result_has_its_originals_people_as_soon_as_it_is_made(env, renders):
+    # Waiting for face detection left a person's grid showing the old stack leader for seconds.
+    [second] = renders.second_run["created_picture_ids"]
+
+    def faces(session, picture_id):
+        return sorted(
+            (f.face_index, f.character_id, f.bbox_)
+            for f in session.exec(select(Face).where(Face.picture_id == picture_id))
+        )
+
+    got = env.server.vault.db.run_task(faces, second)
+    assert got == env.server.vault.db.run_task(faces, env.picture)
+    assert {env.Alder, env.Birch} <= {c for _, c, _ in got}
 
 
 def test_a_result_names_its_original_and_the_original_names_none(env, renders):

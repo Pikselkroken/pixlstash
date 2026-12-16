@@ -29,7 +29,7 @@ import numpy as np
 
 from . import geometry as G
 from . import skin_map as SM
-from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, MAX_BLEMISHES
+from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, FRECKLE_RANGES, MAX_BLEMISHES
 
 # ---- the map's constants (they set the stored map's pixels) ----------------------------------------------------
 
@@ -87,7 +87,7 @@ def _extension_masks():
     for k, loop in SM.LOOPS.items():
         f = np.zeros_like(feat)
         cv2.fillPoly(f, [(G.UV_PX[loop] + _PAD).astype(np.int32)], 1)
-        feat |= cv2.dilate(f, np.ones((SM.FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
+        feat |= cv2.dilate(f, SM.pad_kernel(k))
     return ext > 0, feat > 0, fade
 
 
@@ -238,6 +238,7 @@ def freckle_maps(seed):
     lab = ext[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP].copy()
     fields = dict(
         {k: lim[2] for k, lim in FRECKLE_LIMITS.items()},
+        **{k: list(lim[2]) for k, lim in FRECKLE_RANGES.items()},
         seeds=_seeds(seed),
         map=dict(master_blur_map_px=float(P["layer_blur_map_px"])),
     )

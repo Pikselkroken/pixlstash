@@ -38,6 +38,7 @@ from pixlstash.skin_detail import skin_map as SM
 from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
+    FRECKLE_RANGES,
     MAX_BLEMISHES,
     MAX_MOLES,
     pin_freckle_rule,
@@ -115,6 +116,11 @@ class LayerPatch(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
+    sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     moles: Optional[list[dict[str, Any]]] = Field(default=None, max_length=MAX_MOLES)
     picture_id: Optional[int] = None
     face_id: Optional[int] = None
@@ -152,6 +158,11 @@ class LayerDraft(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
+    sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
     light_angle: Optional[float] = None
@@ -619,12 +630,12 @@ def create_router(server) -> APIRouter:
                 raise ValueError("Only a mole layer has moles.")
             dials = {
                 k: getattr(body, k)
-                for k in FRECKLE_LIMITS
+                for k in (*FRECKLE_LIMITS, *FRECKLE_RANGES)
                 if getattr(body, k) is not None
             }
             if dials and kind != "freckles":
                 raise ValueError(
-                    "Only a freckle layer has amount, nose, size, uneven and colour."
+                    "Only a freckle layer has amount, nose, size, uneven, colour, paler, edges and the size, darkness and colour ends."
                 )
             if (
                 body.count is not None
