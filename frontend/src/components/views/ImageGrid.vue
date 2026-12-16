@@ -1554,6 +1554,7 @@ import {
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
+import { changedOnlyAt } from "../../utils/gridSelection.js";
 import { useVirtualScroll } from "../../composables/useVirtualScroll.js";
 import {
   rowOfIndex,
@@ -7864,7 +7865,7 @@ function fetchThumbnailsForRangeNow(start, end, reason = "manual-now") {
   void fetchThumbnailsBatch(safeStart, safeEnd, { reason, force: true });
 }
 
-function _resetGridState() {
+function _resetGridState({ keepSelection = false } = {}) {
   gridReady.value = false;
   emptyStateDelayPassed.value = false;
   resetThumbnailState();
@@ -7873,9 +7874,53 @@ function _resetGridState() {
   expandedStackIds.value = new Set();
   expandedStackMembers.value = new Map();
   expandedStackLoading.value = new Set();
-  selectedImageIds.value = [];
-  lastSelectedImageId.value = null;
+  if (!keepSelection) {
+    selectedImageIds.value = [];
+    lastSelectedImageId.value = null;
+  }
+  // The keyboard cursor is a grid index, and the grid is about to be rebuilt.
+  // Arrow keys start again from the first selected picture.
+  cursorIdx.value = null;
   initialRender.value = true;
+}
+
+// The view watcher's sources that only reorder the same pictures: the sort,
+// its direction and the person a "Similarity to" sort compares against.
+const SORT_ONLY_WATCH_INDICES = [10, 11, 12];
+
+/**
+ * After a new sort (#3823): drop selected pictures the rebuilt grid does not
+ * show, such as members of a stack the reset closed, so an action on the
+ * selection never reaches a picture the user cannot see. Then bring the
+ * chosen picture into view at its new place, with the keyboard cursor on it.
+ */
+function followSelectionAfterSort({ reveal = true } = {}) {
+  const shown = gridCardById.value;
+  const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
+  if (kept.length !== selectedImageIds.value.length) {
+    selectedImageIds.value = kept;
+  }
+  if (
+    lastSelectedImageId.value != null &&
+    !shown.has(String(lastSelectedImageId.value))
+  ) {
+    lastSelectedImageId.value = null;
+  }
+  if (!reveal || !kept.length) return;
+  // The picture last clicked, else the first selected one in the new order.
+  const keptIds = new Set(kept.map(String));
+  const anchor = lastSelectedImageId.value;
+  const idx = allGridImages.value.findIndex((img) =>
+    anchor != null
+      ? String(img?.id) === String(anchor)
+      : keptIds.has(String(img?.id)),
+  );
+  if (idx < 0) return;
+  cursorIdx.value = idx;
+  void nextTick(() => {
+    scrollCursorIntoView(idx, { center: true });
+    recalculateVisibleRange();
+  });
 }
 
 watch(
@@ -7928,7 +7973,12 @@ watch(
       dropSearchesForViewChange(next[0], next[1]);
     }
     if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
-    _resetGridState();
+    // A new sort mostly shows the same pictures in a new order, so the
+    // selection stays, and the pictures it no longer shows drop out of it once
+    // the grid is rebuilt (a "Similarity to" sort can show fewer). Anything
+    // else here starts again with nothing selected.
+    const sortOnly = changedOnlyAt(next, prev, SORT_ONLY_WATCH_INDICES);
+    _resetGridState({ keepSelection: sortOnly });
     updateSelectedGroupName();
     // The counts read only the person, the sets and the project (indices 0-2,
     // 7 and 8); a set-overlap view's count is written by the grid fetch below.
@@ -7936,7 +7986,20 @@ watch(
       fetchAllPicturesCount();
     }
     debouncedFetchAllGridImages.cancel();
-    fetchAllGridImages({ force: true, showProgress: true });
+    const fetchKey = buildGridFetchKey();
+    const fetched = fetchAllGridImages({ force: true, showProgress: true });
+    if (sortOnly) {
+      fetched.then((result) => {
+        // A newer view change owns the grid now, and it prunes or clears the
+        // selection itself. Under the lightbox the rows wait until it closes,
+        // and closing it selects the picture it ended on.
+        if (fetchKey !== buildGridFetchKey() || lightboxOpen.value) return;
+        // A failed load still prunes, to what it left on screen.
+        if (result?.success || result?.error) {
+          followSelectionAfterSort({ reveal: result.success === true });
+        }
+      });
+    }
   },
 );
 

@@ -155,6 +155,18 @@ describe("useGridFetch: the first load lands under an open lightbox", () => {
     expect(refs.pendingLightboxGridRefresh.value).toBe(false);
   });
 
+  it("answers success once the streamed grid is complete", async () => {
+    const pics = [{ id: 11 }, { id: 12 }, { id: 13 }];
+    getPictureCount.mockResolvedValue({ count: pics.length });
+    streamPictures.mockResolvedValue({ pictures: pics });
+    const { grid, refs } = makeHarness();
+
+    const outcome = await grid.fetchAllGridImages({ force: true });
+
+    expect(outcome).toEqual({ success: true, fetchMode: "stream", error: null });
+    expect(refs.allGridImages.value.map((r) => r.id)).toEqual([11, 12, 13]);
+  });
+
   it("writes a search's rows to the grid, not to the parked list", async () => {
     searchPictures.mockResolvedValue([{ id: 1 }, { id: 2 }]);
     const { grid, refs } = makeHarness({ lightboxOpen: true });

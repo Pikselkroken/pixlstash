@@ -457,6 +457,18 @@ Order still counts: overlap and difference views tell `[1,2]` from `[2,1]`.
 "re-sorted" pills only when the click goes somewhere else, because a click the
 grid ignores must not drop pills it would otherwise never act on.
 
+**A sort-only change keeps the selection (#3823).** When only the sort, its
+direction or the "Similarity to" person moved (`changedOnlyAt` over the
+watcher's sort indices), `_resetGridState({ keepSelection: true })` leaves the
+selection alone. Once the forced fetch answers for the same fetch key,
+`followSelectionAfterSort` drops the selected ids the rebuilt grid does not
+show (members of a stack the reset closed, pictures a "Similarity to" sort
+leaves out, everything after a load that failed with nothing on screen). On
+success it also puts the cursor on the last-clicked picture (else the first
+selected one) and centres it. Under the lightbox it does nothing: the rows are
+parked, and closing the lightbox selects the picture it ended on. Every other change still
+clears the selection, and every reset drops the cursor, which is a grid index.
+
 Every way out of the lightbox returns to the picture it ended on, selected and
 **centred** (`scrollCursorIntoView(idx, { center: true })`, then an immediate
 `recalculateVisibleRange()` so its thumbnails are requested without waiting for

@@ -1656,7 +1656,9 @@ export function useGridFetch(
           getNowMs() - postProcessStartedAt,
         );
         fetchSucceeded = true;
-        return;
+        // The same answer as the other paths: a caller waits on this to act
+        // on the finished grid (#3823).
+        return { success: true, fetchMode, error: null };
       }
 
       if (fetchAllGridImages.lastRequestId !== requestId) {
