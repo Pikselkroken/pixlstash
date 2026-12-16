@@ -9312,7 +9312,10 @@ inside its lightboxes, so the rail is empty on `/studio`.
   camera's `view`, any of its pictures) is the stage, picked in the camera
   band under the toolbar with the shot and the `hold` (three media-only
   `Segmented` tracks, names in their tooltips; past six pictures a "+n"
-  menu), each person and prop a box dragged into
+  menu). The band offers only what the shot will say: the 3D-figure route
+  hides the shot and the `hold`, and a laid-out still (the location pictured,
+  anything unheld in a box) hides the shot unless the still workflow's
+  pre-flight reads `box_lines`. Each person and prop is a box dragged into
   place and sized from its corner. The inspector shows the selection in
   `<details>` groups. Shoot pre-flights the chosen workflow for its picture
   inputs, asks the scene for a shot with that many references, runs it, and

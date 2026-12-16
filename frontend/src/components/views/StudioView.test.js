@@ -1563,7 +1563,9 @@ describe("a scene", () => {
     const overview = structuredClone(OVERVIEW);
     overview.locations[0].picture_ids = [31, 32, 33, 34, 35, 36, 37, 38];
     api.getStudioOverview.mockResolvedValue(overview);
-    api.getScene.mockResolvedValue({ ...SCENE, camera: { shot: "medium", view: 6 } });
+    // Nobody in a box, so the shot size is said.
+    const unboxed = SCENE.cast.map((m) => ({ ...m, box: null }));
+    api.getScene.mockResolvedValue({ ...SCENE, cast: unboxed, camera: { shot: "medium", view: 6 } });
     api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
     const wrapper = await mountAt("/studio?open=scene:1");
     await flushPromises();
@@ -1590,6 +1592,38 @@ describe("a scene", () => {
     await radios("scene-hold")[1].trigger("click");
     await flushPromises();
     expect(api.patchScene.mock.calls.at(-1)[1].camera).toMatchObject({ shot: "medium", view: 7, hold: "near" });
+  });
+
+  it("offers only the camera choices the shot will say", async () => {
+    const radios = (wrapper, id) => wrapper.findAll(`[data-testid="${id}"] [role="radio"]`);
+    // Laid out (the location pictured, people in boxes): the boxes frame it.
+    let wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(radios(wrapper, "scene-shot")).toHaveLength(0);
+    expect(radios(wrapper, "scene-view").length).toBeGreaterThan(0);
+    expect(radios(wrapper, "scene-hold")).toHaveLength(3);
+    wrapper.unmount();
+
+    // A model that reads box lines still says the shot size.
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [{ picture_inputs: [{ slot_label: "Picture 1", input_name: "image", mode: "fill", box_lines: true }] }],
+    });
+    wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(radios(wrapper, "scene-shot")).toHaveLength(3);
+    wrapper.unmount();
+
+    // The 3D-figure route says neither, boxed or not.
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:figures", name: "Qwen-Image 2.1 3D Figures Scene (PixlStash)", built_in: true, type: null, reference_inputs: 0 }],
+    });
+    api.getFiguresStatus.mockResolvedValue({ installed: true, installing: false, error: null, size_mb: 500, running: false });
+    api.getScene.mockResolvedValue({ ...SCENE, cast: SCENE.cast.map((m) => ({ ...m, box: null })) });
+    wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(radios(wrapper, "scene-shot")).toHaveLength(0);
+    expect(radios(wrapper, "scene-hold")).toHaveLength(0);
+    expect(radios(wrapper, "scene-view").length).toBeGreaterThan(0);
   });
 
   it("keeps handing a shoot's runs to the scene when the first hand-over fails", async () => {

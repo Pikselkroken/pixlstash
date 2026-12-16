@@ -58,8 +58,13 @@
       <!-- The camera band: how close, from which of the location's pictures,
            and how far the camera may move from it. Pictures only; each name
            is its tooltip and its radio's name. -->
-      <div v-if="draft" class="scene-camera" data-testid="scene-camera">
+      <div
+        v-if="draft && (showShot || viewOptions.length)"
+        class="scene-camera"
+        data-testid="scene-camera"
+      >
         <Segmented
+          v-if="showShot"
           v-model="draft.camera.shot"
           variant="media"
           :options="SHOTS"
@@ -91,7 +96,7 @@
           </template>
         </Segmented>
         <template v-if="viewOptions.length">
-          <span class="scene-camera__div" aria-hidden="true"></span>
+          <span v-if="showShot" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
             :model-value="draft.camera.view"
             variant="media"
@@ -143,8 +148,9 @@
             </template>
           </Segmented>
           <!-- The hold is how far from the picture: no picture, nothing to hold. -->
-          <span class="scene-camera__div" aria-hidden="true"></span>
+          <span v-if="showHold" class="scene-camera__div" aria-hidden="true"></span>
           <Segmented
+            v-if="showHold"
             v-model="draft.camera.hold"
             variant="media"
             :options="HOLDS"
@@ -1722,18 +1728,24 @@ watch(showOutlines, (on) => {
     console.warn("Couldn't keep the Studio's box outline choice; it resets on reload", e);
   }
 });
-// The workflow's own size, as its pre-flight reports its canvas.
+// The workflow's own size, as its pre-flight reports its canvas, and whether
+// it reads box lines (Krea 2 BBOX), as `shoot` asks it.
 const ownMegapixels = ref(null);
+const stillReadsBoxes = ref(false);
 watch(
   () => stillWorkflow.value,
   async (id) => {
     ownMegapixels.value = null;
+    stillReadsBoxes.value = false;
     if (!id) return;
     try {
       const check = await preflightWorkflowRun({ workflow_id: id, count: 1, prompt: "a scene" }, { cached: true });
       if (stillWorkflow.value !== id) return;
       const canvas = (check?.groups || []).map((g) => g.canvas).find(Boolean);
       ownMegapixels.value = canvas?.megapixels ?? null;
+      stillReadsBoxes.value = (check?.groups || [])
+        .flatMap((g) => g.picture_inputs || [])
+        .some((input) => input.mode !== "fixed" && input.box_lines);
     } catch (e) {
       console.warn("Couldn't read the workflow's own frame size", id, e);
     }
@@ -1950,6 +1962,16 @@ async function shoot(kind, fromPictureId = null) {
 const figuresRoute = computed(() =>
   isFiguresWorkflow(cards.value.find((c) => c.id === stillWorkflow.value)),
 );
+// The camera band offers only what the shot will say (services/studio.py).
+// The 3D-figure route says neither: it draws over the location picture from
+// its own camera. A laid-out still (the location pictured, something unheld
+// in a box) does not say the shot size, since the boxes frame it, unless the
+// model reads box lines.
+const laidOut = computed(
+  () => !!stageUrl.value && [...draft.value.cast, ...draft.value.props].some((e) => e.box && e.held_by == null),
+);
+const showShot = computed(() => !figuresRoute.value && (!laidOut.value || stillReadsBoxes.value));
+const showHold = computed(() => !figuresRoute.value);
 const figures = ref(null);
 const figureJob = ref(null);
 let figureTimer = null;
