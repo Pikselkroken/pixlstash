@@ -1951,12 +1951,29 @@ combined, 0 pixels different.
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
-  take Size 0.3-3.5 mm, Darkness 0.03-0.16 and Colour 0.3-1.1 (Colour now reaches 2.5, and its warm end's hue is
-  48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
+  take Medium's Size 0.3-3.5 mm, Darkness 0.018-0.1 and Colour 0.3-1.0 (Colour now reaches 2.5, and its warm end's
+  hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   Three presets, `layers.FRECKLE_PRESETS` (Mild, Medium, Full-on), are slider values fitted so the layer measures
-  like three of those photos (2.5, 6.5 and 12.5 freckles per cm2; Amount 11, 20 and 40). Medium is the default of
+  like three of those photos (2.5, 6.5 and 12.5 freckles per cm2; Amount 11, 20 and 40). Their darkness is fitted
+  relative to each picture's own skin: from the skin's median lightness (the top-hat's baseline rests on the
+  texture's light bumps, so a textured photo's freckles read darker than they look), above the higher of the two
+  pictures' noise thresholds, with the render scaled to the photo's px/mm. Medium is the default of
   a new layer. `GET .../skin-detail` gives them in `limits.freckle_presets`; the editor shows them as buttons with
   Custom, which any slider move selects. Nothing about a preset is stored on the layer.
+- **Heavily freckled faces get a haze and bunch** (the freckle rule's `haze` and `bunch` entries). The haze
+  (`layers.haze_drop`) is a mottle of 1.5 mm blobs and 0.4 mm specks that only darkens, weighted by the measured
+  density, tinted at the colour dial's value `haze.colour`, and grown in proportion to Amount (full at the top).
+  Under it a 0.8 mm noise gives the skin texture, lighter and darker by an L* sd of `texture_l` at the top amount:
+  our pictures' skin had about half the texture of real skin's median. The bunch entry drops the minimum gap
+  between program freckles (`min_gap_mm`; the old 2.5 mm gap spaced them more evenly than random and halved the
+  dense parts' share of the measured density) and sets the uneven dial's clumping field (`cluster`, `cluster_mm`),
+  divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
+  A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **A freckle's colour levels off as it darkens** (`layers.COLOUR_KNEE_L`, code, so saved layers change too).
+  `colour.apply_drop(knee=...)` moves a* and b* by the tint per unit of knee x (1 - exp(dL* / knee)) instead of
+  dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
+  while faint and 0.35 at their darkest; without the knee the darkest of ours were the most saturated, and read
+  red. The colour swatches use the same knee.
 - **Freckles gather toward the middle of the face** (the freckle rule's `centre` entry, research idea 64). The
   program freckles outside the nose dial come from one pool of `pool_f` x the full face's count, scattered over every
   face part by skin area x w, where w is a Gaussian of the distance from the nose's middle (vertex 197; 40 mm

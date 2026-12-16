@@ -613,7 +613,9 @@ def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
         and (large / small).max() <= 2.0 + 1e-9  # no freckle grows past twice its size
     )
 
-    # Uneven takes away the 2.5 mm minimum gap, so freckles now sit closer than 1.5 mm, where none did.
+    # Uneven takes away the 2.5 mm minimum gap of a layer saved before the bunch entry, so freckles now sit
+    # closer than 1.5 mm, where none did.
+    rule = _without({"draw": rule}, "bunch")["draw"]
     mm = SM.mm_per_map_px()
 
     def close(m):
@@ -651,8 +653,9 @@ def test_the_colour_swatches_warm_with_the_dial_and_follow_the_stored_rule():
             float
         )
 
-    grey, warm = lab(swatches[0]), lab(swatches[-1])
-    # OpenCV's 8-bit a* and b* are offset by 128; colour 1 is more colourful and more yellow than colour 0.
+    # The slider's top (2.5), where its swatches end. OpenCV's 8-bit a* and b* are offset by 128; the top is more
+    # colourful and more yellow than colour 0. (A swatch is deep, so its colour has levelled off by colour 1.)
+    grey, warm = lab(swatches[0]), lab(L.freckle_swatches(rule, 2.5)[-1])
     assert (
         np.hypot(warm[1] - 128, warm[2] - 128)
         > np.hypot(grey[1] - 128, grey[2] - 128) + 3
@@ -1034,11 +1037,111 @@ def test_large_ones_paler_and_the_edges_dial():
 
 
 def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when_changed():
-    layer = _without(_layers("0" * 64)[0], "measured")
+    layer = _without(_layers("0" * 64)[0], "measured", "haze", "bunch")
     check_layer(layer)
     L.pin_freckle_rule(layer)
-    assert layer["draw"]["measured"] == default_rule("freckles")["measured"]
+    today = default_rule("freckles")
+    assert all(layer["draw"][k] == today[k] for k in ("measured", "haze", "bunch"))
     check_layer(layer)
+
+
+def _bunching(rule, seeds=(1, 2, 3)):
+    """Full-on's program freckles over seeds: the dense parts' density over the sparse parts' as a share of the
+    measured density's, and the cheeks' Clark-Evans ratio (1 random, below 1 bunched)."""
+    parts, area = SM.part_masks(), SM.area()
+    yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
+    w = L.face_weight(xx, yy, rule)
+
+    def union(names):
+        return np.any([parts[p] for p in names], axis=0)
+
+    dense, sparse = (
+        union(["inner cheek", "under eye"]),
+        union(["wing", "lower side", "chin"]),
+    )
+    cheek = union(["inner cheek", "outer cheek", "cheek rest", "under eye"])
+
+    def mean_w(m):
+        return float((w * area)[m].sum() / area[m].sum())
+
+    mm, cheek_mm2 = (
+        float(np.median(SM.mm_per_map_px()[cheek])),
+        100 * float(area[cheek].sum()),
+    )
+    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    n_dense = n_sparse = 0
+    ce = []
+    for seed in seeds:
+        mk = face_marks(40.0, seed, seed + 1, rule, dials)
+        uv = np.clip(np.round(mk[:, :2]).astype(int), 0, G.MAP - 1)
+        n_dense += dense[uv[:, 1], uv[:, 0]].sum()
+        n_sparse += sparse[uv[:, 1], uv[:, 0]].sum()
+        pts = mk[cheek[uv[:, 1], uv[:, 0]], :2] * mm
+        d = np.hypot(*(pts[:, None] - pts[None]).transpose(2, 0, 1))
+        np.fill_diagonal(d, np.inf)
+        ce.append(d.min(1).mean() / (0.5 / np.sqrt(len(pts) / cheek_mm2)))
+    got = (n_dense / area[dense].sum()) / (n_sparse / area[sparse].sum())
+    return got / (mean_w(dense) / mean_w(sparse)), float(np.mean(ce))
+
+
+def test_freckles_bunch_without_moving_the_measured_density():
+    """Real heavily freckled faces bunch (Clark-Evans 0.64-0.67). The old 2.5 mm gap spaced freckles more evenly
+    than random and, by refusing the crowded parts, halved the dense parts' share of the measured density; the
+    bunch entry has no gap and a clumping field that averages 1 over a few mm."""
+    rule = default_rule("freckles")
+    share, ce = _bunching(rule)
+    assert share > 0.8 and ce < 0.95, (share, ce)
+    old_share, old_ce = _bunching(_without({"draw": rule}, "bunch")["draw"])
+    assert old_share < 0.6 and old_ce > 1.3, (old_share, old_ce)
+    # The clumping field moves freckles only within a few mm: averaged over twice its spread it is about 1
+    # everywhere (within 0.23 at the 95th percentile; 3.2 without the averaging).
+    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    cluster = L._vary(7, dials, rule)["cluster"]
+    mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
+    local = cv2.GaussianBlur(cluster, (0, 0), 2 * rule["bunch"]["spread_mm"] / mm)
+    inner = local[200:-200, 200:-200]
+    assert (
+        cluster.max() > 5 * cluster.min()
+        and np.percentile(np.abs(inner - 1), 95) < 0.35
+    )
+
+
+def test_the_haze_only_darkens_grows_with_the_amount_and_stays_on_skin():
+    rule = default_rule("freckles")
+    drop, grain = L.haze_drop(7, 40.0, rule)
+    half, half_grain = L.haze_drop(7, 20.0, rule)
+    assert drop.min() >= 0.0 and drop.max() > 3.0
+    np.testing.assert_allclose(half, drop / 2, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(half_grain, grain / 2, rtol=1e-5, atol=1e-6)
+    # The texture under it goes both ways, about evenly, at its sd on skin.
+    on = SM.skin_mask() > 0.99
+    g = grain[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP][on]
+    assert abs(float(g.mean())) < 0.1 and 0.5 < float(g.std()) < 1.1
+    # Nothing off the face map's skin.
+    off = np.ones(drop.shape, bool)
+    off[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = SM.skin_mask() == 0.0
+    assert not drop[off].any() and not grain[off].any()
+
+
+def test_a_freckles_colour_levels_off_as_it_darkens():
+    """Real freckles gain chroma at about 0.56 per unit of darkening while faint and 0.35 at their darkest."""
+    skin = np.full((1, 2, 3), (150, 170, 200), np.uint8)
+    D = np.array([[0.04, 0.45]])
+    tint = L.freckle_tint(default_rule("freckles"), 1.0)
+
+    def chroma_per_dl(knee):
+        lab0, lab1 = (
+            cv2.cvtColor(x, cv2.COLOR_BGR2LAB).astype(float)[0]
+            for x in (skin, apply_drop(skin, D, tint, knee=knee))
+        )
+        d = lab1 - lab0
+        return np.hypot(d[:, 1], d[:, 2]) / -d[:, 0]
+
+    straight, levelled = chroma_per_dl(None), chroma_per_dl(L.COLOUR_KNEE_L)
+    assert abs(levelled[0] - straight[0]) < 0.15 * straight[0]  # faint: as before
+    assert (
+        levelled[1] < 0.6 * straight[1]
+    )  # deep: much less colour per unit of darkening
 
 
 def test_the_centre_rule_draws_todays_count_and_gathers_toward_the_middle():

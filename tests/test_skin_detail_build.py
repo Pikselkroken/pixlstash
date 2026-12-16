@@ -234,8 +234,9 @@ def test_the_placement_grid_puts_the_freckles_where_it_says(scene):
     assert corr(grid) > 0.45 and corr(grid) > max(others) + 0.2, (corr(grid), others)
 
 
-def _applied(scene, tmp_path, amount=None, nose=None):
-    """The scene's picture with its freckle maps saved, reloaded and applied the way the plugin applies them."""
+def _applied(scene, tmp_path, amount=None, nose=None, texture_l=None):
+    """The scene's picture with its freckle maps saved, reloaded and applied the way the plugin applies them.
+    texture_l: None, or the haze's skin texture in its place."""
     path = tmp_path / "freckles.npz"
     sha = save_maps(path, scene["lab"], scene["ext"])
     f = scene["fields"]
@@ -246,6 +247,8 @@ def _applied(scene, tmp_path, amount=None, nose=None):
         seeds=f["seeds"],
         map=dict(sha256=sha, master_blur_map_px=f["map"]["master_blur_map_px"]),
     )
+    if texture_l is not None:
+        layer["draw"]["haze"]["texture_l"] = texture_l
     check_layer(layer)
     return apply(
         scene["img"], [scene["lm"]], [StackEntry(layer, 1.0, load_maps(path, sha))]
@@ -267,14 +270,21 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     assert np.array_equal(out[far], img[far])
 
 
-def test_a_freckle_layer_never_lightens_the_skin(scene, tmp_path):
-    # The map is high-passed; drawn whole, its lighter half was a crust of pale flecks between the freckles.
-    out, _ = _applied(scene, tmp_path)
+def test_a_freckle_layer_lightens_the_skin_only_by_its_texture(scene, tmp_path):
+    # The map is high-passed; drawn whole, its lighter half was a crust of pale flecks between the freckles. Only
+    # the haze's skin texture may lighten, and only a little.
+    def lightened(texture_l):
+        out, _ = _applied(scene, tmp_path, amount=40.0, texture_l=texture_l)
+        lab = [
+            cv2.cvtColor(x, cv2.COLOR_BGR2LAB)[..., 0].astype(int)
+            for x in (out, scene["img"])
+        ]
+        return lab[0] - lab[1]
 
-    def lightness(bgr):
-        return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)[..., 0].astype(int)
-
-    assert (lightness(out) - lightness(scene["img"])).max() <= 1
+    assert lightened(0.0).max() <= 1
+    textured = lightened(None)
+    # OpenCV's 8-bit L is L* x 2.55: at most about 2.5 L* lighter, on under 1 % of the picture.
+    assert 1 < textured.max() <= 6 and (textured > 1).mean() < 0.01
 
 
 def test_a_freckle_layer_at_no_amount_leaves_the_skin_as_it_was(scene, tmp_path):
