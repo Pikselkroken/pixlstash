@@ -214,6 +214,10 @@ describe("SkinDetailLayerEditor", () => {
     expect([draft.amount, draft.sizes_mm, draft.darkness, draft.colours]).toEqual([35, [0.2, 2], [0.1, 0.4], [0.8, 2.5]]);
     await wrapper.get('[data-testid="skin-layer-amount"]').setValue(30);
     expect(on()).toBe("Custom");
+    // The research behind the presets is a page on the website, opened outside the app.
+    const about = wrapper.get('[data-testid="skin-layer-presets-about"]');
+    expect(about.attributes("href")).toBe("https://pixlstash.dev/freckle-distributions.html");
+    expect([about.attributes("target"), about.text()]).toEqual(["_blank", expect.stringContaining("pixlstash.dev")]);
   });
 
   it("places a mole where the face is clicked without a separate add button", async () => {

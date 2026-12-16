@@ -117,6 +117,17 @@
         class="skin-layer__presets"
         data-testid="skin-layer-presets"
       />
+      <a
+        v-if="presetOptions"
+        class="skin-layer__about"
+        :href="FRECKLE_RESEARCH_URL"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="skin-layer-presets-about"
+      >
+        How these were measured · pixlstash.dev
+        <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
+      </a>
       <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
         <span>{{ dial.label }}</span>
         <output>
@@ -450,6 +461,8 @@ watch(
 
 // The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
 const PRESET_LABELS = { mild: "Mild", medium: "Medium", full: "Full-on" };
+// The research the presets were fitted from, on the website: opens outside the app.
+const FRECKLE_RESEARCH_URL = "https://pixlstash.dev/freckle-distributions.html";
 const presetOptions = computed(() => {
   const presets = props.limits.freckle_presets;
   if (!presets || !Object.keys(presets).length) return null;
@@ -760,7 +773,17 @@ function save() {
 
 /* A freckle row: the name and the value on one line, the slider the panel's full width below. */
 .skin-layer__presets {
+  margin-bottom: var(--space-1);
+}
+
+.skin-layer__about {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   margin-bottom: var(--space-2);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: var(--text-xs);
+  text-decoration: underline;
 }
 
 .skin-layer__field--stacked {
