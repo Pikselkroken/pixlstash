@@ -117,17 +117,23 @@
         class="skin-layer__presets"
         data-testid="skin-layer-presets"
       />
-      <a
-        v-if="presetOptions"
-        class="skin-layer__about"
-        :href="FRECKLE_RESEARCH_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-        data-testid="skin-layer-presets-about"
-      >
-        How these were measured · pixlstash.dev
-        <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
-      </a>
+      <p v-if="presetOptions" class="skin-layer__about">
+        <a :href="FRECKLE_RESEARCH_URL" target="_blank" rel="noopener noreferrer" data-testid="skin-layer-presets-about">
+          How these were measured · pixlstash.dev
+          <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
+        </a>
+        <span aria-hidden="true">·</span>
+        <a
+          :href="FRECKLE_RESEARCH_PDF"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="The measurements as a PDF, on pixlstash.dev"
+          data-testid="skin-layer-presets-pdf"
+        >
+          PDF
+          <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
+        </a>
+      </p>
       <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
         <span>{{ dial.label }}</span>
         <output>
@@ -463,6 +469,7 @@ watch(
 const PRESET_LABELS = { mild: "Mild", medium: "Medium", full: "Full-on" };
 // The research the presets were fitted from, on the website: opens outside the app.
 const FRECKLE_RESEARCH_URL = "https://pixlstash.dev/freckle-distributions.html";
+const FRECKLE_RESEARCH_PDF = "https://pixlstash.dev/freckle-distributions.pdf";
 const presetOptions = computed(() => {
   const presets = props.limits.freckle_presets;
   if (!presets || !Object.keys(presets).length) return null;
@@ -777,12 +784,19 @@ function save() {
 }
 
 .skin-layer__about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-2);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: var(--text-xs);
+}
+.skin-layer__about a {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  margin-bottom: var(--space-2);
-  color: rgb(var(--v-theme-on-surface));
-  font-size: var(--text-xs);
+  color: inherit;
   text-decoration: underline;
 }
 

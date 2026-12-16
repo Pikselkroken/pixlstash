@@ -218,6 +218,13 @@ describe("SkinDetailLayerEditor", () => {
     const about = wrapper.get('[data-testid="skin-layer-presets-about"]');
     expect(about.attributes("href")).toBe("https://pixlstash.dev/freckle-distributions.html");
     expect([about.attributes("target"), about.text()]).toEqual(["_blank", expect.stringContaining("pixlstash.dev")]);
+    const pdf = wrapper.get('[data-testid="skin-layer-presets-pdf"]');
+    expect([pdf.attributes("href"), pdf.attributes("target"), pdf.attributes("rel"), pdf.text()]).toEqual([
+      "https://pixlstash.dev/freckle-distributions.pdf",
+      "_blank",
+      "noopener noreferrer",
+      expect.stringMatching(/^PDF\b/),
+    ]);
   });
 
   it("places a mole where the face is clicked without a separate add button", async () => {
