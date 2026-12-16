@@ -881,6 +881,185 @@ describe("SkinDetailSection: settings and body freckles", () => {
     expect(paint.loadSelection).toHaveBeenCalledWith(DOC);
   });
 
+  // Opening a result draws nothing: loading its layers is not a change the user made.
+  it("opening a result makes no redraw and no save", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] } },
+    });
+    mountSection();
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).not.toHaveBeenCalled();
+    expect(skinApi.putSkinPaint).not.toHaveBeenCalled();
+  });
+
+  // The area being edited is saved before the picture is left: the pause has not ended yet.
+  it("a picture switch saves the area being edited before it leaves the picture", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
+    const paint = fakePaint(DOC);
+    const wrapper = mountSection({ paint });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-edit-area"]').trigger("click");
+    paint.selection.value = DOC2;
+    await settle();
+    expect(skinApi.putSkinPaint).not.toHaveBeenCalled();
+    await wrapper.setProps({ picture: { id: 43, format: "jpg" } });
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenCalledWith(42, 3, { layer_id: 9, selection: DOC2, hidden: false });
+  });
+
+  // A redraw's answer is the result's spec from then on: the people it sent are what the result now holds.
+  it("a redraw tells the lightbox the people it sent, and that is what the next redraw starts from", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] } },
+    });
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(wrapper.emitted("redrawn")[0][0]).toEqual({ pictureId: 42, people: {} });
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(wrapper.emitted("redrawn")[1][0]).toEqual({
+      pictureId: 42,
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] } },
+    });
+  });
+
+  // One redraw at a time; a spec made while one is in flight waits, and only the newest of those runs next.
+  it("redraws run one at a time, and only the newest spec runs after the one in flight", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    let release;
+    skinApi.redrawSkinDetail.mockImplementationOnce(() => new Promise((r) => (release = r)));
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenCalledTimes(1);
+    await wrapper.get('[data-testid="skin-detail-eye-8"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    // The first is still out: nothing else has been sent.
+    expect(skinApi.redrawSkinDetail).toHaveBeenCalledTimes(1);
+    release({ picture_id: 42, drawn: 0, skipped: 0 });
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenCalledTimes(2);
+    expect(skinApi.redrawSkinDetail.mock.calls[1][1]).toEqual({
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] },
+    });
+  });
+
+  // A failed redraw is logged with the picture it was for, not dropped.
+  it("a failed redraw is logged with its picture", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    skinApi.redrawSkinDetail.mockRejectedValueOnce(new Error("no"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(log).toHaveBeenCalledWith("Couldn't redraw skin detail on picture 42", expect.any(Error));
+    log.mockRestore();
+  });
+
+  // A redraw asked for just before the section goes is sent when it goes, not dropped.
+  it("a redraw still in its pause is sent when the section is unmounted", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    expect(skinApi.redrawSkinDetail).not.toHaveBeenCalled();
+    mounted.splice(mounted.indexOf(wrapper), 1);
+    wrapper.unmount();
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["7"] },
+    });
+  });
+
+  // A redraw's answer becomes the result's spec: a person switched away and back reads the area as it now is.
+  it("after a redraw, switching person and back keeps the result's area hidden", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 4 }]);
+    // A fresh reading each time, as the server gives: a switch of person must reload the sets.
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets: JSON.parse(JSON.stringify(SETS)) }));
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, paint: { layer_id: 9, selection: DOC } } },
+    });
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-eye"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    wrapper.vm.onPersonPick(4);
+    await settle();
+    wrapper.vm.onPersonPick(3);
+    await settle();
+    expect(wrapper.get('[data-testid="skin-body-eye"]').attributes("aria-pressed")).toBe("true");
+  });
+
+  // On a result, Fill saves the area to the original, and the result is drawn again with it.
+  it("on a result, Fill saves the area to the original and redraws the result with it", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    const wrapper = mountSection({ paint: fakePaint(DOC) });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-fill"]').trigger("click");
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenCalledWith(41, 3, { layer_id: 9, selection: DOC, hidden: false });
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, paint: { layer_id: 9, selection: DOC, hidden: false } },
+    });
+  });
+
+  // On a result the area's eye is the result's own: it is sent hidden, and nothing is saved to the original.
+  it("on a result, the eye hides the area in the redraw and saves nothing", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, paint: { layer_id: 9, selection: DOC } } },
+    });
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-eye"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.putSkinPaint).not.toHaveBeenCalled();
+    expect(skinApi.redrawSkinDetail).toHaveBeenLastCalledWith(42, {
+      3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, paint: { layer_id: 9, selection: DOC, hidden: true } },
+    });
+  });
+
   // The area is the user's: a Mark made under Change, or a Mark cleared, never writes or deletes it.
   it("a Change selection and a cleared Mark leave the saved area untouched", async () => {
     skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
@@ -967,17 +1146,18 @@ describe("SkinDetailSection: settings and body freckles", () => {
     );
   });
 
-  // The preview and Apply carry the body fill only while it is on.
+  // The preview and Apply carry the body fill; a hidden one is sent with hidden: true.
   it("buildPeople carries the body area only while the body is on", async () => {
     skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
     const shown = mountSection({ paint: fakePaint() });
     await settle();
-    expect((await shown.vm.buildPeople())["3"].paint).toEqual({ layer_id: 9, selection: DOC });
+    expect((await shown.vm.buildPeople())["3"].paint).toEqual({ layer_id: 9, selection: DOC, hidden: false });
 
     skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: true }]);
     const hidden = mountSection({ paint: fakePaint() });
     await settle();
-    expect((await hidden.vm.buildPeople())["3"].paint).toBeUndefined();
+    // Hidden is sent, not dropped: the server keeps the area and draws nothing from it.
+    expect((await hidden.vm.buildPeople())["3"].paint).toEqual({ layer_id: 9, selection: DOC, hidden: true });
   });
 });
 

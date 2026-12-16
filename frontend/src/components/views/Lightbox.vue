@@ -1426,7 +1426,11 @@
                   { id: 4, label: '4' },
                 ]"
               />
-              <div v-if="resultSkin" class="lightbox-then" data-testid="lightbox-then">
+              <div
+                v-if="resultSkin && Object.keys(resultSkin.people).length"
+                class="lightbox-then"
+                data-testid="lightbox-then"
+              >
                 <div class="lightbox-then-head">
                   <label class="edit-check">
                     <input v-model="thenOn" type="checkbox" data-testid="lightbox-then-on" />
@@ -1462,6 +1466,7 @@
                 v-if="image?.id"
                 :picture="image"
                 :paint="paint"
+                @redrawn="onSkinRedrawn"
                 @run-plugin="(request) => emit('run-plugin', request)"
                 @preview="skinPreview = $event"
                 @preview-busy="skinPreviewBusy = $event"
@@ -1708,6 +1713,8 @@ const props = defineProps({
   // Signals the named pictures were turned (`orientation`) - a rotate, or the
   // undo/redo of one, from this tab or another.
   orientationUpdate: { type: Object, default: () => ({}) },
+  // Signals the named pictures' pixels were rewritten or moved (`pixels`, `file_path`).
+  pixelsUpdate: { type: Object, default: () => ({}) },
   // Signals a "Detect faces again" landed for the named pictures (`faces`).
   facesUpdate: { type: Object, default: () => ({}) },
   // Signals pictures were stacked, merged or unstacked in another tab or
@@ -1760,6 +1767,7 @@ const {
   detectionUpdate,
   textUpdate,
   orientationUpdate,
+  pixelsUpdate,
   facesUpdate,
   stackUpdate,
   resync,
@@ -3773,6 +3781,24 @@ function handleKeydown(e) {
   // screen, not only in its instruction box: after marking with the tools the
   // focus is on the picture or a tool. Not under an open menu or dialog: in
   // the workflow picker the highlighted row is not yet the chosen one.
+  // With What on Face, Ctrl+Enter is Detail face…: it runs a picked face, or starts the pick.
+  if (
+    e.key === "Enter" &&
+    (e.ctrlKey || e.metaKey) &&
+    !e.repeat &&
+    editWhat.value === "face" &&
+    inspectorShown.value &&
+    sidebarTab.value === "edit" &&
+    !document.querySelector(
+      ".v-overlay--active.v-menu, .v-overlay--active.v-dialog",
+    )
+  ) {
+    e.preventDefault();
+    if (facePick.state.active) facePick.confirm();
+    else toggleFacePick();
+    return;
+  }
+  // With What on Change, Ctrl+Enter is Run edit. On Skin it does nothing.
   if (
     e.key === "Enter" &&
     (e.ctrlKey || e.metaKey) &&
@@ -6768,7 +6794,7 @@ async function fetchLightboxMetadata(imageId) {
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
-    for (const field of ["pixel_sha", "orientation", "frame_count"]) {
+    for (const field of ["pixel_sha", "orientation", "frame_count", "file_path"]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
       }
@@ -7263,6 +7289,25 @@ onPictureSignal(facesUpdate, "named", fetchFaceBboxes);
 onPictureSignal(orientationUpdate, "named", (id) => {
   void refreshAfterTurn(id);
 });
+
+// New pixels, or a moved file (`updated` with `fields: ["file_path", "pixels"]`), from this tab or another: the
+// metadata carries the new file_path, and the `<img>` is read again under a new `p=` stamp.
+onPictureSignal(pixelsUpdate, "named", (id) => {
+  void refreshPicturePixels(id);
+});
+
+/** A redraw landed for the picture on screen: Then reads the spec it now holds, and the bitmap is read again. */
+function onSkinRedrawn({ pictureId, people }) {
+  if (resultSkin.value) resultSkin.value = { ...resultSkin.value, people };
+  void refreshPicturePixels(pictureId);
+}
+
+/** The picture's bytes changed under the same id: re-read its metadata, then show the new bitmap. */
+async function refreshPicturePixels(imageId) {
+  await fetchLightboxMetadata(imageId);
+  if (String(image.value?.id) !== String(imageId)) return;
+  pixelStamp.value += 1;
+}
 
 // Stacked, merged or unstacked in another tab or window. Every picture the
 // strip holds counts, not only the one on screen.

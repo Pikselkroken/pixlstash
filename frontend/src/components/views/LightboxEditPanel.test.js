@@ -1465,6 +1465,26 @@ describe("the Edit tab's What and Scope", () => {
     expect(wrapper.find("button.run").exists()).toBe(false);
   });
 
+  // Without ComfyUI the What track is still there: Face is disabled with its reason, and Change never shows Skin.
+  it("without ComfyUI, Face is disabled with its reason, Change shows no Skin, and Skin shows no Change", async () => {
+    const QUICK = '<div class="pane-quick">Quick changes</div>';
+    const wrapper = await mountPanel({
+      paint: fakePaint(),
+      comfyuiConfigured: false,
+      what: "change",
+      slots: { "quick-changes": QUICK, skin: SKIN },
+    });
+    expect(wrapper.find(".pane-quick").exists()).toBe(true);
+    expect(wrapper.find(".pane-skin").exists()).toBe(false);
+    const radios = wrapper.findAll('[data-testid="edit-what"] [role=radio]');
+    expect(radios[1].attributes("disabled")).toBeDefined();
+    expect(wrapper.get('[data-testid="edit-face-reason"]').text()).toBe("Face: Needs ComfyUI.");
+
+    await wrapper.setProps({ what: "skin" });
+    expect(wrapper.find(".pane-skin").exists()).toBe(true);
+    expect(wrapper.find(".pane-quick").exists()).toBe(false);
+  });
+
   it("Skin shows the one line about Undo, under the tools", async () => {
     const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { skin: SKIN } });
     expect(wrapper.get('[data-testid="edit-undo-note"]').text()).toBe(

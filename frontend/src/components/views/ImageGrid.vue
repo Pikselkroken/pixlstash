@@ -16,6 +16,7 @@
     :detectionUpdate="wsStore.wsDetectionUpdate"
     :textUpdate="wsStore.wsTextUpdate"
     :orientationUpdate="wsStore.wsOrientationUpdate"
+    :pixelsUpdate="wsStore.wsPixelsUpdate"
     :facesUpdate="wsStore.wsFacesUpdate"
     :stackUpdate="wsStore.wsStackUpdate"
     :resync="wsStore.wsResync"

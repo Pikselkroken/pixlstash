@@ -87,7 +87,7 @@
         hide-label
         :options="personOptions"
         data-testid="skin-detail-person"
-        @update:model-value="(value) => (personId = Number(value))"
+        @update:model-value="onPersonPick"
       />
 
       <div class="skin-detail__face-head">
@@ -503,7 +503,7 @@ const props = defineProps({
   picture: { type: Object, default: null },
   paint: { type: Object, default: null },
 });
-const emit = defineEmits(["run-plugin", "preview", "preview-busy"]);
+const emit = defineEmits(["run-plugin", "preview", "preview-busy", "redrawn"]);
 
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
@@ -519,6 +519,14 @@ const body = ref(null);
 /** The picture the body area was read for: a save or a Mark change is only for that picture. */
 const bodyFor = ref(null);
 let bodyTimer = null;
+/** Set by a user change on a result: only then is it redrawn. Opening a result draws nothing. */
+let redrawRequested = false;
+let redrawTimer = null;
+/** The result the scheduled redraw is for, read when it was scheduled. */
+let redrawFor = null;
+/** A redraw is in flight; the newest spec waiting behind it replaces an older one. */
+let redrawInFlight = false;
+let redrawLatest = null;
 /** The area is being edited: Mark changes are saved after a pause. */
 const editingArea = ref(false);
 /** The picture's body areas have been read (so "no body freckles here" is a reading, not a wait). */
@@ -615,12 +623,14 @@ function otherSetsOf(layer) {
   return otherSetsOfPure(layer, selectedSetId.value, skin.sets.value);
 }
 function setDraft(layerId, value) {
+  noteUserChange();
   drafts.value = { ...drafts.value, [layerId]: value };
 }
 function isHidden(layer) {
   return hidden.value.includes(layer.id);
 }
 function toggleHidden(layerId) {
+  noteUserChange();
   hidden.value = hidden.value.includes(layerId)
     ? hidden.value.filter((id) => id !== layerId)
     : [...hidden.value, layerId];
@@ -632,6 +642,9 @@ function toggleHidden(layerId) {
 let peopleSeq = 0;
 
 async function loadPeople() {
+  // The picture is being left: what was edited for it is saved first, and a redraw asked for it goes now.
+  flushBodySave();
+  flushRedraw();
   const seq = (peopleSeq += 1);
   const shown = props.picture;
   people.value = [];
@@ -737,7 +750,13 @@ watch(selectedSetId, () => {
 
 // ---- set choice ------------------------------------------------------------
 
+function onPersonPick(value) {
+  noteUserChange();
+  personId.value = Number(value);
+}
+
 function chooseSet(set) {
+  noteUserChange();
   selectedSetId.value = set.id;
 }
 
@@ -759,8 +778,6 @@ const bodyLayer = computed(
 const lookInSet = computed(() => !!bodyLayer.value && members.value.some((l) => l.id === bodyLayer.value.id));
 /** The Mark where has a selection. */
 const markHas = computed(() => !!props.paint?.hasSelection?.value);
-/** On: an area is saved and not hidden by its eye. */
-const bodyOn = computed(() => !!body.value && !body.value.hidden && !!body.value.selection);
 
 /** A dial's value in words: a range is two numbers. */
 function dialText(value) {
@@ -789,7 +806,7 @@ function bodyFrom(characterId) {
   if (characterId == null) return null;
   if (resultSpec.value) {
     const paint = resultSpec.value[String(characterId)]?.paint;
-    return paint ? { layer_id: paint.layer_id, selection: paint.selection ?? null, hidden: false } : null;
+    return paint ? { layer_id: paint.layer_id, selection: paint.selection ?? null, hidden: !!paint.hidden } : null;
   }
   const entry = paints.value.find((p) => p.character_id === characterId);
   return entry ? { layer_id: entry.layer_id, selection: entry.selection ?? null, hidden: !!entry.hidden } : null;
@@ -830,7 +847,8 @@ function savePaint(pictureId, characterId, payload) {
 
 /** Saves one area for the picture and person it was made for. On a result it is kept with the result only. */
 function saveBodyFor(target, characterId, next) {
-  if (isResult.value || !target?.id || characterId == null || bodyFor.value !== target.id) return;
+  // The area lives on the original, so a result's area is saved there too.
+  if (!target?.id || characterId == null || bodyFor.value !== target.id) return;
   const layerId = next.layer_id ?? bodyLayer.value?.id ?? null;
   if (layerId == null || !next.selection) return;
   return savePaint(target.id, characterId, { layer_id: layerId, selection: next.selection, hidden: !!next.hidden });
@@ -860,11 +878,15 @@ function scheduleBodySave(next) {
 
 /** Editing the area: the Mark is the area while it is on, and an empty Mark keeps the saved area. */
 watch(
-  () => [props.paint?.hasSelection?.value, props.paint?.selection?.value],
+  // Only while the area is being edited: a Mark made for a Change never reaches the area or a result's redraw.
+  () => (editingArea.value ? [props.paint?.hasSelection?.value, props.paint?.selection?.value] : null),
   () => {
-    if (!editingArea.value || !body.value || bodyFor.value == null || bodyFor.value !== work.value?.id) return;
+    if (!body.value || bodyFor.value == null || bodyFor.value !== work.value?.id) return;
     if (!markHas.value) return;
+    // Entering the edit, the Mark already is the area: nothing changed, nothing is saved.
+    if (JSON.stringify(body.value.selection) === JSON.stringify(props.paint.selection.value)) return;
     body.value = { ...body.value, selection: props.paint.selection.value };
+    noteUserChange();
     scheduleBodySave(body.value);
   },
   { deep: true },
@@ -874,6 +896,7 @@ watch(
 function fillBody() {
   if (!markHas.value || !bodyLayer.value || body.value) return;
   editingArea.value = true;
+  noteUserChange();
   flushBodySave();
   commitBody({ layer_id: bodyLayer.value.id, selection: props.paint.selection.value, hidden: false });
 }
@@ -895,27 +918,41 @@ function endAreaEdit() {
 /** The eye: hides the area on the picture, or shows it again. The area itself is kept. */
 function toggleBodyHidden() {
   if (!body.value) return;
+  noteUserChange();
+  if (isResult.value) {
+    // The result keeps its area, hidden: the redraw leaves it out and the original is not changed.
+    body.value = { ...body.value, hidden: !body.value.hidden };
+    return;
+  }
   flushBodySave();
   commitBody({ ...body.value, hidden: !body.value.hidden });
 }
 
 /** Delete…: asks first; the area goes from this picture only. */
-async function deleteBody() {
+async function deleteBody(event) {
   const who = person.value;
   if (!body.value || !who) return;
+  const trigger = event?.currentTarget ?? null;
   const ok = await confirm({
     title: "Delete the body freckles?",
     message: "They leave this picture. Other pictures are not changed, and the look on the face layer stays.",
     confirmLabel: "Delete freckles",
     danger: true,
   });
-  if (!ok) return;
+  // The trigger is focused again once the confirm has closed (it leaves the page if the area went).
+  await nextTick();
+  if (!ok) {
+    trigger?.focus?.();
+    return;
+  }
+  noteUserChange();
   clearTimeout(bodyTimer);
   bodyTimer = null;
   pendingBody = null;
   editingArea.value = false;
   if (isResult.value) {
-    body.value = null;
+    if (personId.value === who.id) body.value = null;
+    root.value?.querySelector('[data-testid="skin-body-fill"]')?.focus?.();
     return;
   }
   const target = work.value;
@@ -927,7 +964,9 @@ async function deleteBody() {
       paints.value = paints.value.filter((p) => p.character_id !== characterId);
     }
   });
-  body.value = null;
+  // Only for the person it was deleted for: a switch of person meanwhile keeps its own area.
+  if (personId.value === characterId) body.value = null;
+  root.value?.querySelector('[data-testid="skin-body-fill"]')?.focus?.();
 }
 
 function changeLook() {
@@ -936,9 +975,10 @@ function changeLook() {
 
 /** The body fill a preview or an apply sends for the person in view: nothing when off or with no area. */
 function bodyParam() {
-  if (!bodyOn.value) return null;
-  const layerId = body.value.layer_id ?? bodyLayer.value?.id ?? null;
-  return layerId == null ? null : { layer_id: layerId, selection: body.value.selection };
+  const area = body.value;
+  if (!area?.selection) return null;
+  const layerId = area.layer_id ?? bodyLayer.value?.id ?? null;
+  return layerId == null ? null : { layer_id: layerId, selection: area.selection, hidden: !!area.hidden };
 }
 
 /** Another person's saved body area, sent with the picture's sets (the one in view is bodyParam). */
@@ -968,10 +1008,9 @@ function seedFromResult(sets) {
 
 // ---- preview and apply -----------------------------------------------------
 
-/** The people map for a preview or an apply: every person with a set on this
- * picture. The one in view uses its drafts; the others use their first set at
- * its saved strengths. On a result the others are as the result was drawn, and
- * the one in view with nothing on is left out, so the redraw gives back the original. */
+/** The people map for a preview, a redraw or an apply: every person with a set on this picture. The one in view
+ * uses its drafts; the others use their first set at their saved strengths. On a result the others are as the
+ * result was drawn. A hidden body area is sent with `hidden: true`, so the result keeps it without drawing it. */
 async function buildPeople() {
   const picks = [];
   const me = person.value?.id;
@@ -981,11 +1020,13 @@ async function buildPeople() {
       set: { ...selectedSet.value, layers: membersWithDrafts() },
     });
   }
-  for (const p of people.value) {
-    if (p.id === me || isResult.value) continue;
-    const data = await getSkinDetail(p.id);
-    const first = data.sets?.[0];
-    if (first) picks.push({ characterId: p.id, set: first });
+  if (!isResult.value) {
+    for (const p of people.value) {
+      if (p.id === me) continue;
+      const data = await getSkinDetail(p.id);
+      const first = data.sets?.[0];
+      if (first) picks.push({ characterId: p.id, set: first });
+    }
   }
   const out = peopleParam(picks);
   // Only layers still in the set: the server refuses a layer that is not.
@@ -997,17 +1038,19 @@ async function buildPeople() {
     for (const [key, entry] of Object.entries(resultSpec.value ?? {})) {
       if (key !== String(me)) out[key] = entry;
     }
-  }
-  for (const key of Object.keys(out)) {
-    if (Number(key) === me) continue;
-    const paint = savedBodyParam(Number(key));
-    if (paint) out[key].paint = paint;
+  } else {
+    for (const key of Object.keys(out)) {
+      if (Number(key) === me) continue;
+      const paint = savedBodyParam(Number(key));
+      if (paint) out[key].paint = paint;
+    }
   }
   if (mine) {
     const paint = bodyParam();
     if (paint) mine.paint = paint;
-    const anyOn = members.value.some((l) => !isHidden(l)) || paint;
-    if (isResult.value && !anyOn) delete out[String(me)];
+    // A result with nothing on and no area is the original's pixels: `{}` for this person.
+    const anyOn = members.value.some((l) => !isHidden(l));
+    if (isResult.value && !anyOn && !paint) delete out[String(me)];
   }
   return out;
 }
@@ -1031,28 +1074,75 @@ function clearPreview() {
   emit("preview", null);
 }
 
-/** On a result the picture is drawn again from its original, in place: there is no preview to keep. */
-async function redrawResult(seq) {
-  const resultId = props.picture?.id;
-  if (!resultId) return;
+
+/** A user change to what a result shows: its next redraw is asked for. */
+function noteUserChange() {
+  redrawRequested = true;
+}
+
+/** The redraw of a result, after a pause. */
+function scheduleRedraw() {
+  clearTimeout(redrawTimer);
+  redrawFor = props.picture?.id ?? null;
+  redrawTimer = setTimeout(() => {
+    redrawTimer = null;
+    runScheduledRedraw();
+  }, 120);
+}
+
+/** Runs a scheduled redraw now: on unmount, and when the picture or person is left. */
+function flushRedraw() {
+  if (redrawTimer == null) return;
+  clearTimeout(redrawTimer);
+  redrawTimer = null;
+  runScheduledRedraw();
+}
+
+function runScheduledRedraw() {
+  const resultId = redrawFor;
+  redrawFor = null;
+  if (resultId == null) return;
+  if (seedPending || !selectedSet.value) {
+    console.warn(`Skin detail: not redrawing picture ${resultId}, its layers are not read yet.`);
+    return;
+  }
+  buildPeople().then(
+    (people) => queueRedraw(resultId, people),
+    (e) => console.error(`Couldn't read the skin detail to redraw picture ${resultId}`, e),
+  );
+}
+
+/** Queues one redraw. A spec that arrives while one is in flight replaces any older waiting spec. */
+function queueRedraw(resultId, people) {
+  redrawLatest = { resultId, people };
+  if (!redrawInFlight) void drainRedraws();
+}
+
+/** One redraw at a time, as the saves are: each answer becomes the result's spec, Then reads it. */
+async function drainRedraws() {
+  redrawInFlight = true;
   try {
-    const people = await buildPeople();
-    if (seq !== previewSeq) return;
-    await redrawSkinDetail(resultId, people);
-  } catch (e) {
-    if (seq !== previewSeq) return;
-    console.error(`Couldn't redraw skin detail on picture ${resultId}`, e);
-    noticeStore.error(errorMessage(e, "Couldn't redraw this picture. Please try again."), {
-      key: "skin-detail-redraw",
-    });
+    while (redrawLatest) {
+      const job = redrawLatest;
+      redrawLatest = null;
+      try {
+        await redrawSkinDetail(job.resultId, job.people);
+        if (props.picture?.id === job.resultId) resultSpec.value = job.people;
+        emit("redrawn", { pictureId: job.resultId, people: job.people });
+      } catch (e) {
+        console.error(`Couldn't redraw skin detail on picture ${job.resultId}`, e);
+        noticeStore.error(errorMessage(e, "Couldn't redraw this picture. Please try again."), {
+          key: "skin-detail-redraw",
+        });
+      }
+    }
   } finally {
-    if (seq === previewSeq) previewBusy.value = false;
+    redrawInFlight = false;
   }
 }
 
 async function refreshPreview() {
   const seq = (previewSeq += 1);
-  if (isResult.value) return redrawResult(seq);
   if (!work.value?.id || !selectedSet.value || !members.value.length) {
     clearPreview();
     return;
@@ -1099,10 +1189,15 @@ watch(
     reapply.value,
     skin.layers.value,
     JSON.stringify(body.value),
-    JSON.stringify(props.paint?.selection?.value ?? null),
-    resultSpec.value,
   ],
   () => {
+    if (isResult.value) {
+      // A result is redrawn for a change the user made, never for what loading it sets.
+      if (!redrawRequested) return;
+      redrawRequested = false;
+      scheduleRedraw();
+      return;
+    }
     clearTimeout(previewTimer);
     // An answer still out was asked for what is no longer chosen: it must not land.
     previewSeq += 1;
@@ -1143,6 +1238,7 @@ onUnmounted(() => {
   flushStrengths();
   flushLayers();
   flushBodySave();
+  flushRedraw();
   clearTimeout(previewTimer);
   // A preview still in flight must not land (and leak its object URL) after this.
   previewSeq += 1;
@@ -1599,7 +1695,7 @@ watch(
   },
 );
 
-defineExpose({ apply, chooseSet, buildPeople, drafts });
+defineExpose({ apply, chooseSet, onPersonPick, buildPeople, drafts });
 </script>
 
 <!-- Not scoped: the preview is drawn by the Lightbox, over its picture. -->

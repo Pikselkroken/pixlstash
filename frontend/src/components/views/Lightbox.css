@@ -815,9 +815,18 @@
   padding-top: var(--space-5);
 }
 
-.lightbox-face-action {
+/* Runs with: the detailer's name, and Open › to the Run window beside it. */
+.lightbox-face-runs {
   display: flex;
-  justify-content: flex-start;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.lightbox-then-head {
+  display: flex;
+  align-items: center;
 }
 
 .lightbox-then-steps {
