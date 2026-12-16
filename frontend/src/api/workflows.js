@@ -285,8 +285,8 @@ export async function runWorkflowCard(body) {
 
 /**
  * Upscale pictures (#1868): each one is upscaled in ComfyUI and the result
- * added to the end of its stack. One run per picture, followed as `runWorkflowCard`'s
- * are.
+ * put first in its stack, as its cover. One run per picture, followed as
+ * `runWorkflowCard`'s are.
  *
  * @param {number[]} pictureIds
  * @param {{factor: number, model_sha256: ?string}} upscale

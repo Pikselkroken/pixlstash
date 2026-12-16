@@ -374,29 +374,27 @@ def get_or_create_stack_for_picture(
     return stack.id
 
 
-def assign_picture_to_stack(session: Session, picture_id: int, stack_id: int) -> bool:
-    if picture_id is None or stack_id is None:
-        return False
+def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
+    """Put *picture_ids* first in the stack, in that order, so the first is its
+    cover. The other members keep their order behind them.
 
-    pic = session.get(Picture, picture_id)
-    if pic is None:
-        return False
-
-    stack = session.get(PictureStack, stack_id)
-    if stack is None:
-        return False
-
-    if pic.stack_id == stack_id:
-        return True
-
-    # Append to the end of the stack (NULL sorts last), then renumber so the
-    # stack keeps a contiguous 0-based ordering and therefore always has a
-    # position-0 leader for the grid's SQL filter.
-    pic.stack_id = stack_id
-    pic.stack_position = None
-    session.add(pic)
+    Every edit's result lands here, whichever path imports it: a filter, a
+    ComfyUI run, or a watch folder that picks up a run's tagged file first.
+    Does not commit.
+    """
+    stack = session.get(PictureStack, stack_id) if stack_id else None
+    if stack is None or not picture_ids:
+        return
+    ids = list(picture_ids)
+    for idx, pic_id in enumerate(ids):
+        pic = session.get(Picture, pic_id)
+        if pic is None:
+            continue
+        pic.stack_id = stack_id
+        # Negative: ahead of every member; renumbered from 0 below.
+        pic.stack_position = idx - len(ids)
+        session.add(pic)
+    session.flush()
     normalize_stack_positions(session, stack_id)
     stack.updated_at = datetime.now(timezone.utc)
     session.add(stack)
-    session.commit()
-    return True

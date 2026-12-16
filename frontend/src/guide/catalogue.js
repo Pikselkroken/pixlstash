@@ -1040,7 +1040,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "settings:stacks", say: "Under Stack covers, drag the rules into the order you want, or move them with the arrows." },
-          { say: "An edit's or an upscale's result joins the end of its stack. Press Make cover on it in the Edit tab, or heart it, to put it on top." },
+          { say: "An edit's or an upscale's result goes first in its stack and becomes its cover. Heart another picture, or press Make cover on it, to put that one on top." },
         ],
       },
       {

@@ -422,7 +422,7 @@
               >You can keep browsing.
               {{
                 run.stack
-                  ? "The result joins the original's stack when it lands."
+                  ? "The result becomes the cover of the original's stack when it lands."
                   : "The result is saved to your library when it lands."
               }}
             </p>
@@ -443,32 +443,16 @@
               </div>
               <div class="edit-note">
                 {{ run.workflowName }}
-                <template v-if="run.stack">· added to the end of the stack</template>
+                <template v-if="run.stack && run.resultId"
+                  >· now the cover of its stack</template
+                >
               </div>
               <template v-if="run.stack && run.resultId">
                 <div class="edit-last-actions">
                   <button type="button" class="edit-link" @click="showResult">
                     Show it
                   </button>
-                  <span v-if="run.isCover" class="edit-note"
-                    >It is the cover now.</span
-                  >
-                  <button
-                    v-else-if="run.resultStackId"
-                    type="button"
-                    class="edit-link"
-                    :disabled="run.makingCover"
-                    @click="makeResultCover"
-                  >
-                    Make cover
-                  </button>
                 </div>
-                <p v-if="run.coverError" class="edit-note" role="alert">
-                  {{ run.coverError }}
-                </p>
-                <p v-else-if="!run.isCover" class="edit-note">
-                  Or heart it. Hearting a picture makes it the cover.
-                </p>
               </template>
               <p v-else-if="run.stack && run.lookedInVain" class="edit-note">
                 It has not reached the stack yet. It will be there once it is
@@ -607,7 +591,6 @@ import {
   runWorkflowCard,
 } from "../../api/workflows";
 import { pictureThumbnailUrl } from "../../api/pictures";
-import { setStackMemberPosition } from "../../api/stacks";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -654,12 +637,7 @@ const props = defineProps({
   comfyuiConfigured: { type: Boolean, default: true },
 });
 
-const emit = defineEmits([
-  "show-picture",
-  "more-options",
-  "running",
-  "stack-changed",
-]);
+const emit = defineEmits(["show-picture", "more-options", "running"]);
 const router = useRouter();
 const operations = useWorkflowOperationsStore();
 /**
@@ -1373,7 +1351,6 @@ async function resolveResult(current, attempt = 1) {
   try {
     const result = await findResult(current);
     current.resultId = result?.id ?? null;
-    current.resultStackId = result?.stack_id ?? null;
   } catch (err) {
     console.warn(
       `Could not look up the result of the edit on picture ${current.sourceId}:`,
@@ -1439,33 +1416,6 @@ function showResult() {
   const current = run.value;
   if (current?.resultId) {
     emit("show-picture", current.resultId, current.sourceId);
-  }
-}
-
-/**
- * The result card's *Make cover*: the run's output joins at the end of the
- * stack (#3318), and this is the one-click way to lead with it instead.
- */
-async function makeResultCover() {
-  const current = run.value;
-  if (!current?.resultId || !current.resultStackId || current.makingCover) return;
-  run.value = { ...current, makingCover: true, coverError: "" };
-  try {
-    await setStackMemberPosition(current.resultStackId, current.resultId, 0);
-    if (run.value?.resultId !== current.resultId) return;
-    run.value = { ...run.value, makingCover: false, isCover: true };
-    emit("stack-changed", current.resultId, current.resultStackId);
-  } catch (err) {
-    console.error(
-      `Could not make picture ${current.resultId} the cover of stack ${current.resultStackId}:`,
-      err,
-    );
-    if (run.value?.resultId !== current.resultId) return;
-    run.value = {
-      ...run.value,
-      makingCover: false,
-      coverError: `Couldn't make it the cover. ${errorMessage(err, "Please try again.")}`,
-    };
   }
 }
 
