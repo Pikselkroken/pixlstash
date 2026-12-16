@@ -609,7 +609,7 @@ describe("SkinDetailSection", () => {
   // A face nobody is named on cannot take skin detail: the section says so and
   // offers to name it, and the name given in the Lightbox brings the person in.
   it("a face with no person asks for a name, and the named face shows its sets", async () => {
-    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: null }]);
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 11, character_id: null }]);
     const wrapper = mountSection();
     await settle();
     expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toContain("Name the person on this face");
@@ -618,30 +618,80 @@ describe("SkinDetailSection", () => {
     await name.trigger("click");
     expect(wrapper.emitted("name-faces")).toHaveLength(1);
 
-    // Faces still loading in the Lightbox, or still unnamed, read nothing again.
-    await wrapper.setProps({ namedFaces: [] });
-    await wrapper.setProps({ namedFaces: [null] });
+    // The Lightbox's faces landing for this picture, unchanged, read nothing again.
+    await wrapper.setProps({ facesKey: "11:" });
     await settle();
-    expect(picturesApi.listPictureFaces).toHaveBeenCalledTimes(1);
+    await wrapper.setProps({ facesKey: "11:" });
+    await settle();
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledTimes(2);
 
-    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }]);
-    await wrapper.setProps({ namedFaces: [3] });
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 11, character_id: 3 }]);
+    await wrapper.setProps({ facesKey: "11:3" });
     await settle();
     expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
     expect(wrapper.find('[data-testid="skin-detail-no-person"]').exists()).toBe(false);
+
+    // Taking the name off the face takes the person away again.
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 11, character_id: null }]);
+    await wrapper.setProps({ facesKey: "11:" });
+    await settle();
+    expect(wrapper.find('[data-testid="skin-detail-band"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="skin-detail-name-faces"]').exists()).toBe(true);
   });
 
-  it("a picture with no face offers to add one, and an unread one says so", async () => {
+  it("a picture with no face offers to add one, and a drawn face asks for its name", async () => {
     picturesApi.listPictureFaces.mockResolvedValue([]);
     const wrapper = mountSection();
     await settle();
     expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toContain("No face was found");
     expect(wrapper.get('[data-testid="skin-detail-name-faces"]').text()).toBe("Add a face…");
 
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 12, character_id: null }]);
+    await wrapper.setProps({ facesKey: "12:" });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-name-faces"]').text()).toBe("Name the person…");
+
     picturesApi.listPictureFaces.mockRejectedValue(new Error("offline"));
     await wrapper.setProps({ picture: { id: 43, format: "jpg" } });
     await settle();
     expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toBe("Couldn't read the faces on this picture.");
+    expect(wrapper.find('[data-testid="skin-detail-name-faces"]').exists()).toBe(false);
+  });
+
+  // Naming another face keeps the person in view; the faces of the next
+  // picture landing late read nothing again.
+  it("a face named later keeps the person in view, and a step does not read twice", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 1, character_id: 3 }, { id: 2, character_id: 5 }]);
+    charactersApi.getCharacterName.mockImplementation(async (id) => ({ name: `P${id}` }));
+    const wrapper = mountSection();
+    await wrapper.setProps({ facesKey: "1:3,2:5" });
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-person"] select').setValue("5");
+    await settle();
+    picturesApi.listPictureFaces.mockResolvedValue([
+      { id: 1, character_id: 3 }, { id: 2, character_id: 5 }, { id: 4, character_id: 6 },
+    ]);
+    await wrapper.setProps({ facesKey: "1:3,2:5,4:6" });
+    await settle();
+    expect(wrapper.vm.$.setupState.people.map((p) => p.id)).toEqual([3, 5, 6]);
+    expect(wrapper.vm.$.setupState.personId).toBe(5);
+
+    const calls = picturesApi.listPictureFaces.mock.calls.length;
+    await wrapper.setProps({ picture: { id: 43, format: "jpg" } });
+    await settle();
+    await wrapper.setProps({ facesKey: "8:3" });
+    await settle();
+    expect(picturesApi.listPictureFaces.mock.calls.length).toBe(calls + 1);
+  });
+
+  // A skin-detail result reads its original's faces, which the Lightbox does
+  // not show, so the section points there and offers no button.
+  it("a result with an unnamed face on its original names the original, with no button", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png" });
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 11, character_id: null }]);
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toContain("original picture");
     expect(wrapper.find('[data-testid="skin-detail-name-faces"]').exists()).toBe(false);
   });
 

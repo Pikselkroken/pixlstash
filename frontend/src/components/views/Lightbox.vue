@@ -1389,7 +1389,7 @@
             <SkinDetailSection
               v-if="image?.id"
               :picture="image"
-              :named-faces="faceBboxes.map((f) => f.character_id)"
+              :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
               @name-faces="nameFacesFromSkinDetail"
               @run-plugin="(request) => emit('run-plugin', request)"
               @preview="skinPreview = $event"
