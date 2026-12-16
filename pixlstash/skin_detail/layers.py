@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
+import json
 
 import cv2
 import numpy as np
@@ -289,10 +290,11 @@ STRENGTH_LIMITS = {
     "moles": (0.40, 0.85, 0.50),
     "blemishes": (0.0, 1.0, 1.0),
 }
-# Amount 1.96 doubles the program freckles of the original full face (1.10); past it a second pool adds up to
-# about twice as many again at 4.0 (_centre_marks).
+# Amount 1.96 doubles the program freckles of the original full face (1.10); past it a second pool adds more, up to
+# 40: densely freckled real faces hold about 12 dark freckles per cm2, which takes over 30 (_centre_marks). A layer
+# saved before the measured entry sized that pool for 4.0 (LEGACY_AMOUNT_TOP).
 FRECKLE_LIMITS = {
-    "amount": (0.0, 4.0, 0.24),
+    "amount": (0.0, 40.0, 20.0),
     "nose": (0.0, 2.0, 0.3),
     "size": (-0.6, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
@@ -300,6 +302,8 @@ FRECKLE_LIMITS = {
     "paler": (0.0, 1.0, 0.0),
     "edges": (0.0, 1.0, 0.5),
 }
+# The amount a layer saved before the measured entry sized its second pool for: its freckles stay where they were.
+LEGACY_AMOUNT_TOP = 4.0
 # The size dial grows a freckle by at most this factor. Past it, the largest few read as flat ovals. A code limit,
 # not a stored number, so it holds for saved layers too.
 MAX_GROWTH = 2.0
@@ -417,9 +421,28 @@ def keep_on_skin(img, out, not_skin, face):
 # layer saved without them draws by its rule's d250 and depth ranges, the size dial and the colour dial.
 FRECKLE_RANGES = {
     "sizes_mm": (0.2, 5.0, (0.3, 3.5)),
-    "darkness": (0.0, 0.4, (0.03, 0.16)),
-    "colours": (0.0, 2.5, (0.3, 1.1)),
+    "darkness": (0.0, 0.4, (0.03, 0.12)),
+    "colours": (0.0, 2.5, (0.2, 0.8)),
 }
+
+
+# Three looks measured on real faces (research: freckles measured on real faces), each fitted so our layer measures
+# like one photo: freckles per cm2, median and 95th-percentile size, peak darkness and colour. Mild: sparse and a
+# little larger (2.5 per cm2); Medium: twice as many, fainter (6.5); Full-on: dense, small and dark (12.5). Medium is
+# the defaults above. The editor shows them as buttons with Custom; they set the dials, nothing is stored.
+FRECKLE_PRESETS = {
+    "mild": dict(
+        amount=11.0, sizes_mm=[0.3, 3.5], darkness=[0.03, 0.16], colours=[0.3, 1.1]
+    ),
+    "medium": dict(
+        amount=20.0, sizes_mm=[0.3, 3.5], darkness=[0.03, 0.12], colours=[0.2, 0.8]
+    ),
+    "full": dict(
+        amount=40.0, sizes_mm=[0.2, 1.5], darkness=[0.1, 0.4], colours=[0.8, 2.5]
+    ),
+}
+for _preset in FRECKLE_PRESETS.values():
+    _preset.update(nose=0.3, uneven=0.5, edges=0.5, paler=0.0)
 
 
 def ranged_rule(layer):
@@ -708,10 +731,23 @@ def density_weight(u, v, d):
     return np.clip(out, 0.1, None)
 
 
+@functools.lru_cache(maxsize=2)
+def _density_field(key):
+    """density_weight over every padded map pixel, for the density whose JSON is key (row, column = v, u + PAD)."""
+    yy, xx = np.mgrid[0 : G.EXT_N, 0 : G.EXT_N] - G.PAD
+    field = density_weight(xx, yy, json.loads(key))
+    field.flags.writeable = False
+    return field
+
+
 def face_weight(u, v, r):
-    """Where the rule's program freckles gather: the measured density, else the centre rule's Gaussian, else 1."""
+    """Where the rule's program freckles gather: the measured density, else the centre rule's Gaussian, else 1.
+    u and v are whole map pixels (padding included)."""
     if "measured" in r:
-        return density_weight(u, v, r["measured"]["density"])
+        field = _density_field(json.dumps(r["measured"]["density"], sort_keys=True))
+        return field[np.asarray(v, int) + G.PAD, np.asarray(u, int) + G.PAD].astype(
+            np.float64
+        )
     if "centre" in r:
         return centre_weight(u, v, r["centre"])
     return np.ones(np.shape(u))
@@ -753,11 +789,8 @@ def _centre_marks(f, seed, thin_seed, r, dials):
         return out
     # Past the pool, a second pool of a fixed size (enough for the amount dial's top) in its own weighted order:
     # every lower amount's freckles stay, unmoved, and each step up adds the next of the second pool's.
-    top = (
-        0.5
-        * (FRECKLE_LIMITS["amount"][1] - r["map_amount"])
-        / (r["half_amount"] - r["map_amount"])
-    )
+    amount_top = FRECKLE_LIMITS["amount"][1] if "measured" in r else LEGACY_AMOUNT_TOP
+    top = 0.5 * (amount_top - r["map_amount"]) / (r["half_amount"] - r["map_amount"])
     more = _scatter(np.random.default_rng([seed, 2]), [("all", int(round((top - c["pool_f"]) * full)))],
                     {"all": allp}, r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
     px = np.clip(np.round(more[:, :2]).astype(int), 0, G.MAP - 1)
@@ -1074,6 +1107,11 @@ def upper_darkness(
     X = np.asarray(face.x3[:468], np.float64)
     x3 = np.vstack([X] + G._rings(X, G._steps(X)))
     px_per_mm = face.width / m["face_mm"]
+    # Every ring triangle's map frame, inverted once: a mark's barycentrics in all of them are one product.
+    tri = G.EXT_TRIS[ring]
+    a0 = G.EXT_UV[tri[:, 0]]
+    frames = np.stack([G.EXT_UV[tri[:, 1]] - a0, G.EXT_UV[tri[:, 2]] - a0], axis=2)
+    inverses = np.linalg.inv(frames)
     D = np.zeros(shape[:2], np.float32)
     n = 0
     for u, v, d250, asp, ang, dep in marks:
@@ -1081,21 +1119,21 @@ def upper_darkness(
         if dep <= 0:
             continue
         q = np.array([u + G.PAD, v + G.PAD])
-        for t in ring:
-            a, b, c = G.EXT_UV[G.EXT_TRIS[t]]
-            M = np.array([b - a, c - a]).T
-            l1, l2 = np.linalg.solve(M, q - a)
-            if min(l1, l2, 1 - l1 - l2) >= -1e-9:
-                break
-        else:
+        lam = np.einsum("tij,tj->ti", inverses, q - a0)
+        holding = np.flatnonzero(
+            np.minimum(np.minimum(lam[:, 0], lam[:, 1]), 1 - lam.sum(1)) >= -1e-9
+        )
+        if not len(holding):
             continue
+        k = holding[0]  # the first in ring order, as one at a time found it
+        t, (l1, l2), Mi = ring[k], lam[k], inverses[k]
         if not ok[t]:
             continue
         i0, i1, i2 = G.EXT_TRIS[t]
         P2 = ef.pts[[i0, i1, i2]]
         p = (1 - l1 - l2) * P2[0] + l1 * P2[1] + l2 * P2[2]
-        J = np.array([P2[1] - P2[0], P2[2] - P2[0]]).T @ np.linalg.inv(M)
-        A3 = np.array([x3[i1] - x3[i0], x3[i2] - x3[i0]]).T @ np.linalg.inv(M)
+        J = np.array([P2[1] - P2[0], P2[2] - P2[0]]).T @ Mi
+        A3 = np.array([x3[i1] - x3[i0], x3[i2] - x3[i0]]).T @ Mi
         Gi = _inv_sqrt(A3.T @ A3)
         rad = d250 * px_per_mm / 2
         Rm = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])

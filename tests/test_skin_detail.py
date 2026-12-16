@@ -338,8 +338,8 @@ def test_more_and_smaller_freckles_extend_the_original_pattern():
     np.testing.assert_array_equal(middle[: len(old)], old)
     np.testing.assert_array_equal(more[: len(middle)], middle)
     # Past 1.96 a second pool adds more, keeping every lower amount's freckles unmoved.
-    higher, top = L.face_marks(3.0, 96, 98, rule), L.face_marks(4.0, 96, 98, rule)
-    assert len(more) < len(higher) < len(top)
+    higher, top = L.face_marks(6.0, 96, 98, rule), L.face_marks(20.0, 96, 98, rule)
+    assert len(more) < len(higher) < len(top) and len(top) > 4 * len(more)
     np.testing.assert_array_equal(higher[: len(more)], more)
     np.testing.assert_array_equal(top[: len(higher)], higher)
     assert len(L.nose_marks(82, 2, rule)) > len(L.nose_marks(82, 1, rule))
@@ -370,7 +370,7 @@ def test_strength_at_the_approved_limits_is_accepted():
 @pytest.mark.parametrize(
     "kind, path, value",
     [
-        ("freckles", ("amount",), 4.01),
+        ("freckles", ("amount",), 40.01),
         ("freckles", ("nose",), 2.01),
         ("freckles", ("seeds", "nose"), 1.5),
         ("freckles", ("size",), 1.01),

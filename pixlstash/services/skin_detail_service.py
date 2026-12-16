@@ -44,6 +44,7 @@ from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
     BLEMISH_LIMITS,
     FRECKLE_LIMITS,
+    FRECKLE_PRESETS,
     FRECKLE_RANGES,
     MAX_BLEMISHES,
     MAX_MOLES,
@@ -180,6 +181,7 @@ def limits() -> dict[str, Any]:
             **{k: list(v) for k, v in FRECKLE_LIMITS.items()},
             **{k: [lo, hi, list(d)] for k, (lo, hi, d) in FRECKLE_RANGES.items()},
         },
+        "freckle_presets": copy.deepcopy(FRECKLE_PRESETS),
         "blemishes": {k: list(v) for k, v in BLEMISH_LIMITS.items()},
         "max_moles": MAX_MOLES,
         "max_blemishes": MAX_BLEMISHES,

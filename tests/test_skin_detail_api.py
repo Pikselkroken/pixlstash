@@ -371,6 +371,22 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     assert r.status_code == 422, r.text
 
 
+def test_every_freckle_preset_saves_as_given(env):
+    limits = env.client.get(_url(env.Birch)).json()["limits"]
+    presets = limits["freckle_presets"]
+    assert list(presets) == ["mild", "medium", "full"]
+    lid = _freckle(env, env.Birch)
+    for name, values in presets.items():
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=values)
+        assert r.status_code == 200, (name, r.text)
+        view = next(
+            x
+            for x in env.client.get(_url(env.Birch)).json()["layers"]
+            if x["id"] == lid
+        )
+        assert {k: view[k] for k in values} == values, name
+
+
 def test_a_freckle_layer_takes_the_paler_and_edges_dials(env):
     lid = _freckle(env, env.Birch)
     limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]

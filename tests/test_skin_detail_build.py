@@ -15,6 +15,7 @@ import pytest
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import layers as L
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import (
     FaceLandmarks,
@@ -176,7 +177,9 @@ def test_freckle_maps_shapes_and_fields(scene):
         scene["lab"], scene["ext"][G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP]
     )
     f = scene["fields"]
-    assert f["amount"] == 0.24 and f["nose"] == 0.3
+    # A new layer starts at the Medium look measured on real faces.
+    medium = L.FRECKLE_PRESETS["medium"]
+    assert {k: f[k] for k in medium} == medium
     # A new layer starts with the freckles' newer look: bigger, uneven and browner than a layer saved before.
     assert (f["size"], f["uneven"], f["colour"]) == (0.4, 0.5, 0.6)
     assert set(f["seeds"]) == {"nose", "face", "face_thin", "map_thin"}

@@ -106,6 +106,17 @@
          takes its own size, darkness and colour between the two ends). Each row: its name and value on one
          line, the slider the panel's full width below; all drawn alike. -->
     <template v-if="kind === 'freckles'">
+      <!-- The three looks measured on real faces (Mild, Medium, Full-on) set every slider below; moving any
+           slider makes it Custom. -->
+      <Segmented
+        v-if="presetOptions"
+        v-model="preset"
+        :options="presetOptions"
+        full
+        aria-label="Freckle look"
+        class="skin-layer__presets"
+        data-testid="skin-layer-presets"
+      />
       <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
         <span>{{ dial.label }}</span>
         <output>
@@ -235,6 +246,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import AppButton from "../widgets/AppButton.vue";
+import Segmented from "../widgets/Segmented.vue";
 import { faceMapForPicture } from "../../api/skinDetail.js";
 import { errorMessage } from "../../utils/apiError.js";
 
@@ -435,6 +447,43 @@ watch(
   () => JSON.stringify(settings()),
   () => emit("draft", settings()),
 );
+
+// The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
+const PRESET_LABELS = { mild: "Mild", medium: "Medium", full: "Full-on" };
+const presetOptions = computed(() => {
+  const presets = props.limits.freckle_presets;
+  if (!presets || !Object.keys(presets).length) return null;
+  return [
+    ...Object.keys(presets).map((id) => ({ id, label: PRESET_LABELS[id] ?? id, testid: `skin-layer-preset-${id}` })),
+    { id: "custom", label: "Custom", testid: "skin-layer-preset-custom" },
+  ];
+});
+const same = (a, b) =>
+  Array.isArray(b) ? Array.isArray(a) && b.every((x, i) => Math.abs(Number(a[i]) - x) < 1e-6) : Math.abs(Number(a) - b) < 1e-6;
+/** The preset the sliders show now, or custom. */
+function matchingPreset() {
+  const presets = props.limits.freckle_presets ?? {};
+  const found = Object.entries(presets).find(([, values]) =>
+    Object.entries(values).every(([key, v]) => same(key in ranges ? ranges[key] : dials[key], v)),
+  );
+  return found ? found[0] : "custom";
+}
+const preset = ref(matchingPreset());
+// Any slider move re-reads the preset, so a change from a preset's values shows Custom.
+watch(
+  () => JSON.stringify(settings()),
+  () => {
+    preset.value = matchingPreset();
+  },
+);
+watch(preset, (id) => {
+  const values = props.limits.freckle_presets?.[id];
+  if (!values) return;
+  for (const [key, v] of Object.entries(values)) {
+    if (Array.isArray(v)) ranges[key] = [...v];
+    else dials[key] = v;
+  }
+});
 
 // Only the newest asking may set the rings: a slider drag sends several.
 let ringsSeq = 0;
@@ -710,6 +759,10 @@ function save() {
 }
 
 /* A freckle row: the name and the value on one line, the slider the panel's full width below. */
+.skin-layer__presets {
+  margin-bottom: var(--space-2);
+}
+
 .skin-layer__field--stacked {
   grid-template-columns: 1fr auto;
   row-gap: var(--space-2);

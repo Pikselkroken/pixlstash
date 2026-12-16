@@ -185,6 +185,37 @@ describe("SkinDetailLayerEditor", () => {
     expect([draft.paler, draft.edges, draft.colours, draft.sizes_mm]).toEqual([0, 0.5, [0.3, 1.1], [0.3, 3.5]]);
   });
 
+  it("sets every slider from a freckle preset and shows Custom once a slider moves", async () => {
+    const presets = {
+      mild: { amount: 11, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.16], colours: [0.3, 1.1] },
+      medium: { amount: 20, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.12], colours: [0.2, 0.8] },
+      full: { amount: 35, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.2, 2], darkness: [0.1, 0.4], colours: [0.8, 2.5] },
+    };
+    const limits = {
+      ...LIMITS,
+      freckle_presets: presets,
+      freckles: {
+        ...LIMITS.freckles,
+        amount: [0, 40, 20],
+        paler: [0, 1, 0],
+        edges: [0, 1, 0.5],
+        sizes_mm: [0.2, 5, [0.3, 3.5]],
+        darkness: [0, 0.4, [0.03, 0.12]],
+        colours: [0, 2.5, [0.2, 0.8]],
+      },
+    };
+    const layer = { id: 9, kind: "freckles", set_ids: [1], ...presets.medium };
+    const wrapper = mount(SkinDetailLayerEditor, { props: { layer, kind: "freckles", characterId: 3, limits } });
+    const on = () => wrapper.find('[data-testid="skin-layer-presets"] [aria-checked="true"]').text();
+    expect(on()).toBe("Medium");
+    await wrapper.get('[data-testid="skin-layer-preset-full"]').trigger("click");
+    expect(on()).toBe("Full-on");
+    const draft = wrapper.emitted("draft").at(-1)[0];
+    expect([draft.amount, draft.sizes_mm, draft.darkness, draft.colours]).toEqual([35, [0.2, 2], [0.1, 0.4], [0.8, 2.5]]);
+    await wrapper.get('[data-testid="skin-layer-amount"]').setValue(30);
+    expect(on()).toBe("Custom");
+  });
+
   it("places a mole where the face is clicked without a separate add button", async () => {
     const layer = { id: 5, kind: "moles", set_ids: [1], moles: [] };
     const wrapper = mount(SkinDetailLayerEditor, {
