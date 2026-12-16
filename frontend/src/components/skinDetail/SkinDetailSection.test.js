@@ -684,6 +684,47 @@ describe("SkinDetailSection", () => {
     expect(picturesApi.listPictureFaces.mock.calls.length).toBe(calls + 1);
   });
 
+  // A face named while the people are still being read is read once that lands.
+  it("a face named during the first read is read again after it", async () => {
+    let first;
+    picturesApi.listPictureFaces
+      .mockImplementationOnce(() => new Promise((resolve) => (first = resolve)))
+      .mockResolvedValue([{ id: 11, character_id: 3 }]);
+    const wrapper = mountSection();
+    await flushPromises();
+    await wrapper.setProps({ facesKey: "11:" });
+    await wrapper.setProps({ facesKey: "11:3" });
+    first([{ id: 11, character_id: null }]);
+    await settle();
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
+  });
+
+  // Deleting the last face, or a re-read that fails, leaves no stale note.
+  it("the last face deleted says no face, and a failed re-read says so", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 11, character_id: 3 }]);
+    const wrapper = mountSection();
+    await wrapper.setProps({ facesKey: "11:3" });
+    await settle();
+    expect(wrapper.find('[data-testid="skin-detail-band"]').exists()).toBe(true);
+
+    picturesApi.listPictureFaces.mockResolvedValue([]);
+    await wrapper.setProps({ facesKey: "" });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toContain("No face was found");
+
+    picturesApi.listPictureFaces.mockResolvedValue([{ id: 12, character_id: null }]);
+    await wrapper.setProps({ facesKey: "12:" });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-name-faces"]').text()).toBe("Name the person…");
+
+    picturesApi.listPictureFaces.mockRejectedValue(new Error("offline"));
+    await wrapper.setProps({ facesKey: "12:,13:" });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toBe("Couldn't read the faces on this picture.");
+    expect(wrapper.find('[data-testid="skin-detail-name-faces"]').exists()).toBe(false);
+  });
+
   // A skin-detail result reads its original's faces, which the Lightbox does
   // not show, so the section points there and offers no button.
   it("a result with an unnamed face on its original names the original, with no button", async () => {

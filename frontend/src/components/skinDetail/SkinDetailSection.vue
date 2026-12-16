@@ -477,6 +477,8 @@ function toggleHidden(layerId) {
 
 // Only the newest reading of the picture's people may set them or end the loading state.
 let peopleSeq = 0;
+/** A face changed in the Lightbox while the people were being read: read them again once that lands. */
+let rereadAfterLoad = false;
 
 /** `again` reads the same picture's people once more: what is on screen stays
  * until the answer lands, and the person in view stays chosen if still there. */
@@ -488,6 +490,7 @@ async function loadPeople(again = false) {
     personId.value = null;
     work.value = null;
     faceCount.value = null;
+    rereadAfterLoad = false;
   }
   if (!shown?.id) {
     peopleLoading.value = false;
@@ -520,25 +523,35 @@ async function loadPeople(again = false) {
     if (seq !== peopleSeq) return;
     console.error("Couldn't list the faces of this picture", e);
     people.value = [];
+    faceCount.value = null;
   } finally {
     if (seq === peopleSeq) peopleLoading.value = false;
+  }
+  if (seq === peopleSeq && rereadAfterLoad && work.value?.id === props.picture?.id) {
+    rereadAfterLoad = false;
+    loadPeople(true);
   }
 }
 
 watch(() => props.picture?.id, () => loadPeople(), { immediate: true });
 
-// A face drawn, named or unnamed in the Lightbox reads the people again. The
-// faces of a picture just stepped to share no face id with the last picture's,
-// so their arrival reads nothing. A skin-detail result reads its original's
-// faces, which the Lightbox does not show, so its faces read nothing either.
+// A face drawn, named, unnamed or deleted in the Lightbox reads the people
+// again; a change during the first read waits for it to land. The faces of a
+// picture just stepped to share no face id with the last picture's, so their
+// arrival reads nothing. A skin-detail result reads its original's faces,
+// which the Lightbox does not show, so its faces read nothing either.
 watch(
   () => props.facesKey,
   (key, old) => {
-    if (peopleLoading.value || !work.value || work.value.id !== props.picture?.id) return;
     const ids = (k) => (k ? k.split(",").map((entry) => entry.split(":")[0]) : []);
     const before = ids(old);
     const now = ids(key);
-    if (!before.length || before.some((id) => now.includes(id))) loadPeople(true);
+    if (before.length && now.length && !before.some((id) => now.includes(id))) return;
+    if (peopleLoading.value) {
+      rereadAfterLoad = true;
+      return;
+    }
+    if (work.value && work.value.id === props.picture?.id) loadPeople(true);
   },
 );
 
