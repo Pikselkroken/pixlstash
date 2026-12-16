@@ -107,6 +107,15 @@ describe("catalogue: references resolve", () => {
   });
 });
 
+// Skin detail is not ready (SKIN_DETAIL): the Guide neither shows nor finds it.
+describe("catalogue: hidden features", () => {
+  it("names no Skin detail headline, task or search term", () => {
+    expect(HEADLINES.map((h) => h.id)).not.toContain("skin-detail");
+    expect(allTasks.map(({ task }) => task.id)).not.toContain("skin-detail");
+    expect(JSON.stringify(CONCEPTS)).not.toMatch(/skin detail/i);
+  });
+});
+
 describe("catalogue: completeness", () => {
   it("every non-new concept has at least one task", () => {
     for (const concept of CONCEPTS) {

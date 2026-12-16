@@ -138,7 +138,7 @@ that owns it, and opens that concept's matching task.
 | The Lightbox on a second display | Browse & inspect › Lightbox on a second display | next |
 | Set tabs on your pictures | Sets & projects › Set tabs | next |
 | Detail face: redraw a face sharper | Edit a picture › Detail face | next |
-| Skin detail that stays in place on every picture | Edit a picture › Skin detail | next |
+| Skin detail that stays in place on every picture (hidden for v2.1.0: `SKIN_DETAIL` is off) | Edit a picture › Skin detail | next |
 | Choose the workflows each edit menu offers | Workflows › Choose what each menu offers | next |
 | Filter by date | Filters & smart sets › Filter by date | next |
 | Search by colour | Search › Colour search | next |

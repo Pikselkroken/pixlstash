@@ -1387,7 +1387,7 @@
               </div>
             </div>
             <SkinDetailSection
-              v-if="image?.id"
+              v-if="SKIN_DETAIL && image?.id"
               :picture="image"
               @run-plugin="(request) => emit('run-plugin', request)"
               @preview="skinPreview = $event"
@@ -1515,6 +1515,7 @@ import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
 import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
+import { SKIN_DETAIL } from "../../utils/skinDetail";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
 import { useFacePick } from "../../composables/useFacePick";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";

@@ -14,6 +14,8 @@
 // store's EMPTY_LIBRARY_CONCEPTS lists it. `startupTask` is the task a slide's
 // Try it starts; on an empty library a slide starts the concept's first task.
 
+import { SKIN_DETAIL } from "../utils/skinDetail";
+
 export const GOALS = [
   { id: "get-pictures-in", label: "Get pictures in" },
   { id: "find", label: "Find" },
@@ -65,7 +67,9 @@ export const HEADLINES = [
   { id: "detach-lightbox", title: "The Lightbox on a second display", concept: "browse-inspect", task: "detach-lightbox", release: "next", unstable: false },
   { id: "set-tabs", title: "Set tabs on your pictures", concept: "sets-projects", task: "set-tabs", release: "next", unstable: false },
   { id: "detail-face", title: "Detail face: redraw a face sharper", concept: "edit-picture", task: "detail-face", release: "next", unstable: false },
-  { id: "skin-detail", title: "Skin detail that stays in place on every picture", concept: "edit-picture", task: "skin-detail", release: "next", unstable: false },
+  ...(SKIN_DETAIL
+    ? [{ id: "skin-detail", title: "Skin detail that stays in place on every picture", concept: "edit-picture", task: "skin-detail", release: "next", unstable: false }]
+    : []),
   { id: "workflow-operations", title: "Choose the workflows each edit menu offers", concept: "workflows", task: "operations", release: "next", unstable: false },
   { id: "date-filter", title: "Filter by date", concept: "filters-smart-sets", task: "filter-by-date", release: "next", unstable: false },
   { id: "search-by-colour", title: "Search by colour", concept: "search", task: "colour-search", release: "next", unstable: false },
@@ -1813,7 +1817,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/studio", target: '[data-testid^="studio-card-scene-"]', say: "Double-click a scene." },
           { target: '[data-testid="scene-shoot"]', say: "Click Shoot." },
-          { say: "To finish still takes, select them and choose Finish: match the people's colour to the room… from their menu. Pick Saturation match or Skin detail. The result is filed beside the take it came from." },
+          { say: "To finish still takes, select them and choose Finish: match the people's colour to the room… from their menu. The result is filed beside the take it came from." },
         ],
       },
     ],
@@ -1823,7 +1827,7 @@ export const CONCEPTS = [
   {
     id: "edit-picture",
     name: "Edit a picture",
-    summary: "Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving the lightbox.",
+    summary: "Crop, inpaint, extend, upscale or redraw a face without leaving the lightbox.",
     goal: "edit",
     workspaces: ["media"],
     needs: ["picture"],
@@ -1841,8 +1845,7 @@ export const CONCEPTS = [
       "adjust", "brightness", "contrast", "blur", "sharpen", "greyscale", "grayscale", "sepia",
       "invert", "effects", "segment", "segmentation", "detect objects", "object detection",
       "open with", "external editor", "Photoshop", "GIMP", "Krita", "detail face",
-      "face detailer", "fix face", "sharpen face", "redraw face", "skin", "skin detail",
-      "freckles", "moles", "blemishes", "camera filter", "film grain", "lens flare",
+      "face detailer", "fix face", "sharpen face", "redraw face", "camera filter", "film grain", "lens flare",
       "chromatic aberration", "saturation match", "tone down colour",
     ],
     illustration: "the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.",
@@ -1926,6 +1929,8 @@ export const CONCEPTS = [
           { say: "In the Run popup, set Redraw strength and run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
         ],
       },
+      // Hidden while it is not ready (SKIN_DETAIL).
+      ...(SKIN_DETAIL ? [
       {
         id: "skin-detail",
         name: "Skin detail",
@@ -1944,6 +1949,7 @@ export const CONCEPTS = [
           { say: "Applying again starts from the original and replaces the earlier result, which goes to the Scrapheap. Layers already on the picture are left out, unless you tick Draw it again (or Draw them again)." },
         ],
       },
+      ] : []),
       {
         id: "filters",
         name: "Filters",
