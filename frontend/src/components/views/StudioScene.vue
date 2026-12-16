@@ -1968,7 +1968,10 @@ const figuresRoute = computed(() =>
 // in a box) does not say the shot size, since the boxes frame it, unless the
 // model reads box lines.
 const laidOut = computed(
-  () => !!stageUrl.value && [...draft.value.cast, ...draft.value.props].some((e) => e.box && e.held_by == null),
+  () =>
+    !!draft.value &&
+    !!stageUrl.value &&
+    [...draft.value.cast, ...draft.value.props].some((e) => e.box && e.held_by == null),
 );
 const showShot = computed(() => !figuresRoute.value && (!laidOut.value || stillReadsBoxes.value));
 const showHold = computed(() => !figuresRoute.value);
