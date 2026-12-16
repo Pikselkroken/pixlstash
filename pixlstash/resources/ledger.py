@@ -463,18 +463,19 @@ def fits_in_ram(need_mb: int, what: str) -> bool:
 
     Returns:
         ``True`` when it fits with headroom, when *need_mb* is unknown, or when
-        RAM cannot be read (the load then goes ahead as it always did).
+        psutil is missing (the load then goes ahead as it always did). A
+        reading of 0 MB free is real memory pressure and refuses.
     """
     if need_mb <= 0:
         return True
-    available_mb = ram()["available_mb"]
-    if available_mb <= 0:
+    if psutil is None:
         logger.warning(
-            "Could not read free RAM; loading %s (~%d MB) on the CPU unchecked.",
+            "psutil is not installed; loading %s (~%d MB) on the CPU unchecked.",
             what,
             need_mb,
         )
         return True
+    available_mb = ram()["available_mb"]
     fits = need_mb + _RAM_HEADROOM_MB <= available_mb
     if not fits:
         logger.debug(

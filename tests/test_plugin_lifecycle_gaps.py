@@ -538,14 +538,24 @@ def test_a_plugin_can_say_it_grows_on_the_cpu(install_plugins, monkeypatch):
     assert registry.plugin_allows_cpu_spillover("example_captioner") is False
 
 
-@pytest.mark.parametrize("need_mb, free_mb", [(0, 1_000), (30_000, 0)])
-def test_unknown_need_or_unreadable_ram_still_spills(monkeypatch, need_mb, free_mb):
+def test_unknown_need_or_missing_psutil_still_spills(monkeypatch):
     """Unchanged behaviour where nothing is known either way."""
+    from pixlstash.resources import ledger
+
+    _free_ram(monkeypatch, 1_000)
+    assert ledger.fits_in_ram(0, "example") is True
+
+    monkeypatch.setattr(ledger, "psutil", None)
+    assert ledger.fits_in_ram(30_000, "example") is True
+
+
+def test_zero_free_ram_refuses(monkeypatch):
+    """0 MB free is the worst memory pressure, not an unreadable reading."""
     from pixlstash.resources.ledger import fits_in_ram
 
-    _free_ram(monkeypatch, free_mb)
+    _free_ram(monkeypatch, 0)
 
-    assert fits_in_ram(need_mb, "example") is True
+    assert fits_in_ram(30_000, "example") is False
 
 
 def test_joycaption_refuses_a_cpu_load_that_would_not_fit(monkeypatch):
