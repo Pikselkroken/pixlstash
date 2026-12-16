@@ -181,13 +181,13 @@ FRECKLE_RULE = dict(
     # of scatter's) and the uneven dial's clumping field at cluster and cluster_mm (in place of its rule's),
     # divided by its own mean over spread_mm. A layer saved without this entry draws as before it.
     bunch=dict(min_gap_mm=0.0, cluster=3.0, cluster_mm=2.0, spread_mm=6.0),
-    # Every freckle fades from mid-forehead to the character's hairline (research idea 66), and none lands on
-    # hair. The face parser's hair (classes) gives the hairline: per central map column (|u - 511.5| <= columns)
-    # the lowest map row of hair above the brows' row - brow_gap, median over the columns (at least min_columns of
-    # min_px pixels each). The keep share is 1 below fade_start of the way from the brows to the hairline and
-    # falls by a half cosine to 0 at it. Program freckles are added above the forehead part (top_row) at its
-    # own density. Hair is kept clear, feathered by feather x the face's width. A layer saved without this entry
-    # draws as before it.
+    # Every freckle fades out just below the character's hairline (research idea 66), and none lands on hair. The
+    # face parser's hair (classes) gives the hairline: per central map column (|u - 511.5| <= columns) the lowest
+    # map row of hair above the brows' row - brow_gap, median over the columns (at least min_columns of min_px
+    # pixels each). The keep share is 1 below HAIRLINE_FADE_START of the way from the brows to the hairline and
+    # falls by a half cosine to 0 at it (the stored fade_start is no longer read). Outer freckles are added past
+    # the mesh's skin (outer_marks). Hair is kept clear, feathered by feather x the face's width. A layer saved
+    # without this entry draws as before it.
     hairline=dict(
         classes=[17, 18],
         brow_vertices=[66, 105, 107, 296, 334, 336],
@@ -195,7 +195,7 @@ FRECKLE_RULE = dict(
         columns=150.0,
         min_columns=10,
         min_px=5,
-        fade_start=0.5,
+        fade_start=0.9,
         top_row=150.0,
         tries=40,
         feather=0.01,
@@ -316,7 +316,7 @@ STRENGTH_LIMITS = {
 # 40: densely freckled real faces hold about 12 dark freckles per cm2, which takes over 30 (_centre_marks). A layer
 # saved before the measured entry sized that pool for 4.0 (LEGACY_AMOUNT_TOP).
 FRECKLE_LIMITS = {
-    "amount": (0.0, 40.0, 20.0),
+    "amount": (0.0, 40.0, 22.0),
     "nose": (0.0, 2.0, 0.3),
     "size": (-0.6, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
@@ -514,9 +514,9 @@ def keep_on_skin(img, out, not_skin, face):
 # own size in mm (log-uniformly), darkness (its peak drop) and colour (the colour dial's scale) between the ends. A
 # layer saved without them draws by its rule's d250 and depth ranges, the size dial and the colour dial.
 FRECKLE_RANGES = {
-    "sizes_mm": (0.2, 5.0, (0.3, 3.5)),
-    "darkness": (0.0, 0.4, (0.018, 0.1)),
-    "colours": (0.0, 2.5, (0.3, 1.0)),
+    "sizes_mm": (0.2, 5.0, (0.25, 1.8)),
+    "darkness": (0.0, 0.4, (0.012, 0.12)),
+    "colours": (0.0, 2.5, (0.3, 1.1)),
 }
 
 
@@ -527,7 +527,7 @@ FRECKLE_RANGES = {
 # with the sharper picture scaled to the other's px/mm; then the colour spread of the cheek with the face 600 px
 # wide. Subtle: a few faint small ones (Elle Fanning-9811); Mild: many small faint ones and some darker
 # (Camarda); Medium: Kellyman-8437; Full-on: dense and small (Bonanni). The stored map draws whole from Amount 0.24,
-# so Subtle's freckles are mostly the map's own, with a few program ones. Medium is the defaults above. The editor shows them as
+# so Subtle's freckles are mostly the map's own, with a few program ones. Mild is the defaults above. The editor shows them as
 # buttons with Custom; they set the dials, nothing is stored.
 FRECKLE_PRESETS = {
     "subtle": dict(
@@ -1307,11 +1307,16 @@ def hairline_row(hair, face, shape, hl):
     return float(np.median(per)) if len(per) >= hl["min_columns"] else None
 
 
+# Where the hairline fade starts, as a share of the way from the brows to the hairline. It started halfway, which
+# thinned the whole upper forehead; a code value, not the stored one, so saved layers change too.
+HAIRLINE_FADE_START = 0.9
+
+
 def fade_share(v, v_hair, hl):
-    """Keep share at map rows v: 1 below fade_start of the way from the brows up to v_hair, a half cosine down to
+    """Keep share at map rows v: 1 below HAIRLINE_FADE_START of the way from the brows up to v_hair, a half cosine to
     0 at v_hair and above it (rows grow down)."""
     vb = brow_row(hl)
-    v_full = vb - hl["fade_start"] * (vb - v_hair)
+    v_full = vb - HAIRLINE_FADE_START * (vb - v_hair)
     s = np.clip((np.asarray(v, float) - v_hair) / max(v_full - v_hair, 1e-9), 0, 1)
     return 0.5 - 0.5 * np.cos(np.pi * s)
 
@@ -1508,8 +1513,10 @@ def draw_freckles(img, face, layer, maps, strength, s_face, hair=None):
     if share is not None:
         ext = thin_map_by(ext, share, [hl["seeds"][1], seeds["map_thin"]], r)
     # Pigment only darkens. The map is high-passed, so about half of it lightens; drawn, that lighter half read
-    # as a crust of pale flecks between the freckles.
-    ext = np.where(ext[..., :1] > 0, 0.0, ext).astype(np.float32)
+    # as a crust of pale flecks between the freckles. Under the chin it fades from the jaw (SM.chin_taper), as the
+    # haze and the outer freckles do.
+    ext = np.where(ext[..., :1] > 0, 0.0, ext) * SM.chin_taper()[..., None]
+    ext = ext.astype(np.float32)
     e = ext * k
     if (
         colour > 0

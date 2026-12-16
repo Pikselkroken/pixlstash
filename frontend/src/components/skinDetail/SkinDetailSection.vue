@@ -188,10 +188,11 @@
                     type="button"
                     class="ctx-item ctx-item--danger"
                     role="menuitem"
+                    :data-testid="`skin-detail-delete-${layer.id}`"
                     @click="deleteLayer(layer)"
                   >
                     <span class="ctx-icon" aria-hidden="true"></span>
-                    <span class="ctx-label-text">Delete…</span>
+                    <span class="ctx-label-text">Delete {{ layer.name }}…</span>
                   </button>
                 </div>
               </v-menu>
@@ -251,7 +252,6 @@
               @copy="copyForSet(editor.layer)"
               @reshuffle="reshuffleEditor"
               @cancel="closeEditor"
-              @delete="deleteLayer(editor.layer)"
             />
           </li>
         </ul>

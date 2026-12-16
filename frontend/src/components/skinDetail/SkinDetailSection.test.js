@@ -376,20 +376,20 @@ describe("SkinDetailSection", () => {
     expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
   });
 
-  // The open layer's Delete layer asks first, and deletes only when the answer is yes.
-  it("Delete layer in the open layer asks before it deletes the layer", async () => {
+  // The layer's menu names the layer it deletes, and asks first: only a yes deletes it.
+  it("the layer menu's Delete names the layer and asks before it deletes", async () => {
     skinApi.deleteSkinLayer.mockResolvedValue(undefined);
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     const wrapper = mountSection();
     await settle();
-    await wrapper.get('[data-testid="skin-detail-edit-8"]').trigger("click");
-    await settle();
-    await wrapper.get('[data-testid="skin-layer-delete"]').trigger("click");
+    const del = wrapper.get('[data-testid="skin-detail-delete-8"]');
+    expect(del.text()).toBe("Delete Blemishes · six…");
+    await del.trigger("click");
     await settle();
     expect(ask).toHaveBeenCalledTimes(1);
     expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
     ask.mockReturnValue(true);
-    await wrapper.get('[data-testid="skin-layer-delete"]').trigger("click");
+    await del.trigger("click");
     await settle();
     expect(skinApi.deleteSkinLayer).toHaveBeenCalledWith(3, 8);
     ask.mockRestore();

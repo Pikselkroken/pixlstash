@@ -1341,7 +1341,7 @@ def test_freckles_fade_into_the_hairline_and_none_lands_on_hair(tall, monkeypatc
 
     centre_only = _without(layer, "hairline")
     plain = draw_face(img, face, [StackEntry(centre_only, 1.0, tall["maps"])])[0]
-    v_full = vb - hl["fade_start"] * (vb - vh)
+    v_full = vb - L.HAIRLINE_FADE_START * (vb - vh)
     below = cover & (uv[..., 1] > max(hl["top_row"], v_full) + 20)
     near = int(np.ceil(4 * hl["feather"] * face.width)) * 2 + 1  # the feather's reach
     below &= cv2.dilate(strand.astype(np.uint8), np.ones((near, near), np.uint8)) == 0
@@ -1579,6 +1579,37 @@ def test_outer_freckles_reach_past_the_mesh_above_and_below_as_the_map_does():
     reach = SM.extension_weight()
     at = np.round(outer[:, :2]).astype(int) + G.PAD
     assert (reach[at[:, 1], at[:, 0]] > 0).all()
+
+
+def test_under_the_chin_the_reach_fades_evenly_from_the_jaw():
+    # A third of the way down the neck the map's reach went from whole to nothing in a few picture px: a line.
+    w, P = SM.extension_weight(), G.PAD
+    chin = int(round(G.UV_PX[152, 1])) + P
+    col = w[chin : chin + int(G.EXT_REACH * G.MAP_H), 512 + P]
+    assert col[0] > 0.95 and col[-1] < 0.05
+    assert np.abs(np.diff(col)).max() < 1.5 / (
+        G.EXT_REACH * G.MAP_H
+    )  # no step steeper than the even fade
+    # The forehead and the stored maps keep their own reach.
+    np.testing.assert_array_equal(w[: P + 300], SM.map_weight()[: P + 300])
+
+
+def test_a_stored_map_is_drawn_with_the_chin_taper(scene, monkeypatch):
+    # The stored maps were made with the old reach; the taper is laid over them as they are drawn. With the map
+    # whole, no program freckles (nose ones included) and no haze, the taper alone decides what is drawn.
+    img, face = scene["img"], scene["face"]
+    layer = _freckle_layer(
+        scene, amount=default_rule("freckles")["map_amount"], nose=0.0
+    )
+    layer["draw"]["haze"].update(mottle_l=0.0, speck_l=0.0, texture_l=0.0)
+    hair = (np.zeros(img.shape[:2], bool), None)
+    drawn = L.draw_freckles(img, face, layer, scene["maps"], 1.0, 0.0, hair)[0]
+    assert (drawn != img).any(-1).sum() > 1000
+    monkeypatch.setattr(
+        SM, "chin_taper", lambda: np.zeros((G.EXT_N, G.EXT_N), np.float32)
+    )
+    none = L.draw_freckles(img, face, layer, scene["maps"], 1.0, 0.0, hair)[0]
+    np.testing.assert_array_equal(none, img)
 
 
 def test_a_program_freckle_is_lopsided_frayed_mottled_and_its_own_colour():

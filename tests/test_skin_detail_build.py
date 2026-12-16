@@ -177,9 +177,9 @@ def test_freckle_maps_shapes_and_fields(scene):
         scene["lab"], scene["ext"][G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP]
     )
     f = scene["fields"]
-    # A new layer starts at the Medium look measured on real faces.
-    medium = L.FRECKLE_PRESETS["medium"]
-    assert {k: f[k] for k in medium} == medium
+    # A new layer starts at the Mild look measured on real faces (Medium's large, sparse freckles looked wrong).
+    mild = L.FRECKLE_PRESETS["mild"]
+    assert {k: f[k] for k in mild} == mild
     # A new layer starts with the freckles' newer look: bigger, uneven and browner than a layer saved before.
     assert (f["size"], f["uneven"], f["colour"]) == (0.4, 0.5, 0.6)
     assert set(f["seeds"]) == {"nose", "face", "face_thin", "map_thin"}

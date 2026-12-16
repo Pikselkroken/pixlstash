@@ -347,22 +347,34 @@ def part_of(x, y):
 
 
 EXT_KNOWN = 0.95  # inside the mesh where the skin mask is at least this, the extension weight is the skin mask
+# Under the chin the reach fades from the jaw over the whole of EXT_REACH, not from EXT_FADE_START of it: a third of
+# the way down the neck the map, the haze and the outer freckles all stopped within a few picture px, a line. The
+# change from the sides' fade to this one takes CHIN_BLEND x MAP_H of rows, ending at the chin.
+CHIN_BLEND = 0.17
 
 
 @functools.cache
-def extension_weight():
-    """How far a freckle layer reaches, on the padded map (EXT_N square, map px + PAD): the skin mask inside the
-    mesh; past it a fade over the grown rings, whole to EXT_FADE_START of EXT_REACH and gone at EXT_REACH, with the
-    eyes, brows, lips and nostrils cut out (idea 113). The stored map, the haze and the program freckles all reach
-    this far, above the mesh and below it alike."""
+def _oval_distance():
+    """Padded map: (inside the mesh's outline, map px to the outline)."""
     N, P = G.EXT_N, G.PAD
     old = np.zeros((N, N), np.uint8)
     cv2.fillPoly(old, [(UV_PX[G.OVAL] + P).astype(np.int32)], 1)
+    d = cv2.distanceTransform((1 - old).astype(np.uint8), cv2.DIST_L2, 5)
+    return old > 0, d
+
+
+@functools.cache
+def map_weight():
+    """How far a stored freckle map reaches, on the padded map (EXT_N square, map px + PAD), as it was made: the
+    skin mask inside the mesh; past it a fade over the grown rings, whole to EXT_FADE_START of EXT_REACH and gone at
+    EXT_REACH, with the eyes, brows, lips and nostrils cut out (idea 113). build.generate's weight: the stored maps
+    keep it, and chin_taper is laid over them when they are drawn."""
+    N, P = G.EXT_N, G.PAD
     ext = np.zeros((N, N), np.uint8)
     cv2.fillPoly(
         ext, [G.EXT_UV[468 + (G.EXT_K - 1) * len(G.OVAL) :].astype(np.int32)], 1
     )
-    d = cv2.distanceTransform((1 - old).astype(np.uint8), cv2.DIST_L2, 5)
+    _, d = _oval_distance()
     span = (1 - G.EXT_FADE_START) * G.EXT_REACH * G.MAP_H
     fade = np.clip((G.EXT_REACH * G.MAP_H - d) / span, 0, 1).astype(np.float32)
     feat = np.zeros((N, N), np.uint8)
@@ -376,3 +388,26 @@ def extension_weight():
     soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
     w = np.where(skin > EXT_KNOWN, skin, soft_feat * fade * ((ext > 0) & ~feat))
     return _frozen(w.astype(np.float32))
+
+
+@functools.cache
+def chin_taper():
+    """The share of map_weight kept, on the padded map: 1 but under the chin, where the reach fades linearly from
+    the mesh's outline to 0 at EXT_REACH (blended in over CHIN_BLEND x MAP_H of rows above the chin)."""
+    inside, d = _oval_distance()
+    w = map_weight()
+    reach = G.EXT_REACH * G.MAP_H
+    linear = np.clip((reach - d) / reach, 0, 1)
+    kept = np.where(w > 1e-6, np.minimum(w, linear) / np.maximum(w, 1e-6), 1.0)
+    blend = CHIN_BLEND * G.MAP_H
+    chin = float(UV_PX[152, 1]) + G.PAD
+    below = np.clip((np.arange(G.EXT_N)[:, None] - (chin - blend)) / blend, 0, 1)
+    taper = np.where(inside, 1.0, 1.0 - below * (1.0 - kept))
+    return _frozen(taper.astype(np.float32))
+
+
+@functools.cache
+def extension_weight():
+    """How far a freckle layer reaches when drawn: map_weight with chin_taper. The stored map (tapered as it is
+    drawn), the haze and the outer freckles all reach this far, above the mesh and below it alike."""
+    return _frozen((map_weight() * chin_taper()).astype(np.float32))

@@ -407,7 +407,7 @@ def test_a_freckle_layer_takes_the_paler_and_edges_dials(env):
 def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
     lid = _freckle(env, env.Birch)
     limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
-    assert limits["sizes_mm"] == [0.2, 5.0, [0.3, 3.5]]
+    assert limits["sizes_mm"] == [0.2, 5.0, [0.25, 1.8]]  # Mild's ends
 
     def view():
         return next(
@@ -416,7 +416,7 @@ def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
             if x["id"] == lid
         )
 
-    assert view()["sizes_mm"] == [0.3, 3.5]  # a new layer has the default ends
+    assert view()["sizes_mm"] == [0.25, 1.8]  # a new layer starts at Mild
     ends = {"sizes_mm": [0.4, 3.0], "darkness": [0.05, 0.3], "colours": [0.2, 0.7]}
     r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=ends)
     assert r.status_code == 200, r.text

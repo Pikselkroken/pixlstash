@@ -147,7 +147,7 @@ def _grain(rng, P):
 
 def generate(P, seed):
     """The extended map (EXT_N x EXT_N x 3 CIELAB difference, float32) for the numbers P and a seed."""
-    w = SM.extension_weight()
+    w = SM.map_weight()
     rng = np.random.default_rng(seed)
     dl_dots = _dots(rng, P, w)
     dl_grain = _grain(rng, P)

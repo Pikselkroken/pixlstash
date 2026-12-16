@@ -231,14 +231,6 @@
     <p v-if="error" class="skin-layer__error" role="alert">{{ error }}</p>
 
     <footer class="skin-layer__footer">
-      <AppButton
-        variant="ghost"
-        icon-only
-        icon-left="delete-outline"
-        tooltip="Delete layer"
-        data-testid="skin-layer-delete"
-        @click="emit('delete')"
-      />
       <!-- The research the freckles are drawn from, as a PDF on the website: opens outside the app. -->
       <a
         v-if="kind === 'freckles'"
@@ -246,9 +238,10 @@
         :href="FRECKLE_RESEARCH_PDF"
         target="_blank"
         rel="noopener noreferrer"
+        aria-label="How we create freckles (PDF, on pixlstash.dev)"
         data-testid="skin-layer-about"
       >
-        How we create freckles
+        How?
         <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
       </a>
       <span class="skin-layer__footer-gap" aria-hidden="true"></span>
@@ -280,7 +273,7 @@ import { errorMessage } from "../../utils/apiError.js";
  *   the freckle dials (`{amount, nose, size, uneven, colour}`), `{moles: [{u, v, d_mm}]}` or
  *   `{count, size_scale, light_angle}` (dials only when the server gives their limits).
  * @emits save({ body }) - `body` is the layer request for the kind.
- * @emits copy, reshuffle, cancel, delete (the parent asks before it deletes)
+ * @emits copy, reshuffle, cancel
  */
 const props = defineProps({
   layer: { type: Object, required: true },
@@ -293,7 +286,7 @@ const props = defineProps({
   limits: { type: Object, required: true },
   saving: { type: Boolean, default: false },
 });
-const emit = defineEmits(["draft", "save", "copy", "reshuffle", "cancel", "delete"]);
+const emit = defineEmits(["draft", "save", "copy", "reshuffle", "cancel"]);
 
 const imgRef = ref(null);
 const natural = ref({ w: 0, h: 0 });

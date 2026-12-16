@@ -1953,7 +1953,7 @@ combined, 0 pixels different.
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
-  take Medium's Size 0.3-3.5 mm, Darkness 0.018-0.1 and Colour 0.3-1.0 (Colour now reaches 2.5, and its warm end's
+  take Mild's Size 0.25-1.8 mm, Darkness 0.012-0.12 and Colour 0.3-1.1 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
   lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
@@ -1968,15 +1968,20 @@ combined, 0 pixels different.
   draw whole from Amount 0.24). Their darkness is fitted
   relative to each picture's own skin: from the skin's median lightness (the top-hat's baseline rests on the
   texture's light bumps, so a textured photo's freckles read darker than they look), above the higher of the two
-  pictures' noise thresholds, with the render scaled to the photo's px/mm. Medium is the default of
-  a new layer. `GET .../skin-detail` gives them in `limits.freckle_presets`; the editor shows them as buttons with
+  pictures' noise thresholds, with the render scaled to the photo's px/mm. Mild is the default of a new layer
+  (Medium's large, sparse freckles looked wrong as a start). `GET .../skin-detail` gives them in
+  `limits.freckle_presets`; the editor shows them as buttons with
   Custom, which any slider move selects. Nothing about a preset is stored on the layer.
 - **Heavily freckled faces get a haze and bunch** (the freckle rule's `haze` and `bunch` entries). The haze
   (`layers.haze_drop`) is a mottle of 1.5 mm blobs and 0.4 mm specks that only darkens, weighted by the measured
   density, tinted at the colour dial's value `haze.colour`, and grown in proportion to Amount (full at the top).
-  It reaches as far as the stored map does (`skin_map.extension_weight`, the map's own extent: the mesh's skin,
-  then a fade over the grown rings) and fades at the hairline as the map's dots do; it once stopped at the mesh's
-  skin, halfway up a high forehead, and left a line there. Its noise is made once per seed (`_haze_fields`).
+  It reaches as far as the stored map does (`skin_map.extension_weight`: the mesh's skin, then a fade over the
+  grown rings) and fades at the hairline as the map's dots do; it once stopped at the mesh's skin, halfway up a
+  high forehead, and left a line there. Under the chin the reach fades evenly from the jaw over all of `EXT_REACH`
+  (`skin_map.chin_taper`, blended in over `CHIN_BLEND` x `MAP_H` of rows): the sides' fade, whole to 0.6 of it,
+  ended a third of the way down the neck in a few picture px, a line. The stored maps were made with the old
+  reach (`skin_map.map_weight`, which `build.generate` still uses, so maps stay byte for byte); `draw_freckles`
+  lays the taper over them as they are drawn. Its noise is made once per seed (`_haze_fields`).
   Under it a 0.8 mm noise gives the skin texture, lighter and darker by an L* sd of `texture_l` at the top amount:
   our pictures' skin had about half the texture of real skin's median. The bunch entry drops the minimum gap
   between program freckles (`min_gap_mm`; the old 2.5 mm gap spaced them more evenly than random and halved the
@@ -2022,7 +2027,9 @@ combined, 0 pixels different.
   the amount dial's top gives, cached per seed and dials, so raising Amount never moves or restyles one.
   `outer_darkness` draws them through the grown mesh's triangle under each (a cached raster, `_ext_tri_id`). The
   seeded positions and outlines cover the full extension so the detected row can only hide marks. Every freckle (map dot and program freckle) is then
-  kept with `fade_share`: 1 below halfway from the brows to the hairline, a half cosine to 0 at it. No freckle is
+  kept with `fade_share`: 1 below `HAIRLINE_FADE_START` (0.9) of the way from the brows to the hairline, a
+  half cosine to 0 at it. It started halfway, which thinned the whole upper forehead; it is code, so saved layers
+  change too (the stored `fade_start` is no longer read). No freckle is
   drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
   `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
   comes from `skin_detail/face_parser.py`: facexlib's BiSeNet face parser (CelebAMask-HQ, classes 17 hair and 18
