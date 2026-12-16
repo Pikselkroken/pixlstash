@@ -606,6 +606,45 @@ describe("SkinDetailSection", () => {
     expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
   });
 
+  // A face nobody is named on cannot take skin detail: the section says so and
+  // offers to name it, and the name given in the Lightbox brings the person in.
+  it("a face with no person asks for a name, and the named face shows its sets", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: null }]);
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toContain("Name the person on this face");
+    const name = wrapper.get('[data-testid="skin-detail-name-faces"]');
+    expect(name.text()).toBe("Name the person…");
+    await name.trigger("click");
+    expect(wrapper.emitted("name-faces")).toHaveLength(1);
+
+    // Faces still loading in the Lightbox, or still unnamed, read nothing again.
+    await wrapper.setProps({ namedFaces: [] });
+    await wrapper.setProps({ namedFaces: [null] });
+    await settle();
+    expect(picturesApi.listPictureFaces).toHaveBeenCalledTimes(1);
+
+    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }]);
+    await wrapper.setProps({ namedFaces: [3] });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-band"]').text()).toContain("Everyday");
+    expect(wrapper.find('[data-testid="skin-detail-no-person"]').exists()).toBe(false);
+  });
+
+  it("a picture with no face offers to add one, and an unread one says so", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([]);
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toContain("No face was found");
+    expect(wrapper.get('[data-testid="skin-detail-name-faces"]').text()).toBe("Add a face…");
+
+    picturesApi.listPictureFaces.mockRejectedValue(new Error("offline"));
+    await wrapper.setProps({ picture: { id: 43, format: "jpg" } });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toBe("Couldn't read the faces on this picture.");
+    expect(wrapper.find('[data-testid="skin-detail-name-faces"]').exists()).toBe(false);
+  });
+
   // A layer already on the picture is left out of Apply and named, until the
   // user ticks Draw again. With every layer already on, Apply has nothing to do.
   it("layers already on the picture are named and drawn again only when asked", async () => {

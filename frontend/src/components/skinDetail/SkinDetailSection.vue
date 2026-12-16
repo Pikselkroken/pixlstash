@@ -71,9 +71,19 @@
     </div>
 
     <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
-    <p v-else-if="!people.length" class="skin-detail__note">
-      No one with a face on this picture has skin detail yet.
-    </p>
+    <template v-else-if="!people.length">
+      <!-- Skin detail is kept per person, so a face nobody is named on cannot take it. -->
+      <p class="skin-detail__note" data-testid="skin-detail-no-person">{{ noPersonText }}</p>
+      <button
+        v-if="faceCount != null"
+        type="button"
+        class="skin-detail__action"
+        data-testid="skin-detail-name-faces"
+        @click="emit('name-faces')"
+      >
+        {{ faceCount ? "Name the person…" : "Add a face…" }}
+      </button>
+    </template>
 
     <template v-else-if="person">
       <!-- A native select answers in text; person ids are numbers. -->
@@ -346,16 +356,21 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
 
 /**
  * @prop picture - the open picture `{id, format}`.
+ * @prop namedFaces - the person id of each face the Lightbox shows on the
+ *   picture (null when unnamed). A face named there reads the people again.
  * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
  * @emits preview - `{url, label}` while a set is previewed, or null. The
  *   Lightbox draws it over the picture; the URL is an object URL from the api.
  * @emits preview-busy - true while a preview is being drawn, false once it
  *   lands, fails or is no longer wanted. The Lightbox shows it over the picture.
+ * @emits name-faces - the person asked to name a face, or add one. The
+ *   Lightbox opens its faces panel.
  */
 const props = defineProps({
   picture: { type: Object, default: null },
+  namedFaces: { type: Array, default: () => [] },
 });
-const emit = defineEmits(["run-plugin", "preview", "preview-busy"]);
+const emit = defineEmits(["run-plugin", "preview", "preview-busy", "name-faces"]);
 
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
@@ -363,6 +378,13 @@ const noticeStore = useNoticeStore();
 const band = ref(null);
 const people = ref([]);
 const peopleLoading = ref(false);
+/** Faces found on the picture drawn on, named or not; null when they could not be read. */
+const faceCount = ref(null);
+const noPersonText = computed(() => {
+  if (faceCount.value == null) return "Couldn't read the faces on this picture.";
+  if (!faceCount.value) return "No face was found on this picture. Skin detail needs a face that belongs to a person.";
+  return `Skin detail belongs to a person. Name the person on ${faceCount.value === 1 ? "this face" : "a face"} to add it.`;
+});
 const personId = ref(null);
 const person = computed(() => people.value.find((p) => p.id === personId.value) ?? null);
 const personOptions = computed(() => people.value.map((p) => ({ label: p.name, value: p.id })));
@@ -460,6 +482,7 @@ async function loadPeople() {
   people.value = [];
   personId.value = null;
   work.value = null;
+  faceCount.value = null;
   if (!shown?.id) {
     peopleLoading.value = false;
     return;
@@ -484,6 +507,7 @@ async function loadPeople() {
     );
     if (seq !== peopleSeq) return;
     work.value = target;
+    faceCount.value = list.length;
     people.value = named;
     personId.value = named[0]?.id ?? null;
   } catch (e) {
@@ -496,6 +520,18 @@ async function loadPeople() {
 }
 
 watch(() => props.picture?.id, () => loadPeople(), { immediate: true });
+
+// A face named in the Lightbox (its faces panel) brings that person in. Only a
+// new name reads again, so faces still loading for a new picture do not.
+// ponytail: a skin-detail result reads its original's faces, which the Lightbox
+// does not show, so a name given on the result waits for the next visit.
+watch(
+  () => props.namedFaces,
+  (ids) => {
+    if (peopleLoading.value || !work.value || work.value.id !== props.picture?.id) return;
+    if (ids.some((id) => id != null && !people.value.some((p) => p.id === id))) loadPeople();
+  },
+);
 
 // The selected set follows the person's sets: the first one when the chosen
 // set is gone (deleted, or another person's).

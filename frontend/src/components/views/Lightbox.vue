@@ -1389,6 +1389,8 @@
             <SkinDetailSection
               v-if="image?.id"
               :picture="image"
+              :named-faces="faceBboxes.map((f) => f.character_id)"
+              @name-faces="nameFacesFromSkinDetail"
               @run-plugin="(request) => emit('run-plugin', request)"
               @preview="skinPreview = $event"
               @preview-busy="skinPreviewBusy = $event"
@@ -4820,6 +4822,12 @@ function closeFacesPanel() {
 function drawFaceFromPanel() {
   namingFaces.value = false;
   beginDrawMode("face");
+}
+
+/** Skin detail's "Name the person…": the faces panel lives on Info. */
+function nameFacesFromSkinDetail() {
+  sidebarTab.value = "info";
+  namingFaces.value = true;
 }
 // Shift means "add" to the selection tools, so boxes stand down while they
 // are out, as the face boxes always did.
