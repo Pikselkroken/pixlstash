@@ -78,10 +78,6 @@ LOOPS = {
         40,
         185,
     ],
-    # The nostril openings only: the skin under the nose (the tip's underside, the strip between the nostrils and
-    # the sills) is skin, its own part (NOSE_BOTTOM).
-    "nostril_l": [79, 166, 59, 75, 60, 20, 238, 239],
-    "nostril_r": [309, 392, 289, 305, 290, 250, 458, 459],
 }
 FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parser keeps marks off the features
     "eye_l": 4,
@@ -89,8 +85,6 @@ FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parse
     "brow_l": 4,
     "brow_r": 4,
     "lips": 4,
-    "nostril_l": 6,
-    "nostril_r": 6,
 }
 
 
@@ -215,9 +209,10 @@ NOSE_LOOP = [
     245,
     193,
 ]
-HOLES = [LOOPS["nostril_l"], LOOPS["nostril_r"]]
-# The bottom of the nose, from the tip's lowest row to the upper lip and both wing bases; the nostril openings in it
-# are not skin, the rest is the "underside" part.
+HOLES = [[79, 166, 59, 75, 60, 20, 238, 239], [309, 392, 289, 305, 290, 250, 458, 459]]
+# The bottom of the nose, from the tip's lowest row to the upper lip and both wing bases: the "underside" part. The
+# mesh's nostrils are not exact, so nothing is cut out for them here: what is dark on the picture is spared when a
+# layer is drawn (layers.fade_in_nostrils).
 NOSE_BOTTOM = [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48]
 UNDERSIDE = [239, 238, 20, 242, 141, 94, 370, 462, 250, 458, 459, 457, 274, 1, 44, 237]
 
@@ -298,7 +293,7 @@ def _nose_region_parts():
         m &= ~taken  # first listed part wins on shared edges
         out[name] = m
         taken |= m
-    under = _poly(NOSE_BOTTOM) & ~_poly(HOLES[0], 6) & ~_poly(HOLES[1], 6) & ~taken
+    under = _poly(NOSE_BOTTOM) & ~taken
     out["underside"] = under
     taken |= under
     out["outer cheek"] = cheek() & ~taken

@@ -667,29 +667,54 @@ def test_the_colour_swatches_warm_with_the_dial_and_follow_the_stored_rule():
     assert other[0] == swatches[0] and other[-1] != swatches[-1]
 
 
-def test_the_bottom_of_the_nose_takes_freckles_and_only_the_nostrils_do_not():
+def test_the_bottom_of_the_nose_takes_freckles():
     """Real faces have freckles under the nose (0.41 of a face's mean density, measured once only the nostril
     openings were masked); the mask once left out the whole bottom of the nose, tip vertex 1 to the lip."""
     under = SM.part_masks()["underside"]
     assert float(SM.area()[under].sum()) > 1.5
     skin = SM.skin_mask()
-    for v in (
-        1,
-        19,
-        94,
-        2,
-    ):  # the tip's lowest point, down the strip between the nostrils
+    # The tip's lowest point, down the strip between the nostrils, and the mesh's nostril openings: the mesh's
+    # nostrils are not exact, so only what is dark on the picture is spared (fade_in_nostrils).
+    for v in (1, 19, 94, 2, *SM.HOLES[0], *SM.HOLES[1]):
         x, y = np.round(SM.UV_PX[v]).astype(int)
         assert skin[y, x] > 0.5, v
-    for loop in SM.HOLES:  # the openings' middles stay off
+    for loop in SM.HOLES:  # program freckles may land there too
         x, y = np.round(SM.UV_PX[loop].mean(0)).astype(int)
-        assert skin[y, x] < 0.05
+        assert under[y, x]
     rule = default_rule("freckles")
     dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
     marks = np.vstack(
         [face_marks(40.0, 5, 6, rule, dials), L.nose_marks(7, 3.0, rule, dials)]
     )
     assert (L._labels(marks) == "underside").sum() >= 20
+
+
+def test_layers_fade_out_in_the_nostrils_dark_and_nowhere_else():
+    """A layer's change is blended back to the picture where the bottom of the nose is dark against the skin round
+    it (an opening), kept where it is skin or a broad shadow, and the rest of the face is not touched."""
+    lm = synthetic_face_landmarks()
+    face = G.fit_face(lm.lm68, lm.lm106)
+    img = np.full(
+        (SYNTHETIC_FACE_SIZE, SYNTHETIC_FACE_SIZE, 3), (150, 170, 205), np.uint8
+    )
+    hole = tuple(np.round(face.pts[SM.HOLES[0]].mean(0)).astype(int))
+    shade = tuple(np.round(face.pts[SM.HOLES[1]].mean(0)).astype(int))
+    cv2.circle(
+        img, hole, 4, (25, 25, 30), -1
+    )  # a nostril: far darker than the skin round it
+    cv2.circle(img, shade, 9, (110, 125, 150), -1)  # broad shading: a little darker
+    img = cv2.GaussianBlur(img, (0, 0), 1.0)
+    out = np.clip(img.astype(int) - 30, 0, 255).astype(
+        np.uint8
+    )  # a layer that darkens everywhere
+    res = L.fade_in_nostrils(img, out, face)
+    assert np.abs(res[hole[::-1]].astype(int) - img[hole[::-1]]).max() <= 2
+    assert np.array_equal(res[shade[::-1]], out[shade[::-1]])
+    # Just outside the bottom of the nose (inside the box the fade reads), and the forehead: untouched.
+    pad = max(int(round(L.NOSTRIL_FADE["pad"] * face.width)), 1)
+    x0, y0 = np.floor(face.pts[SM.NOSE_BOTTOM].min(0)).astype(int) - pad - 1
+    for x, y in ((x0, y0), tuple(np.round(face.pts[10]).astype(int))):
+        assert np.array_equal(res[y, x], out[y, x]), (x, y)
 
 
 def test_every_freckle_part_has_skin_to_place_marks_on():

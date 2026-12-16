@@ -1953,10 +1953,13 @@ combined, 0 pixels different.
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
   take Medium's Size 0.3-3.5 mm, Darkness 0.018-0.1 and Colour 0.3-1.0 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
-  The skin mask leaves out only the nostril openings (`skin_map.LOOPS` `nostril_l`, `nostril_r`); the rest of the
-  bottom of the nose, from the tip's lowest row to the upper lip, is its own part (`underside`). It once fell in
-  the nostrils' cut-out, so neither the map nor the program freckles drew there and the photos' freckles there were
-  thrown away. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
+  The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
+  lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
+  freckles drew there and the photos' freckles there were thrown away. The mesh's nostrils are not exact, so the
+  openings are found on the picture instead: `layers.fade_in_nostrils`, run by `apply.draw_face` on every combined
+  stack, blends each layer's change back to the picture where the bottom of the nose is far darker than the skin
+  round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
+  only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
   dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
   Four presets, `layers.FRECKLE_PRESETS` (Subtle, Mild, Medium, Full-on), are slider values fitted so the layer
   measures like four sharp photos (Amount 2, 22, 20 and 40; Subtle is mostly the stored map's own freckles, which

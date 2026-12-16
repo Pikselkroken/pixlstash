@@ -438,6 +438,55 @@ def grown(d250, size, t, sz):
     return d250
 
 
+# Every layer fades out in the nostrils' dark. At the bottom of the nose (skin_map.NOSE_BOTTOM, widened by pad x the
+# face width) a pixel keeps its change by (L* / lit - dark) / (light - dark), clipped to 0..1 and blurred by blur
+# px, where lit is the skin's L* around it (a grey closing over a disc of span x the face width, wider than a
+# nostril): an opening's dark core keeps the picture as it was, skin keeps the layer whole, and broad shading,
+# which is about as dark as the skin around it, is left alone. Only what is dark on the picture is spared, since the
+# mesh's nostrils are not exact.
+NOSTRIL_FADE = dict(pad=0.015, span=0.1, dark=0.25, light=0.4, blur=1.0)
+
+
+def fade_in_nostrils(img, out, face):
+    """out, blended back towards img where the bottom of the nose is dark on img (NOSTRIL_FADE)."""
+    f = NOSTRIL_FADE
+    poly = face.pts[SM.NOSE_BOTTOM]
+    pad = max(int(round(f["pad"] * face.width)), 1)
+    h, w = img.shape[:2]
+    x0, y0 = np.maximum(np.floor(poly.min(0)).astype(int) - 2 * pad, 0)
+    x1, y1 = np.minimum(np.ceil(poly.max(0)).astype(int) + 2 * pad + 1, [w, h])
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return out
+    region = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.fillPoly(region, [np.round(poly - [x0, y0]).astype(np.int32)], 1)
+    region = (
+        cv2.dilate(
+            region, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1,) * 2)
+        )
+        > 0
+    )
+    if region.sum() < 20:
+        return out
+    crop = img[y0:y1, x0:x1]
+    L = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)
+    k = max(int(round(f["span"] * face.width)) | 1, 3)
+    lit = cv2.morphologyEx(
+        L, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    )
+    keep = np.clip(
+        (L / np.maximum(lit, 1.0) - f["dark"]) / (f["light"] - f["dark"]), 0.0, 1.0
+    )
+    keep = np.where(region, keep, 1.0).astype(np.float32)
+    keep = cv2.GaussianBlur(keep, (0, 0), f["blur"])[..., None]
+    res = np.array(out, copy=True)
+    blend = (
+        crop.astype(np.float32) * (1.0 - keep)
+        + out[y0:y1, x0:x1].astype(np.float32) * keep
+    )
+    res[y0:y1, x0:x1] = np.clip(np.round(blend), 0, 255).astype(np.uint8)
+    return res
+
+
 def keep_on_skin(img, out, not_skin, face):
     """out, with img put back where the face parser sees no skin, feathered by SKIN_FEATHER x the face's width."""
     c = hair_clear(not_skin, face, dict(feather=SKIN_FEATHER))[..., None]
