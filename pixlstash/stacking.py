@@ -382,8 +382,15 @@ def place_at_stack_front(session: Session, stack_id: int, picture_ids) -> None:
     ComfyUI run, or a watch folder that picks up a run's tagged file first.
     Does not commit.
     """
-    stack = session.get(PictureStack, stack_id) if stack_id else None
-    if stack is None or not picture_ids:
+    if not stack_id or not picture_ids:
+        return
+    stack = session.get(PictureStack, stack_id)
+    if stack is None:
+        logger.warning(
+            "Stack %s is gone; pictures %s stay out of any stack",
+            stack_id,
+            list(picture_ids),
+        )
         return
     ids = list(picture_ids)
     for idx, pic_id in enumerate(ids):
