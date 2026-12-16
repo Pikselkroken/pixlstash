@@ -480,6 +480,12 @@ let peopleSeq = 0;
 /** A face changed in the Lightbox while the people were being read: read them again once that lands. */
 let rereadAfterLoad = false;
 
+/** A face change may read the same picture's people again: once they were read
+ * for the picture on screen (not a result's original), or the last read failed. */
+function mayReread() {
+  return faceCount.value == null || work.value?.id === props.picture?.id;
+}
+
 /** `again` reads the same picture's people once more: what is on screen stays
  * until the answer lands, and the person in view stays chosen if still there. */
 async function loadPeople(again = false) {
@@ -527,7 +533,7 @@ async function loadPeople(again = false) {
   } finally {
     if (seq === peopleSeq) peopleLoading.value = false;
   }
-  if (seq === peopleSeq && rereadAfterLoad && work.value?.id === props.picture?.id) {
+  if (seq === peopleSeq && rereadAfterLoad && mayReread()) {
     rereadAfterLoad = false;
     loadPeople(true);
   }
@@ -551,7 +557,7 @@ watch(
       rereadAfterLoad = true;
       return;
     }
-    if (work.value && work.value.id === props.picture?.id) loadPeople(true);
+    if (mayReread()) loadPeople(true);
   },
 );
 

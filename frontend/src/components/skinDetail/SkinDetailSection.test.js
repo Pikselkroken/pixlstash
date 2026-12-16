@@ -725,6 +725,20 @@ describe("SkinDetailSection", () => {
     expect(wrapper.find('[data-testid="skin-detail-name-faces"]').exists()).toBe(false);
   });
 
+  // After a failed first read, a face drawn or named on the picture reads again.
+  it("a face change after a failed first read reads the people again", async () => {
+    picturesApi.listPictureFaces
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue([{ id: 11, character_id: null }]);
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-person"]').text()).toBe("Couldn't read the faces on this picture.");
+
+    await wrapper.setProps({ facesKey: "11:" });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-name-faces"]').text()).toBe("Name the person…");
+  });
+
   // A skin-detail result reads its original's faces, which the Lightbox does
   // not show, so the section points there and offers no button.
   it("a result with an unnamed face on its original names the original, with no button", async () => {
