@@ -11,6 +11,7 @@ import functools
 import cv2
 import numpy as np
 
+from . import geometry as G
 from .geometry import MAP, TRIS, UV_PX, V
 
 FACE_MM = 135.0  # adult face width at the cheekbones (landmarks 234-454), mm
@@ -343,3 +344,35 @@ def part_of(x, y):
         ]
     )
     return PARTS[i] if i >= 0 else ""
+
+
+EXT_KNOWN = 0.95  # inside the mesh where the skin mask is at least this, the extension weight is the skin mask
+
+
+@functools.cache
+def extension_weight():
+    """How far a freckle layer reaches, on the padded map (EXT_N square, map px + PAD): the skin mask inside the
+    mesh; past it a fade over the grown rings, whole to EXT_FADE_START of EXT_REACH and gone at EXT_REACH, with the
+    eyes, brows, lips and nostrils cut out (idea 113). The stored map, the haze and the program freckles all reach
+    this far, above the mesh and below it alike."""
+    N, P = G.EXT_N, G.PAD
+    old = np.zeros((N, N), np.uint8)
+    cv2.fillPoly(old, [(UV_PX[G.OVAL] + P).astype(np.int32)], 1)
+    ext = np.zeros((N, N), np.uint8)
+    cv2.fillPoly(
+        ext, [G.EXT_UV[468 + (G.EXT_K - 1) * len(G.OVAL) :].astype(np.int32)], 1
+    )
+    d = cv2.distanceTransform((1 - old).astype(np.uint8), cv2.DIST_L2, 5)
+    span = (1 - G.EXT_FADE_START) * G.EXT_REACH * G.MAP_H
+    fade = np.clip((G.EXT_REACH * G.MAP_H - d) / span, 0, 1).astype(np.float32)
+    feat = np.zeros((N, N), np.uint8)
+    for k, loop in LOOPS.items():
+        f = np.zeros_like(feat)
+        cv2.fillPoly(f, [(UV_PX[loop] + P).astype(np.int32)], 1)
+        feat |= cv2.dilate(f, pad_kernel(k))
+    feat = feat > 0
+    skin = np.zeros((N, N), np.float32)
+    skin[P : P + MAP, P : P + MAP] = skin_mask()
+    soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
+    w = np.where(skin > EXT_KNOWN, skin, soft_feat * fade * ((ext > 0) & ~feat))
+    return _frozen(w.astype(np.float32))

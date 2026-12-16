@@ -1974,12 +1974,24 @@ combined, 0 pixels different.
 - **Heavily freckled faces get a haze and bunch** (the freckle rule's `haze` and `bunch` entries). The haze
   (`layers.haze_drop`) is a mottle of 1.5 mm blobs and 0.4 mm specks that only darkens, weighted by the measured
   density, tinted at the colour dial's value `haze.colour`, and grown in proportion to Amount (full at the top).
+  It reaches as far as the stored map does (`skin_map.extension_weight`, the map's own extent: the mesh's skin,
+  then a fade over the grown rings) and fades at the hairline as the map's dots do; it once stopped at the mesh's
+  skin, halfway up a high forehead, and left a line there. Its noise is made once per seed (`_haze_fields`).
   Under it a 0.8 mm noise gives the skin texture, lighter and darker by an L* sd of `texture_l` at the top amount:
   our pictures' skin had about half the texture of real skin's median. The bunch entry drops the minimum gap
   between program freckles (`min_gap_mm`; the old 2.5 mm gap spaced them more evenly than random and halved the
   dense parts' share of the measured density) and sets the uneven dial's clumping field (`cluster`, `cluster_mm`),
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
+  The field covers the padded map, so clumps carry on past the mesh, and is made once per seed and setting.
   A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
+  them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a
+  matrix product, cv2's 4-sigma kernel) and mottle as arrays; only the writes into the picture go one at a time.
+  A pixel is subsampled only within half a pixel's diagonal of the outline: the rest are whole or empty, so the
+  coverage is the same as testing every subsample. Fray and mottle are cut from cached periodic noise tiles, one
+  per radius step of 2^(1/4) (`_noise_tile`), at an offset from each freckle's seed. Each freckle's look is one row
+  of draws (`freckle_looks`), so a longer list keeps a shorter one's looks. A Full-on redraw of a 1792 x 2688
+  picture went from about 7 s to 2 s.
 - **A freckle's colour levels off as it darkens** (`layers.COLOUR_KNEE_L`, code, so saved layers change too).
   `colour.apply_drop(knee=...)` moves a* and b* by the tint per unit of knee x (1 - exp(dL* / knee)) instead of
   dL*. Real freckles (34 photos, against the skin next to them) gain chroma at about 0.56 per unit of darkening
@@ -2002,10 +2014,14 @@ combined, 0 pixels different.
   still gets its own hair mask. Without a usable reference the renderer falls back to the picture's
   measurement and leaves the character measurement open for a later attempt.
   The program
-  forehead part stops at map row 150, about a third of the way up a high forehead, which drew a line there. Now
-  `upper_marks` adds program freckles above it on the grown rings (drawn by `upper_darkness` through the rigid mesh
-  grown by the same rings), at the forehead part's own density. The seeded positions and outlines cover
-  the full extension so the detected row can only hide marks. Every freckle (map dot and program freckle) is then
+  freckles' parts stop at the mesh's skin (the forehead's at map row 150, about a third of the way up a high
+  forehead), which drew a line there. `outer_marks` adds program freckles everywhere the stored map reaches past
+  the mesh's skin (above the forehead, at the temples, along the jaw and under the chin), placed by the face's own
+  `_scatter` on the padded map (sizes, depths, gap and clumping) at the face marks' density per unit of the
+  measured weight, tapered by `skin_map.extension_weight` as the map is. They are the front of one pool as large as
+  the amount dial's top gives, cached per seed and dials, so raising Amount never moves or restyles one.
+  `outer_darkness` draws them through the grown mesh's triangle under each (a cached raster, `_ext_tri_id`). The
+  seeded positions and outlines cover the full extension so the detected row can only hide marks. Every freckle (map dot and program freckle) is then
   kept with `fade_share`: 1 below halfway from the brows to the hairline, a half cosine to 0 at it. No freckle is
   drawn on hair: the whole layer is multiplied by `hair_clear` (0 on hair, feathered outside it). The hairline is
   `hairline_row`: per central map column the lowest row of hair above the brows, median over the columns. The hair
@@ -2018,7 +2034,7 @@ combined, 0 pixels different.
   is scaled, both ways, so a large face costs no more memory than its picture. `apply.parse_hair` imports the parser (and torch) only
   when a layer has the entry. The hair is measured on the whole picture (the parser's square is larger than the
   crop) and cached like the blur. When neither a saved nor a local hairline is available, the renderer skips
-  the fade and upper freckles and still keeps hair clear. In the original parser checks on 7 library faces, the hairline is within 1 map row of the
+  the fade, draws every outer freckle and still keeps hair clear. In the original parser checks on 7 library faces, the hairline is within 1 map row of the
   research parser's; at the hair 1-4 % of the lower forehead's density is left; darkened pixels on hair go from
   2,600-204,000 a face to none. A layer saved before either entry draws byte for byte as before (the same 7 faces at
   amounts 0.47 and 1.5).

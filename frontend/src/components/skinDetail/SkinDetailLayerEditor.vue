@@ -117,23 +117,6 @@
         class="skin-layer__presets"
         data-testid="skin-layer-presets"
       />
-      <p v-if="presetOptions" class="skin-layer__about">
-        <a :href="FRECKLE_RESEARCH_URL" target="_blank" rel="noopener noreferrer" data-testid="skin-layer-presets-about">
-          How these were measured · pixlstash.dev
-          <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
-        </a>
-        <span aria-hidden="true">·</span>
-        <a
-          :href="FRECKLE_RESEARCH_PDF"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="The measurements as a PDF, on pixlstash.dev"
-          data-testid="skin-layer-presets-pdf"
-        >
-          PDF
-          <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
-        </a>
-      </p>
       <label v-for="dial in freckleDials" :key="dial.key" class="skin-layer__field skin-layer__field--stacked">
         <span>{{ dial.label }}</span>
         <output>
@@ -248,6 +231,27 @@
     <p v-if="error" class="skin-layer__error" role="alert">{{ error }}</p>
 
     <footer class="skin-layer__footer">
+      <AppButton
+        variant="ghost"
+        icon-only
+        icon-left="delete-outline"
+        tooltip="Delete layer"
+        data-testid="skin-layer-delete"
+        @click="emit('delete')"
+      />
+      <!-- The research the freckles are drawn from, as a PDF on the website: opens outside the app. -->
+      <a
+        v-if="kind === 'freckles'"
+        class="skin-layer__about"
+        :href="FRECKLE_RESEARCH_PDF"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="skin-layer-about"
+      >
+        How we create freckles
+        <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
+      </a>
+      <span class="skin-layer__footer-gap" aria-hidden="true"></span>
       <AppButton variant="ghost" @click="emit('cancel')">Cancel</AppButton>
       <AppButton
         variant="primary"
@@ -276,7 +280,7 @@ import { errorMessage } from "../../utils/apiError.js";
  *   the freckle dials (`{amount, nose, size, uneven, colour}`), `{moles: [{u, v, d_mm}]}` or
  *   `{count, size_scale, light_angle}` (dials only when the server gives their limits).
  * @emits save({ body }) - `body` is the layer request for the kind.
- * @emits copy, reshuffle, cancel
+ * @emits copy, reshuffle, cancel, delete (the parent asks before it deletes)
  */
 const props = defineProps({
   layer: { type: Object, required: true },
@@ -289,7 +293,7 @@ const props = defineProps({
   limits: { type: Object, required: true },
   saving: { type: Boolean, default: false },
 });
-const emit = defineEmits(["draft", "save", "copy", "reshuffle", "cancel"]);
+const emit = defineEmits(["draft", "save", "copy", "reshuffle", "cancel", "delete"]);
 
 const imgRef = ref(null);
 const natural = ref({ w: 0, h: 0 });
@@ -475,8 +479,7 @@ watch(
 
 // The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
 const PRESET_LABELS = { subtle: "Subtle", mild: "Mild", medium: "Medium", full: "Full-on" };
-// The research the presets were fitted from, on the website: opens outside the app.
-const FRECKLE_RESEARCH_URL = "https://pixlstash.dev/freckle-distributions.html";
+// The research the freckles are drawn from, on the website: opens outside the app.
 const FRECKLE_RESEARCH_PDF = "https://pixlstash.dev/freckle-distributions.pdf";
 const presetOptions = computed(() => {
   const presets = props.limits.freckle_presets;
@@ -791,23 +794,6 @@ function save() {
   margin-bottom: var(--space-1);
 }
 
-.skin-layer__about {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-  margin: 0 0 var(--space-2);
-  color: rgb(var(--v-theme-on-surface));
-  font-size: var(--text-xs);
-}
-.skin-layer__about a {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: inherit;
-  text-decoration: underline;
-}
-
 .skin-layer__field--stacked {
   grid-template-columns: 1fr auto;
   row-gap: var(--space-2);
@@ -921,7 +907,18 @@ function save() {
 
 .skin-layer__footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: var(--space-2);
+}
+.skin-layer__footer-gap {
+  flex: 1;
+}
+.skin-layer__about {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: rgb(var(--v-theme-on-surface));
+  font-size: var(--text-xs);
+  text-decoration: underline;
 }
 </style>

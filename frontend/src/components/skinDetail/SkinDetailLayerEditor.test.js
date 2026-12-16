@@ -225,17 +225,33 @@ describe("SkinDetailLayerEditor", () => {
     expect([draft.amount, draft.sizes_mm, draft.darkness, draft.colours]).toEqual([35, [0.2, 2], [0.1, 0.4], [0.8, 2.5]]);
     await wrapper.get('[data-testid="skin-layer-amount"]').setValue(30);
     expect(on()).toBe("Custom");
-    // The research behind the presets is a page on the website, opened outside the app.
-    const about = wrapper.get('[data-testid="skin-layer-presets-about"]');
-    expect(about.attributes("href")).toBe("https://pixlstash.dev/freckle-distributions.html");
-    expect([about.attributes("target"), about.text()]).toEqual(["_blank", expect.stringContaining("pixlstash.dev")]);
-    const pdf = wrapper.get('[data-testid="skin-layer-presets-pdf"]');
-    expect([pdf.attributes("href"), pdf.attributes("target"), pdf.attributes("rel"), pdf.text()]).toEqual([
+  });
+
+  it("links the freckle research PDF and offers Delete layer beside Cancel and Save layer", async () => {
+    const layer = { id: 9, kind: "freckles", set_ids: [1] };
+    const wrapper = mount(SkinDetailLayerEditor, { props: { layer, kind: "freckles", characterId: 3, limits: LIMITS } });
+    const footer = wrapper.get(".skin-layer__footer");
+    // One link, to the PDF on the website, opened outside the app, on the Cancel / Save layer line.
+    const about = footer.get('[data-testid="skin-layer-about"]');
+    expect([about.attributes("href"), about.attributes("target"), about.attributes("rel"), about.text()]).toEqual([
       "https://pixlstash.dev/freckle-distributions.pdf",
       "_blank",
       "noopener noreferrer",
-      expect.stringMatching(/^PDF\b/),
+      expect.stringMatching(/^How we create freckles\b/),
     ]);
+    expect(wrapper.findAll('a[href*="pixlstash.dev"]')).toHaveLength(1);
+    // Delete layer asks the parent, which confirms before anything is deleted.
+    const del = footer.get('[data-testid="skin-layer-delete"]');
+    expect(del.attributes("aria-label")).toBe("Delete layer");
+    await del.trigger("click");
+    expect(wrapper.emitted("delete")).toHaveLength(1);
+    expect(footer.text()).toContain("Save layer");
+    // Moles and blemishes have no freckle research to link, but can be deleted too.
+    const moles = mount(SkinDetailLayerEditor, {
+      props: { layer: { id: 5, kind: "moles", set_ids: [1], moles: [] }, kind: "moles", characterId: 3, limits: LIMITS },
+    });
+    expect(moles.find('[data-testid="skin-layer-about"]').exists()).toBe(false);
+    expect(moles.find('[data-testid="skin-layer-delete"]').exists()).toBe(true);
   });
 
   it("places a mole where the face is clicked without a separate add button", async () => {

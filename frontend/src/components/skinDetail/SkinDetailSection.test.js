@@ -376,6 +376,25 @@ describe("SkinDetailSection", () => {
     expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
   });
 
+  // The open layer's Delete layer asks first, and deletes only when the answer is yes.
+  it("Delete layer in the open layer asks before it deletes the layer", async () => {
+    skinApi.deleteSkinLayer.mockResolvedValue(undefined);
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-edit-8"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-testid="skin-layer-delete"]').trigger("click");
+    await settle();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
+    ask.mockReturnValue(true);
+    await wrapper.get('[data-testid="skin-layer-delete"]').trigger("click");
+    await settle();
+    expect(skinApi.deleteSkinLayer).toHaveBeenCalledWith(3, 8);
+    ask.mockRestore();
+  });
+
   // Moving a slider inside a layer is drawn on the preview before it is saved.
   it("the open layer's sliders are previewed before they are saved", async () => {
     const wrapper = mountSection();

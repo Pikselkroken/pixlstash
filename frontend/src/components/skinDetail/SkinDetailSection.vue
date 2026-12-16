@@ -251,6 +251,7 @@
               @copy="copyForSet(editor.layer)"
               @reshuffle="reshuffleEditor"
               @cancel="closeEditor"
+              @delete="deleteLayer(editor.layer)"
             />
           </li>
         </ul>
