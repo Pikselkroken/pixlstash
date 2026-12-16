@@ -9623,7 +9623,7 @@ def create_router(server) -> APIRouter:
         if body.skin_detail:
             try:
                 skin_detail_spec = json.loads(body.skin_detail)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise HTTPException(
                     status_code=422,
                     detail="skin_detail must be the skin-detail people spec, as JSON.",

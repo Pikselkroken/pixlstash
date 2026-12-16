@@ -852,7 +852,12 @@ def draw_people(
                 messages.append(
                     f"A face of {person['name']} was left as it was: {skipped['reason']}"
                 )
-        if (chosen[key] or {}).get("paint") and person["faces"]:
+        paint = (chosen[key] or {}).get("paint")
+        if (
+            paint
+            and not (isinstance(paint, dict) and paint.get("hidden"))
+            and person["faces"]
+        ):
             out = _painted(out, img_bgr, person, chosen[key])
     return out, drawn, messages, sorted(layer_ids)
 
@@ -942,6 +947,8 @@ def new_freckle_map(image_root: str, character_id: int, seed: int):
 
 # The built-in plugin's name: a run of it draws on the original and replaces the earlier result.
 PLUGIN_NAME = "skin_detail"
+# The longest people spec kept with a result (Mark where selections hold up to 20,000 points).
+MAX_PEOPLE_TEXT = 1_000_000
 
 
 def _live_originals(session: Session, picture_ids: list[int]) -> dict[int, int]:
@@ -983,7 +990,7 @@ def original_view(server, picture_id: int) -> dict[str, Any]:
         if row is not None and row.people_json:
             try:
                 people = json.loads(row.people_json)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 logger.warning(
                     "Skin detail: result %s has an unreadable people spec, shown as none: %s",
                     picture_id,
@@ -999,11 +1006,26 @@ def original_view(server, picture_id: int) -> dict[str, Any]:
 
 
 def people_text(value: Any) -> Optional[str]:
-    """The plugin's ``people`` parameter as JSON text to keep with a result: as sent (text), or encoded (an object).
-    None for an empty value, which draws each person's first set."""
+    """The plugin's ``people`` parameter as JSON text to keep with a result: an object keyed by person id, sent as
+    text or as an object. None for an empty value (each person's first set) and for anything else, which is
+    logged and not kept, so a result's ``original`` never serves what it cannot read back."""
     if value is None or value == "" or value == {}:
         return None
-    return value if isinstance(value, str) else json.dumps(value)
+    try:
+        people = json.loads(value) if isinstance(value, str) else value
+        text = json.dumps(people)
+    except (ValueError, TypeError, RecursionError) as exc:
+        logger.warning(
+            "Skin detail: a run's people parameter is not JSON and is not kept: %s", exc
+        )
+        return None
+    if not isinstance(people, dict) or len(text) > MAX_PEOPLE_TEXT:
+        logger.warning(
+            "Skin detail: a run's people parameter is not an object of at most %d characters and is not kept",
+            MAX_PEOPLE_TEXT,
+        )
+        return None
+    return text
 
 
 def take_over_renders(
@@ -1180,8 +1202,11 @@ def redraw_result(
     kept = spec if people is None else people
     spec_text = json.dumps(kept) if kept else None
 
-    def write(session: Session):
+    def write(session: Session) -> Optional[str]:
+        """Point the result at the new file; return the file it named until now, read here so that, of two
+        redraws at once, each removes the file the other replaced and no file is left behind."""
         pic = session.get(Picture, result_id)
+        replaced_rel = pic.file_path
         for key, value in columns.items():
             setattr(pic, key, value)
         session.add(pic)
@@ -1196,25 +1221,41 @@ def redraw_result(
         render.people_json = spec_text
         session.add(render)
         session.commit()
+        return replaced_rel
 
     try:
-        studio_db.run_write(server.vault, write)
+        replaced_rel = studio_db.run_write(server.vault, write)
     except BaseException:
-        with suppress(OSError):
-            os.remove(path)
+        # Removed only when the result does not name it: a failure after the commit landed leaves it in use.
+        named = studio_db.run_read(
+            server.vault, lambda session: session.get(Picture, result_id).file_path
+        )
+        if named != new_rel:
+            with suppress(OSError):
+                os.remove(path)
+            with suppress(OSError):
+                thumb_path = ImageUtils.get_thumbnail_path(
+                    server.vault.image_root, new_rel
+                )
+                if thumb_path:
+                    os.remove(thumb_path)
         raise
-    old_thumb = ImageUtils.get_thumbnail_path(server.vault.image_root, result.file_path)
-    for stale in (old_path, old_thumb):
-        try:
-            if stale and os.path.exists(stale):
-                os.remove(stale)
-        except OSError as exc:
-            logger.warning(
-                "Skin detail: could not remove %s after redrawing result %s: %s",
-                stale,
-                result_id,
-                exc,
-            )
+    if replaced_rel and replaced_rel != new_rel:
+        stale_file = server.vault.library_picture_path(replaced_rel)
+        stale_thumb = ImageUtils.get_thumbnail_path(
+            server.vault.image_root, replaced_rel
+        )
+        for stale in (stale_file, stale_thumb):
+            try:
+                if stale and os.path.exists(stale):
+                    os.remove(stale)
+            except OSError as exc:
+                logger.warning(
+                    "Skin detail: could not remove %s after redrawing result %s: %s",
+                    stale,
+                    result_id,
+                    exc,
+                )
     logger.info(
         "Skin detail: redrew result %s from picture %s as %s (%d faces, layers %s)",
         result_id,

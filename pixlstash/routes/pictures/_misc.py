@@ -351,6 +351,16 @@ def register_routes(router, server):
         stack = bool(payload.get("stack", True))
         # Skin detail: False keeps the earlier results of the same original (Apply as a new picture).
         replace = bool(payload.get("replace", True))
+        if name == skin_detail_service.PLUGIN_NAME:
+            people = parameters.get("people")
+            if (
+                isinstance(people, str)
+                and len(people) > skin_detail_service.MAX_PEOPLE_TEXT
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="The people setting is too long to draw.",
+                )
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None

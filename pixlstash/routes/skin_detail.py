@@ -38,7 +38,10 @@ from pixlstash.services.edit_selection import Selection
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
-from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
+from pixlstash.utils.service.filter_helpers import (
+    is_resource_scoped_request,
+    narrow_cross_object_ids,
+)
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     FRECKLE_RANGES,
@@ -51,6 +54,8 @@ from pixlstash.skin_detail.layers import (
 logger = get_logger(__name__)
 
 KINDS = Literal["freckles", "moles", "blemishes"]
+# The most people one preview or redraw names: far past any picture's faces, a cap on the work a request asks for.
+MAX_PEOPLE = 32
 # A set's colour is an index into the frontend's palette, which cycles like projects'. The cap only keeps the
 # number inside what the database stores.
 COLOUR_MIN = 0
@@ -193,10 +198,12 @@ class PaintDraw(BaseModel):
 
     layer_id: int
     selection: Selection = Field(default_factory=Selection)
+    # Kept in the spec but not drawn (the Body row's eye), so a result keeps its area while it is hidden.
+    hidden: bool = False
 
 
 class PaintBody(PaintDraw):
-    hidden: bool = False
+    pass
 
 
 class PaintOut(BaseModel):
@@ -219,7 +226,7 @@ class RedrawOut(BaseModel):
 class PreviewBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    people: dict[str, PersonChoice] = Field(default_factory=dict)
+    people: dict[str, PersonChoice] = Field(default_factory=dict, max_length=MAX_PEOPLE)
 
 
 class PicturePoint(BaseModel):
@@ -994,9 +1001,12 @@ def create_router(server) -> APIRouter:
         answer = S.original_view(server, picture_id)
         # A scoped token sees the original only when that picture is in its scope too.
         narrow_cross_object_ids(server, request, [answer], {"original_id": "picture"})
+        if answer["original_id"] is None or is_resource_scoped_request(request):
+            # The spec names people, their sets and layers and their marked areas: a token scoped to pictures
+            # gets none of it, whoever is on them. The owner's tab is what draws a result.
+            answer["people"] = None
         if answer["original_id"] is None:
             answer["format"] = None
-            answer["people"] = None
         return answer
 
     # ---- body freckles: a marked area of one picture -----------------------------------------------------
@@ -1014,7 +1024,7 @@ def create_router(server) -> APIRouter:
         summary="The body freckles on a picture, per person",
         responses=_answers(PaintListOut),
     )
-    def get_paint(picture_id: int):
+    def get_paint(picture_id: int, request: Request):
         def read(session: Session):
             rows = session.exec(
                 select(SkinDetailPaint)
@@ -1023,6 +1033,9 @@ def create_router(server) -> APIRouter:
             ).all()
             return {"paint": [_paint_view(r) for r in rows]}
 
+        if is_resource_scoped_request(request):
+            # People, their layers and their marked areas, as for the spec in ``original``: owner's work only.
+            return {"paint": []}
         return studio_db.run_read(server.vault, read)
 
     @router.put(

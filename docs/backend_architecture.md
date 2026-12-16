@@ -2197,8 +2197,8 @@ combined, 0 pixels different.
   in the Scrapheap. A run with `replace: false` (Apply as a new picture, to keep another copy) records its result
   and replaces nothing.
 - **A result stays live.** `take_over_renders` keeps the run's `people` parameter with each result
-  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it, so the Edit tab shows the
-  result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
+  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it (never to a resource-scoped token), so the Edit tab shows
+  the result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
   `redraw_result`) draws a result again from its original with the request's people and writes over the result's
   own file (the same picture id, the same path and format, through a temporary file and `os.replace`), its
   thumbnail and crop, its `pixel_sha` (the full sha, the perceptual hash and the colour shares are cleared for their

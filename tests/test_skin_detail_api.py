@@ -1284,6 +1284,9 @@ def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, rend
     r = as_token()
     assert r.status_code == 200, r.text
     assert r.json()["original_id"] == env.picture
+    # The spec it was drawn with names people, sets and layers: never to a scoped token, always to the owner.
+    assert r.json()["people"] is None
+    assert env.client.get(url).json()["people"] == renders.hidden
 
 
 def test_a_result_and_its_original_applied_together_make_one_result(env, renders):
@@ -1460,7 +1463,12 @@ def test_a_preview_fills_the_marked_area_with_body_freckles(env, body):
             np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR
         ).astype(int)
 
-    diff = np.abs(preview(_people(body)) - preview(_people(body, paint=False))).max(-1)
+    face_only = preview(_people(body, paint=False))
+    hidden = _people(body)
+    hidden[str(env.Alder)]["paint"]["hidden"] = True
+    # A hidden area is kept in the spec and not drawn.
+    assert np.array_equal(preview(hidden), face_only)
+    diff = np.abs(preview(_people(body)) - face_only).max(-1)
     H, W = diff.shape
     inside = diff[int(0.9 * H) + 4 :, int(0.05 * W) + 4 : int(0.95 * W) - 4]
     above = diff[: int(0.9 * H) - 16]
@@ -1570,3 +1578,53 @@ def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body):
     assert original_id == same and people == spec
     assert env.Alder in faces and other_faces == []
     assert body.layer_id in _applied(env, result)
+
+
+def test_body_freckles_are_the_owners_alone(env, body):
+    """A token scoped to the picture lists none; no READ token saves, deletes or redraws; the owner does all."""
+    r = env.client.put(
+        _paint_url(env.picture, env.Alder),
+        json={"layer_id": body.layer_id, "selection": _selection()},
+    )
+    assert r.status_code == 200, r.text
+    set_id = env.client.post(
+        f"{API_PREFIX}/picture_sets", json={"name": "Body link"}
+    ).json()["picture_set"]["id"]
+    r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
+    assert r.status_code == 200, r.text
+    scoped = bearer_client(
+        env.server,
+        mint_read_token(
+            env.client, "body link", resource_type="picture_set", resource_id=set_id
+        ),
+    )
+    r = scoped.get(_paint_url(env.picture))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"paint": []}
+    owners = env.client.get(_paint_url(env.picture)).json()["paint"]
+    assert env.Alder in [p["character_id"] for p in owners]
+
+    reader = bearer_client(env.server, mint_read_token(env.client, "body reader"))
+    body_json = {"layer_id": body.layer_id, "selection": _selection()}
+    assert (
+        reader.put(_paint_url(env.picture, env.Alder), json=body_json).status_code
+        == 403
+    )
+    assert reader.delete(_paint_url(env.picture, env.Alder)).status_code == 403
+    redraw = f"{API_PREFIX}/pictures/{env.picture}/skin-detail/redraw"
+    assert reader.post(redraw, json={"people": {}}).status_code == 403
+    # The same routes answer the owner (redraw: a 404, not a refusal, as the picture is no result).
+    assert env.client.post(redraw, json={"people": {}}).status_code == 404
+    assert env.client.delete(_paint_url(env.picture, env.Alder)).status_code == 204
+
+
+def test_only_a_readable_people_object_is_kept_with_a_result():
+    assert S.people_text(None) is None and S.people_text("") is None
+    assert S.people_text({"1": {"set_id": 2}}) == json.dumps({"1": {"set_id": 2}})
+    assert S.people_text(json.dumps({"1": {"set_id": 2}})) == json.dumps(
+        {"1": {"set_id": 2}}
+    )
+    assert S.people_text("[1, 2]") is None
+    assert S.people_text("{not json") is None
+    assert S.people_text("[" * 1_000_000) is None
+    assert S.people_text(json.dumps({"1": "x" * S.MAX_PEOPLE_TEXT})) is None
