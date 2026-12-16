@@ -3,6 +3,10 @@
 
 import { SET_COLORS } from "./setAppearance";
 
+/** Whether the app offers Skin detail at all. Off for v2.1.0: it is not ready. The Edit tab section, the Filters
+ * entry, the Studio Finish step and the Guide entry all follow this; the server side is left as it is. */
+export const SKIN_DETAIL = false;
+
 /** The layer kinds, in the order the Add layer menu lists them. */
 export const SKIN_KINDS = ["moles", "freckles", "blemishes"];
 

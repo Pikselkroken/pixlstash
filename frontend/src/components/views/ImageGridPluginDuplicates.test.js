@@ -139,6 +139,21 @@ beforeEach(() => {
   removePictures.mockReset();
 });
 
+// Skin detail is not ready (SKIN_DETAIL): the menus never offer it, though the server still lists it.
+describe("ImageGrid - the filter menus", () => {
+  it("leave Skin detail out of the plugins the server lists", async () => {
+    apiGet.mockImplementation(async (url) =>
+      String(url ?? "").endsWith("/pictures/plugins")
+        ? { data: { plugins: [{ name: "blur" }, { name: "skin_detail" }] } }
+        : { data: { pictures: [], count: 0, total: 0 } },
+    );
+    const wrapper = mountGrid();
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(wrapper.vm.availablePlugins.map((p) => p.name)).toEqual(["blur"]);
+    wrapper.unmount();
+  });
+});
+
 describe("ImageGrid - plugin run whose output already exists", () => {
   it("says so, by the plugin's display name, when the output was a duplicate", async () => {
     pluginResponses.auto_crop = {
