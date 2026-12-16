@@ -173,7 +173,6 @@
               <button
                 type="button"
                 class="skin-detail__edit"
-                v-if="!isResult"
                 :aria-expanded="editor?.layer.id === layer.id ? 'true' : 'false'"
                 :aria-label="`Edit ${layer.name}`"
                 :data-testid="`skin-detail-edit-${layer.id}`"
@@ -182,7 +181,7 @@
                 <v-icon size="16" aria-hidden="true">mdi-pencil-outline</v-icon>
                 Edit
               </button>
-              <v-menu v-if="!isResult" location="bottom end" :offset="4">
+              <v-menu location="bottom end" :offset="4">
                 <template #activator="{ props: menuProps }">
                   <button
                     v-bind="menuProps"
@@ -544,13 +543,12 @@ const skin = useSkinDetail(computed(() => personId.value));
 const selectedSetId = ref(null);
 const selectedSet = computed(() => skin.sets.value.find((s) => s.id === selectedSetId.value) ?? null);
 const members = computed(() => layersOfSet(selectedSet.value, skin.layers.value));
-// Add layer sits in the section's heading, so it shows only where the layer rows do.
 /** The people spec the open picture was drawn with, when it is a skin-detail result; null for an ordinary picture. */
 const resultSpec = ref(null);
 const isResult = computed(() => resultSpec.value !== null);
-const canAddLayer = computed(
-  () => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value && !isResult.value,
-);
+// Add layer sits in the section's heading, so it shows only where the layer rows do. On a result too: the
+// layer is the person's, and the result is drawn again with it.
+const canAddLayer = computed(() => !peopleLoading.value && !!person.value && !skin.loadError.value && !!selectedSet.value);
 const otherSetLayers = computed(() =>
   skin.layers.value.filter(
     (l) => l.set_ids.length && !l.set_ids.includes(selectedSetId.value),
@@ -1080,6 +1078,11 @@ function noteUserChange() {
   redrawRequested = true;
 }
 
+/** A saved change to the person's layers or sets is drawn again on the result it was made on, if still open. */
+function redrawAfterSave(resultId) {
+  if (resultId != null && isResult.value && props.picture?.id === resultId) scheduleRedraw();
+}
+
 /** The redraw of a result, after a pause. */
 function scheduleRedraw() {
   clearTimeout(redrawTimer);
@@ -1356,9 +1359,11 @@ function runSave(run) {
 }
 
 async function attemptSave(run) {
+  const onResult = isResult.value ? props.picture?.id : null;
   saving.value = true;
   try {
     await run();
+    redrawAfterSave(onResult);
     return true;
   } catch (e) {
     console.error("Couldn't save the skin detail change", e);
@@ -1442,6 +1447,8 @@ function onEditorDraft(settings) {
   layerDraft.value = { layerId: layer.id, settings };
   const pending = pendingLayers.get(layer.id) ?? {
     characterId: personId.value,
+    // The result open when the change was made: it is drawn again once the change is saved.
+    resultId: isResult.value ? props.picture?.id : null,
     name: layer.name,
     // The settings before this burst of changes: what the row's Undo goes back to.
     before: savedBodies.get(layer.id) ?? null,
@@ -1502,6 +1509,7 @@ function saveLayerSettings(layerId) {
     // Cleared before the list is read again, so the editor takes the saved values from it.
     if (!pendingLayers.has(layerId)) unsavedLayers.delete(layerId);
     if (ok) await skin.load();
+    if (ok) redrawAfterSave(pending.resultId);
     return ok;
   });
 }
@@ -1524,6 +1532,7 @@ async function undoSettings(saved) {
   clearTimeout(pendingLayers.get(layerId)?.timer);
   pendingLayers.set(layerId, {
     characterId: personId.value,
+    resultId: isResult.value ? props.picture?.id : null,
     name: saved.name,
     body: saved.before,
     before: null,

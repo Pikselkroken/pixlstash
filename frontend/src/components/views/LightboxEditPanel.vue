@@ -18,12 +18,6 @@
               :options="whatOptions"
               @update:model-value="(value) => emit('update:what', value)"
             />
-            <p v-if="!comfyuiConfigured" class="edit-note" data-testid="edit-face-reason">
-              Face: Needs ComfyUI.
-            </p>
-            <p class="edit-note">
-              Left to right is the order that keeps detail: change, then face, then skin.
-            </p>
           </template>
       <slot v-if="shownWhat === 'change'" name="quick-changes" />
       <slot v-if="shownWhat === 'skin'" name="skin" />
@@ -72,12 +66,6 @@
               :options="whatOptions"
               @update:model-value="(value) => emit('update:what', value)"
             />
-            <p v-if="!comfyuiConfigured" class="edit-note" data-testid="edit-face-reason">
-              Face: Needs ComfyUI.
-            </p>
-            <p class="edit-note">
-              Left to right is the order that keeps detail: change, then face, then skin.
-            </p>
           </template>
         <slot v-if="shownWhat === 'change'" name="quick-changes" />
         <slot v-if="shownWhat === 'skin'" name="skin" />
@@ -100,13 +88,10 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
-          <!-- Where the What works: the selection, the picked face, or the whole picture. -->
+          <!-- Where the What works: the selection, or the whole picture. -->
           <p class="edit-note" data-testid="edit-scope">
             <span class="edit-scope-label">Scope</span>
             <span data-testid="edit-scope-value">{{ scopeText }}</span>
-          </p>
-          <p v-if="shownWhat === 'skin'" class="edit-note" data-testid="edit-undo-note">
-            Ctrl+Z steps back marks only. A layer's slider has its own Undo.
           </p>
           <div
             v-if="hasSelection || hasExtension || extending"
@@ -240,8 +225,8 @@
           </template>
         </template>
 
-        <!-- What the scope gets: Change is the workflow and the prompt; Face details the picked face; Skin is the
-             person's skin detail. Left to right keeps detail (design A v3). -->
+        <!-- What the scope gets: Change is the workflow and the prompt (Detail face among its quick changes);
+             Skin is the person's skin detail. -->
           <template v-if="paint">
             <div class="section-label section-label--on-dark edit-sec">
               <span>What</span>
@@ -254,12 +239,6 @@
               :options="whatOptions"
               @update:model-value="(value) => emit('update:what', value)"
             />
-            <p v-if="!comfyuiConfigured" class="edit-note" data-testid="edit-face-reason">
-              Face: Needs ComfyUI.
-            </p>
-            <p class="edit-note">
-              Left to right is the order that keeps detail: change, then face, then skin.
-            </p>
           </template>
 
         <template v-if="shownWhat === 'change'">
@@ -539,7 +518,6 @@
         </template>
         </template>
 
-        <slot v-if="shownWhat === 'face'" name="face" />
         <slot v-if="shownWhat === 'skin'" name="skin" />
       </div>
 
@@ -706,7 +684,7 @@ const props = defineProps({
   paint: { type: Object, default: null },
   /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
   facePicking: { type: Boolean, default: false },
-  /** What the scope gets: "change" (the workflow and prompt), "face" or "skin". */
+  /** What the scope gets: "change" (the workflow and prompt) or "skin". */
   what: { type: String, default: "change" },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
@@ -933,23 +911,12 @@ const miniPictureStyle = computed(() => {
 // *Apply to*: this picture, or every one the grid's *Edit…* named. A hand
 // selection belongs to its picture, so it holds the choice on this one.
 const applyTo = ref("all");
-/** Without ComfyUI there is no Face: it is shown, disabled, with its reason. */
-const whatOptions = computed(() => [
+const whatOptions = [
   { id: "change", label: "Change" },
-  {
-    id: "face",
-    label: "Face",
-    disabled: !props.comfyuiConfigured,
-    tip: props.comfyuiConfigured ? "" : "Needs ComfyUI",
-  },
   { id: "skin", label: "Skin" },
-]);
-/** The What on screen: Face needs ComfyUI, and Change never shows Skin. */
-const shownWhat = computed(() => {
-  if (!props.comfyuiConfigured) return props.what === "skin" ? "skin" : "change";
-  return props.what;
-});
-/** The Scope line: the selection's areas, the picked face, or the whole picture. */
+];
+const shownWhat = computed(() => (props.what === "skin" ? "skin" : "change"));
+/** The Scope line: the selection's areas, or the whole picture. */
 const scopeText = computed(() => {
   if (hasSelection.value) {
     // A subtract or an intersect refines an area; it does not make one.
@@ -961,7 +928,6 @@ const scopeText = computed(() => {
     ).length;
     return `Selection · ${areas} ${areas === 1 ? "area" : "areas"}`;
   }
-  if (shownWhat.value === "face") return "The picked face";
   return "Whole picture";
 });
 const applyToOptions = computed(() => [

@@ -1429,9 +1429,9 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
   });
 });
 
-// What the scope gets: Change is the workflow and the prompt; Face and Skin are panes the Lightbox fills.
+// What the scope gets: Change is the workflow and the prompt (with Detail face among its quick changes); Skin is
+// the pane the Lightbox fills.
 describe("the Edit tab's What and Scope", () => {
-  const FACE = '<div class="pane-face">Face pane</div>';
   const SKIN = '<div class="pane-skin">Skin pane</div>';
 
   it("Change is the default: the workflow's Run edit button and the scope of the whole picture", async () => {
@@ -1441,32 +1441,31 @@ describe("the Edit tab's What and Scope", () => {
     expect(wrapper.find("button.run").exists()).toBe(true);
   });
 
-  it("picking Face or Skin asks the Lightbox for it, through update:what", async () => {
+  it("the What is Change or Skin, and picking Skin asks the Lightbox for it through update:what", async () => {
     const wrapper = await mountPanel({ paint: fakePaint() });
     const radios = wrapper.findAll('[data-testid="edit-what"] [role=radio]');
+    expect(radios.map((r) => r.text())).toEqual(["Change", "Skin"]);
     await radios[1].trigger("click");
-    expect(wrapper.emitted("update:what")[0]).toEqual(["face"]);
-    await radios[2].trigger("click");
-    expect(wrapper.emitted("update:what")[1]).toEqual(["skin"]);
-  });
-
-  it("Face hides the workflow and the Run button, and shows the Face pane with the picked face as scope", async () => {
-    const wrapper = await mountPanel({ paint: fakePaint(), what: "face", slots: { face: FACE, skin: SKIN } });
-    expect(wrapper.find(".pane-face").exists()).toBe(true);
-    expect(wrapper.find(".pane-skin").exists()).toBe(false);
-    expect(wrapper.find("button.run").exists()).toBe(false);
-    expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("The picked face");
+    expect(wrapper.emitted("update:what")[0]).toEqual(["skin"]);
   });
 
   it("Skin shows only the Skin pane", async () => {
-    const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { face: FACE, skin: SKIN } });
+    const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { skin: SKIN } });
     expect(wrapper.find(".pane-skin").exists()).toBe(true);
-    expect(wrapper.find(".pane-face").exists()).toBe(false);
     expect(wrapper.find("button.run").exists()).toBe(false);
   });
 
-  // Without ComfyUI the What track is still there: Face is disabled with its reason, and Change never shows Skin.
-  it("without ComfyUI, Face is disabled with its reason, Change shows no Skin, and Skin shows no Change", async () => {
+  // The tools and the What track stay where they are: switching the What changes nothing above the track.
+  it("switching between Change and Skin leaves everything above the What track in place", async () => {
+    const above = (wrapper) => wrapper.html().split('data-testid="edit-what"')[0];
+    const wrapper = await mountPanel({ paint: fakePaint([RECT]), what: "change", slots: { skin: SKIN } });
+    const onChange = above(wrapper);
+    await wrapper.setProps({ what: "skin" });
+    expect(above(wrapper)).toBe(onChange);
+  });
+
+  // Without ComfyUI the What track is still there: Change never shows Skin, and Skin never shows Change.
+  it("without ComfyUI, Change shows no Skin, and Skin shows no Change", async () => {
     const QUICK = '<div class="pane-quick">Quick changes</div>';
     const wrapper = await mountPanel({
       paint: fakePaint(),
@@ -1476,20 +1475,10 @@ describe("the Edit tab's What and Scope", () => {
     });
     expect(wrapper.find(".pane-quick").exists()).toBe(true);
     expect(wrapper.find(".pane-skin").exists()).toBe(false);
-    const radios = wrapper.findAll('[data-testid="edit-what"] [role=radio]');
-    expect(radios[1].attributes("disabled")).toBeDefined();
-    expect(wrapper.get('[data-testid="edit-face-reason"]').text()).toBe("Face: Needs ComfyUI.");
 
     await wrapper.setProps({ what: "skin" });
     expect(wrapper.find(".pane-skin").exists()).toBe(true);
     expect(wrapper.find(".pane-quick").exists()).toBe(false);
-  });
-
-  it("Skin shows the one line about Undo, under the tools", async () => {
-    const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { skin: SKIN } });
-    expect(wrapper.get('[data-testid="edit-undo-note"]').text()).toBe(
-      "Ctrl+Z steps back marks only. A layer's slider has its own Undo.",
-    );
   });
 
   it("with a selection the scope counts its areas, and Undo stroke stays in every What", async () => {

@@ -1376,88 +1376,37 @@
                     </div>
                   </div>
                 </v-menu>
-              </div>
-            </div>
-          </template>
-          <!-- Face (design A v3, screen 5): pick a face, say how many results, and Detail face… runs it on the
-               face detailer in the Run window. Then puts a result's skin detail back on each one. -->
-          <template #face>
-            <div class="lightbox-face" data-testid="lightbox-face">
-              <div class="section-label section-label--on-dark">Runs with</div>
-              <div class="lightbox-face-runs">
-                <span data-testid="lightbox-face-detailer">{{ facePick.detailerName.value || "Face detailer" }}</span>
-                <button
-                  type="button"
-                  class="edit-link"
-                  data-testid="lightbox-face-open"
-                  aria-label="Open the Run window to pick another face detailer"
-                  :disabled="!!facePick.confirmReason.value"
-                  @click="facePick.confirm()"
+                <!-- Detail face: a pick mode on the picture, as Crop is, that
+                     opens the Run popup on the face-detailer built-in. -->
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  on-dark
+                  icon-left="face-recognition"
+                  data-testid="lightbox-detail-face"
+                  :tooltip="detailFaceTitle"
+                  :aria-pressed="facePick.state.active ? 'true' : 'false'"
+                  :aria-disabled="detailFaceBlocked ? 'true' : undefined"
+                  :aria-label="
+                    detailFaceBlocked
+                      ? `Detail face: ${detailFaceTitle}`
+                      : undefined
+                  "
+                  @click.stop="detailFaceBlocked || toggleFacePick()"
                 >
-                  Open ›
-                </button>
+                  Detail face
+                </AppButton>
               </div>
-              <!-- Pick mode: a face on the picture is ringed; a click on another switches. -->
-              <AppButton
-                size="sm"
-                variant="ghost"
-                on-dark
-                icon-left="face-recognition"
-                data-testid="lightbox-detail-face"
-                :tooltip="detailFaceTitle"
-                :aria-pressed="facePick.state.active ? 'true' : 'false'"
-                :aria-disabled="detailFaceBlocked ? 'true' : undefined"
-                :aria-label="
-                  detailFaceBlocked ? `Pick a face: ${detailFaceTitle}` : undefined
-                "
-                @click.stop="detailFaceBlocked || toggleFacePick()"
-              >
-                {{ facePick.state.active ? "Stop picking" : "Pick a face" }}
-              </AppButton>
-              <div class="section-label section-label--on-dark">Results</div>
-              <Segmented
-                v-model="faceResults"
-                full
-                aria-label="Results"
-                data-testid="lightbox-face-results"
-                :options="[
-                  { id: 1, label: '1' },
-                  { id: 2, label: '2' },
-                  { id: 4, label: '4' },
-                ]"
-              />
-              <div
+              <!-- On a skin-detail result, Detail face runs on its original and draws the skin detail again on
+                   each output, so the new face gets its freckles and moles back. -->
+              <label
                 v-if="resultSkin && Object.keys(resultSkin.people).length"
                 class="lightbox-then"
                 data-testid="lightbox-then"
               >
-                <div class="lightbox-then-head">
-                  <label class="edit-check">
-                    <input v-model="thenOn" type="checkbox" data-testid="lightbox-then-on" />
-                    Then
-                  </label>
-                </div>
-                <p class="edit-note">Apply the skin detail again</p>
-                <ol class="lightbox-then-steps">
-                  <li>Detail the face <span class="edit-note">GPU · ~40 s</span></li>
-                  <li>The set on the new face <span class="edit-note">CPU · 1 s</span></li>
-                  <li>Body freckles, same area <span class="edit-note">CPU</span></li>
-                </ol>
-                <p class="edit-note">Each result gets them. Only these new pictures change.</p>
-              </div>
-              <AppButton
-                size="sm"
-                variant="primary"
-                on-dark
-                block
-                data-testid="lightbox-face-run"
-                :tooltip="facePick.confirmReason.value"
-                :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
-                key-hint="ctrl+enter"
-                @click="facePick.confirm()"
-              >
-                Detail face…
-              </AppButton>
+                <input v-model="thenOn" type="checkbox" data-testid="lightbox-then-on" />
+                Detail face: then apply the skin detail again
+              </label>
             </div>
           </template>
           <!-- Skin: the person's set on this picture, and the body freckles. -->
@@ -3781,23 +3730,6 @@ function handleKeydown(e) {
   // screen, not only in its instruction box: after marking with the tools the
   // focus is on the picture or a tool. Not under an open menu or dialog: in
   // the workflow picker the highlighted row is not yet the chosen one.
-  // With What on Face, Ctrl+Enter is Detail face…: it runs a picked face, or starts the pick.
-  if (
-    e.key === "Enter" &&
-    (e.ctrlKey || e.metaKey) &&
-    !e.repeat &&
-    editWhat.value === "face" &&
-    inspectorShown.value &&
-    sidebarTab.value === "edit" &&
-    !document.querySelector(
-      ".v-overlay--active.v-menu, .v-overlay--active.v-dialog",
-    )
-  ) {
-    e.preventDefault();
-    if (facePick.state.active) facePick.confirm();
-    else toggleFacePick();
-    return;
-  }
   // With What on Change, Ctrl+Enter is Run edit. On Skin it does nothing.
   if (
     e.key === "Enter" &&
@@ -5575,14 +5507,12 @@ const paintActive = computed(
     editTabShown.value && inspectorShown.value && sidebarTab.value === "edit",
 );
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
-/** The Edit tab's What: change, face or skin. */
+/** The Edit tab's What: change or skin. */
 const editWhat = ref("change");
 /** A skin-detail result: the picture it was made from and the people spec it was drawn with. */
 const resultSkin = ref(null);
 /** Then: a Detail face run also draws the result's skin detail on each output. On by default. */
 const thenOn = ref(true);
-/** Results the Face pane makes: 1, 2 or 4. Sent as the run's count. */
-const faceResults = ref(1);
 watch(
   () => image.value?.id,
   async (id) => {
@@ -5605,7 +5535,6 @@ const facePick = useFacePick({
   pictureId: computed(() => image.value?.id ?? null),
   pictureUrl: fullImageSrc,
   runDialogStore,
-  resultCount: () => faceResults.value,
   // Then: the run goes on the original, and the result's skin detail rides along.
   skinDetailThen: () =>
     thenOn.value && resultSkin.value
@@ -5672,7 +5601,7 @@ watch(
   },
 );
 watch(editWhat, (what) => {
-  if (what !== "face" && facePick.state.active) facePick.stop();
+  if (what !== "change" && facePick.state.active) facePick.stop();
 });
 watch(
   () => runDialogStore.facePickAgain,

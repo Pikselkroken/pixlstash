@@ -118,15 +118,7 @@ describe("useFacePick", () => {
     expect(source.skinDetail).toEqual(people);
   });
 
-  it("the Face pane's Results go to the run as its count", async () => {
-    const pick = useFacePick({ pictureId: ref(42), runDialogStore: store, resultCount: () => 4 });
-    await pick.start();
-    expect(pick.confirm()).toBe(true);
-    expect(store.openRun.mock.calls[0][0].count).toBe(4);
-  });
-
   it("without Then the run is on the picture on screen, with no skin detail", async () => {
-
     const pick = useFacePick({
       pictureId: ref(42),
       runDialogStore: store,

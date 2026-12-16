@@ -32,7 +32,6 @@ export function useFacePick({
   runDialogStore,
   beforeOpen,
   skinDetailThen,
-  resultCount,
 }) {
   const operations = useWorkflowOperationsStore();
   const state = reactive({
@@ -71,9 +70,6 @@ export function useFacePick({
   const picked = computed(
     () => state.faces.find((face) => face.face_id === state.pickedId) || null,
   );
-
-  /** The first face detailer the Face detailer operation lists: the name the Face pane shows as "Runs with". */
-  const detailerName = computed(() => state.detailers[0]?.name || "");
 
   /** Why the bar's Detail face… is greyed, or "" when it runs. */
   const confirmReason = computed(() => {
@@ -200,8 +196,6 @@ export function useFacePick({
       stack: true,
       fromEditTab: true,
       selection: faceSelection(face, state.width, state.height),
-      // Results (1, 2 or 4) picked inline in the Face pane.
-      ...(resultCount ? { count: resultCount() } : {}),
       lora: {
         entityType: "character",
         entityId: face.character_id,
@@ -217,7 +211,6 @@ export function useFacePick({
     state,
     picked,
     confirmReason,
-    detailerName,
     label,
     blockedReason,
     nameOf,

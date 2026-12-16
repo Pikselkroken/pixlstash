@@ -709,7 +709,6 @@ describe("SkinDetailSection", () => {
     expect(skinApi.getSkinDetailOriginal).toHaveBeenCalledWith(42);
     expect(picturesApi.listPictureFaces).toHaveBeenCalledWith(41);
     expect(wrapper.get('[data-testid="skin-detail-eye-8"]').attributes("aria-pressed")).toBe("true");
-    expect(wrapper.find('[data-testid="skin-detail-edit-7"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="skin-detail-scope"]').text()).toBe("On this picture");
 
     // Turning every layer off is the original's pixels: the redraw gets no people.
@@ -727,6 +726,43 @@ describe("SkinDetailSection", () => {
     });
     expect(skinApi.previewSkinDetail).not.toHaveBeenCalled();
     expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
+  });
+
+  // A result keeps the layer tools: a layer added or edited is the person's, and the result is drawn again with it.
+  it("on a result, Add layer and Edit are there, and each saved change redraws the result", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    skinApi.createSkinLayer.mockResolvedValue({ ...LAYERS[0], id: 11 });
+    skinApi.patchSkinLayer.mockResolvedValue(LAYERS[0]);
+    const wrapper = mountSection();
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).not.toHaveBeenCalled();
+
+    await wrapper.get('[data-testid="skin-detail-add-layer"]').trigger("click");
+    const freckles = wrapper.findAll("button.ctx-item").find((b) => b.text().startsWith("Freckles"));
+    await freckles.trigger("click");
+    await settle();
+    expect(skinApi.createSkinLayer).toHaveBeenCalledWith(3, { kind: "freckles", set_id: 1 });
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenCalledTimes(1);
+
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinLayer).toHaveBeenLastCalledWith(3, 7, { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenCalledTimes(2);
+    expect(skinApi.redrawSkinDetail.mock.calls[1][0]).toBe(42);
+    expect(skinApi.previewSkinDetail).not.toHaveBeenCalled();
   });
 
   // Apply on a result makes an extra copy from its original: the result it was made from stays.
