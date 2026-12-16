@@ -100,21 +100,34 @@ def _frozen(a):
     return a
 
 
+# The features a freckle layer is cut away from on the map. Not the brows: the mesh's brow outline is wider than
+# a real brow and sits off it, and freckles stopped in a bare band about 3 mm round the brows. The face parser
+# keeps them off the brow hair itself (NOT_SKIN_CLASSES).
+FRECKLE_CUT = ("eye_l", "eye_r", "lips")
+
+
 @functools.cache
-def skin_mask(edge_erode=EDGE_ERODE):
-    """1 on skin of the standard face map, 0 on features and outside the face; soft edges. edge_erode 0 keeps
-    the band along the outline (moles may sit right up to the jaw and hairline). Blemishes are placed on the
-    default, trimmed mask."""
+def skin_mask(edge_erode=EDGE_ERODE, cut=tuple(LOOPS)):
+    """1 on skin of the standard face map, 0 on the features in cut and outside the face; soft edges. edge_erode
+    0 keeps the band along the outline (moles may sit right up to the jaw and hairline). Blemishes are placed on
+    the default, trimmed mask; freckles use freckle_skin."""
     hull = cv2.convexHull(UV_PX.astype(np.float32)).astype(np.int32)
     m = np.zeros((MAP, MAP), np.uint8)
     cv2.fillConvexPoly(m, hull, 1)
     m = cv2.erode(m, np.ones((edge_erode * 2 + 1,) * 2, np.uint8))
     for k, loop in LOOPS.items():
+        if k not in cut:
+            continue
         f = np.zeros_like(m)
         cv2.fillPoly(f, [UV_PX[loop].astype(np.int32)], 1)
         f = cv2.dilate(f, pad_kernel(k))
         m[f > 0] = 0
     return _frozen(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 6))
+
+
+def freckle_skin():
+    """Where a freckle layer draws on the map: skin_mask with only FRECKLE_CUT cut out."""
+    return skin_mask(EDGE_ERODE, FRECKLE_CUT)
 
 
 def mole_skin():
@@ -366,11 +379,11 @@ def _oval_distance():
 
 
 @functools.cache
-def map_weight():
+def map_weight(cut=tuple(LOOPS)):
     """How far a stored freckle map reaches, on the padded map (EXT_N square, map px + PAD), as it was made: the
     skin mask inside the mesh; past it a fade over the grown rings, whole to EXT_FADE_START of EXT_REACH and gone at
-    EXT_REACH, with the eyes, brows, lips and nostrils cut out (idea 113). build.generate's weight: the stored maps
-    keep it, and chin_taper is laid over them when they are drawn."""
+    EXT_REACH, with the features in cut cut out (idea 113). build.generate's weight, with every feature cut: the
+    stored maps keep it, and chin_taper is laid over them when they are drawn."""
     N, P = G.EXT_N, G.PAD
     ext = np.zeros((N, N), np.uint8)
     cv2.fillPoly(
@@ -380,13 +393,13 @@ def map_weight():
     span = (1 - G.EXT_FADE_START) * G.EXT_REACH * G.MAP_H
     fade = np.clip((G.EXT_REACH * G.MAP_H - d) / span, 0, 1).astype(np.float32)
     feat = np.zeros((N, N), np.uint8)
-    for k, loop in LOOPS.items():
+    for k in cut:
         f = np.zeros_like(feat)
-        cv2.fillPoly(f, [(UV_PX[loop] + P).astype(np.int32)], 1)
+        cv2.fillPoly(f, [(UV_PX[LOOPS[k]] + P).astype(np.int32)], 1)
         feat |= cv2.dilate(f, pad_kernel(k))
     feat = feat > 0
     skin = np.zeros((N, N), np.float32)
-    skin[P : P + MAP, P : P + MAP] = skin_mask()
+    skin[P : P + MAP, P : P + MAP] = skin_mask(EDGE_ERODE, cut)
     soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
     w = np.where(skin > EXT_KNOWN, skin, soft_feat * fade * ((ext > 0) & ~feat))
     return _frozen(w.astype(np.float32))
@@ -410,6 +423,7 @@ def chin_taper():
 
 @functools.cache
 def extension_weight():
-    """How far a freckle layer reaches when drawn: map_weight with chin_taper. The stored map (tapered as it is
-    drawn), the haze and the outer freckles all reach this far, above the mesh and below it alike."""
-    return _frozen((map_weight() * chin_taper()).astype(np.float32))
+    """How far a freckle layer reaches when drawn: map_weight with only FRECKLE_CUT cut out, and chin_taper. The
+    haze and the outer freckles reach this far, above the mesh and below it alike; the stored map reaches as far
+    as it was made (round the brows too) and is tapered under the chin as it is drawn."""
+    return _frozen((map_weight(FRECKLE_CUT) * chin_taper()).astype(np.float32))

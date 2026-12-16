@@ -973,7 +973,7 @@ def face_ground():
     """Where the face's program freckles may land: every face part, and the rest of the skin (the upper eyelids
     between brow and eye belong to no part; there the freckles stopped at the parts' edges, a hard line round
     the eyes and a bare band under the brows). The measured density decides how many land where."""
-    ground = SM.skin_mask() > 0.5
+    ground = SM.freckle_skin() > 0.5
     for m in SM.part_masks().values():
         ground |= m
     ground.flags.writeable = False
@@ -1374,7 +1374,7 @@ def hair_clear(hair, face, hl):
 def _outer_part():
     """Padded-map mask of where the map reaches past the mesh's skin: the outer freckles' ground."""
     skin = np.zeros((G.EXT_N, G.EXT_N), np.float32)
-    skin[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = SM.skin_mask()
+    skin[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = SM.freckle_skin()
     m = (SM.extension_weight() > 1e-3) & (skin <= 0.5)
     m.flags.writeable = False
     return m

@@ -1582,6 +1582,23 @@ def test_outer_freckles_reach_past_the_mesh_above_and_below_as_the_map_does():
     assert (reach[at[:, 1], at[:, 0]] > 0).all()
 
 
+def test_freckles_are_not_cut_away_round_the_mesh_brows():
+    # The mesh's brow outline is wider than a real brow and sits off it: cut out of the freckles' skin, it left a
+    # bare band about 3 mm round the brows. The face parser keeps freckles off the brow hair itself.
+    brows = np.zeros((G.MAP, G.MAP), np.uint8)
+    for k in ("brow_l", "brow_r"):
+        cv2.fillPoly(brows, [G.UV_PX[SM.LOOPS[k]].astype(np.int32)], 1)
+    brows = brows > 0
+    assert SM.skin_mask()[brows].mean() < 0.1  # moles and blemishes still keep off them
+    assert SM.freckle_skin()[brows].mean() > 0.9 and L.face_ground()[brows].mean() > 0.9
+    P = G.PAD
+    assert SM.extension_weight()[P : P + G.MAP, P : P + G.MAP][brows].mean() > 0.9
+    # The eyes and lips stay cut out.
+    eyes = np.zeros((G.MAP, G.MAP), np.uint8)
+    cv2.fillPoly(eyes, [G.UV_PX[SM.LOOPS["eye_l"]].astype(np.int32)], 1)
+    assert SM.freckle_skin()[eyes > 0].mean() < 0.1
+
+
 def test_face_freckles_reach_the_upper_eyelids():
     # Between brow and eye the skin belongs to no part: freckles stopped at the parts' edges, a bare band under
     # the brows and a hard line round the eyes.
@@ -1635,8 +1652,10 @@ def test_under_the_chin_the_reach_ends_just_below_the_jaw():
     assert (
         np.abs(np.diff(col)).max() < 1.5 / reach
     )  # no step steeper than the even fade
-    # The forehead and the stored maps keep their own reach.
-    np.testing.assert_array_equal(w[: P + 300], SM.map_weight()[: P + 300])
+    # Above the chin the reach is the freckles' own map weight.
+    np.testing.assert_allclose(
+        w[: P + 300], SM.map_weight(SM.FRECKLE_CUT)[: P + 300], atol=1e-6
+    )
 
 
 def test_a_stored_map_is_drawn_with_the_chin_taper(scene, monkeypatch):

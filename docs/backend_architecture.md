@@ -1997,6 +1997,11 @@ combined, 0 pixels different.
 - **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
   upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
   under the brows and a hard line round the eyes. The measured density decides how many land where.
+- **Freckles are not cut away round the mesh's brows** (`skin_map.FRECKLE_CUT`, `freckle_skin`): the mesh's brow
+  outline is wider than a real brow and sits off it, and freckles stopped in a bare band about 3 mm round the
+  brows. The face freckles' ground, the haze and the outer freckles' reach (`map_weight(FRECKLE_CUT)`) now cut
+  only the eyes and lips; the face parser keeps freckles off the brow hair itself. Moles and blemishes keep the
+  full cut (`skin_mask()`), and so does `build.generate`, so stored maps stay byte for byte.
 - **Below Full-on, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
