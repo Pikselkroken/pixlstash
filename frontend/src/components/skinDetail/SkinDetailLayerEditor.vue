@@ -750,7 +750,7 @@ function save() {
 .skin-layer__range input {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: var(--z-raised);
   width: 100%;
   height: 100%;
   margin: 0;
@@ -785,11 +785,11 @@ function save() {
   cursor: grab;
 }
 .skin-layer__range input:focus-visible::-webkit-slider-thumb {
-  outline: 2px solid rgb(var(--v-theme-primary));
+  outline: var(--focus-width) solid var(--focus-stroke);
   outline-offset: 2px;
 }
 .skin-layer__range input:focus-visible::-moz-range-thumb {
-  outline: 2px solid rgb(var(--v-theme-primary));
+  outline: var(--focus-width) solid var(--focus-stroke);
   outline-offset: 2px;
 }
 
