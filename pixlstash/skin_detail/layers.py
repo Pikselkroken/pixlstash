@@ -454,16 +454,21 @@ FRECKLE_RANGES = {
 }
 
 
-# Three looks measured on real faces (research: freckles measured on real faces), each fitted so our layer measures
-# like one photo: freckles per cm2 and median and 95th-percentile size, then darkness and colour so the cheek seen
-# with the face 600 px wide is the photo's (with the haze): its colour spread, and how much further its darkest
-# 5 % reach below the median than its lightest 5 % above it (freckles only darken; the skin's own texture goes
-# both ways, so this leaves out the photo's texture, hairs and noise that our smooth skin lacks). Mild: sparse and a
-# little larger (2.5 per cm2); Medium: twice as many (6.5); Full-on: dense and small (12.5). Medium is the defaults
-# above. The editor shows them as buttons with Custom; they set the dials, nothing is stored.
+# Four looks measured on real faces (research: freckles measured on real faces), each fitted so our layer on
+# Clementine measures like one sharp photo: freckles per cm2 and their darkness (median and 95th percentile), both
+# from the skin's median lightness (the top-hat's baseline rests on the texture's light bumps, so a textured
+# photo's freckles read darker than they look), counted above the higher of the two pictures' noise thresholds,
+# with the sharper picture scaled to the other's px/mm; then the colour spread of the cheek with the face 600 px
+# wide. Subtle: a few faint small ones (Elle Fanning-9811); Mild: many small faint ones and some darker
+# (Camarda); Medium: Kellyman-8437; Full-on: dense and small (Bonanni). The stored map draws whole from Amount 0.24,
+# so Subtle's freckles are mostly the map's own, with a few program ones. Medium is the defaults above. The editor shows them as
+# buttons with Custom; they set the dials, nothing is stored.
 FRECKLE_PRESETS = {
+    "subtle": dict(
+        amount=2.0, sizes_mm=[0.25, 1.5], darkness=[0.008, 0.07], colours=[0.3, 1.1]
+    ),
     "mild": dict(
-        amount=11.0, sizes_mm=[0.3, 3.5], darkness=[0.028, 0.14], colours=[0.3, 1.1]
+        amount=22.0, sizes_mm=[0.25, 1.8], darkness=[0.012, 0.12], colours=[0.3, 1.1]
     ),
     "medium": dict(
         amount=20.0, sizes_mm=[0.3, 3.5], darkness=[0.018, 0.1], colours=[0.3, 1.0]

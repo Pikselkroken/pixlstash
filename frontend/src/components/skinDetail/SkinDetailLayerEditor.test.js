@@ -187,6 +187,7 @@ describe("SkinDetailLayerEditor", () => {
 
   it("sets every slider from a freckle preset and shows Custom once a slider moves", async () => {
     const presets = {
+      subtle: { amount: 2, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.25, 1.5], darkness: [0.008, 0.07], colours: [0.3, 1.1] },
       mild: { amount: 11, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.16], colours: [0.3, 1.1] },
       medium: { amount: 20, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.3, 3.5], darkness: [0.03, 0.12], colours: [0.2, 0.8] },
       full: { amount: 35, nose: 0.3, uneven: 0.5, edges: 0.5, paler: 0, sizes_mm: [0.2, 2], darkness: [0.1, 0.4], colours: [0.8, 2.5] },
@@ -208,6 +209,8 @@ describe("SkinDetailLayerEditor", () => {
     const wrapper = mount(SkinDetailLayerEditor, { props: { layer, kind: "freckles", characterId: 3, limits } });
     const on = () => wrapper.find('[data-testid="skin-layer-presets"] [aria-checked="true"]').text();
     expect(on()).toBe("Medium");
+    const labels = wrapper.findAll('[data-testid="skin-layer-presets"] [role="radio"]').map((b) => b.text());
+    expect(labels).toEqual(["Subtle", "Mild", "Medium", "Full-on", "Custom"]);
     await wrapper.get('[data-testid="skin-layer-preset-full"]').trigger("click");
     expect(on()).toBe("Full-on");
     const draft = wrapper.emitted("draft").at(-1)[0];

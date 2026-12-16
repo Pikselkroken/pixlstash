@@ -1953,8 +1953,9 @@ combined, 0 pixels different.
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
   take Medium's Size 0.3-3.5 mm, Darkness 0.018-0.1 and Colour 0.3-1.0 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
-  Three presets, `layers.FRECKLE_PRESETS` (Mild, Medium, Full-on), are slider values fitted so the layer measures
-  like three of those photos (2.5, 6.5 and 12.5 freckles per cm2; Amount 11, 20 and 40). Their darkness is fitted
+  Four presets, `layers.FRECKLE_PRESETS` (Subtle, Mild, Medium, Full-on), are slider values fitted so the layer
+  measures like four sharp photos (Amount 2, 22, 20 and 40; Subtle is mostly the stored map's own freckles, which
+  draw whole from Amount 0.24). Their darkness is fitted
   relative to each picture's own skin: from the skin's median lightness (the top-hat's baseline rests on the
   texture's light bumps, so a textured photo's freckles read darker than they look), above the higher of the two
   pictures' noise thresholds, with the render scaled to the photo's px/mm. Medium is the default of
