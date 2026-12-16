@@ -353,10 +353,15 @@ def register_routes(router, server):
         replace = bool(payload.get("replace", True))
         if name == skin_detail_service.PLUGIN_NAME:
             people = parameters.get("people")
-            if (
-                isinstance(people, str)
-                and len(people) > skin_detail_service.MAX_PEOPLE_TEXT
-            ):
+            if not isinstance(people, str):
+                # The object form is measured as the text it is kept as.
+                try:
+                    people = json.dumps(people) if people is not None else ""
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise HTTPException(
+                        status_code=422, detail="The people setting is not valid JSON."
+                    ) from exc
+            if len(people) > skin_detail_service.MAX_PEOPLE_TEXT:
                 raise HTTPException(
                     status_code=422,
                     detail="The people setting is too long to draw.",

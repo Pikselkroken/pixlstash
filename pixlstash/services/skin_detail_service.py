@@ -1199,8 +1199,7 @@ def redraw_result(
             result_id,
         )
         columns["thumbnail_width"] = None
-    kept = spec if people is None else people
-    spec_text = json.dumps(kept) if kept else None
+    spec_text = people_text(spec if people is None else people)
 
     def write(session: Session) -> Optional[str]:
         """Point the result at the new file; return the file it named until now, read here so that, of two
@@ -1227,9 +1226,18 @@ def redraw_result(
         replaced_rel = studio_db.run_write(server.vault, write)
     except BaseException:
         # Removed only when the result does not name it: a failure after the commit landed leaves it in use.
-        named = studio_db.run_read(
-            server.vault, lambda session: session.get(Picture, result_id).file_path
-        )
+        try:
+            named = studio_db.run_read(
+                server.vault, lambda session: session.get(Picture, result_id).file_path
+            )
+        except Exception as read_exc:  # the redraw's own error is the one to raise
+            logger.warning(
+                "Skin detail: could not read result %s after a failed redraw, so %s is kept: %s",
+                result_id,
+                path,
+                read_exc,
+            )
+            named = new_rel
         if named != new_rel:
             with suppress(OSError):
                 os.remove(path)
@@ -1314,7 +1322,7 @@ def then_on_outputs(
         )
     if not same:
         return []
-    people = json.dumps(spec)
+    people = people_text(spec)
     try:
         _copy_source_faces(pinned_server, [source_id] * len(same), same, same)
         result = asyncio.run(

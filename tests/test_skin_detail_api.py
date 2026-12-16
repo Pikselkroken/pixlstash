@@ -1628,3 +1628,13 @@ def test_only_a_readable_people_object_is_kept_with_a_result():
     assert S.people_text("{not json") is None
     assert S.people_text("[" * 1_000_000) is None
     assert S.people_text(json.dumps({"1": "x" * S.MAX_PEOPLE_TEXT})) is None
+
+
+def test_an_overlong_people_setting_is_refused_as_text_or_object(env):
+    huge = {str(env.Alder): {"set_id": 1, "hidden": ["x" * S.MAX_PEOPLE_TEXT]}}
+    for people in (json.dumps(huge), huge):
+        r = env.client.post(
+            f"{API_PREFIX}/pictures/plugins/skin_detail",
+            json={"picture_ids": [env.picture], "parameters": {"people": people}},
+        )
+        assert r.status_code == 422, r.text
