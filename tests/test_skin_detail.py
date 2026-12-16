@@ -1082,6 +1082,10 @@ def test_large_ones_paler_and_the_edges_dial():
     )
     np.testing.assert_allclose(L.paler_depth(marks, 1.0, r)[:, 5], [0.1, 0.4, 0.2])
     np.testing.assert_array_equal(L.paler_depth(marks, 0.0, r), marks)
+    # A tiny one at the far end of wide sizes is never made darker than the Darkness slider's top.
+    r["scatter"]["d250"] = [0.2, 5.0]
+    tiny = L.paler_depth(np.array([[500, 500, 0.2, 1, 0, 0.4]]), 1.0, r)[:, 5]
+    assert tiny[0] == pytest.approx(L.FRECKLE_RANGES["darkness"][1])
     assert L.edge_look(0.5) == (L.EDGE_NOISE, L.EDGE_SOFT, L.MOTTLE)
     assert L.edge_look(0.0) == L.EDGE_ENDS[0] and L.edge_look(1.0) == L.EDGE_ENDS[2]
 

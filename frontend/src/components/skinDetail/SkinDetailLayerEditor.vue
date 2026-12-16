@@ -186,6 +186,7 @@
             :min="limits.freckles[dial.key][0]"
             :max="limits.freckles[dial.key][1]"
             step="0.01"
+            :class="{ 'skin-layer__range-end--passive': end === 1 && endsMeet(dial.key) }"
             :aria-label="`${dial.label}, ${end ? 'high' : 'low'} end`"
             :data-testid="`skin-layer-${dial.key}-${end ? 'high' : 'low'}`"
             @input="keepOrder(dial.key, end)"
@@ -330,6 +331,13 @@ const ranges = reactive(
 function keepOrder(key, end) {
   const r = ranges[key];
   if (r[0] > r[1]) r[end ? 0 : 1] = r[end];
+}
+/** The two ends sit on one value above the slider's bottom: the high end's thumb, drawn on top, lets the pointer
+ * through to the low end's, so the pair can be pulled apart from either side (at the bottom only the high end
+ * can move, and keeps it). */
+function endsMeet(key) {
+  const r = ranges[key];
+  return Number(r[0]) >= Number(r[1]) && Number(r[1]) > props.limits.freckles[key][0];
 }
 /** v's place along the slider, 0..1. */
 function fracOf(key, v) {
@@ -852,6 +860,12 @@ function save() {
   pointer-events: none;
   appearance: none;
   -webkit-appearance: none;
+}
+.skin-layer__range input.skin-layer__range-end--passive::-webkit-slider-thumb {
+  pointer-events: none;
+}
+.skin-layer__range input.skin-layer__range-end--passive::-moz-range-thumb {
+  pointer-events: none;
 }
 .skin-layer__range input::-webkit-slider-runnable-track {
   background: none;

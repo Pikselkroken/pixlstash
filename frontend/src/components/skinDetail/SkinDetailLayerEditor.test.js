@@ -155,6 +155,14 @@ describe("SkinDetailLayerEditor", () => {
     // Dragging the low end past the high end pushes the high end along.
     await wrapper.get('[data-testid="skin-layer-sizes_mm-low"]').setValue(3);
     expect(wrapper.emitted("draft").at(-1)[0].sizes_mm).toEqual([3, 3]);
+    // Where the ends meet, the high end's thumb (drawn on top) lets the pointer through to the low end's, so both
+    // stay reachable; at the slider's bottom only the high end can move and keeps the pointer.
+    const passive = (key) => wrapper.get(`[data-testid="skin-layer-${key}-high"]`).classes("skin-layer__range-end--passive");
+    expect(passive("sizes_mm")).toBe(true);
+    expect(passive("darkness")).toBe(false);
+    await wrapper.get('[data-testid="skin-layer-darkness-high"]').setValue(0);
+    expect(wrapper.emitted("draft").at(-1)[0].darkness).toEqual([0, 0]);
+    expect(passive("darkness")).toBe(false);
   });
 
   it("shows the Edges and Large ones paler dials, marks Colour past 1, and opens another layer at the defaults", async () => {

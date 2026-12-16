@@ -369,12 +369,14 @@ def edge_look(edges):
 
 def paler_depth(marks, paler, r):
     """marks with each one's depth scaled by (its size / the middle of the layer's sizes) ** -paler: at 1 a freckle
-    twice the middle size is half as dark, one half the size twice as dark; 0 leaves them as they are."""
+    twice the middle size is half as dark, one half the size twice as dark; 0 leaves them as they are. None is made
+    darker than the Darkness slider's top: a tiny one at the far end of the sizes would otherwise pass a full drop."""
     if paler <= 0 or not len(marks):
         return marks
     ref = float(np.sqrt(np.prod(r["scatter"]["d250"])))
     out = marks.copy()
-    out[:, 5] *= (np.maximum(out[:, 2], 1e-3) / ref) ** -paler
+    scaled = out[:, 5] * (np.maximum(out[:, 2], 1e-3) / ref) ** -paler
+    out[:, 5] = np.minimum(scaled, np.maximum(out[:, 5], FRECKLE_RANGES["darkness"][1]))
     return out
 
 
