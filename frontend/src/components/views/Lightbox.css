@@ -552,6 +552,14 @@
   border-radius: var(--radius-lg);
 }
 
+/* Incoming media behind the outgoing picture or video frame until it is ready
+   (#3774): out of the flow, so what is held keeps its place, and still
+   loading. */
+.lightbox-incoming--held {
+  position: absolute;
+  visibility: hidden;
+}
+
 .lightbox-video-error {
   display: flex;
   flex-direction: column;

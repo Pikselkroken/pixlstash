@@ -360,19 +360,37 @@
             @pointerleave="onPanEnd"
           >
             <div ref="mediaInnerRef" class="lightbox-media-inner">
+              <!-- The last frame of the video just left (#3774). -->
+              <canvas
+                v-if="heldFrame"
+                :ref="paintHeldFrame"
+                :width="heldFrame.width"
+                :height="heldFrame.height"
+                aria-hidden="true"
+                class="lightbox-img"
+              />
               <template v-if="image">
                 <template v-if="isSupportedVideoFile(getLightboxFormat(image))">
+                  <img
+                    v-if="heldImageSrc && !videoError"
+                    :src="heldImageSrc"
+                    alt=""
+                    aria-hidden="true"
+                    class="lightbox-img"
+                  />
                   <video
                     v-if="!videoError"
                     ref="videoRef"
                     :src="videoSrc"
                     class="lightbox-video"
+                    :class="{ 'lightbox-incoming--held': heldImageSrc || heldFrame }"
                     controls
                     preload="metadata"
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @loadedmetadata="updateLightboxDims"
+                    @loadeddata="releaseHolds"
                     @error="handleVideoError"
                   ></video>
                   <!-- One box for every way a refused clip goes (#2807): a
@@ -443,12 +461,13 @@
                 />
                 <template v-else>
                   <img
-                    v-if="fullImageSrc && !fullImageError"
-                    :key="fullImageSrc"
+                    v-if="shownImageSrc && !fullImageError"
+                    :key="shownImageSrc"
                     ref="imgRef"
-                    :src="fullImageSrc"
+                    :src="shownImageSrc"
                     :alt="image.description || 'Full Image'"
                     class="lightbox-img"
+                    :class="{ 'lightbox-incoming--held': heldFrame }"
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @load="handleFullImageLoad"
@@ -1429,6 +1448,7 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
   computed,
   nextTick,
   toRefs,
@@ -1451,6 +1471,7 @@ import {
   setInternalDragPayload,
   dedupeDetections,
   displayedAspectRatio,
+  preloadBitmap,
 } from "../../utils/media.js";
 import {
   API_BASE_URL,
@@ -5180,6 +5201,124 @@ const fullImageSrc = computed(() => {
   }
   return buildFullImageSrc(image.value);
 });
+
+// How long the outgoing picture stays up while the next one loads (#3774).
+// ponytail: one flat ceiling; past it the new picture shows as it streams in.
+const LIGHTBOX_SWAP_WAIT_MS = 2000;
+
+// The URL the <img> shows. Stepping to the next picture used to swap the keyed
+// <img> at once, so the stage stood empty until the new file arrived and
+// decoded. Now the picture on screen stays until the next one is decoded, and
+// the two change in one frame. With nothing decoded on screen (first open,
+// after a video, a broken or half-loaded picture) there is nothing to hold, so
+// the new URL goes in at once and streams in as before.
+const shownImageSrc = ref("");
+// Picture to video: the picture stays up, the video hidden behind it, until
+// the video has its first frame (`loadeddata`), fails, or the ceiling passes.
+const heldImageSrc = ref("");
+let videoHoldTimer = null;
+function releaseVideoHold() {
+  clearTimeout(videoHoldTimer);
+  videoHoldTimer = null;
+  if (!heldImageSrc.value) return;
+  heldImageSrc.value = "";
+  // The video was measured hidden; measure it where it now stands.
+  scheduleLightboxDimsUpdate();
+}
+watch(
+  fullImageSrc,
+  (src) => {
+    const el = imgRef.value;
+    const decoded = Boolean(el?.complete && el.naturalWidth);
+    if (!src && decoded && videoSrc.value) {
+      clearTimeout(videoHoldTimer);
+      heldImageSrc.value = el.getAttribute("src");
+      videoHoldTimer = setTimeout(releaseVideoHold, LIGHTBOX_SWAP_WAIT_MS);
+    } else if (src) {
+      releaseVideoHold();
+    }
+    if (!src || !decoded) {
+      shownImageSrc.value = src;
+      return;
+    }
+    if (src === shownImageSrc.value) return;
+    void preloadBitmap(src, LIGHTBOX_SWAP_WAIT_MS).then(() => {
+      // Overtaken: the reader stepped on again meanwhile.
+      if (fullImageSrc.value === src) shownImageSrc.value = src;
+    });
+  },
+  { immediate: true },
+);
+// Closed during a hold: the next open must not mount the outgoing URL.
+watch(open, (isOpen) => {
+  if (isOpen) return;
+  shownImageSrc.value = fullImageSrc.value;
+  releaseHolds();
+});
+
+// Leaving a video (to a picture or another video): its element goes or is
+// emptied, so its last frame is copied onto a canvas first and stays up, the
+// incoming media hidden behind it, until that media loads, fails, or the
+// ceiling passes. Copying is a GPU blit; no encoding, and a cross-origin video
+// only taints the canvas, which is never read back.
+const heldFrame = shallowRef(null);
+let frameHoldTimer = null;
+let paintedFrame = null;
+function releaseFrameHold() {
+  clearTimeout(frameHoldTimer);
+  frameHoldTimer = null;
+  if (!heldFrame.value) return;
+  heldFrame.value = null;
+  paintedFrame = null;
+  scheduleLightboxDimsUpdate();
+}
+function releaseHolds() {
+  releaseVideoHold();
+  releaseFrameHold();
+}
+function captureVideoFrame(el) {
+  if (!el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = el.videoWidth;
+  canvas.height = el.videoHeight;
+  try {
+    canvas.getContext("2d").drawImage(el, 0, 0);
+  } catch (err) {
+    console.warn(
+      "Could not copy the video's last frame; the stage is empty until the next picture loads",
+      err,
+    );
+    return null;
+  }
+  return canvas;
+}
+watch(videoSrc, (src, previousSrc) => {
+  // A close empties the video too; nothing is held for the next open.
+  if (!previousSrc || !open.value) return;
+  const frame = captureVideoFrame(videoRef.value);
+  if (!frame) return;
+  clearTimeout(frameHoldTimer);
+  paintedFrame = null;
+  heldFrame.value = frame;
+  frameHoldTimer = setTimeout(releaseFrameHold, LIGHTBOX_SWAP_WAIT_MS);
+});
+function paintHeldFrame(el) {
+  if (!el || !heldFrame.value || paintedFrame === heldFrame.value) return;
+  try {
+    el.getContext("2d").drawImage(heldFrame.value, 0, 0);
+    paintedFrame = heldFrame.value;
+  } catch (err) {
+    console.warn("Could not draw the held video frame", err);
+  }
+}
+
+/** The <img> only once it shows the open picture, never the outgoing one. */
+function openPictureImgEl() {
+  const el = imgRef.value;
+  return el && el.getAttribute("src") === fullImageSrc.value ? el : null;
+}
 const lightboxDims = ref({
   width: 1,
   height: 1,
@@ -6226,17 +6365,21 @@ function scheduleLightboxDimsUpdate() {
 }
 
 function updateLightboxDims() {
-  if (imgRef.value) {
-    const rect = imgRef.value.getBoundingClientRect();
-    const width = imgRef.value.clientWidth || rect.width || 1;
-    const height = imgRef.value.clientHeight || rect.height || 1;
+  // The outgoing picture is not measured: the boxes and the zoom wait for the
+  // open one's load event.
+  const held = Boolean(heldImageSrc.value || heldFrame.value);
+  const img = held ? null : openPictureImgEl();
+  if (img) {
+    const rect = img.getBoundingClientRect();
+    const width = img.clientWidth || rect.width || 1;
+    const height = img.clientHeight || rect.height || 1;
     lightboxDims.value.width = width;
     lightboxDims.value.height = height;
-    lightboxDims.value.naturalWidth = imgRef.value.naturalWidth;
-    lightboxDims.value.naturalHeight = imgRef.value.naturalHeight;
-    lightboxDims.value.offsetX = imgRef.value.offsetLeft || 0;
-    lightboxDims.value.offsetY = imgRef.value.offsetTop || 0;
-  } else if (videoRef.value) {
+    lightboxDims.value.naturalWidth = img.naturalWidth;
+    lightboxDims.value.naturalHeight = img.naturalHeight;
+    lightboxDims.value.offsetX = img.offsetLeft || 0;
+    lightboxDims.value.offsetY = img.offsetTop || 0;
+  } else if (videoRef.value && !held) {
     const rect = videoRef.value.getBoundingClientRect();
     const width = videoRef.value.clientWidth || rect.width || 1;
     const height = videoRef.value.clientHeight || rect.height || 1;
@@ -6295,6 +6438,7 @@ function handleFullImageLoad(event) {
   // Ignore a late event from the element replaced by a reactive src change.
   if (mediaEventSrc(event) !== fullImageSrc.value) return;
   fullImageErrorSrc.value = "";
+  releaseFrameHold();
   updateLightboxDims();
 }
 
@@ -6302,6 +6446,7 @@ function handleFullImageError(event) {
   const failedSrc = mediaEventSrc(event);
   if (!failedSrc || failedSrc !== fullImageSrc.value) return;
   console.warn("Full image load error for", event?.target?.src || failedSrc);
+  releaseFrameHold();
   fullImageErrorSrc.value = failedSrc;
 }
 
@@ -6312,6 +6457,7 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
+  releaseHolds();
   videoError.value = err ?? { code, message: msg };
   if (code === 4 && !videoCopy.value) void askForCopy(false);
 }
@@ -6871,6 +7017,14 @@ function preloadAdjacentImages() {
     if (!url) return [];
     const probe = new Image();
     probe.src = url;
+    // Decoded ahead too, so stepping onto it swaps in at once (#3774).
+    probe.decode?.().catch((err) => {
+      console.warn(
+        "Could not decode neighbour %s ahead; it decodes when shown",
+        url,
+        err,
+      );
+    });
     return [probe];
   });
 }
@@ -7308,7 +7462,7 @@ function copyAvailability() {
       };
     }
   } else {
-    const el = imgRef.value;
+    const el = openPictureImgEl();
     if (!el?.complete || !el.naturalWidth || !el.naturalHeight) {
       return {
         available: false,
@@ -7324,7 +7478,8 @@ async function renderMediaPng(target = null) {
   if (!info || String(info.id) !== String(image.value?.id)) {
     throw new Error("That media is no longer displayed.");
   }
-  const source = info.mediaKind === "video" ? videoRef.value : imgRef.value;
+  const source =
+    info.mediaKind === "video" ? videoRef.value : openPictureImgEl();
   const width =
     info.mediaKind === "video" ? source?.videoWidth : source?.naturalWidth;
   const height =
