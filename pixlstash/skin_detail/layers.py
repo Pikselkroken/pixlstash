@@ -316,7 +316,7 @@ STRENGTH_LIMITS = {
 # 40: densely freckled real faces hold about 12 dark freckles per cm2, which takes over 30 (_centre_marks). A layer
 # saved before the measured entry sized that pool for 4.0 (LEGACY_AMOUNT_TOP).
 FRECKLE_LIMITS = {
-    "amount": (0.0, 40.0, 22.0),
+    "amount": (0.0, 80.0, 3.4),
     "nose": (0.0, 2.0, 0.3),
     "size": (-0.6, 1.0, 0.4),
     "uneven": (0.0, 1.0, 0.5),
@@ -514,33 +514,30 @@ def keep_on_skin(img, out, not_skin, face):
 # own size in mm (log-uniformly), darkness (its peak drop) and colour (the colour dial's scale) between the ends. A
 # layer saved without them draws by its rule's d250 and depth ranges, the size dial and the colour dial.
 FRECKLE_RANGES = {
-    "sizes_mm": (0.2, 5.0, (0.25, 1.8)),
-    "darkness": (0.0, 0.4, (0.012, 0.12)),
+    "sizes_mm": (0.2, 5.0, (0.25, 0.54)),
+    "darkness": (0.0, 0.4, (0.01, 0.146)),
     "colours": (0.0, 2.5, (0.3, 1.1)),
 }
 
 
-# Four looks measured on real faces (research: freckles measured on real faces), each fitted so our layer on
-# Clementine measures like one sharp photo: freckles per cm2 and their darkness (median and 95th percentile), both
-# from the skin's median lightness (the top-hat's baseline rests on the texture's light bumps, so a textured
-# photo's freckles read darker than they look), counted above the higher of the two pictures' noise thresholds,
-# with the sharper picture scaled to the other's px/mm; then the colour spread of the cheek with the face 600 px
-# wide. Subtle: a few faint small ones (Elle Fanning-9811); Mild: many small faint ones and some darker
-# (Camarda); Medium: Kellyman-8437; Full-on: dense and small (Bonanni). The stored map draws whole from Amount 0.24,
-# so Subtle's freckles are mostly the map's own, with a few program ones. Mild is the defaults above. The editor shows them as
-# buttons with Custom; they set the dials, nothing is stored.
+# Three looks measured on real faces (research: freckles measured on real faces), each fitted (Amount, the top
+# Size and both Darkness ends) so our layer on Clementine measures like one sharp photo, as the report's Table 2
+# measures it: freckles per cm2 and their darkness (median and 95th percentile) from the skin's median lightness,
+# above the higher of the two pictures' noise thresholds with our render scaled to the photo's px/mm; and freckle
+# sizes (median and 95th percentile) at the photo's own threshold. Subtle: a few faint small ones (Elle
+# Fanning-9811), mostly the stored map's own (it draws whole from Amount 0.24), so its top Size barely moves its
+# sizes; Medium: many small faint ones and some darker (Camarda); Full-on: dense and small (Bonanni), which takes
+# the Amount slider's top (its top was 40, too few to match). Subtle is
+# the defaults above. The editor shows them as buttons with Custom; they set the dials, nothing is stored.
 FRECKLE_PRESETS = {
     "subtle": dict(
-        amount=2.0, sizes_mm=[0.25, 1.5], darkness=[0.008, 0.07], colours=[0.3, 1.1]
-    ),
-    "mild": dict(
-        amount=22.0, sizes_mm=[0.25, 1.8], darkness=[0.012, 0.12], colours=[0.3, 1.1]
+        amount=3.4, sizes_mm=[0.25, 0.54], darkness=[0.01, 0.146], colours=[0.3, 1.1]
     ),
     "medium": dict(
-        amount=20.0, sizes_mm=[0.3, 3.5], darkness=[0.018, 0.1], colours=[0.3, 1.0]
+        amount=13.2, sizes_mm=[0.25, 3.6], darkness=[0.02, 0.17], colours=[0.3, 1.1]
     ),
     "full": dict(
-        amount=40.0, sizes_mm=[0.2, 1.5], darkness=[0.04, 0.13], colours=[0.0, 0.4]
+        amount=80.0, sizes_mm=[0.2, 1.75], darkness=[0.037, 0.175], colours=[0.0, 0.4]
     ),
 }
 for _preset in FRECKLE_PRESETS.values():
@@ -901,8 +898,16 @@ def haze_drop(seed, amount, r):
         json.dumps(r["haze"], sort_keys=True),
         json.dumps(r["measured"]["density"], sort_keys=True),
     )
-    a = amount / FRECKLE_LIMITS["amount"][1]
-    return a * drop, a * grain
+    a = amount / HAZE_FULL_AMOUNT
+    return HAZE_STRENGTH * a * drop, a * grain
+
+
+# The Amount at which the haze is as strong as its rule: it grows in proportion to Amount, and the slider's top may
+# move without changing it.
+HAZE_FULL_AMOUNT = 40.0
+# The haze's share of its stored mottle_l and speck_l. At the measured strength it drowned the freckles; a code
+# value, so saved layers change too.
+HAZE_STRENGTH = 0.5
 
 
 @functools.lru_cache(maxsize=4)
@@ -945,17 +950,26 @@ def _size_at(u, lo, hi, r):
     return np.exp(np.log(lo) + t * (np.log(hi) - np.log(lo)))
 
 
+@functools.cache
+def face_ground():
+    """Where the face's program freckles may land: every face part, and the rest of the skin (the upper eyelids
+    between brow and eye belong to no part; there the freckles stopped at the parts' edges, a hard line round
+    the eyes and a bare band under the brows). The measured density decides how many land where."""
+    ground = SM.skin_mask() > 0.5
+    for m in SM.part_masks().values():
+        ground |= m
+    ground.flags.writeable = False
+    return ground
+
+
 def _centre_marks(f, seed, thin_seed, r, dials):
     """face_marks by the centre rule: as many freckles as face_scatter's counts give at f, taken from the front
-    of a weighted random order of one pool over every face part. A higher amount keeps every freckle of a lower
-    one, unmoved."""
+    of a weighted random order of one pool over the face's skin (face_ground). A higher amount keeps every
+    freckle of a lower one, unmoved."""
     c = r["centre"]
     nose_parts = r["nose_scatter"]["part_share"]
     full = sum(n for p, n in r["face_scatter"]["counts"].items() if p not in nose_parts)
-    masks = SM.part_masks()
-    allp = np.zeros((G.MAP, G.MAP), bool)
-    for m in masks.values():
-        allp |= m
+    allp = face_ground()
     yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
     w = face_weight(xx, yy, r)
     pool = _scatter(np.random.default_rng(seed), [("all", int(round(c["pool_f"] * full)))], {"all": allp},
@@ -1346,9 +1360,7 @@ def outer_marks(face_mk, seed, dials, r):
     the measured weight, tapered by the map's reach (SM.extension_weight). They are the front of one pool as large
     as the amount dial's top gives, so a higher amount keeps every one of a lower one where and as it was.
     ponytail: a flat cm2 per map px past the mesh (the skin's median); add one if the sheets show it."""
-    face = np.zeros((G.MAP, G.MAP), bool)
-    for mask in SM.part_masks().values():
-        face |= mask
+    face = face_ground()
     yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
     face_w = float(np.sum(SM.area()[face] * face_weight(xx[face], yy[face], r)))
     m = _outer_part()

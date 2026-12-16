@@ -2363,7 +2363,7 @@ Set   = { id, character_id, name, colour: int,  // index into the set palette
 Limits = { strength: {freckles: [min,max,default], moles: [...], blemishes: [...]},
            freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...], edges: [...], paler: [...],
                       sizes_mm: [min, max, [low, high]], darkness: [...], colours: [...]},
-           freckle_presets: {subtle: {...}, mild: {...}, medium: {...}, full: {...}},   // slider values; medium = defaults
+           freckle_presets: {subtle: {...}, medium: {...}, full: {...}},   // slider values; subtle = defaults
            blemishes: {light_angle: [...]},
            moles_d_mm: [min, max, default], max_moles, max_blemishes,
            blemish_count: [min, max, default] }

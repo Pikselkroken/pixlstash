@@ -370,7 +370,7 @@ def test_strength_at_the_approved_limits_is_accepted():
 @pytest.mark.parametrize(
     "kind, path, value",
     [
-        ("freckles", ("amount",), 40.01),
+        ("freckles", ("amount",), 80.01),
         ("freckles", ("nose",), 2.01),
         ("freckles", ("seeds", "nose"), 1.5),
         ("freckles", ("size",), 1.01),
@@ -1126,7 +1126,7 @@ def _bunching(rule, seeds=(1, 2, 3)):
     n_dense = n_sparse = 0
     ce = []
     for seed in seeds:
-        mk = face_marks(40.0, seed, seed + 1, rule, dials)
+        mk = face_marks(dials["amount"], seed, seed + 1, rule, dials)
         uv = np.clip(np.round(mk[:, :2]).astype(int), 0, G.MAP - 1)
         n_dense += dense[uv[:, 1], uv[:, 0]].sum()
         n_sparse += sparse[uv[:, 1], uv[:, 0]].sum()
@@ -1140,13 +1140,14 @@ def _bunching(rule, seeds=(1, 2, 3)):
 
 def test_freckles_bunch_without_moving_the_measured_density():
     """Real heavily freckled faces bunch (Clark-Evans 0.64-0.67). The old 2.5 mm gap spaced freckles more evenly
-    than random and, by refusing the crowded parts, halved the dense parts' share of the measured density; the
-    bunch entry has no gap and a clumping field that averages 1 over a few mm."""
+    than random and, by refusing the crowded parts, cut the dense parts' share of the measured density (to under
+    0.6 at the Amount slider's old top of 40; at Full-on's 80 to 0.67, Clark-Evans 1.11); the bunch entry has no
+    gap and a clumping field that averages 1 over a few mm."""
     rule = default_rule("freckles")
     share, ce = _bunching(rule)
     assert share > 0.8 and ce < 0.95, (share, ce)
     old_share, old_ce = _bunching(_without({"draw": rule}, "bunch")["draw"])
-    assert old_share < 0.6 and old_ce > 1.3, (old_share, old_ce)
+    assert old_share < 0.75 and old_ce > 1.05, (old_share, old_ce)
     # The clumping field moves freckles only within a few mm: averaged over twice its spread it is about 1
     # everywhere (within 0.23 at the 95th percentile; 3.2 without the averaging).
     dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
@@ -1579,6 +1580,19 @@ def test_outer_freckles_reach_past_the_mesh_above_and_below_as_the_map_does():
     reach = SM.extension_weight()
     at = np.round(outer[:, :2]).astype(int) + G.PAD
     assert (reach[at[:, 1], at[:, 0]] > 0).all()
+
+
+def test_face_freckles_reach_the_upper_eyelids():
+    # Between brow and eye the skin belongs to no part: freckles stopped at the parts' edges, a bare band under
+    # the brows and a hard line round the eyes.
+    parts = np.any(list(SM.part_masks().values()), axis=0)
+    lids = (SM.skin_mask() > 0.5) & ~parts
+    assert lids.sum() > 10000
+    r = default_rule("freckles")
+    dials = dict(L.FRECKLE_PRESETS["medium"], size=0.0, colour=0.6)
+    mk = face_marks(dials["amount"], 96, 98, r, dials)
+    at = np.round(mk[:, :2]).astype(int)
+    assert lids[at[:, 1], at[:, 0]].sum() >= 10
 
 
 def test_under_the_chin_the_reach_ends_just_below_the_jaw():

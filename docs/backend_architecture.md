@@ -1925,7 +1925,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-40, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96, sized for 40; a layer saved before the measured entry sizes it for 4.0, `LEGACY_AMOUNT_TOP`) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-80, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96, sized for 80 (the top was 40, too few for Full-on); a layer saved before the measured entry sizes it for 4.0, `LEGACY_AMOUNT_TOP`) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 40 records (faded / red / healed, each with a seed).
   `size_scale` multiplies the diameter after seeded variation, from 1 (also for older layers) to 1.75.
   `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
@@ -1963,19 +1963,23 @@ combined, 0 pixels different.
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
   only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
   dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
-  Four presets, `layers.FRECKLE_PRESETS` (Subtle, Mild, Medium, Full-on), are slider values fitted so the layer
-  measures like four sharp photos (Amount 2, 22, 20 and 40; Subtle is mostly the stored map's own freckles, which
-  draw whole from Amount 0.24). Their darkness is fitted
-  relative to each picture's own skin: from the skin's median lightness (the top-hat's baseline rests on the
-  texture's light bumps, so a textured photo's freckles read darker than they look), above the higher of the two
-  pictures' noise thresholds, with the render scaled to the photo's px/mm. Mild is the default of a new layer
-  (Medium's large, sparse freckles looked wrong as a start). `GET .../skin-detail` gives them in
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full-on), are slider values fitted (Amount, the top
+  Size and both Darkness ends, Nelder-Mead on Clementine) so the layer measures like three sharp photos as the
+  report's Table 2 measures them: per cm2 and darkness at the 50th and 95th percentiles, from the skin's median
+  lightness (the top-hat's baseline rests on the texture's light bumps, so a textured photo's freckles read darker
+  than they look), above the higher of the two pictures' noise thresholds with the render scaled to the photo's
+  px/mm; and sizes at the 50th and 95th percentiles at the photo's own threshold. Amount 3.4, 13.2 and 80; Subtle
+  is mostly the stored map's own freckles, which draw whole from Amount 0.24, so its top Size barely moves its
+  sizes. A fourth preset between them was dropped: its slider values had been set by eye and measured unlike its
+  photo. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
   `limits.freckle_presets`; the editor shows them as buttons with
   Custom, which any slider move selects. Nothing about a preset is stored on the layer.
 - **Heavily freckled faces get a haze and bunch** (the freckle rule's `haze` and `bunch` entries). The haze
   (`layers.haze_drop`) is a mottle of 1.5 mm blobs and 0.4 mm specks that only darkens, weighted by the measured
   density, tinted at the colour dial's value `haze.colour`, and grown in proportion to Amount (full at the top).
-  It reaches as far as the stored map does (`skin_map.extension_weight`: the mesh's skin, then a fade over the
+  Its drop is `HAZE_STRENGTH` (0.5) of its rule's, a code value saved layers take too, and full at Amount
+  `HAZE_FULL_AMOUNT` (40), whatever the slider's top. It reaches as far as the stored map does
+  (`skin_map.extension_weight`: the mesh's skin, then a fade over the
   grown rings) and fades at the hairline as the map's dots do; it once stopped at the mesh's skin, halfway up a
   high forehead, and left a line there. Under the chin the reach fades evenly from the jaw to nothing at `CHIN_REACH` x
   `MAP_H` (`skin_map.chin_taper`, blended in over `CHIN_BLEND` x `MAP_H` of rows), where the jaw's shadow hides
@@ -1990,6 +1994,9 @@ combined, 0 pixels different.
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
   The field covers the padded map, so clumps carry on past the mesh, and is made once per seed and setting.
   A layer saved without either entry draws as before it; changing it pins both (`pin_freckle_rule`).
+- **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
+  upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
+  under the brows and a hard line round the eyes. The measured density decides how many land where.
 - **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
   them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a
   matrix product, cv2's 4-sigma kernel) and mottle as arrays; only the writes into the picture go one at a time.

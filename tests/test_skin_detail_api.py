@@ -374,7 +374,7 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
 def test_every_freckle_preset_saves_as_given(env):
     limits = env.client.get(_url(env.Birch)).json()["limits"]
     presets = limits["freckle_presets"]
-    assert list(presets) == ["subtle", "mild", "medium", "full"]
+    assert list(presets) == ["subtle", "medium", "full"]
     lid = _freckle(env, env.Birch)
     for name, values in presets.items():
         r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=values)
@@ -407,7 +407,7 @@ def test_a_freckle_layer_takes_the_paler_and_edges_dials(env):
 def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
     lid = _freckle(env, env.Birch)
     limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
-    assert limits["sizes_mm"] == [0.2, 5.0, [0.25, 1.8]]  # Mild's ends
+    assert limits["sizes_mm"] == [0.2, 5.0, [0.25, 0.54]]  # Subtle's ends
 
     def view():
         return next(
@@ -416,7 +416,7 @@ def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
             if x["id"] == lid
         )
 
-    assert view()["sizes_mm"] == [0.25, 1.8]  # a new layer starts at Mild
+    assert view()["sizes_mm"] == [0.25, 0.54]  # a new layer starts at Subtle
     ends = {"sizes_mm": [0.4, 3.0], "darkness": [0.05, 0.3], "colours": [0.2, 0.7]}
     r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=ends)
     assert r.status_code == 200, r.text
