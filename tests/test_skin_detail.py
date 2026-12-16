@@ -607,7 +607,11 @@ def test_the_freckle_dials_grow_clump_and_warm_the_freckles(scene):
     small = face_marks(1.10, 96, 98, rule, dials)[:, 2]
     large = face_marks(1.10, 96, 98, rule, dict(dials, size=1.0))[:, 2]
     assert (
-        small.max() <= rule["scatter"]["d250"][1]
+        small.max()
+        <= L.FRECKLE_RANGES["sizes_mm"][
+            1
+        ]  # a few pass the top end, none the slider's top
+        and np.percentile(small, 95) <= 1.05 * rule["scatter"]["d250"][1]
         and large.max() > 3.5
         and np.median(large) > 1.3 * np.median(small)
         and (large / small).max() <= 2.0 + 1e-9  # no freckle grows past twice its size
@@ -1067,10 +1071,10 @@ def test_the_measured_density_places_freckles_as_real_faces_have_them():
     assert d["side cheek"] > 0.8 * d["outer cheek"], d
 
 
-def test_the_measured_sizes_lean_small_from_one_draw_each():
-    """Between 0.3 and 3.5 mm about a third are over 1 mm, as measured, where log-uniform gave half. A layer saved
-    before the measured entry draws log-uniform, and each size takes one draw either way, so the freckles after it
-    keep their places."""
+def test_the_measured_sizes_are_log_normal_from_one_draw_each():
+    """By the measured rule a freckle's size is log-normal with the Size ends its 5th and 95th percentiles, as real
+    freckles' are; a layer saved before the measured entry draws log-uniform between them. Each size takes one draw
+    either way, so the freckles after it keep their places."""
     rule = default_rule("freckles")
     old = _without({"draw": rule}, "measured")["draw"]
 
@@ -1081,8 +1085,13 @@ def test_the_measured_sizes_lean_small_from_one_draw_each():
 
     new, after_new = sizes(rule)
     flat, after_flat = sizes(old)
-    assert 0.25 < (new >= 1.0).mean() < 0.45 and (flat >= 1.0).mean() > 0.45
-    assert new.min() >= 0.3 and new.max() <= 3.5 and after_new == after_flat
+    # The lower end is the 5th percentile; nothing passes the top end (the few past it read as splats).
+    assert (
+        abs(np.percentile(new, 5) / 0.3 - 1) < 0.06
+        and new.max() <= 3.5
+        and new.max() > 3.3
+    )
+    assert flat.min() >= 0.3 and flat.max() <= 3.5 and after_new == after_flat
 
 
 def test_equal_size_ends_draw_instead_of_dividing_by_zero():
@@ -1154,7 +1163,9 @@ def _bunching(rule, seeds=(1, 2, 3)):
         float(np.median(SM.mm_per_map_px()[cheek])),
         100 * float(area[cheek].sum()),
     )
-    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    dials = dict(
+        L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6, uneven=0.5
+    )  # the clumping at work
     n_dense = n_sparse = 0
     ce = []
     for seed in seeds:
@@ -1182,7 +1193,9 @@ def test_freckles_bunch_without_moving_the_measured_density():
     assert old_share < 0.75 and old_ce > 1.05, (old_share, old_ce)
     # The clumping field moves freckles only within a few mm: averaged over twice its spread it is about 1
     # everywhere (within 0.23 at the 95th percentile; 3.2 without the averaging).
-    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    dials = dict(
+        L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6, uneven=0.5
+    )  # the clumping at work
     cluster = L._vary(7, dials, rule)["cluster"]
     mm = float(np.median(SM.mm_per_map_px()[SM.skin_mask() > 0.5]))
     local = cv2.GaussianBlur(cluster, (0, 0), 2 * rule["bunch"]["spread_mm"] / mm)
@@ -1200,10 +1213,11 @@ def test_the_haze_only_darkens_grows_with_the_amount_and_reaches_as_far_as_the_m
     assert drop.min() >= 0.0 and drop.max() > 3.0
     np.testing.assert_allclose(half, drop / 2, rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(half_grain, grain / 2, rtol=1e-5, atol=1e-6)
-    # The texture under it goes both ways, about evenly, at its sd on skin.
-    on = SM.skin_mask() > 0.99
-    g = grain[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP][on]
-    assert abs(float(g.mean())) < 0.1 and 0.5 < float(g.std()) < 1.1
+    # The skin texture it once added read as a grey grain over the freckles: it is gone, saved layers' too.
+    assert not grain.any()
+    # It grows with the amount only up to HAZE_FULL_AMOUNT: Full-on's Amount 80 doubled it into a grey film.
+    top, _ = L.haze_drop(7, 80.0, rule)
+    np.testing.assert_array_equal(top, drop)
     # It stopped at the mesh's skin, halfway up the forehead, while the map's freckles went on to the hairline:
     # now it reaches as far as the map, above the mesh and below it alike, and no further.
     reach = SM.extension_weight()
@@ -1706,6 +1720,31 @@ def test_a_stored_map_is_drawn_with_the_chin_taper(scene, monkeypatch):
     )
     none = L.draw_freckles(img, face, layer, scene["maps"], 1.0, 0.0, hair)[0]
     np.testing.assert_array_equal(none, img)
+
+
+def test_freckle_darkness_and_size_are_log_normal_between_the_slider_ends():
+    # Real freckles' strength and size are log-normal (many faint, small ones and a few far stronger, larger ones;
+    # a normal does not fit). Darkness was even between the Darkness ends, and size cut off at a skew.
+    r = default_rule("freckles")
+    u = np.random.default_rng(3).random(100000)
+    ends = (0.01, 0.15)
+    v = L._depth_at(u, ends, r)
+    p5, p50, p95 = np.percentile(v, [5, 50, 95])
+    assert abs(p5 / ends[0] - 1) < 0.03 and abs(p95 / ends[1] - 1) < 0.03
+    assert abs(p50 / np.sqrt(ends[0] * ends[1]) - 1) < 0.03  # the middle on a log scale
+    assert 0.03 < (v > ends[1]).mean() < 0.07  # a few stronger than the top end...
+    assert v.max() <= L.FRECKLE_RANGES["darkness"][1]  # ...none past the slider's top
+    # Sizes: the same log-normal, drawn only up to the top end (the few past it read as splats).
+    v = L._size_at(u, 0.28, 3.7, r)
+    assert abs(np.percentile(v, 5) / 0.28 - 1) < 0.03 and v.max() <= 3.7
+    z = np.log(v / np.sqrt(0.28 * 3.7)) / (np.log(3.7 / 0.28) / (2 * 1.6449))
+    assert (
+        abs(np.std(z[(z > -1) & (z < 1)]) - 0.55) < 0.05
+    )  # log-normal in the middle (a unit normal, cut at 1 sd)
+    # A layer saved before the measured entry keeps its even draw.
+    legacy = _without({"draw": r}, "measured")["draw"]
+    v = L._depth_at(u, (0.01, 0.15), legacy)
+    assert v.min() >= 0.01 and v.max() <= 0.15 and abs(np.median(v) - 0.08) < 0.005
 
 
 def test_a_program_freckle_is_lopsided_frayed_mottled_and_its_own_colour():

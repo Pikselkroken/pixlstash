@@ -1953,7 +1953,7 @@ combined, 0 pixels different.
   (`face_weight`). Each program freckle's size sits at a normal `size_t` share of the way between the Size ends in
   log mm, cut to the ends (`size_draw`, one draw as before), so about a third are over 1 mm. The nose dial's part
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
-  take Mild's Size 0.25-1.8 mm, Darkness 0.012-0.12 and Colour 0.3-1.1 (Colour now reaches 2.5, and its warm end's
+  take Subtle's Size 0.31-1.15 mm, Darkness 0.0115-0.127 and Colour 0.47-1.8 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
   The skin mask cuts nothing out for the nostrils: the bottom of the nose, from the tip's lowest row to the upper
   lip, is its own part (`underside`). It once fell in the nostrils' cut-out, so neither the map nor the program
@@ -1963,15 +1963,13 @@ combined, 0 pixels different.
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
   only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
   dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
-  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full-on), are slider values fitted (Amount, the top
-  Size and both Darkness ends, Nelder-Mead on Clementine) so the layer measures like three sharp photos as the
-  report's Table 2 measures them: per cm2 and darkness at the 50th and 95th percentiles, from the skin's median
-  lightness (the top-hat's baseline rests on the texture's light bumps, so a textured photo's freckles read darker
-  than they look), above the higher of the two pictures' noise thresholds with the render scaled to the photo's
-  px/mm; and sizes at the 50th and 95th percentiles at the photo's own threshold. Amount 3.4, 13.2 and 80; Subtle
-  is mostly the stored map's own freckles, which draw whole from Amount 0.24, so its top Size barely moves its
-  sizes. A fourth preset between them was dropped: its slider values had been set by eye and measured unlike its
-  photo. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full-on), are drawn from a photo of intense freckles.
+  Full-on was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
+  a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
+  freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
+  much strength varies; the sizes and darkness were then set by eye. Medium is the same look at Amount 12; Subtle
+  is halfway from the earlier Subtle to Medium. None clumps (Uneven 0): the clumping drew a repeating pattern of
+  patches. Subtle is the default of a new layer. `GET .../skin-detail` gives them in
   `limits.freckle_presets`; the editor shows them as buttons with
   Custom, which any slider move selects. Nothing about a preset is stored on the layer.
 - **Heavily freckled faces get a haze and bunch** (the freckle rule's `haze` and `bunch` entries). The haze
@@ -1987,8 +1985,8 @@ combined, 0 pixels different.
   whole neck its fine texture still showed. Freckles on the neck and body are a separate feature. The stored maps were made with the old
   reach (`skin_map.map_weight`, which `build.generate` still uses, so maps stay byte for byte); `draw_freckles`
   lays the taper over them as they are drawn. Its noise is made once per seed (`_haze_fields`).
-  Under it a 0.8 mm noise gives the skin texture, lighter and darker by an L* sd of `texture_l` at the top amount:
-  our pictures' skin had about half the texture of real skin's median. The bunch entry drops the minimum gap
+  The skin texture under it (a 0.8 mm noise of L* sd `texture_l`; our pictures' skin had about half real skin's)
+  is no longer drawn (`HAZE_TEXTURE` 0, saved layers too): its lighter flecks read as a grey grain over the freckles. The bunch entry drops the minimum gap
   between program freckles (`min_gap_mm`; the old 2.5 mm gap spaced them more evenly than random and halved the
   dense parts' share of the measured density) and sets the uneven dial's clumping field (`cluster`, `cluster_mm`),
   divided by its own mean over `spread_mm` so freckles bunch within a few mm without leaving the measured density.
@@ -2014,6 +2012,12 @@ combined, 0 pixels different.
   A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
   of the nose is set to its measured 0.41 of the face's mean (`NOSE_DENSITY`; the density's smooth fit gave 0.35),
   blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
+- **A program freckle's size and darkness are log-normal** (`layers._size_at`, `_depth_at`), as real freckles' are
+  (a photo of intense freckles: log-normal above the detector's cut, KS 0.033 for strength; a normal does not fit):
+  many small, faint ones and a few larger, stronger ones. The slider ends are the 5th and 95th percentiles; a few
+  freckles are darker than the top Darkness end (none past the slider's top), and sizes are drawn only up to the
+  top Size end (`SIZE_TOP_SHARE`), as the few past it read as splats. A layer saved before the measured entry draws
+  evenly between the ends, as it did. The rule's stored `size_t` skew is no longer read.
 - **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
   them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a
   matrix product, cv2's 4-sigma kernel) and mottle as arrays; only the writes into the picture go one at a time.

@@ -29,7 +29,7 @@ import json
 import cv2
 import numpy as np
 from scipy.ndimage import map_coordinates
-from scipy.special import ndtr, ndtri
+from scipy.special import ndtri
 
 from . import geometry as G
 from . import skin_map as SM
@@ -316,13 +316,13 @@ STRENGTH_LIMITS = {
 # 40: densely freckled real faces hold about 12 dark freckles per cm2, which takes over 30 (_centre_marks). A layer
 # saved before the measured entry sized that pool for 4.0 (LEGACY_AMOUNT_TOP).
 FRECKLE_LIMITS = {
-    "amount": (0.0, 80.0, 3.4),
+    "amount": (0.0, 80.0, 7.7),
     "nose": (0.0, 2.0, 0.3),
     "size": (-0.6, 1.0, 0.4),
-    "uneven": (0.0, 1.0, 0.5),
+    "uneven": (0.0, 1.0, 0.0),
     "colour": (0.0, 2.5, 0.6),
     "paler": (0.0, 1.0, 0.0),
-    "edges": (0.0, 1.0, 0.5),
+    "edges": (0.0, 1.0, 0.4),
 }
 # The amount a layer saved before the measured entry sized its second pool for: its freckles stay where they were.
 LEGACY_AMOUNT_TOP = 4.0
@@ -567,34 +567,44 @@ def keep_on_skin(img, out, not_skin, face):
 # own size in mm (log-uniformly), darkness (its peak drop) and colour (the colour dial's scale) between the ends. A
 # layer saved without them draws by its rule's d250 and depth ranges, the size dial and the colour dial.
 FRECKLE_RANGES = {
-    "sizes_mm": (0.2, 5.0, (0.25, 0.54)),
-    "darkness": (0.0, 0.4, (0.01, 0.146)),
-    "colours": (0.0, 2.5, (0.3, 1.1)),
+    "sizes_mm": (0.2, 5.0, (0.31, 1.15)),
+    "darkness": (0.0, 0.4, (0.0115, 0.127)),
+    "colours": (0.0, 2.5, (0.47, 1.8)),
 }
 
 
-# Three looks measured on real faces (research: freckles measured on real faces), each fitted (Amount, the top
-# Size and both Darkness ends) so our layer on Clementine measures like one sharp photo, as the report's Table 2
-# measures it: freckles per cm2 and their darkness (median and 95th percentile) from the skin's median lightness,
-# above the higher of the two pictures' noise thresholds with our render scaled to the photo's px/mm; and freckle
-# sizes (median and 95th percentile) at the photo's own threshold. Subtle: a few faint small ones (Elle
-# Fanning-9811), mostly the stored map's own (it draws whole from Amount 0.24), so its top Size barely moves its
-# sizes; Medium: many small faint ones and some darker (Camarda); Full-on: dense and small (Bonanni), which takes
-# the Amount slider's top (its top was 40, too few to match). Subtle is
-# the defaults above. The editor shows them as buttons with Custom; they set the dials, nothing is stored.
+# Three looks drawn from a photo of intense freckles. Full-on was fitted to it at Amount 25 with a detector that sees
+# a freckle's colour as well as its darkening (the study's saw darkening only, and missed the faint orange ones):
+# sizes, strength and how much the strength varies, then by eye its largest freckles 60 % and then 120 % of the fit,
+# its darkness 90 % then 110 %, its sizes 115 %. Medium is the same look at Amount 12, sizes 110 %; Subtle is halfway
+# from the old Subtle to Medium (sizes and darkness on a log scale). None clumps: the clumping drew a repeating
+# pattern of patches. Subtle is the defaults above. The editor shows them as buttons with Custom; they set the dials,
+# nothing is stored.
 FRECKLE_PRESETS = {
     "subtle": dict(
-        amount=3.4, sizes_mm=[0.25, 0.54], darkness=[0.01, 0.146], colours=[0.3, 1.1]
+        amount=7.7,
+        sizes_mm=[0.31, 1.15],
+        darkness=[0.0115, 0.127],
+        colours=[0.47, 1.8],
+        edges=0.4,
     ),
     "medium": dict(
-        amount=13.2, sizes_mm=[0.25, 3.6], darkness=[0.02, 0.17], colours=[0.3, 1.1]
+        amount=12.0,
+        sizes_mm=[0.43, 2.68],
+        darkness=[0.0145, 0.121],
+        colours=[0.63, 2.5],
+        edges=0.3,
     ),
     "full": dict(
-        amount=80.0, sizes_mm=[0.2, 1.75], darkness=[0.037, 0.175], colours=[0.0, 0.4]
+        amount=25.0,
+        sizes_mm=[0.45, 2.81],
+        darkness=[0.0145, 0.121],
+        colours=[0.63, 2.5],
+        edges=0.3,
     ),
 }
 for _preset in FRECKLE_PRESETS.values():
-    _preset.update(nose=0.3, uneven=0.5, edges=0.5, paler=0.0)
+    _preset.update(nose=0.3, uneven=0.0, paler=0.0)
 
 
 def ranged_rule(layer):
@@ -795,7 +805,7 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
         d250 = _size_at(u[:, 2], lo, hi, r)  # many small freckles and a few large
         asp = np.clip(np.exp(elong_sd * ndtri(0.5 + 0.5 * u[:, 3])), 1.0, elong_max)
         ang = np.pi * u[:, 4]
-        dep = s["depth"][0] + (s["depth"][1] - s["depth"][0]) * u[:, 5]
+        dep = _depth_at(u[:, 5], s["depth"], r)
         if size != 0:  # a few freckles grow much more than the rest, up to MAX_GROWTH
             d250 = grown(d250, size, (d250 - lo) / (hi - lo) if hi > lo else 0.0, sz)
         if uneven > 0:
@@ -807,6 +817,26 @@ def _scatter(rng, counts, masks, tries, r, vary=None, weight=None):
             )
         )
     return np.vstack(rows) if rows else np.zeros((0, 6))
+
+
+# A freckle's darkness (and its size, _size_at) by the measured rule is log-normal, as real freckles' are (a photo of intense freckles: KS
+# 0.033 against a log-normal above the detector's cut; a normal does not fit at all): many faint ones, a few far
+# stronger. The Darkness ends are its 5th and 95th percentiles; none passes the slider's top.
+DEPTH_ENDS_Z = 1.6449
+SIZE_TOP_SHARE = 0.95  # the share of the size log-normal drawn: everything below its 95th percentile, the top end
+
+
+def _depth_at(u, ends, r):
+    """Program freckles' darkness for uniform draws u: log-normal between ends (5th and 95th percentiles) by the
+    measured rule, else uniform between them as a layer saved before it drew."""
+    lo, hi = float(ends[0]), float(ends[1])
+    if "measured" not in r or lo <= 0 or hi <= lo:
+        return lo + (hi - lo) * u
+    sigma = np.log(hi / lo) / (2 * DEPTH_ENDS_Z)
+    z = ndtri(np.clip(u, 1e-9, 1 - 1e-9))
+    return np.minimum(
+        np.sqrt(lo * hi) * np.exp(sigma * z), FRECKLE_RANGES["darkness"][1]
+    )
 
 
 def _padded(a, off):
@@ -969,13 +999,16 @@ def haze_drop(seed, amount, r):
         json.dumps(r["haze"], sort_keys=True),
         json.dumps(r["measured"]["density"], sort_keys=True),
     )
-    a = amount / HAZE_FULL_AMOUNT
-    return HAZE_STRENGTH * a * drop, a * grain
+    a = min(amount, HAZE_FULL_AMOUNT) / HAZE_FULL_AMOUNT
+    return HAZE_STRENGTH * a * drop, HAZE_TEXTURE * a * grain
 
 
-# The Amount at which the haze is as strong as its rule: it grows in proportion to Amount, and the slider's top may
-# move without changing it.
+# The Amount at which the haze is as strong as its rule: it grows in proportion to Amount up to here and no further,
+# so Full-on's Amount 80 does not double it (a grey film over the face).
 HAZE_FULL_AMOUNT = 40.0
+# The share of the haze's skin texture drawn: none. Its lighter flecks read as a grey grain over the freckles; a
+# code value, so saved layers change too.
+HAZE_TEXTURE = 0.0
 # The haze's share of its stored mottle_l and speck_l. At the measured strength it drowned the freckles; a code
 # value, so saved layers change too.
 HAZE_STRENGTH = 0.5
@@ -1012,13 +1045,19 @@ def size_draw(rng, lo, hi, r):
 
 
 def _size_at(u, lo, hi, r):
-    """size_draw's size for its uniform draw u (or an array of them)."""
-    t = u
-    if "measured" in r:
-        mean, sd = r["measured"]["size_t"]
-        a, b = ndtr(-mean / sd), ndtr((1 - mean) / sd)
-        t = mean + sd * ndtri(a + u * (b - a))
-    return np.exp(np.log(lo) + t * (np.log(hi) - np.log(lo)))
+    """size_draw's size for its uniform draw u (or an array of them). By the measured rule log-normal with lo and hi
+    its 5th and 95th percentiles, as real freckles' sizes are (a photo of intense freckles: log-normal, median 0.8 mm,
+    x/÷ 1.97; a normal does not fit), drawn from below hi only: the few past it read as splats. Before the measured
+    entry, log-uniform between them. (The rule's stored size_t, a skew cut off at both ends, is no longer read.)"""
+    if "measured" not in r or hi <= lo:
+        return np.exp(np.log(lo) + u * (np.log(hi) - np.log(lo)))
+    sigma = np.log(hi / lo) / (2 * DEPTH_ENDS_Z)
+    z = ndtri(
+        np.clip(u * SIZE_TOP_SHARE, 1e-9, 1 - 1e-9)
+    )  # the log-normal's lower 95 %, up to hi
+    return np.maximum(
+        np.sqrt(lo * hi) * np.exp(sigma * z), FRECKLE_RANGES["sizes_mm"][0]
+    )
 
 
 @functools.cache
