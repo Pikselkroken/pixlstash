@@ -667,6 +667,31 @@ def test_the_colour_swatches_warm_with_the_dial_and_follow_the_stored_rule():
     assert other[0] == swatches[0] and other[-1] != swatches[-1]
 
 
+def test_the_bottom_of_the_nose_takes_freckles_and_only_the_nostrils_do_not():
+    """Real faces have freckles under the nose (0.41 of a face's mean density, measured once only the nostril
+    openings were masked); the mask once left out the whole bottom of the nose, tip vertex 1 to the lip."""
+    under = SM.part_masks()["underside"]
+    assert float(SM.area()[under].sum()) > 1.5
+    skin = SM.skin_mask()
+    for v in (
+        1,
+        19,
+        94,
+        2,
+    ):  # the tip's lowest point, down the strip between the nostrils
+        x, y = np.round(SM.UV_PX[v]).astype(int)
+        assert skin[y, x] > 0.5, v
+    for loop in SM.HOLES:  # the openings' middles stay off
+        x, y = np.round(SM.UV_PX[loop].mean(0)).astype(int)
+        assert skin[y, x] < 0.05
+    rule = default_rule("freckles")
+    dials = dict(L.FRECKLE_PRESETS["full"], size=0.0, colour=0.6)
+    marks = np.vstack(
+        [face_marks(40.0, 5, 6, rule, dials), L.nose_marks(7, 3.0, rule, dials)]
+    )
+    assert (L._labels(marks) == "underside").sum() >= 20
+
+
 def test_every_freckle_part_has_skin_to_place_marks_on():
     """The program freckles spread each part's count over its area; the parts are fixed regions of the
     face map (not of a picture), so none may be empty."""

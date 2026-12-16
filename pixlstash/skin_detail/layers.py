@@ -730,6 +730,9 @@ def _vary(seed, dials, r):
     )
 
 
+UNDERSIDE_SHARE = 0.32
+
+
 def nose_marks(seed, nose, r, dials=None):
     """Program freckles on the nose region at nose x the cheek's density / the default (empty at nose 0).
     dials: the layer's freckle_dials (None: as at size and uneven 0)."""
@@ -739,8 +742,14 @@ def nose_marks(seed, nose, r, dials=None):
     per_cm2 = ns["cheek_per_cm2"] * nose / r["nose_default"]
     masks, area = SM.nose_part_masks(), SM.area()
     rng = np.random.default_rng(seed)
+    # The underside, measured once only the nostril openings were masked (0.41 of a face's mean against the outer
+    # cheek's 1.27): a layer's stored shares predate it.
+    shares = dict(
+        ns["part_share"],
+        underside=ns["part_share"].get("underside", UNDERSIDE_SHARE),
+    )
     counts = [(name, int(round(float(np.where(masks[name], area, 0.0).sum()) * per_cm2 * sh / ns["recall"])))
-              for name, sh in ns["part_share"].items()]  # fmt: skip
+              for name, sh in shares.items()]  # fmt: skip
     return _scatter(rng, counts, masks, ns["tries"], r, _vary(seed, dials, r))
 
 

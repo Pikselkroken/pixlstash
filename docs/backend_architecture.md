@@ -1953,6 +1953,11 @@ combined, 0 pixels different.
   shares are the measured ones, the freckle map's placement grid is the same density (program v6), and new layers
   take Medium's Size 0.3-3.5 mm, Darkness 0.018-0.1 and Colour 0.3-1.0 (Colour now reaches 2.5, and its warm end's
   hue is 48 degrees). A layer saved before the entry draws as it did; changing it pins the entry (`pin_freckle_rule`).
+  The skin mask leaves out only the nostril openings (`skin_map.LOOPS` `nostril_l`, `nostril_r`); the rest of the
+  bottom of the nose, from the tip's lowest row to the upper lip, is its own part (`underside`). It once fell in
+  the nostrils' cut-out, so neither the map nor the program freckles drew there and the photos' freckles there were
+  thrown away. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
+  dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
   Four presets, `layers.FRECKLE_PRESETS` (Subtle, Mild, Medium, Full-on), are slider values fitted so the layer
   measures like four sharp photos (Amount 2, 22, 20 and 40; Subtle is mostly the stored map's own freckles, which
   draw whole from Amount 0.24). Their darkness is fitted
