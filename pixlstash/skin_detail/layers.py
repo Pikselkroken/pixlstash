@@ -1391,17 +1391,28 @@ def marks_darkness(
     return D, n
 
 
+def skin_distance(img, face, p):
+    """Each pixel's squared Mahalanobis distance in CIELAB from the face's skin (the mesh's skin mask on img).
+    p: the rule's picture_skin entry."""
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    sample = face_skin_lab(lab, face, p)
+    mu = sample.mean(0)
+    cov = np.cov(sample.T) + np.eye(3) * p["ridge"]
+    d = lab - mu
+    return np.einsum("...i,ij,...j->...", d, np.linalg.inv(cov), d)
+
+
+def face_skin_lab(lab, face, p):
+    """The CIELAB of the face's skin pixels (the mesh's skin mask on the picture)."""
+    sk, _ = G.wrap_fixed("skin", SM.skin_mask(), face, lab.shape)
+    return lab[sk > p["sample_min"]]
+
+
 def picture_skin(img, face, ext_landed, mesh_landed, r):
     """Soft picture skin weight for the part of the grown layer outside the mesh (1 inside the mesh): the
     picture's own skin colour, connected to the face, feathered so nothing lands on hair or background."""
     p = r["picture_skin"]
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
-    sk, _ = G.wrap_fixed("skin", SM.skin_mask(), face, img.shape)
-    sample = lab[sk > p["sample_min"]]
-    mu = sample.mean(0)
-    cov = np.cov(sample.T) + np.eye(3) * p["ridge"]
-    d = lab - mu
-    d2 = np.einsum("...i,ij,...j->...", d, np.linalg.inv(cov), d)
+    d2 = skin_distance(img, face, p)
     cand = ((d2 < p["max_d2"]) & (ext_landed > 0.5)) | (mesh_landed > 0.5)
     cand = cv2.morphologyEx(
         cand.astype(np.uint8), cv2.MORPH_OPEN, np.ones((p["open"], p["open"]), np.uint8)

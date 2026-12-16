@@ -882,7 +882,11 @@ Public guest scoring and shared-link endpoints.
 | POST   | /api/v1/pictures/{id}/text/read                                               | pictures        | Read the text in a picture again                              |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/face-map                            | characters      | Map points between a picture and a person's face map          |
 | GET    | /api/v1/pictures/{picture_id}/skin-detail/original                            | characters      | The picture a skin-detail result was drawn on                 |
+| GET    | /api/v1/pictures/{picture_id}/skin-detail/paint                               | characters      | The body freckles on a picture, per person                    |
+| PUT    | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Save a person's body freckles on a picture                    |
+| DELETE | /api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}                | characters      | Delete a person's body freckles on a picture                  |
 | POST   | /api/v1/pictures/{picture_id}/skin-detail/preview                             | characters      | Draw a picture with sets applied, without saving it           |
+| POST   | /api/v1/pictures/{picture_id}/skin-detail/redraw                              | characters      | Draw a skin-detail result again, in place, from its original  |
 | GET    | /api/v1/pictures/{picture_id}/stack                                           | stacks          | Get picture's stack                                           |
 | GET    | /api/v1/projects                                                              | projects        | List all projects                                             |
 | POST   | /api/v1/projects                                                              | projects        | Create a project                                              |
@@ -2187,10 +2191,41 @@ combined, 0 pixels different.
   its scope. So a layer hidden or changed since the result was made is gone from, or changed on, the new result,
   instead of being drawn over the old marks. Only the plugin run is redirected: the preview and the face map draw
   the picture in their path, and the client sends them the original. `GET /pictures/{picture_id}/skin-detail/original`
-  (picture-scoped) answers `{original_id, format}`, both null for a picture that is not a result; the id goes
+  (picture-scoped) answers `{original_id, format, people}`, all null for a picture that is not a result; the id goes
   through `narrow_cross_object_ids`, so a token that cannot see the original reads null. The new result copies the
   original's sets and projects like any plugin output; what the user changed on the earlier result stays with it
-  in the Scrapheap.
+  in the Scrapheap. A run with `replace: false` (Apply as a new picture, to keep another copy) records its result
+  and replaces nothing.
+- **A result stays live.** `take_over_renders` keeps the run's `people` parameter with each result
+  (`skin_detail_render.people_json`, migration 0170, nullable), and `original` answers it, so the Edit tab shows the
+  result's own sets, hidden layers and body freckles. `POST /pictures/{picture_id}/skin-detail/redraw` (owner only;
+  `redraw_result`) draws a result again from its original with the request's people and writes over the result's
+  own file (the same picture id, the same path and format, through a temporary file and `os.replace`), its
+  thumbnail and crop, its `pixel_sha` (the full sha, the perceptual hash and the colour shares are cleared for their
+  finders), its `skin_detail_applied` rows and its kept people, and announces `updated` with `fields: ["pixels"]`.
+  An empty `people` gives back the original's pixels. A result in a locked set is refused (423), a reference-folder
+  result or one of another format is refused (422) with "apply as a new picture instead". Its tags, scores and
+  embeddings are not recomputed: the change is skin marks on the same picture.
+- **Body freckles** (`skin_detail/paint.py`, `skin_detail_paint`, migration 0170: PK `picture_id` and
+  `character_id`, `layer_id` SET NULL, the 0155 triggers). The body has no landmarks, so its freckles belong to one
+  picture: a person's area on it is a Mark where selection (`selection_json`, the `services/edit_selection.py`
+  document), saved with `PUT`/`GET`/`DELETE /pictures/{picture_id}/skin-detail/paint[/{character_id}]` against the
+  original. A people entry's `paint: {layer_id, selection}` fills it on a preview, a run or a redraw
+  (`draw_people` after the person's set, `_painted`): the selection's mask (`render_mask`) times `body_skin` (the
+  face skin's colour range: its lightness span, widened by `BODY_SHADE_MARGIN` below for shade and
+  `BODY_LIGHT_MARGIN` above, and at each lightness the hue the face has there, within `BODY_HUE_D2`), filled at
+  the layer's own program freckles per cm² of the face (`PAINT_DENSITY`), drawn flat with the layer's sizes,
+  darkness, colours, edges and the set's strength, blurred to the face. The freckles come from a pool per
+  `POOL_TILE` tile of the picture as large as the Amount slider's top gives, of which the layer's Amount takes the
+  front: marking more area or raising the Amount adds freckles and never moves one. The body has no sliders of
+  its own, so it cannot drift from the face.
+- **Detail face, then the skin detail again.** A workflow run's `skin_detail` (the people spec, JSON) is handed
+  to `_process_comfyui_outputs`, which calls `then_on_outputs` once a kept run's pictures are imported: each
+  output of the source's size gets the source's face rows (`_copy_source_faces`; the outputs' own faces are not
+  found yet) and a skin-detail result over it, through the plugin and `take_over_renders(replace=False)`, so the
+  detailed face is the picture underneath and its freckles stay live. An output of another size is left as it is,
+  and a failure is logged without failing the run. The client runs Detail face on the original of a result, so
+  the face is detailed without its freckles.
 
 ---
 

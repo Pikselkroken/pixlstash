@@ -1686,6 +1686,16 @@ describe("the body it sends", () => {
     expect(body.workflow_id).toBeUndefined();
   });
 
+  // Then: a Detail face run on a result sends the result's skin detail, so each output gets it.
+  it("sends the skin detail of a Then run, as a JSON string, and nothing when there is none", async () => {
+    const people = { 6: { set_id: 1, strengths: { 7: 0.5 } } };
+    await mountRun({ kind: "edit", pictureIds: [41], workflowId: KEY, skinDetail: people });
+    expect(preflightWorkflowRun.mock.calls.at(-1)[0].skin_detail).toBe(JSON.stringify(people));
+
+    await mountRun({ kind: "edit", pictureIds: [41], workflowId: KEY });
+    expect(preflightWorkflowRun.mock.calls.at(-1)[0]).not.toHaveProperty("skin_detail");
+  });
+
   it("says a picture's own recipe is a replay, and an edit or another workflow is not", async () => {
     // The server feeds a replay what the picture was made FROM. Sent for an
     // edit, an edit of an edit would re-edit the original instead.

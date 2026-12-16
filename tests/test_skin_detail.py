@@ -1783,3 +1783,50 @@ def test_the_cached_wraps_draw_the_same_pixels_as_warping_every_triangle(scene):
     fixed, fixed_landed = G.wrap_fixed("test-random", m, face, shape)
     np.testing.assert_array_equal(fixed, plain)
     np.testing.assert_array_equal(fixed_landed, plain_landed)
+
+
+# ---- body freckles: a marked area filled in the face layer's look ------------------------------------------------
+
+BODY_PAD = 300
+
+
+@pytest.fixture(scope="module")
+def body(scene):
+    """The synthetic face with skin added below it, for a body, and a blue block of cloth on that skin."""
+    img = cv2.copyMakeBorder(scene["img"], 0, BODY_PAD, 0, 0, cv2.BORDER_REPLICATE)
+    H = img.shape[0]
+    img[H - 120 : H - 40, 40:200] = (160, 90, 40)  # BGR blue cloth
+    marked = np.zeros(img.shape[:2], np.float32)
+    marked[H - 200 :, 20:400] = 1.0
+    return dict(img=img, face=scene["face"], marked=marked, H=H)
+
+
+def test_body_freckles_land_only_on_the_marked_skin(scene, body):
+    from pixlstash.skin_detail import paint as P
+
+    img, H = body["img"], body["H"]
+    layer = _freckle_layer(scene, amount=25.0)
+    out, n = P.draw_filled(img, img, body["face"], layer, body["marked"], 1.0, 1.0)
+    assert n > 20
+    changed = np.abs(out.astype(int) - img.astype(int)).max(-1) > 0
+    # Nothing outside the mark, the face included; a freckle on the mark's edge may reach a few px past it.
+    assert not changed[: H - 200 - 12].any()
+    assert changed[H - 200 :, 20:400].any()
+    cloth = changed[H - 120 + 10 : H - 40 - 10, 40 + 10 : 200 - 10]
+    assert not cloth.any()  # the cloth is not skin of the face's colour
+
+
+def test_more_area_or_a_higher_amount_keeps_every_body_freckle(scene, body):
+    from pixlstash.skin_detail import paint as P
+
+    H = body["H"]
+    small = np.zeros_like(body["marked"])
+    small[H - 200 :, 20:200] = 1.0
+
+    def rows(amount, area):
+        marks = P.fill_marks(_freckle_layer(scene, amount=amount), body["face"], area)
+        return {tuple(np.round(m[:2], 6)) for m in marks}
+
+    few, more = rows(12.0, body["marked"]), rows(25.0, body["marked"])
+    assert few and few < more
+    assert rows(25.0, small) < more

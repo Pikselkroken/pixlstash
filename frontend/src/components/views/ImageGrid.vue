@@ -2098,6 +2098,8 @@ function handlePluginRunRequest(payload) {
   const stack = payload?.stack !== false;
   // The lightbox's filter menu: its result opens as a before / after.
   const compare = payload?.compare === true && pictureIds.length === 1;
+  // A copy beside the result it was made from: `replace: false` keeps the earlier results.
+  const replace = payload?.replace !== false;
   // The picture on screen when it is not the one drawn on (Skin detail draws on
   // the original of a result): the before / after opens from it.
   const shownId = payload?.shownId ?? null;
@@ -2108,6 +2110,7 @@ function handlePluginRunRequest(payload) {
     stack,
     compare,
     shownId,
+    replace,
   );
 }
 
@@ -2118,6 +2121,7 @@ async function runPluginWithParameters(
   stack = true,
   compare = false,
   shownId = null,
+  replace = true,
 ) {
   if (!pluginName || !Array.isArray(pictureIds) || !pictureIds.length) return;
   try {
@@ -2129,6 +2133,7 @@ async function runPluginWithParameters(
         picture_ids: pictureIds,
         parameters: parameters || {},
         stack,
+        ...(replace ? {} : { replace: false }),
       },
     );
     const createdIds = Array.isArray(res?.created_picture_ids)

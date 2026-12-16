@@ -1253,7 +1253,7 @@ def test_a_result_names_its_original_and_the_original_names_none(env, renders):
     assert r.json()["original_id"] == env.picture
     assert r.json()["format"]
     r = env.client.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/original")
-    assert r.json() == {"original_id": None, "format": None}
+    assert r.json() == {"original_id": None, "format": None, "people": None}
 
 
 def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, renders):
@@ -1278,7 +1278,7 @@ def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, rend
 
     r = as_token()
     assert r.status_code == 200, r.text
-    assert r.json() == {"original_id": None, "format": None}
+    assert r.json() == {"original_id": None, "format": None, "people": None}
     r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
     assert r.status_code == 200, r.text
     r = as_token()
@@ -1350,3 +1350,223 @@ def test_preview_and_plugin_share_a_character_hairline(env, monkeypatch):
     stack = S._stack(person, {"set_id": mine["id"]})
     assert stack[0][1].layer["character_hairline"] == -45.0
     assert not calls
+
+
+# ---- body freckles and live results -------------------------------------------------------------------------------
+
+# The bottom of the synthetic picture, under the chin: plain skin.
+BODY_BOX = [0.05, 0.9, 0.9, 0.09]
+
+
+def _selection(box=BODY_BOX):
+    return {
+        "version": 1,
+        "steps": [{"tool": "rect", "mode": "add", "box": box}],
+        "refine": {},
+    }
+
+
+def _paint_url(picture_id, cid=None):
+    tail = "" if cid is None else f"/{cid}"
+    return f"{API_PREFIX}/pictures/{picture_id}/skin-detail/paint{tail}"
+
+
+@pytest.fixture(scope="module")
+def body(env):
+    """A set of Alder's with one freckle layer, for the body freckles to take their look from."""
+    mine = _make_set(env, env.Alder, "Body")
+    layer_id = _freckle(env, env.Alder, mine["id"])
+    full = env.client.get(_url(env.Alder)).json()["limits"]["freckle_presets"]["full"]
+    r = env.client.patch(_url(env.Alder, f"/layers/{layer_id}"), json=full)
+    assert r.status_code == 200, r.text
+    return SimpleNamespace(set_id=mine["id"], layer_id=layer_id)
+
+
+def _people(body, paint=True):
+    entry = {"set_id": body.set_id}
+    if paint:
+        entry["paint"] = {"layer_id": body.layer_id, "selection": _selection()}
+    return {str(env_alder[0]): entry}
+
+
+env_alder = []
+
+
+@pytest.fixture(autouse=True)
+def _alder(env):
+    env_alder[:] = [env.Alder]
+
+
+def _file_path(env, picture_id):
+    return env.server.vault.db.run_task(
+        lambda session: session.get(Picture, picture_id).file_path
+    )
+
+
+def _pixels(env, picture_id):
+    rel = env.server.vault.db.run_task(
+        lambda session: session.get(Picture, picture_id).file_path
+    )
+    return cv2.imread(os.path.join(env.image_root, rel))
+
+
+def test_body_freckles_are_kept_per_picture_and_person(env, body):
+    put = env.client.put(
+        _paint_url(env.picture, env.Alder),
+        json={"layer_id": body.layer_id, "selection": _selection()},
+    )
+    assert put.status_code == 200, put.text
+    assert put.json()["selection"]["steps"][0]["box"] == BODY_BOX
+    listed = env.client.get(_paint_url(env.picture)).json()["paint"]
+    assert {
+        "character_id": env.Alder,
+        "layer_id": body.layer_id,
+        "selection": put.json()["selection"],
+        "hidden": False,
+    } in listed
+    # Another person's layer, a layer that is not freckles, and a selection without its geometry are refused.
+    birch_layer = _freckle(env, env.Birch)
+    r = env.client.put(
+        _paint_url(env.picture, env.Alder),
+        json={"layer_id": birch_layer, "selection": _selection()},
+    )
+    assert r.status_code == 404, r.text
+    moles = _make_moles(env, env.Alder, env.picture)
+    r = env.client.put(
+        _paint_url(env.picture, env.Alder),
+        json={"layer_id": moles["id"], "selection": _selection()},
+    )
+    assert r.status_code == 422, r.text
+    bad = {"version": 1, "steps": [{"tool": "rect", "mode": "add"}], "refine": {}}
+    r = env.client.put(
+        _paint_url(env.picture, env.Alder),
+        json={"layer_id": body.layer_id, "selection": bad},
+    )
+    assert r.status_code == 422, r.text
+    assert env.client.delete(_paint_url(env.picture, env.Alder)).status_code == 204
+    listed = env.client.get(_paint_url(env.picture)).json()["paint"]
+    assert env.Alder not in [p["character_id"] for p in listed]
+    assert env.client.delete(_paint_url(env.picture, env.Alder)).status_code == 404
+
+
+def test_a_preview_fills_the_marked_area_with_body_freckles(env, body):
+    def preview(people):
+        r = env.client.post(
+            f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview",
+            json={"people": people},
+        )
+        assert r.status_code == 200, r.text
+        return cv2.imdecode(
+            np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR
+        ).astype(int)
+
+    diff = np.abs(preview(_people(body)) - preview(_people(body, paint=False))).max(-1)
+    H, W = diff.shape
+    inside = diff[int(0.9 * H) + 4 :, int(0.05 * W) + 4 : int(0.95 * W) - 4]
+    above = diff[: int(0.9 * H) - 16]
+    assert (inside > 8).sum() > 20
+    assert (above > 8).sum() == 0
+
+
+def test_a_result_is_redrawn_in_place_from_its_original(env, body):
+    spec = _people(body, paint=False)
+    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+    original = env.client.get(
+        f"{API_PREFIX}/pictures/{result}/skin-detail/original"
+    ).json()
+    assert original["people"] == spec
+    face_only = _pixels(env, result)
+    before = _file_path(env, result)
+
+    with_body = _people(body)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw", json={"people": with_body}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["picture_id"] == result
+    # A new name, so every thumbnail URL keyed on the path moves; the old file is gone.
+    assert _file_path(env, result) != before
+    assert not os.path.exists(os.path.join(env.image_root, before))
+    drawn = _pixels(env, result)
+    changed = np.abs(drawn.astype(int) - face_only.astype(int)).max(-1) > 0
+    H = changed.shape[0]
+    assert changed[int(0.9 * H) :].any() and not changed[: int(0.9 * H) - 16].any()
+    assert (
+        env.client.get(f"{API_PREFIX}/pictures/{result}/skin-detail/original").json()[
+            "people"
+        ]
+        == with_body
+    )
+    assert body.layer_id in _applied(env, result)
+
+    # Everything off is the original, in the file itself.
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw", json={"people": {}}
+    )
+    assert r.status_code == 200, r.text
+    assert np.array_equal(_pixels(env, result), _pixels(env, env.picture))
+    assert _applied(env, result) == []
+    assert not _deleted(env, result)
+
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/redraw", json={"people": {}}
+    )
+    assert r.status_code == 404, r.text
+
+
+def test_apply_as_a_new_picture_keeps_the_result_it_was_made_from(env, body):
+    # A strength no other test draws at, so the result is a new picture and not one an earlier test made.
+    spec = _people(body, paint=False)
+    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.37}
+    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [result],
+            "parameters": {"people": json.dumps(_people(body))},
+            "replace": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [copy] = r.json()["created_picture_ids"]
+    assert r.json()["replaced_picture_ids"] == []
+    assert not _deleted(env, result) and not _deleted(env, copy)
+
+
+def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body):
+    """Detail face's Then: each output of the source's size gets the source's faces and a skin-detail result over
+    it, kept live; an output of another size is left alone."""
+    img = _pixels(env, env.picture)
+
+    def add(rel, pixels):
+        cv2.imwrite(os.path.join(env.image_root, rel), pixels)
+
+        def write(session):
+            pic = Picture(file_path=rel, deleted=False, score=3)
+            session.add(pic)
+            session.commit()
+            return pic.id
+
+        return env.server.vault.db.run_task(write)
+
+    same = add("skin_test/detailed.png", cv2.GaussianBlur(img, (0, 0), 0.6))
+    other = add("skin_test/detailed_small.png", cv2.resize(img, (200, 200)))
+    spec = _people(body)
+    made = S.then_on_outputs(env.server, env.server, env.picture, [same, other], spec)
+    assert len(made) == 1
+    [result] = made
+
+    def render(session):
+        row = session.get(SkinDetailRender, result)
+        faces = session.exec(
+            select(Face.character_id).where(Face.picture_id == same)
+        ).all()
+        other_faces = session.exec(
+            select(Face.id).where(Face.picture_id == other)
+        ).all()
+        return row.original_id, json.loads(row.people_json), set(faces), other_faces
+
+    original_id, people, faces, other_faces = env.server.vault.db.run_task(render)
+    assert original_id == same and people == spec
+    assert env.Alder in faces and other_faces == []
+    assert body.layer_id in _applied(env, result)

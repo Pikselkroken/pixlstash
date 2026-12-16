@@ -363,6 +363,11 @@ def _content_key(img, face):
     return h.hexdigest()
 
 
+def face_blur(img, face, rule):
+    """The face's blur (edge_sigma) in its region of img, as a freckle layer is drawn with it."""
+    return _measurer(img, face)(False, rule)
+
+
 def _measurer(img, face):
     """The face's blur (edge_sigma) in its region of img, for a rounded or truncated region and a rule; each
     measured once."""
@@ -616,6 +621,7 @@ __all__ = [
     "ArrayCache",
     "FaceLandmarks",
     "StackEntry",
+    "face_blur",
     "apply",
     "check_layer",
     "check_strength",

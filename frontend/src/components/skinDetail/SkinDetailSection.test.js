@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia } from "pinia";
+import { ref } from "vue";
 
 vi.mock("vuetify/components", () => ({
   VIcon: { name: "v-icon", template: "<i><slot /></i>" },
@@ -23,6 +24,10 @@ vi.mock("../../api/skinDetail.js", () => ({
   patchSkinLayer: vi.fn(),
   previewSkinDetail: vi.fn(),
   faceMapForPicture: vi.fn(),
+  getSkinPaint: vi.fn(),
+  putSkinPaint: vi.fn(),
+  deleteSkinPaint: vi.fn(),
+  redrawSkinDetail: vi.fn(),
 }));
 vi.mock("../../api/pictures.js", () => ({
   listPictureFaces: vi.fn(),
@@ -61,12 +66,31 @@ const SETS = [
 ];
 const PICTURE = { id: 42, format: "jpg" };
 
-function mountSection() {
-  return mount(SkinDetailSection, {
-    props: { picture: PICTURE },
+/** Every section mounted by a test: unmounted after it, so a save one still has pending cannot reach the next. */
+const mounted = [];
+
+/** The Mark where as the Lightbox holds it, for a body area: its selection and whether it has steps. */
+const RECT = { tool: "rect", mode: "new", box: [0.1, 0.1, 0.5, 0.5] };
+const DOC = { version: 1, steps: [RECT], refine: { grow: 0, feather: 0, fill_holes: 0 } };
+const DOC2 = { version: 1, steps: [{ ...RECT, box: [0.2, 0.2, 0.6, 0.6] }], refine: { grow: 0, feather: 0, fill_holes: 0 } };
+function fakePaint(selection = null) {
+  const sel = ref(selection ?? { version: 1, steps: [], refine: { grow: 0, feather: 0, fill_holes: 0 } });
+  return {
+    hasSelection: ref(!!selection),
+    selection: sel,
+    steps: ref(sel.value.steps),
+    loadSelection: vi.fn(),
+  };
+}
+
+function mountSection(options = {}) {
+  const wrapper = mount(SkinDetailSection, {
+    props: { picture: PICTURE, paint: null, ...options },
     global: { plugins: [createPinia()] },
     attachTo: document.body,
   });
+  mounted.push(wrapper);
+  return wrapper;
 }
 
 async function settle() {
@@ -86,12 +110,17 @@ beforeEach(() => {
   skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: null, format: null });
   skinApi.previewSkinDetail.mockResolvedValue({ blob: new Blob(["x"]), drawn: 1, skipped: 0 });
   skinApi.copySkinLayer.mockResolvedValue(undefined);
+  skinApi.getSkinPaint.mockResolvedValue([]);
+  skinApi.putSkinPaint.mockImplementation(async (pictureId, characterId, body) => ({ character_id: characterId, ...body }));
+  skinApi.deleteSkinPaint.mockResolvedValue(undefined);
+  skinApi.redrawSkinDetail.mockResolvedValue({ picture_id: 42, drawn: 1, skipped: 0 });
   skinApi.deleteSkinSet.mockResolvedValue({ deleted_set: 1, deleted_layers: [] });
   globalThis.URL.createObjectURL = vi.fn(() => "blob:preview");
   globalThis.URL.revokeObjectURL = vi.fn();
 });
 
 afterEach(() => {
+  while (mounted.length) mounted.pop().unmount();
   document.body.innerHTML = "";
 });
 
@@ -319,9 +348,9 @@ describe("SkinDetailSection", () => {
     expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
   });
 
-  // A layer added from the menu opens its own sliders at once, inside its row;
-  // Cancel takes the just-added layer back.
-  it("an added layer opens its sliders in its row, and Cancel takes it back", async () => {
+  // A layer added from the menu opens its own sliders at once, inside its row. Folding the pane keeps the
+  // layer: nothing is deleted, there is no Cancel any more.
+  it("an added layer opens its sliders in its row, and folding the pane keeps it", async () => {
     const FRESH = { id: 11, character_id: 3, name: "Freckles", kind: "freckles", set_ids: [1], amount: 0.24, nose: 0.3 };
     const withFresh = {
       limits: LIMITS,
@@ -344,19 +373,12 @@ describe("SkinDetailSection", () => {
     expect(fresh.find('[data-testid="skin-layer-amount"]').exists()).toBe(true);
     expect(wrapper.findAll('[data-testid="skin-layer-editor"]')).toHaveLength(1);
 
-    // Folding it with its own Edit button keeps it; only Cancel takes it back.
     await wrapper.get('[data-testid="skin-detail-edit-11"]').trigger("click");
     await settle();
     expect(wrapper.find('[data-testid="skin-layer-editor"]').exists()).toBe(false);
     expect(skinApi.deleteSkinLayer).not.toHaveBeenCalled();
-    wrapper.vm.$.setupState.openEditor(FRESH, true);
-    await settle();
-    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("cancel");
-    await settle();
-    expect(skinApi.deleteSkinLayer).toHaveBeenCalledWith(3, 11);
-    expect(wrapper.find('[data-testid="skin-layer-editor"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="skin-detail-layer"]').some((r) => r.text().includes("Freckles"))).toBe(true);
   });
-
   // Edit is a button on the layer's own line, not an item in its menu.
   it("Edit sits on the layer's line and opens and closes its sliders", async () => {
     const wrapper = mountSection();
@@ -410,30 +432,31 @@ describe("SkinDetailSection", () => {
     expect(skinApi.patchSkinLayer).not.toHaveBeenCalled();
   });
 
-  // Saving a layer keeps the set's order, and another row's unsaved strength stays unsaved.
-  it("saving a layer keeps the set's order and the other rows' drafts", async () => {
+  // A change to a layer's settings is saved by itself once the changes pause. Nothing is saved while they
+  // keep coming, and the set's order is kept.
+  it("a layer's settings are saved once the changes pause, and the set's order is kept", async () => {
     skinApi.patchSkinLayer.mockResolvedValue(LAYERS[0]);
-    skinApi.patchSkinSet.mockResolvedValue(SETS[0]);
+    // The server keeps what it is sent: a reload after a save shows the saved moles.
+    let layers = LAYERS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers, sets: SETS }));
+    skinApi.patchSkinLayer.mockImplementation(async (_cid, id, body) => {
+      layers = layers.map((l) => (l.id === id ? { ...l, moles: body.moles } : l));
+      return layers.find((l) => l.id === id);
+    });
     const wrapper = mountSection();
     await settle();
-    const other = wrapper.get('[data-testid="skin-detail-strength-8"]');
-    other.element.value = "0.3";
-    await other.trigger("input");
-    const mine = wrapper.get('[data-testid="skin-detail-strength-7"]');
-    mine.element.value = "0.6";
-    await mine.trigger("input");
     await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
     await settle();
-    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("save", { body: { moles: [] } });
+    const editorComp = wrapper.findComponent(SkinDetailLayerEditor);
+    editorComp.vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    editorComp.vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 4 }] });
     await settle();
-    expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 7, { moles: [] });
-    expect(skinApi.patchSkinSet).toHaveBeenCalledWith(3, 1, {
-      layers: [
-        { layer_id: 7, strength: 0.6 },
-        { layer_id: 8, strength: 0.8 },
-      ],
-    });
-    expect(wrapper.vm.drafts).toEqual({ 8: 0.3 });
+    expect(skinApi.patchSkinLayer).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinLayer).toHaveBeenCalledTimes(1);
+    expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 7, { moles: [{ u: 1, v: 2, d_mm: 4 }] });
+    expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
   });
 
   // Letting go of a slider saves it, with no Save link to find. A burst of keyboard steps is one save,
@@ -674,35 +697,54 @@ describe("SkinDetailSection", () => {
     expect(wrapper.get('[data-testid="skin-detail-apply"]').attributes("disabled")).toBeUndefined();
   });
 
-  // A result of an earlier Apply is worked on through its original: its people,
-  // preview, mole editor and Apply all use the original, so a hidden layer is gone
-  // from the next result instead of staying drawn underneath.
-  it("a skin-detail result is drawn on its original, and Apply names the picture on screen", async () => {
-    skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png" });
+  // A result is drawn again from its original, in place: no preview, and its layers are the ones it was drawn with.
+  it("a skin-detail result shows its own layers and redraws itself, not a preview", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] } },
+    });
     const wrapper = mountSection();
     await settle();
     expect(skinApi.getSkinDetailOriginal).toHaveBeenCalledWith(42);
     expect(picturesApi.listPictureFaces).toHaveBeenCalledWith(41);
-    // The mole editor places rings on the original.
-    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
-    await settle();
-    expect(wrapper.getComponent(SkinDetailLayerEditor).props("pictureId")).toBe(41);
-    expect(picturesApi.pictureMediaUrl).toHaveBeenLastCalledWith(41, "png");
-    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
-    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-eye-8"]').attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find('[data-testid="skin-detail-edit-7"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="skin-detail-scope"]').text()).toBe("On this picture");
 
-    await wrapper.get('[data-testid="skin-detail-eye-8"]').trigger("click");
+    // Turning every layer off is the original's pixels: the redraw gets no people.
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
     await new Promise((r) => setTimeout(r, 300));
     await settle();
-    expect(skinApi.previewSkinDetail).toHaveBeenLastCalledWith(41, {
+    expect(skinApi.redrawSkinDetail).toHaveBeenLastCalledWith(42, {});
+    expect(skinApi.previewSkinDetail).not.toHaveBeenCalled();
+
+    await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    expect(skinApi.redrawSkinDetail).toHaveBeenLastCalledWith(42, {
       3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 }, hidden: ["8"] },
     });
+    expect(skinApi.previewSkinDetail).not.toHaveBeenCalled();
+    expect(skinApi.patchSkinSet).not.toHaveBeenCalled();
+  });
 
+  // Apply on a result makes an extra copy from its original: the result it was made from stays.
+  it("Apply on a result asks for a copy that does not replace the results", async () => {
+    skinApi.getSkinDetailOriginal.mockResolvedValue({
+      original_id: 41,
+      format: "png",
+      people: { 3: { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } } },
+    });
+    const wrapper = mountSection();
+    await settle();
     await wrapper.get('[data-testid="skin-detail-apply"]').trigger("click");
     await settle();
     const [request] = wrapper.emitted("run-plugin").at(-1);
     expect(request.pictureIds).toEqual([41]);
     expect(request.shownId).toBe(42);
+    expect(request.replace).toBe(false);
+    expect(wrapper.get('[data-testid="skin-detail-apply-note"]').text()).toContain("this one stays");
   });
 
   // Any other picture is its own original.
@@ -715,5 +757,227 @@ describe("SkinDetailSection", () => {
     const [request] = wrapper.emitted("run-plugin").at(-1);
     expect(request.pictureIds).toEqual([42]);
     expect(request.shownId).toBe(42);
+    // An ordinary picture keeps the plugin's default: the new result replaces the earlier ones.
+    expect(request).not.toHaveProperty("replace");
   });
 });
+
+// A layer's settings save by themselves; the body freckles block.
+describe("SkinDetailSection: settings and body freckles", () => {
+
+  // Undo puts back what the layer held before the changes: the editor reports its first settings as saved.
+  it("Undo puts a layer's settings back to what they were before the changes", async () => {
+    skinApi.patchSkinLayer.mockResolvedValue(LAYERS[0]);
+    // The server keeps what it is sent: a reload after a save shows the saved moles.
+    let layers = LAYERS;
+    skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers, sets: SETS }));
+    skinApi.patchSkinLayer.mockImplementation(async (_cid, id, body) => {
+      layers = layers.map((l) => (l.id === id ? { ...l, moles: body.moles } : l));
+      return layers.find((l) => l.id === id);
+    });
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(skinApi.patchSkinLayer).toHaveBeenLastCalledWith(3, 7, { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+
+    await wrapper.get('[data-testid="skin-detail-settings-undo-7"]').trigger("click");
+    await settle();
+    expect(skinApi.patchSkinLayer).toHaveBeenLastCalledWith(3, 7, { moles: [{ u: 1, v: 2, d_mm: 2 }] });
+  });
+
+  // Closing the pane is the way out of a change that has not paused yet: it is saved, not thrown away.
+  it("closing the pane saves a pending change at once", async () => {
+    skinApi.patchSkinLayer.mockResolvedValue(LAYERS[0]);
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    wrapper.findComponent(SkinDetailLayerEditor).vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    expect(wrapper.find('[data-testid="skin-layer-editor"]').exists()).toBe(false);
+    expect(skinApi.patchSkinLayer).toHaveBeenCalledWith(3, 7, { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+  });
+
+  // A save that fails while the pane is open says so in the pane's own line.
+  it("a failed settings save shows in the open pane", async () => {
+    skinApi.patchSkinLayer.mockRejectedValue(new Error("server said no"));
+    const wrapper = mountSection();
+    await settle();
+    await wrapper.get('[data-testid="skin-detail-edit-7"]').trigger("click");
+    await settle();
+    const editorComp = wrapper.findComponent(SkinDetailLayerEditor);
+    editorComp.vm.$emit("draft", { moles: [{ u: 1, v: 2, d_mm: 3 }] });
+    await new Promise((r) => setTimeout(r, 600));
+    await settle();
+    expect(wrapper.findComponent(SkinDetailLayerEditor).props("saveError")).not.toBe("");
+    expect(wrapper.find('[data-testid="skin-layer-editor"] [role="alert"]').exists()).toBe(true);
+  });
+
+  it("the body block offers a new freckle layer when the person has none", async () => {
+    skinApi.getSkinDetail.mockResolvedValue({ limits: LIMITS, layers: LAYERS.slice(0, 2), sets: [SETS[0]] });
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-body"]').text()).toContain("has none yet");
+    expect(wrapper.find('[data-testid="skin-body-fill"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="skin-body-new-layer"]').exists()).toBe(true);
+  });
+
+  // The body is off until something is marked; it can only be switched on with a Mark.
+  it("the body switch is disabled until the Mark where tools has a selection", async () => {
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-body-fill"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="skin-body-off-note"]').exists()).toBe(true);
+  });
+
+  // Fill saves the Mark as the body's area, on the freckle look, and starts editing it.
+  it("Fill the selection with freckles saves the Mark as the area, on the freckle look", async () => {
+    const paint = fakePaint(DOC);
+    const wrapper = mountSection({ paint });
+    await settle();
+    const fill = wrapper.get('[data-testid="skin-body-fill"]');
+    expect(fill.attributes("disabled")).toBeUndefined();
+    await fill.trigger("click");
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenCalledWith(42, 3, { layer_id: 9, selection: DOC, hidden: false });
+    expect(wrapper.get('[data-testid="skin-body-look"]').text()).toContain("Freckles · light");
+  });
+
+  // While editing, a change to the Mark is the area, saved after a short pause.
+  it("a change to the Mark while editing saves the new area after a pause", async () => {
+    const paint = fakePaint(DOC);
+    const wrapper = mountSection({ paint });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-fill"]').trigger("click");
+    await settle();
+    skinApi.putSkinPaint.mockClear();
+    paint.selection.value = DOC2;
+    await new Promise((r) => setTimeout(r, 450));
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenCalledTimes(1);
+    expect(skinApi.putSkinPaint).toHaveBeenLastCalledWith(42, 3, { layer_id: 9, selection: DOC2, hidden: false });
+  });
+
+  // The eye hides the area and shows it again; Edit area puts the saved area back into the Mark.
+  it("the eye hides the saved area and shows it again, and Edit area loads it into the Mark", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
+    const paint = fakePaint();
+    const wrapper = mountSection({ paint });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-body-area-text"]').text()).toBe("1 area");
+    await wrapper.get('[data-testid="skin-body-eye"]').trigger("click");
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenLastCalledWith(42, 3, { layer_id: 9, selection: DOC, hidden: true });
+    await wrapper.get('[data-testid="skin-body-eye"]').trigger("click");
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenLastCalledWith(42, 3, { layer_id: 9, selection: DOC, hidden: false });
+
+    await wrapper.get('[data-testid="skin-body-edit-area"]').trigger("click");
+    expect(paint.loadSelection).toHaveBeenCalledWith(DOC);
+  });
+
+  // The area is the user's: a Mark made under Change, or a Mark cleared, never writes or deletes it.
+  it("a Change selection and a cleared Mark leave the saved area untouched", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
+    const paint = fakePaint(DOC);
+    const wrapper = mountSection({ paint });
+    await settle();
+    paint.selection.value = DOC2;
+    await new Promise((r) => setTimeout(r, 450));
+    await settle();
+    paint.hasSelection.value = false;
+    paint.selection.value = { version: 1, steps: [], refine: { grow: 0, feather: 0, fill_holes: 0 } };
+    await new Promise((r) => setTimeout(r, 450));
+    await settle();
+    expect(skinApi.putSkinPaint).not.toHaveBeenCalled();
+    expect(skinApi.deleteSkinPaint).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="skin-body-area-text"]').text()).toBe("1 area");
+  });
+
+  // Editing ends at Done: what was saved stays, and later marks save nothing.
+  it("Done keeps what was saved, and marks after it save nothing", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
+    const paint = fakePaint(DOC);
+    const wrapper = mountSection({ paint });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-edit-area"]').trigger("click");
+    paint.selection.value = DOC2;
+    await new Promise((r) => setTimeout(r, 450));
+    await settle();
+    expect(skinApi.putSkinPaint).toHaveBeenLastCalledWith(42, 3, { layer_id: 9, selection: DOC2, hidden: false });
+    skinApi.putSkinPaint.mockClear();
+    await wrapper.get('[data-testid="skin-body-done"]').trigger("click");
+    paint.selection.value = DOC;
+    await new Promise((r) => setTimeout(r, 450));
+    await settle();
+    expect(skinApi.putSkinPaint).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="skin-body-done"]').exists()).toBe(false);
+  });
+
+  // Delete… names what goes and asks first; only a yes deletes the area.
+  it("Delete… asks first, and only a yes deletes the area from this picture", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    await wrapper.get('[data-testid="skin-body-delete"]').trigger("click");
+    await settle();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(skinApi.deleteSkinPaint).not.toHaveBeenCalled();
+    ask.mockReturnValue(true);
+    await wrapper.get('[data-testid="skin-body-delete"]').trigger("click");
+    await settle();
+    expect(skinApi.deleteSkinPaint).toHaveBeenCalledWith(42, 3);
+    ask.mockRestore();
+  });
+
+  // Another picture of the person: the body says why it is empty, and how to add one.
+  it("a picture with no body area for the person says so, with the way to add one", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([]);
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-body-none-here"]').text()).toContain(
+      "No body freckles on this picture. They stay on the picture they were applied to",
+    );
+    expect(wrapper.get('[data-testid="skin-body-fill"]').text()).toContain("Fill the selection with freckles");
+  });
+
+  // No face on the picture: the section says so, with the design's sentence, and Body is not offered.
+  it("a picture with no face says that Skin detail needs one", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([]);
+    const wrapper = mountSection();
+    await settle();
+    expect(wrapper.get('[data-testid="skin-detail-no-face"]').text()).toContain("No face found on this picture.");
+    expect(wrapper.find('[data-testid="skin-body"]').exists()).toBe(false);
+  });
+
+  // Two people on the picture: Body names whose look it uses, and warns about the other person's skin.
+  it("with several people, Body names whose look it uses and warns about the other skin", async () => {
+    picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 4 }]);
+    const wrapper = mountSection({ paint: fakePaint() });
+    await settle();
+    expect(wrapper.get('[data-testid="skin-body-look-from"]').text()).toContain("The Botanist's");
+    expect(wrapper.get('[data-testid="skin-body-several"]').text()).toContain(
+      "Freckles land only on skin that matches The Botanist's face. Mark only their body: the other person's skin may match too.",
+    );
+  });
+
+  // The preview and Apply carry the body fill only while it is on.
+  it("buildPeople carries the body area only while the body is on", async () => {
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: false }]);
+    const shown = mountSection({ paint: fakePaint() });
+    await settle();
+    expect((await shown.vm.buildPeople())["3"].paint).toEqual({ layer_id: 9, selection: DOC });
+
+    skinApi.getSkinPaint.mockResolvedValue([{ character_id: 3, layer_id: 9, selection: DOC, hidden: true }]);
+    const hidden = mountSection({ paint: fakePaint() });
+    await settle();
+    expect((await hidden.vm.buildPeople())["3"].paint).toBeUndefined();
+  });
+});
+

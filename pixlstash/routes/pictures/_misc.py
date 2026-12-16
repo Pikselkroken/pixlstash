@@ -349,6 +349,8 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
+        # Skin detail: False keeps the earlier results of the same original (Apply as a new picture).
+        replace = bool(payload.get("replace", True))
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None
@@ -383,6 +385,8 @@ def register_routes(router, server):
                 result.get("output_picture_ids") or [],
                 result.get("created_picture_ids") or [],
                 allowed=scope_allowed,
+                people=skin_detail_service.people_text(parameters.get("people")),
+                replace=replace,
             )
             moved, kept = (
                 scrapheap_pictures(server, request, replaced) if replaced else ([], [])

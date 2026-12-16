@@ -76,9 +76,10 @@ const checkedRow = (wrapper) =>
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function mountPanel(extra = {}) {
+async function mountPanel({ slots, ...extra } = {}) {
   const wrapper = mount(LightboxEditPanel, {
     props: { pictureId: 7, active: true, ...extra },
+    slots,
     global: {
       stubs: {
         // `emits`, or the native click falls through as a second one.
@@ -1215,7 +1216,7 @@ describe("the Edit tab with the Paint tools", () => {
     expect(wrapper.find("button.run").text()).toBe("Run edit");
     expect(wrapper.text()).toContain("A hand selection stays on the picture");
     // The track says where the run goes: this picture, not the greyed-out all.
-    expect(wrapper.find("[role=radio][aria-checked=true]").text()).toBe("This picture");
+    expect(wrapper.find('[aria-label="Apply to"] [role=radio][aria-checked=true]').text()).toBe("This picture");
     await wrapper.find("button.run").trigger("click");
     await flush();
     expect(runWorkflowCard.mock.calls[0][0].picture_ids).toEqual([7]);
@@ -1425,5 +1426,55 @@ describe("the Edit tab holds the tools (lightbox design C)", () => {
     expect(listWorkflowCards).not.toHaveBeenCalled();
     expect(wrapper.find(".quick").exists()).toBe(true);
     expect(wrapper.text()).not.toContain("Run edit");
+  });
+});
+
+// What the scope gets: Change is the workflow and the prompt; Face and Skin are panes the Lightbox fills.
+describe("the Edit tab's What and Scope", () => {
+  const FACE = '<div class="pane-face">Face pane</div>';
+  const SKIN = '<div class="pane-skin">Skin pane</div>';
+
+  it("Change is the default: the workflow's Run edit button and the scope of the whole picture", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    expect(wrapper.get('[data-testid="edit-what"] [aria-checked=true]').text()).toBe("Change");
+    expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Whole picture");
+    expect(wrapper.find("button.run").exists()).toBe(true);
+  });
+
+  it("picking Face or Skin asks the Lightbox for it, through update:what", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint() });
+    const radios = wrapper.findAll('[data-testid="edit-what"] [role=radio]');
+    await radios[1].trigger("click");
+    expect(wrapper.emitted("update:what")[0]).toEqual(["face"]);
+    await radios[2].trigger("click");
+    expect(wrapper.emitted("update:what")[1]).toEqual(["skin"]);
+  });
+
+  it("Face hides the workflow and the Run button, and shows the Face pane with the picked face as scope", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint(), what: "face", slots: { face: FACE, skin: SKIN } });
+    expect(wrapper.find(".pane-face").exists()).toBe(true);
+    expect(wrapper.find(".pane-skin").exists()).toBe(false);
+    expect(wrapper.find("button.run").exists()).toBe(false);
+    expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("The picked face");
+  });
+
+  it("Skin shows only the Skin pane", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { face: FACE, skin: SKIN } });
+    expect(wrapper.find(".pane-skin").exists()).toBe(true);
+    expect(wrapper.find(".pane-face").exists()).toBe(false);
+    expect(wrapper.find("button.run").exists()).toBe(false);
+  });
+
+  it("Skin shows the one line about Undo, under the tools", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint(), what: "skin", slots: { skin: SKIN } });
+    expect(wrapper.get('[data-testid="edit-undo-note"]').text()).toBe(
+      "Ctrl+Z steps back marks only. A layer's slider has its own Undo.",
+    );
+  });
+
+  it("with a selection the scope counts its areas, and Undo stroke stays in every What", async () => {
+    const wrapper = await mountPanel({ paint: fakePaint([RECT, RECT]), what: "skin", slots: { skin: SKIN } });
+    expect(wrapper.get('[data-testid="edit-scope-value"]').text()).toBe("Selection · 2 areas");
+    expect(wrapper.findAll("button").some((b) => b.text().includes("Undo stroke"))).toBe(true);
   });
 });

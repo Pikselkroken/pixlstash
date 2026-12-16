@@ -1835,7 +1835,8 @@ const photoLook = usePromptAssist(
   "photo",
 );
 const negative = ref("");
-const count = ref(1);
+// Results: the Face pane's inline choice for a Detail face run, else 1 (the Count box).
+const count = ref(props.source?.count ?? 1);
 const seedMode = ref("new");
 /**
  * The chosen seed, as TEXT and never as a number.
@@ -4817,6 +4818,10 @@ function runBody() {
     // puts it in that picture's alpha, the MASK its loader hands on.
     if (props.source?.selection && pictureIds.value.length === 1) {
       body.selection = props.source.selection;
+    }
+    // Then (Detail face on a skin-detail result): the result's skin detail is drawn on each output.
+    if (props.source?.skinDetail) {
+      body.skin_detail = JSON.stringify(props.source.skinDetail);
     }
     // A picture's own recipe again ("Run recipe", "Make more like these…" on
     // one): the picture is the run's output, so its picture input is what the

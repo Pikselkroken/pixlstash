@@ -2,7 +2,9 @@
   <!-- A layer's own sliders, open under its row in the set. Moles are placed on
        the open picture; freckles and blemishes are sliders and a count. Every
        change is drawn on the picture's preview before it is saved. -->
-  <div class="skin-layer" data-testid="skin-layer-editor">
+  <!-- Saves by itself: the section saves a change when the changes pause, when a slider is let go, or when
+       the pane closes. A change to a slider bubbles up as `settle`. -->
+  <div class="skin-layer" data-testid="skin-layer-editor" @change="emit('settle')">
 
     <div v-if="otherSets.length" class="skin-layer__shared" role="note">
       <v-icon size="16" aria-hidden="true">mdi-link-variant</v-icon>
@@ -228,7 +230,7 @@
       </button>
     </template>
 
-    <p v-if="error" class="skin-layer__error" role="alert">{{ error }}</p>
+    <p v-if="error || saveError" class="skin-layer__error" role="alert">{{ error || saveError }}</p>
 
     <footer class="skin-layer__footer">
       <!-- The research the freckles are drawn from, as a PDF on the website: opens outside the app. -->
@@ -244,15 +246,6 @@
         How?
         <v-icon size="12" aria-hidden="true">mdi-open-in-new</v-icon>
       </a>
-      <span class="skin-layer__footer-gap" aria-hidden="true"></span>
-      <AppButton variant="ghost" @click="emit('cancel')">Cancel</AppButton>
-      <AppButton
-        variant="primary"
-        :loading="saving"
-        data-testid="skin-layer-save"
-        @click="save"
-        >Save layer</AppButton
-      >
     </footer>
   </div>
 </template>
@@ -260,7 +253,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
-import AppButton from "../widgets/AppButton.vue";
 import Segmented from "../widgets/Segmented.vue";
 import { faceMapForPicture } from "../../api/skinDetail.js";
 import { errorMessage } from "../../utils/apiError.js";
@@ -272,8 +264,9 @@ import { errorMessage } from "../../utils/apiError.js";
  * @emits draft(settings) - on every slider or mole change, the unsaved settings for the preview:
  *   the freckle dials (`{amount, nose, size, uneven, colour}`), `{moles: [{u, v, d_mm}]}` or
  *   `{count, size_scale, light_angle}` (dials only when the server gives their limits).
- * @emits save({ body }) - `body` is the layer request for the kind.
- * @emits copy, reshuffle, cancel
+ * @emits baseline(settings) - the settings the editor shows as saved: on opening, and when the layer is read again.
+ * @emits settle - a slider was let go: save the pending settings now.
+ * @emits copy, reshuffle
  */
 const props = defineProps({
   layer: { type: Object, required: true },
@@ -284,9 +277,12 @@ const props = defineProps({
   setName: { type: String, default: "" },
   otherSets: { type: Array, default: () => [] },
   limits: { type: Object, required: true },
-  saving: { type: Boolean, default: false },
+  /** A change is waiting to be saved: the layer is not read into the sliders until it is. */
+  unsaved: { type: Boolean, default: false },
+  /** The message of a save that failed while this pane is open. */
+  saveError: { type: String, default: "" },
 });
-const emit = defineEmits(["draft", "save", "copy", "reshuffle", "cancel"]);
+const emit = defineEmits(["draft", "baseline", "settle", "copy", "reshuffle"]);
 
 const imgRef = ref(null);
 const natural = ref({ w: 0, h: 0 });
@@ -426,6 +422,7 @@ function fmtMm(v) {
 watch(
   () => props.layer,
   (layer) => {
+    if (props.unsaved) return;
     moles.value = (layer?.moles ?? []).map((m) => ({ ...m }));
     selected.value = 0;
     if (layer) {
@@ -440,6 +437,8 @@ watch(
         lightAngle.value = layer.light_angle ?? angleRange.value?.default ?? 0;
       }
     }
+    // What the sliders now show is what is saved: the section keeps it for the row's Undo.
+    emit("baseline", settings());
   },
   { immediate: true },
 );
@@ -581,14 +580,6 @@ function removeMole(index) {
   refreshRings();
 }
 
-function save() {
-  error.value = "";
-  if (props.kind === "moles" && !moles.value.length) {
-    error.value = "Add at least one mole, or cancel.";
-    return;
-  }
-  emit("save", { body: settings() });
-}
 </script>
 
 <style scoped>
@@ -902,9 +893,6 @@ function save() {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-.skin-layer__footer-gap {
-  flex: 1;
 }
 .skin-layer__about {
   display: inline-flex;

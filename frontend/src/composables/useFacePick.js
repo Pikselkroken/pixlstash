@@ -26,7 +26,14 @@ import {
  * *pictureUrl*, optional, is the whole picture as the lightbox shows it: the
  * Run popup draws the face's box on it, which a square thumbnail cannot hold.
  */
-export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen }) {
+export function useFacePick({
+  pictureId,
+  pictureUrl,
+  runDialogStore,
+  beforeOpen,
+  skinDetailThen,
+  resultCount,
+}) {
   const operations = useWorkflowOperationsStore();
   const state = reactive({
     active: false,
@@ -64,6 +71,9 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
   const picked = computed(
     () => state.faces.find((face) => face.face_id === state.pickedId) || null,
   );
+
+  /** The first face detailer the Face detailer operation lists: the name the Face pane shows as "Runs with". */
+  const detailerName = computed(() => state.detailers[0]?.name || "");
 
   /** Why the bar's Detail face… is greyed, or "" when it runs. */
   const confirmReason = computed(() => {
@@ -179,14 +189,19 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     if (confirmReason.value) return false;
     const face = picked.value;
     const id = Number(pictureId.value);
+    // Then: a skin-detail result is detailed on its original, and its skin detail rides along.
+    const then = skinDetailThen?.() ?? null;
     beforeOpen?.();
     runDialogStore.openRun({
       // The picture is what is edited: its own recipe is not read.
       kind: "edit",
-      pictureIds: [id],
+      pictureIds: [then?.pictureId ?? id],
+      skinDetail: then?.people ?? null,
       stack: true,
       fromEditTab: true,
       selection: faceSelection(face, state.width, state.height),
+      // Results (1, 2 or 4) picked inline in the Face pane.
+      ...(resultCount ? { count: resultCount() } : {}),
       lora: {
         entityType: "character",
         entityId: face.character_id,
@@ -202,6 +217,7 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
     state,
     picked,
     confirmReason,
+    detailerName,
     label,
     blockedReason,
     nameOf,
