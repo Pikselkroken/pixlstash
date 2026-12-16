@@ -1977,9 +1977,10 @@ combined, 0 pixels different.
   density, tinted at the colour dial's value `haze.colour`, and grown in proportion to Amount (full at the top).
   It reaches as far as the stored map does (`skin_map.extension_weight`: the mesh's skin, then a fade over the
   grown rings) and fades at the hairline as the map's dots do; it once stopped at the mesh's skin, halfway up a
-  high forehead, and left a line there. Under the chin the reach fades evenly from the jaw over all of `EXT_REACH`
-  (`skin_map.chin_taper`, blended in over `CHIN_BLEND` x `MAP_H` of rows): the sides' fade, whole to 0.6 of it,
-  ended a third of the way down the neck in a few picture px, a line. The stored maps were made with the old
+  high forehead, and left a line there. Under the chin the reach fades evenly from the jaw to nothing at `CHIN_REACH` x
+  `MAP_H` (`skin_map.chin_taper`, blended in over `CHIN_BLEND` x `MAP_H` of rows), where the jaw's shadow hides
+  it: the sides' fade ended a third of the way down the neck in a few picture px, a line, and faded over the
+  whole neck its fine texture still showed. Freckles on the neck and body are a separate feature. The stored maps were made with the old
   reach (`skin_map.map_weight`, which `build.generate` still uses, so maps stay byte for byte); `draw_freckles`
   lays the taper over them as they are drawn. Its noise is made once per seed (`_haze_fields`).
   Under it a 0.8 mm noise gives the skin texture, lighter and darker by an L* sd of `texture_l` at the top amount:

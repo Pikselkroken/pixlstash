@@ -1581,14 +1581,16 @@ def test_outer_freckles_reach_past_the_mesh_above_and_below_as_the_map_does():
     assert (reach[at[:, 1], at[:, 0]] > 0).all()
 
 
-def test_under_the_chin_the_reach_fades_evenly_from_the_jaw():
-    # A third of the way down the neck the map's reach went from whole to nothing in a few picture px: a line.
+def test_under_the_chin_the_reach_ends_just_below_the_jaw():
+    # A third of the way down the neck the map's reach went from whole to nothing in a few picture px, a line; and
+    # faded over the whole neck its fine texture still showed. It now fades evenly from the jaw and ends just below.
     w, P = SM.extension_weight(), G.PAD
     chin = int(round(G.UV_PX[152, 1])) + P
+    reach = SM.CHIN_REACH * G.MAP_H
     col = w[chin : chin + int(G.EXT_REACH * G.MAP_H), 512 + P]
-    assert col[0] > 0.95 and col[-1] < 0.05
-    assert np.abs(np.diff(col)).max() < 1.5 / (
-        G.EXT_REACH * G.MAP_H
+    assert col[0] > 0.95 and col[int(reach) + 2 :].max() == 0.0
+    assert (
+        np.abs(np.diff(col)).max() < 1.5 / reach
     )  # no step steeper than the even fade
     # The forehead and the stored maps keep their own reach.
     np.testing.assert_array_equal(w[: P + 300], SM.map_weight()[: P + 300])

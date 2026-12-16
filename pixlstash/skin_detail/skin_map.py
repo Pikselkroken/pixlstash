@@ -347,9 +347,11 @@ def part_of(x, y):
 
 
 EXT_KNOWN = 0.95  # inside the mesh where the skin mask is at least this, the extension weight is the skin mask
-# Under the chin the reach fades from the jaw over the whole of EXT_REACH, not from EXT_FADE_START of it: a third of
-# the way down the neck the map, the haze and the outer freckles all stopped within a few picture px, a line. The
-# change from the sides' fade to this one takes CHIN_BLEND x MAP_H of rows, ending at the chin.
+# Under the chin the reach fades from the jaw to nothing over CHIN_REACH x MAP_H, where the jaw's own shadow hides
+# it: reaching a third of the way down the neck, the map, the haze and the outer freckles stopped in a line there,
+# and faded over the whole neck their fine texture still showed. The change from the sides' fade to this one takes
+# CHIN_BLEND x MAP_H of rows, ending at the chin.
+CHIN_REACH = 0.06
 CHIN_BLEND = 0.17
 
 
@@ -393,10 +395,10 @@ def map_weight():
 @functools.cache
 def chin_taper():
     """The share of map_weight kept, on the padded map: 1 but under the chin, where the reach fades linearly from
-    the mesh's outline to 0 at EXT_REACH (blended in over CHIN_BLEND x MAP_H of rows above the chin)."""
+    the mesh's outline to 0 at CHIN_REACH x MAP_H (blended in over CHIN_BLEND x MAP_H of rows above the chin)."""
     inside, d = _oval_distance()
     w = map_weight()
-    reach = G.EXT_REACH * G.MAP_H
+    reach = CHIN_REACH * G.MAP_H
     linear = np.clip((reach - d) / reach, 0, 1)
     kept = np.where(w > 1e-6, np.minimum(w, linear) / np.maximum(w, 1e-6), 1.0)
     blend = CHIN_BLEND * G.MAP_H
