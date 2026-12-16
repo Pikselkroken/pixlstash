@@ -860,11 +860,29 @@ def density_weight(u, v, d):
     return np.clip(out, 0.1, None)
 
 
+# Freckles per area on parts of the lower nose, as a share of the face's mean: the measured density's smooth fit
+# runs low under the nose (0.35 against the 0.41 measured there once only the nostril openings were masked).
+NOSE_DENSITY = {"underside": 0.41}
+NOSE_DENSITY_BLEND = 8.0  # map px over which a part's density meets its neighbours'
+
+
 @functools.lru_cache(maxsize=2)
 def _density_field(key):
-    """density_weight over every padded map pixel, for the density whose JSON is key (row, column = v, u + PAD)."""
+    """density_weight over every padded map pixel, for the density whose JSON is key (row, column = v, u + PAD),
+    with the parts in NOSE_DENSITY set to their share of the face's mean."""
     yy, xx = np.mgrid[0 : G.EXT_N, 0 : G.EXT_N] - G.PAD
-    field = density_weight(xx, yy, json.loads(key))
+    field = density_weight(xx, yy, json.loads(key)).astype(np.float32)
+    P, area, ground = G.PAD, SM.area(), face_ground()
+    inner = field[P : P + G.MAP, P : P + G.MAP]
+    mean = float((inner * area)[ground].sum() / area[ground].sum())
+    parts = {**SM.part_masks(), **SM.nose_part_masks()}
+    gain = np.zeros((G.MAP, G.MAP), np.float32)
+    for name, share in NOSE_DENSITY.items():
+        m = parts[name]
+        now = float((inner * area)[m].sum() / area[m].sum())
+        gain[m] = share * mean / now - 1.0
+    gain = cv2.GaussianBlur(gain, (0, 0), NOSE_DENSITY_BLEND)
+    field[P : P + G.MAP, P : P + G.MAP] = inner * (1.0 + gain)
     field.flags.writeable = False
     return field
 
@@ -962,10 +980,27 @@ def face_ground():
     return ground
 
 
+def _reveal_order(pool, w, seed, r):
+    """The order a pool's freckles appear in as the amount rises: plain random by the measured density; for a
+    layer saved before it, random weighted by w at each freckle (Efraimidis-Spirakis: ascending -ln(U) / w)."""
+    u = np.random.default_rng(seed).random(len(pool))
+    if "measured" in r:
+        return np.argsort(u, kind="stable")
+    px = np.clip(np.round(pool[:, :2]).astype(int), 0, G.MAP - 1)
+    return np.argsort(
+        -np.log(u) / np.maximum(w[px[:, 1], px[:, 0]], 1e-9), kind="stable"
+    )
+
+
 def _centre_marks(f, seed, thin_seed, r, dials):
     """face_marks by the centre rule: as many freckles as face_scatter's counts give at f, taken from the front
-    of a weighted random order of one pool over the face's skin (face_ground). A higher amount keeps every
-    freckle of a lower one, unmoved."""
+    of a random order of one pool over the face's skin (face_ground), scattered by the measured density. A higher
+    amount keeps every freckle of a lower one, unmoved.
+
+    By the measured density the order is plain random: the pool already follows the density, and a weighted order
+    (Efraimidis-Spirakis by the same weight) counted it twice, so below the pool's end sparse parts got about the
+    density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41). A layer saved
+    before the measured entry keeps the weighted order its centre rule was tuned with (idea 64)."""
     c = r["centre"]
     nose_parts = r["nose_scatter"]["part_share"]
     full = sum(n for p, n in r["face_scatter"]["counts"].items() if p not in nose_parts)
@@ -974,25 +1009,17 @@ def _centre_marks(f, seed, thin_seed, r, dials):
     w = face_weight(xx, yy, r)
     pool = _scatter(np.random.default_rng(seed), [("all", int(round(c["pool_f"] * full)))], {"all": allp},
                     r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
-    px = np.clip(np.round(pool[:, :2]).astype(int), 0, G.MAP - 1)
-    wi = w[px[:, 1], px[:, 0]]  # each freckle's weight at its pixel
-    u = np.random.default_rng(thin_seed).random(len(pool))
-    # Efraimidis-Spirakis: ascending -ln(U) / w is a random order drawn with weights w.
-    order = np.argsort(-np.log(u) / np.maximum(wi, 1e-9), kind="stable")
+    order = _reveal_order(pool, w, thin_seed, r)
     out = pool[order[: int(round(min(f, c["pool_f"]) * full))]]
     if f <= c["pool_f"]:
         return out
-    # Past the pool, a second pool of a fixed size (enough for the amount dial's top) in its own weighted order:
+    # Past the pool, a second pool of a fixed size (enough for the amount dial's top) in its own random order:
     # every lower amount's freckles stay, unmoved, and each step up adds the next of the second pool's.
     amount_top = FRECKLE_LIMITS["amount"][1] if "measured" in r else LEGACY_AMOUNT_TOP
     top = 0.5 * (amount_top - r["map_amount"]) / (r["half_amount"] - r["map_amount"])
     more = _scatter(np.random.default_rng([seed, 2]), [("all", int(round((top - c["pool_f"]) * full)))],
                     {"all": allp}, r["face_scatter"]["tries"], r, _vary(seed, dials, r), weight=w)  # fmt: skip
-    px = np.clip(np.round(more[:, :2]).astype(int), 0, G.MAP - 1)
-    u2 = np.random.default_rng([thin_seed, 2]).random(len(more))
-    order2 = np.argsort(
-        -np.log(u2) / np.maximum(w[px[:, 1], px[:, 0]], 1e-9), kind="stable"
-    )
+    order2 = _reveal_order(more, w, [thin_seed, 2], r)
     return np.vstack([out, more[order2[: int(round((f - c["pool_f"]) * full))]]])
 
 

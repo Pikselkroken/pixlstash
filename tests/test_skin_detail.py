@@ -1595,6 +1595,35 @@ def test_face_freckles_reach_the_upper_eyelids():
     assert lids[at[:, 1], at[:, 0]].sum() >= 10
 
 
+def test_below_full_on_sparse_parts_get_what_the_measured_density_asks():
+    # The pool follows the density and a weighted reveal order counted it again: at Medium the nose wings got
+    # 0.13 of the face's mean against the 0.41 measured, and the lower nose looked bare.
+    r = default_rule("freckles")
+    P, area, ground = G.PAD, SM.area(), L.face_ground()
+    field = L._density_field(json.dumps(r["measured"]["density"], sort_keys=True))[
+        P : P + G.MAP, P : P + G.MAP
+    ]
+    parts = {**SM.part_masks(), **SM.nose_part_masks()}
+    dials = dict(L.FRECKLE_PRESETS["medium"], size=0.0, colour=0.6)
+    on, total = {"wing": 0, "underside": 0}, 0
+    for seed in (96, 97, 98):
+        at = np.round(
+            face_marks(dials["amount"], seed, seed + 2, r, dials)[:, :2]
+        ).astype(int)
+        total += ground[at[:, 1], at[:, 0]].sum()
+        for k in on:
+            on[k] += parts[k][at[:, 1], at[:, 0]].sum()
+    mean_drawn = total / area[ground].sum()
+    mean_map = (field * area)[ground].sum() / area[ground].sum()
+    for k, n in on.items():
+        drawn = n / area[parts[k]].sum() / mean_drawn
+        asked = (field * area)[parts[k]].sum() / area[parts[k]].sum() / mean_map
+        assert 0.65 * asked < drawn < 1.5 * asked, (k, drawn, asked)
+    # The underside takes its measured share of the face's mean, 0.41: the density's smooth fit gave it 0.35.
+    u = parts["underside"]
+    assert abs((field * area)[u].sum() / area[u].sum() / mean_map - 0.41) < 0.03
+
+
 def test_under_the_chin_the_reach_ends_just_below_the_jaw():
     # A third of the way down the neck the map's reach went from whole to nothing in a few picture px, a line; and
     # faded over the whole neck its fine texture still showed. It now fades evenly from the jaw and ends just below.

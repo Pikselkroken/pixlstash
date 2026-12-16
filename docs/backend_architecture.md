@@ -1997,6 +1997,12 @@ combined, 0 pixels different.
 - **Face freckles land on all the face's skin** (`layers.face_ground`): every part and the rest of the skin. The
   upper eyelids, between brow and eye, belong to no part; freckles stopped at the parts' edges there, a bare band
   under the brows and a hard line round the eyes. The measured density decides how many land where.
+- **Below Full-on, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
+  measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
+  density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
+  A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
+  of the nose is set to its measured 0.41 of the face's mean (`NOSE_DENSITY`; the density's smooth fit gave 0.35),
+  blended into its neighbours over `NOSE_DENSITY_BLEND` map px.
 - **Program freckles are stamped in batches** (`layers._stamp_many`). Their ellipses are worked out for all of
   them at once (`_picture_ellipses`), then each batch of one window size gets its coverage, outline, blur (a
   matrix product, cv2's 4-sigma kernel) and mottle as arrays; only the writes into the picture go one at a time.
