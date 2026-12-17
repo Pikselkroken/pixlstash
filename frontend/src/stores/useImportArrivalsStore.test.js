@@ -109,15 +109,17 @@ describe("useImportArrivalsStore (#2512)", () => {
       file("a.txt", 5),
     ];
     const keys = store.begin("r1", files, { bytesTotal: 45 });
-    // The caption has no tile: only its bytes leave the upload.
-    store.markUnreadable("r1", [keys[1], keys[2]], 35);
+    store.markUnreadable("r1", [keys[1], keys[2]], [files[1], files[2]]);
     const run = store.runs[0];
+    // A caption has no tile until it cannot be read: its picture lands
+    // without its tags, so the receipt names it.
     expect(run.tiles.map((t) => [t.name, t.state])).toEqual([
       ["ok.png", "uploading"],
       ["locked.png", "failed"],
+      ["a.txt", "failed"],
     ]);
     expect(run.total).toBe(1);
-    expect(run.counts.failed).toBe(1);
+    expect(run.counts.failed).toBe(2);
     expect(run.bytesTotal).toBe(10);
   });
 

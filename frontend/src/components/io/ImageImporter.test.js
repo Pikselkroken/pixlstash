@@ -333,6 +333,19 @@ describe("ImageImporter staging", () => {
     },
   );
 
+  it("names a caption it could not read, so its picture's missing tags show", async () => {
+    stagedWhole();
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([new File(["a"], "a.png"), unreadable("a.txt")]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const sent = api.stageFiles.mock.calls[0][0];
+    expect(sent.files.map((f) => f.name)).toEqual(["a.png"]);
+    const run = useImportArrivalsStore().runs[0];
+    expect(run.tiles.find((t) => t.name === "a.txt")?.state).toBe("failed");
+    expect(run.counts.failed).toBe(1);
+  });
+
   it("sends nothing for a batch of files it could not read", async () => {
     stagedWhole();
     wrapper = mount(ImageImporter);

@@ -420,14 +420,12 @@ async function startImport(files, options = {}) {
       // itself rather than the whole import.
       const unreadable = await unreadablePositions(batch);
       if (unreadable.size) {
-        const lostBytes = batch.reduce(
-          (sum, f, n) => (unreadable.has(n) ? sum + (f.size || 0) : sum),
-          0,
-        );
+        const lost = batch.filter((_, n) => unreadable.has(n));
+        const lostBytes = lost.reduce((sum, f) => sum + (f.size || 0), 0);
         arrivals.markUnreadable(
           importRunId,
           batchKeys.filter((_, n) => unreadable.has(n)),
-          lostBytes,
+          lost,
         );
         uploadBytesTotal.value = Math.max(
           0,

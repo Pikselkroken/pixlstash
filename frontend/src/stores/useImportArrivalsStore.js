@@ -177,20 +177,34 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
 
   /**
    * The browser could not read these files, so they are not sent: locked by
-   * another program, gone since the drop, or out of its reach. `bytes` is
-   * their share of the upload, which no longer counts toward it.
+   * another program, gone since the drop, or out of its reach. Their bytes no
+   * longer count toward the upload. A caption has no tile, so it gets one
+   * here: its picture lands without its tags, and the receipt has to say so.
    */
-  function markUnreadable(runId, keys, bytes = 0) {
+  function markUnreadable(runId, keys, files) {
     const run = runById(runId);
     if (!run) return;
+    const bytes = files.reduce((sum, file) => sum + (file.size || 0), 0);
     run.bytesTotal = Math.max(0, run.bytesTotal - bytes);
-    for (const key of keys) {
-      const tile = run.tiles.find((t) => t.key === key);
-      if (!tile || tile.state !== "uploading") continue;
+    files.forEach((file, index) => {
+      const tile = run.tiles.find((t) => t.key === keys[index]);
+      if (!tile) {
+        run.tiles.push({
+          key: keys[index],
+          name: file.name,
+          kind: "other",
+          previewUrl: null,
+          state: "failed",
+          pictureId: null,
+        });
+        run.counts.failed += 1;
+        return;
+      }
+      if (tile.state !== "uploading") return;
       tile.state = "failed";
       run.counts.failed += 1;
       run.total = Math.max(0, run.total - 1);
-    }
+    });
   }
 
   /** Every byte is staged and handed off: what is left is being checked. */
