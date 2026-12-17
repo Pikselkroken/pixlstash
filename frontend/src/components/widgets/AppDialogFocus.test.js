@@ -7,10 +7,11 @@
 // layer. `vi.mock` is file-scoped, so this needs its own file.
 //
 // Found on the Windows desktop app: plain Enter did nothing in a dialog that
-// had just opened, and closing any dialog left focus on <body>.
+// had just opened, closing any dialog left focus on <body>, and Shift+Tab from
+// the first control of Settings left the dialog for the page behind.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createVuetify } from "vuetify";
 import * as components from "vuetify/components";
@@ -214,5 +215,100 @@ describe("AppDialog focus", () => {
     press("Escape");
     await nextTick();
     expect(wrapper.vm.outer).toBe(false);
+  });
+});
+
+// Tab and Shift+Tab never leave an open dialog. Vuetify's retain-focus wraps a
+// focus that has already left to the first or last focusable element without
+// asking whether that element is drawn, so a pane hidden with v-show (the
+// Settings dialog's inactive panes) held the "last" one and Shift+Tab from the
+// first control escaped to the page behind.
+//
+// jsdom moves no focus on a key press. `pressTab` stands in for the browser:
+// when nothing took the key, focus goes where the browser would send it from
+// either end of the dialog, the button behind the overlay.
+describe("AppDialog keeps Tab inside", () => {
+  // A control behind the dialog (the "?" shortcuts button), and a two-pane body
+  // whose second pane is hidden with v-show and ends in a button, as the
+  // Settings dialog's Account pane ends in "New token".
+  async function mountSettingsLike() {
+    const wrapper = mount(
+      {
+        components: { AppDialog },
+        template: `
+          <div>
+            <button type="button" class="behind">?</button>
+            <AppDialog :open="true" title="Settings" :pad-body="false">
+              <template #subtitle>
+                <button type="button" class="first">v2.1.0</button>
+              </template>
+              <div class="pane">
+                <input class="field" type="text" />
+                <button type="button" class="last-drawn">Add folder</button>
+              </div>
+              <div v-show="false" class="pane">
+                <button type="button" class="hidden-last">New token</button>
+              </div>
+            </AppDialog>
+          </div>`,
+      },
+      {
+        attachTo: document.body,
+        global: { plugins: [vuetify], stubs: { Tooltip: true } },
+      },
+    );
+    mounted.push(wrapper);
+    await flushPromises();
+    await nextTick();
+    return wrapper;
+  }
+
+  const el = (selector) => document.querySelector(selector);
+
+  function pressTab({ shift = false } = {}) {
+    const e = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: shift,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.activeElement.dispatchEvent(e);
+    if (!e.defaultPrevented) el(".behind").focus();
+  }
+
+  // The focused element's class, so a failure names where focus went.
+  const focused = () => document.activeElement?.className;
+
+  it("Shift+Tab from the first control goes to the last drawn one, not a hidden pane's", async () => {
+    await mountSettingsLike();
+    el(".first").focus();
+    pressTab({ shift: true });
+    expect(focused()).toBe("last-drawn");
+  });
+
+  it("Tab from the last drawn control goes back to the first", async () => {
+    await mountSettingsLike();
+    el(".last-drawn").focus();
+    pressTab();
+    expect(focused()).toBe("first");
+  });
+
+  it("Shift+Tab from the dialog box itself, where focus sits on open, goes to the last drawn control", async () => {
+    await mountSettingsLike();
+    el(".v-overlay__content").focus();
+    pressTab({ shift: true });
+    expect(focused()).toBe("last-drawn");
+  });
+
+  it("leaves Tab between two inner controls to the browser", async () => {
+    await mountSettingsLike();
+    el(".field").focus();
+    const e = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    el(".field").dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
   });
 });

@@ -5,7 +5,8 @@
        The key handler sits on the overlay root (it falls through, like
        aria-labelledby), not on the card: Vuetify focuses its content box, the
        card's parent, when the dialog has entered, and a key pressed there
-       never passes through the card. -->
+       never passes through the card. The Tab wrap is bound to that content
+       box itself (content-props), which is where focus sits on open. -->
   <v-dialog
     :model-value="open"
     width="auto"
@@ -13,6 +14,7 @@
     :persistent="persistent"
     :transition="reducedMotion ? false : undefined"
     :aria-labelledby="title ? titleId : undefined"
+    :content-props="{ onKeydown: onTabKeydown }"
     @update:model-value="(v) => !v && emit('close')"
     @keydown="onKeydown"
   >
@@ -203,6 +205,47 @@ function onKeydown(e) {
   if (el && el.closest(ENTER_EXEMPT)) return;
   e.preventDefault();
   emit("accept");
+}
+
+// What Tab can land on: Vuetify's focusableChildren() list, kept to elements
+// that are drawn.
+const TABBABLE =
+  "button, [href], input:not([type='hidden']), select, textarea, [tabindex]";
+
+function isDrawn(el, root) {
+  for (let node = el; node && node !== root; node = node.parentElement) {
+    if (getComputedStyle(node).display === "none") return false;
+  }
+  return getComputedStyle(el).visibility !== "hidden";
+}
+
+/**
+ * Tab and Shift+Tab wrap inside the dialog. Vuetify's retain-focus wraps a
+ * focus that has already left, to the first or last focusable element, without
+ * asking whether it is drawn. A pane hidden with v-show (the Settings panes)
+ * then holds the last one, focus() on it does nothing, and Shift+Tab from the
+ * first control lands on the page behind. So the two ends are wrapped here,
+ * from the drawn elements, before focus leaves. Bound to the overlay's content
+ * box, which holds focus when the dialog opens.
+ */
+function onTabKeydown(e) {
+  if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
+  // A descendant that used Tab itself (a typeahead accepting a match).
+  if (e.defaultPrevented) return;
+  const root = e.currentTarget;
+  const stops = [...root.querySelectorAll(TABBABLE)].filter(
+    (el) => !el.disabled && el.tabIndex >= 0 && isDrawn(el, root),
+  );
+  if (!stops.length) return;
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  const active = document.activeElement;
+  let to = null;
+  if (e.shiftKey && (active === first || active === root)) to = last;
+  else if (!e.shiftKey && active === last) to = first;
+  if (!to) return;
+  e.preventDefault();
+  to.focus();
 }
 </script>
 
