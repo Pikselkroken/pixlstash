@@ -924,6 +924,33 @@ describe("receiptFor / decidedCountFor stay live after decisions", () => {
     expect(store.decidedCountFor(3)).toBe(7);
   });
 
+  it("a review opened, decided and archived shows its final receipt", async () => {
+    const store = useReviewSessionsStore();
+    seedSession(store, item);
+    // Open: the detail holds the pre-decision receipt (all zeros).
+    apiClient.get.mockResolvedValueOnce({
+      data: { receipt: { removed: 0, added: 0, kept: 0 } },
+    });
+    await store.fetchDetail(1);
+    await store.answerBinary("no");
+
+    // Archived, the server's frozen receipt counts the decision.
+    apiClient.get.mockImplementation((url) =>
+      Promise.resolve({
+        data:
+          url === "/reviews/1"
+            ? { receipt: { removed: 1, added: 0, kept: 0 } }
+            : [],
+      }),
+    );
+    await store.archiveSession(1);
+    store.openArchived(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(store.details[1].receipt.removed).toBe(1);
+    expect(store.receiptFor(1)).toMatchObject({ removed: 1, added: 0, kept: 0 });
+  });
+
   it("reset() clears details, tallies, and the seed guard", async () => {
     const store = useReviewSessionsStore();
     seedSession(store, item);
