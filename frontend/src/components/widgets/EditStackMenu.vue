@@ -6,24 +6,24 @@
   <div
     v-if="target && (!orderOnly || target.kind === 'member')"
     class="ctx-submenu-wrap"
-    @mouseenter="open = true"
-    @mouseleave="open = false"
-    @focusin="open = true"
+    @mouseenter="setOpen(true)"
+    @mouseleave="setOpen(false)"
+    @focusin="onFocusIn"
     @focusout="onFocusOut"
   >
     <button
       class="ctx-item"
       role="menuitem"
       aria-haspopup="menu"
-      :aria-expanded="open ? 'true' : 'false'"
+      :aria-expanded="isOpen ? 'true' : 'false'"
       data-guide="stacks-duplicates.edit-stack"
-      @click="open = !open"
+      @click="setOpen(!isOpen)"
     >
       <v-icon class="ctx-icon">mdi-layers-edit</v-icon>
       Edit stack
       <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
     </button>
-    <div v-if="open" v-submenu-fit class="ctx-submenu edit-stack-submenu" role="menu">
+    <div v-if="isOpen" v-submenu-fit class="ctx-submenu edit-stack-submenu" role="menu">
       <div class="ctx-label section-label edit-stack-head">
         <span>{{ heading }}</span>
         <span v-if="subheading">{{ subheading }}</span>
@@ -163,6 +163,11 @@ const props = defineProps({
   keepCoverOnlyStackCount: { type: Number, default: 0 },
   keepCoverOnlyLockReason: { type: String, default: null },
   selectedCount: { type: Number, default: 0 },
+  // Optional: a host menu that tracks its open submenu passes it (with
+  // `update:open`), so this row opens, closes and answers the keyboard like
+  // the host's other submenus, and focus alone does not open it. Left out, the
+  // row keeps its own state and opens on focus.
+  open: { type: Boolean, default: undefined },
 });
 
 const emit = defineEmits([
@@ -171,14 +176,27 @@ const emit = defineEmits([
   "remove-from-stack",
   "dissolve-stacks",
   "keep-cover-only",
+  "update:open",
 ]);
 
-const open = ref(false);
+const ownOpen = ref(false);
+const isOpen = computed(() => props.open ?? ownOpen.value);
+
+function setOpen(value) {
+  if (props.open === undefined) ownOpen.value = value;
+  else if (value !== props.open) emit("update:open", value);
+}
+
+function onFocusIn() {
+  if (props.open === undefined) ownOpen.value = true;
+}
 
 // Focus leaving the row and its submenu shuts the submenu, as the pointer
 // leaving it does; moving between the row and its own items does not.
 function onFocusOut(event) {
-  if (!event.currentTarget.contains(event.relatedTarget)) open.value = false;
+  if (isOpen.value && !event.currentTarget.contains(event.relatedTarget)) {
+    setOpen(false);
+  }
 }
 
 const keys = computed(() => {
