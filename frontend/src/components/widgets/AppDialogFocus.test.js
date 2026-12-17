@@ -10,7 +10,7 @@
 // had just opened, closing any dialog left focus on <body>, and Shift+Tab from
 // the first control of Settings left the dialog for the page behind.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createVuetify } from "vuetify";
@@ -298,6 +298,87 @@ describe("AppDialog keeps Tab inside", () => {
     el(".v-overlay__content").focus();
     pressTab({ shift: true });
     expect(focused()).toBe("last-drawn");
+  });
+
+  // The training sample dialog: a header close button, then a clip that plays
+  // with its own controls.
+  async function mountClip() {
+    const wrapper = mount(
+      {
+        components: { AppDialog },
+        template: `
+          <div>
+            <button type="button" class="behind">?</button>
+            <AppDialog :open="true" title="Sample">
+              <video class="clip" controls muted loop></video>
+            </AppDialog>
+          </div>`,
+      },
+      {
+        attachTo: document.body,
+        global: { plugins: [vuetify], stubs: { Tooltip: true } },
+      },
+    );
+    mounted.push(wrapper);
+    await flushPromises();
+    await nextTick();
+    return wrapper;
+  }
+
+  const closeButton = () => el(".app-dialog__actions button");
+
+  it("Tab from the close button goes on to a clip's controls, not back to itself", async () => {
+    await mountClip();
+    closeButton().focus();
+    const e = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    closeButton().dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+  });
+
+  // jsdom cannot focus a <video> without tabindex, Chromium can when it has
+  // controls, so this checks the key is taken and focus is sent to the clip.
+  it("Shift+Tab from the close button goes to the clip", async () => {
+    await mountClip();
+    const clipFocus = vi.spyOn(el(".clip"), "focus");
+    try {
+      closeButton().focus();
+      const e = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      closeButton().dispatchEvent(e);
+      expect(e.defaultPrevented).toBe(true);
+      expect(clipFocus).toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("leaves Tab and Shift+Tab inside a clip's own controls to the browser", async () => {
+    await mountClip();
+    const clip = el(".clip");
+    // Focus on one of a player's controls reports as the player itself.
+    vi.spyOn(document, "activeElement", "get").mockReturnValue(clip);
+    try {
+      for (const shiftKey of [false, true]) {
+        const e = new KeyboardEvent("keydown", {
+          key: "Tab",
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        clip.dispatchEvent(e);
+        expect(e.defaultPrevented).toBe(false);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("leaves Tab between two inner controls to the browser", async () => {

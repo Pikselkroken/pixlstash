@@ -207,10 +207,12 @@ function onKeydown(e) {
   emit("accept");
 }
 
-// What Tab can land on: Vuetify's focusableChildren() list, kept to elements
-// that are drawn.
+// What Tab can land on: Vuetify's focusableChildren() list plus a player with
+// its own controls (a training sample's clip), kept to elements that are drawn.
 const TABBABLE =
-  "button, [href], input:not([type='hidden']), select, textarea, [tabindex]";
+  "button, [href], input:not([type='hidden']), select, textarea, [tabindex], audio[controls], video[controls]";
+
+const isPlayer = (el) => el instanceof HTMLMediaElement && el.controls;
 
 function isDrawn(el, root) {
   for (let node = el; node && node !== root; node = node.parentElement) {
@@ -227,19 +229,29 @@ function isDrawn(el, root) {
  * first control lands on the page behind. So the two ends are wrapped here,
  * from the drawn elements, before focus leaves. Bound to the overlay's content
  * box, which holds focus when the dialog opens.
+ *
+ * A player's own controls are the exception: focus on any of them reports as
+ * the <audio> or <video>, so the browser walks them and then the stops around
+ * it. If that walk leaves the dialog, Vuetify's retain-focus brings it back.
  */
 function onTabKeydown(e) {
   if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
   // A descendant that used Tab itself (a typeahead accepting a match).
   if (e.defaultPrevented) return;
+  const active = document.activeElement;
+  if (isPlayer(active)) return;
   const root = e.currentTarget;
+  // A player is a stop unless tabindex takes it out; its tabIndex reads -1
+  // in some engines even with controls.
   const stops = [...root.querySelectorAll(TABBABLE)].filter(
-    (el) => !el.disabled && el.tabIndex >= 0 && isDrawn(el, root),
+    (el) =>
+      !el.disabled &&
+      (el.tabIndex >= 0 || (isPlayer(el) && !el.hasAttribute("tabindex"))) &&
+      isDrawn(el, root),
   );
   if (!stops.length) return;
   const first = stops[0];
   const last = stops[stops.length - 1];
-  const active = document.activeElement;
   let to = null;
   if (e.shiftKey && (active === first || active === root)) to = last;
   else if (!e.shiftKey && active === last) to = first;
