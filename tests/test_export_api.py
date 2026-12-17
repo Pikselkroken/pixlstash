@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageSequence
 from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.db_models import Face, Picture
@@ -532,6 +532,64 @@ def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
 
     with Image.open(BytesIO(members["image_00001_face_001.png"])) as crop:
         assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
+def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, ext):
+    """A reduced-size export re-encodes an animated GIF, WebP or PNG frame by
+    frame, with each frame's duration and the loop count."""
+    colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    frames = [Image.new("RGB", (80, 40), colour) for colour in colours]
+    frames[0].save(
+        tmp_path / f"anim{ext}",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=3,
+    )
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FULL,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 0.5,
+        "keep_generation_data": False,
+    }
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            library_picture_path=lambda stored: str(tmp_path / stored)
+        )
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path=f"anim{ext}")],
+        params,
+        {},
+        {},
+        {},
+    )
+
+    with Image.open(BytesIO(members[f"image_00001{ext}"])) as out:
+        assert out.info.get("loop") == 3
+        seen = []
+        for frame in ImageSequence.Iterator(out):
+            red, green, blue = frame.convert("RGB").getpixel((20, 10))
+            seen.append(
+                (frame.size, frame.info.get("duration"), (red > 200, green > 200))
+            )
+    assert seen == [
+        ((40, 20), 100, (True, False)),
+        ((40, 20), 200, (False, True)),
+        ((40, 20), 300, (False, False)),
+    ]
 
 
 def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
