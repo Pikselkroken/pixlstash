@@ -260,6 +260,47 @@ describe("Lightbox focus", () => {
     }
   });
 
+  // A native player's controls live in the browser's own shadow tree, and
+  // focus on any of them reports as the <video>. Tab must walk on through
+  // play, the timeline and volume, not be pulled back to the first button.
+  // jsdom has no such controls, so the test reports focus as Chromium does.
+  it("leaves Tab alone inside a video's own controls", async () => {
+    const clip = { id: 7, format: "mp4", tags: [], favourite: false };
+    const wrapper = mount(Lightbox, {
+      props: {
+        open: false,
+        initialImageId: clip.id,
+        allImages: [clip],
+        backendUrl: "http://test",
+        tagUpdate: { key: 0, pictureIds: [] },
+        descriptionUpdate: { key: 0, pictureIds: [] },
+        smartScoreUpdate: { key: 0, pictureIds: [] },
+      },
+      global: { stubs: STUBS },
+      attachTo: document.body,
+    });
+    await open(wrapper);
+    const video = document.querySelector(".lightbox video[controls]");
+    expect(video).not.toBeNull();
+    const reported = vi
+      .spyOn(document, "activeElement", "get")
+      .mockReturnValue(video);
+    try {
+      for (const shiftKey of [false, true]) {
+        const event = new KeyboardEvent("keydown", {
+          key: "Tab",
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        video.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+    } finally {
+      reported.mockRestore();
+    }
+  });
+
   it("lets Tab leave once the lightbox is closed", async () => {
     const wrapper = await mountClosed();
     await open(wrapper);

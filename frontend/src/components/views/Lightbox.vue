@@ -5030,10 +5030,14 @@ function lightboxTabStops(root) {
  * Wrap Tab at the lightbox's edges: past the last stop to the first, before
  * the first to the last. Inside, the browser's own order runs. Menus the
  * lightbox teleports out are not inside it, so their keys never come here.
+ * A native player's controls are the exception: focus on any of them reports
+ * as the <video>, so the browser walks them and then the stops after it.
  */
 function keepTabInside(event) {
   const root = lightboxRootRef.value;
   if (!root) return;
+  const active = document.activeElement;
+  if (active instanceof HTMLMediaElement && active.controls) return;
   const stops = lightboxTabStops(root);
   const at = stops.indexOf(document.activeElement);
   const atEdge = event.shiftKey ? at <= 0 : at === stops.length - 1 || at < 0;
