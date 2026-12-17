@@ -3,7 +3,7 @@
 ## Thank you, @DiddyMoe and @Zeks
 
 - **A huge thank you again to [@DiddyMoe](https://github.com/DiddyMoe)**, who
-  contributed 445 of the 715 pull requests in this release. Most of the bux fixes
+  contributed 445 of the 715 pull requests in this release. Most of the bug fixes
   below are theirs. PixlStash is a much sturdier app for it.
 - **Thank you to [@Zeks](https://github.com/Zeks)**, whose fix makes selecting
   and deselecting hundreds of pictures in the grid much faster.

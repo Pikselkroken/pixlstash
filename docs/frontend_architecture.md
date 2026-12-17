@@ -4894,7 +4894,7 @@ Guarded today: `CharacterEditor`, `PictureSetEditor`, `FolderBrowser`, `ProjectF
 | Output directory | `../pixlstash/frontend/dist` (served by FastAPI static mount) |
 | `__APP_VERSION__` | Read from root `pyproject.toml` at build time |
 | Chunk size warning | 1 024 KB |
-| Dev server port | 5173, `host: true` (all interfaces) |
+| Dev server port | 5173, `host: 'localhost'` (loopback only; `npm run dev -- --host` to open it to the LAN) |
 | HMR | WebSocket on `ws://localhost:5173` |
 | Test environment | Vitest + jsdom, globals enabled, `src/**/*.test.{js,ts}` |
 
