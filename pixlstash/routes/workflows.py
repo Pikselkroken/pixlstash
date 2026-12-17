@@ -9360,8 +9360,8 @@ def create_router(server) -> APIRouter:
         description=(
             "Upscales each picture in ComfyUI by upscale.factor, through the "
             "shelf's upscale model upscale.model_sha256 and a Lanczos resize, "
-            "or the resize alone without one. Each result joins the end of its "
-            "picture's stack, which keeps its cover. One run per picture, followed "
+            "or the resize alone without one. Each result goes first in its "
+            "picture's stack, as its new cover. One run per picture, followed "
             "as any run is (GET /workflows/runs/{prompt_id})."
         ),
         response_model=RunResult,

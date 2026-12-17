@@ -40,7 +40,6 @@ from pixlstash.db_models import (
     PicturePendingPerson,
     PictureProjectMember,
     PictureSetMember,
-    PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
 )
@@ -69,7 +68,7 @@ from pixlstash.services.comfyui_recipe_service import (
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import vram_history
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -1792,43 +1791,21 @@ def _import_comfyui_outputs(
     return new_ids, duplicate_ids
 
 
-def _assign_outputs_to_stack_end(
+def _assign_outputs_to_stack_front(
     server,
     stack_id: int,
     picture_ids: list[int],
 ) -> None:
-    """Add a run's output to the end of its source's stack.
+    """Put a run's output first in its source's stack, as its new cover.
 
-    The output does not take the cover (#3318): the cover changes only when
-    someone presses Make cover or hearts a member, as an import from a watch
-    folder already does.
+    Every edit lands the same way, a filter's result as well as a run's, so
+    the newest edit is always the one in front.
     """
     if not stack_id or not picture_ids:
         return
 
     def update_stack(session):
-        stack = session.get(PictureStack, stack_id)
-        if stack is None:
-            return
-        # Live members renumbered first, so the outputs follow them in order.
-        normalize_stack_positions(session, stack_id)
-        session.flush()
-        end = len(
-            session.exec(select(Picture.id).where(Picture.stack_id == stack_id)).all()
-        )
-        for idx, pic_id in enumerate(picture_ids):
-            pic = session.get(Picture, pic_id)
-            if pic is None or pic.stack_id == stack_id:
-                continue
-            pic.stack_id = stack_id
-            pic.stack_position = end + idx
-            session.add(pic)
-        session.flush()
-        # Contiguous 0-based again, with the live members ahead of deleted ones.
-        normalize_stack_positions(session, stack_id)
-
-        stack.updated_at = datetime.now(timezone.utc)
-        session.add(stack)
+        place_at_stack_front(session, stack_id, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -2499,7 +2476,7 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_end(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_front(pinned_server, stack_id, new_ids)
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and

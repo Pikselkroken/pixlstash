@@ -18,7 +18,6 @@ from pixlstash.db_models import (
     Picture,
     PictureProjectMember,
     PictureSetMember,
-    PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
     description_caption_content,
@@ -37,7 +36,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.layout_move_service import resolve_placement
 from pixlstash.stacking import (
     get_or_create_stack_for_picture,
-    normalize_stack_positions,
+    place_at_stack_front,
 )
 
 logger = get_logger(__name__)
@@ -427,34 +426,7 @@ def _assign_outputs_to_stack_top(server, stack_id: int, picture_ids: list[int]) 
         return
 
     def update_stack(session: Session):
-        stack = session.get(PictureStack, stack_id)
-        if stack is None:
-            return
-        pics = session.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
-        has_positions = any(pic.stack_position is not None for pic in pics)
-        shift = len(picture_ids)
-        if has_positions and shift:
-            for pic in pics:
-                if pic.id in picture_ids:
-                    continue
-                if pic.stack_position is not None:
-                    pic.stack_position += shift
-                    session.add(pic)
-
-        for idx, pic_id in enumerate(picture_ids):
-            pic = session.get(Picture, pic_id)
-            if pic is None:
-                continue
-            pic.stack_id = stack_id
-            pic.stack_position = idx
-            session.add(pic)
-
-        # Guarantee a contiguous 0-based ordering (and a position-0 leader for
-        # the grid) regardless of any pre-existing NULL/gapped positions.
-        normalize_stack_positions(session, stack_id)
-
-        stack.updated_at = datetime.now(timezone.utc)
-        session.add(stack)
+        place_at_stack_front(session, stack_id, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
