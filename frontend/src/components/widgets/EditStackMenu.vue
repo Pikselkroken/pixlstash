@@ -8,7 +8,6 @@
     class="ctx-submenu-wrap"
     @mouseenter="setOpen(true)"
     @mouseleave="setOpen(false)"
-    @focusin="onFocusIn"
     @focusout="onFocusOut"
   >
     <button
@@ -132,7 +131,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { isApplePlatform } from "../../utils/shortcutHints.js";
 import { stackOrdinal } from "../../utils/stack.js";
 import {
@@ -163,11 +162,10 @@ const props = defineProps({
   keepCoverOnlyStackCount: { type: Number, default: 0 },
   keepCoverOnlyLockReason: { type: String, default: null },
   selectedCount: { type: Number, default: 0 },
-  // Optional: a host menu that tracks its open submenu passes it (with
-  // `update:open`), so this row opens, closes and answers the keyboard like
-  // the host's other submenus, and focus alone does not open it. Left out, the
-  // row keeps its own state and opens on focus.
-  open: { type: Boolean, default: undefined },
+  // The host menu tracks its open submenu and passes it (with `update:open`),
+  // so this row opens, closes and answers the keyboard like the host's other
+  // submenus, and focus alone does not open it.
+  open: { type: Boolean, default: false },
 });
 
 const emit = defineEmits([
@@ -179,16 +177,10 @@ const emit = defineEmits([
   "update:open",
 ]);
 
-const ownOpen = ref(false);
-const isOpen = computed(() => props.open ?? ownOpen.value);
+const isOpen = computed(() => props.open);
 
 function setOpen(value) {
-  if (props.open === undefined) ownOpen.value = value;
-  else if (value !== props.open) emit("update:open", value);
-}
-
-function onFocusIn() {
-  if (props.open === undefined) ownOpen.value = true;
+  if (value !== props.open) emit("update:open", value);
 }
 
 // Focus leaving the row and its submenu shuts the submenu, as the pointer
