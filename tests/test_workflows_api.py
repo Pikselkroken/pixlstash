@@ -6579,6 +6579,115 @@ def test_a_built_in_a_release_changed_is_updated_as_a_new_version(
     assert len(workflow_versions.list_versions(hub, key)) == 2
 
 
+def test_a_release_that_only_declares_a_type_updates_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The Z-Image Face Detailer was filed before its file declared it a
+    detailer. Wrong if that copy stays an inpaint card ("Not a face detailer"
+    on the Detail face menu), or if a start with nothing new writes a version.
+    """
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)] == [
+        workflow_versions.FROM_RELEASE,
+        "builtin",
+    ]
+
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # The owner's save that changes only those keys is theirs: the graph
+    # hashes the same, and the next start must not store the file back.
+    edited = {
+        k: v
+        for k, v in manual_document(hub, key).items()
+        if k != "pixlstash_workflow_type"
+    }
+    comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=2)
+    comfyui_module.list_builtin_workflows(hub)
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)][0] == "mcp"
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+
+def test_a_key_only_release_skips_a_save_made_meanwhile_and_follows_a_revert(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if an owner's key-only save made while start-up reads the copy is
+    buried under the release, or if the release is withheld once the owner
+    went back to the version filed."""
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    path.write_text(json.dumps(declared), encoding="utf-8")
+
+    real_written = comfyui_module._keys_start_up_wrote
+
+    def save_meanwhile(hub_, workflow_id):
+        monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", real_written)
+        edited = {
+            k: v
+            for k, v in manual_document(hub, key).items()
+            if k != "pixlstash_parameters"
+        }
+        comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=1)
+        return real_written(hub_, workflow_id)
+
+    monkeypatch.setattr(comfyui_module, "_keys_start_up_wrote", save_meanwhile)
+    comfyui_module.list_builtin_workflows(hub)
+    sources = [v["source"] for v in workflow_versions.list_versions(hub, key)]
+    assert sources == ["mcp", "builtin"]
+
+    # The owner's save stays theirs at the next start too.
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+    # Back to the version filed, the copy is untouched again.
+    with hub.transaction() as conn:
+        workflow_versions.restore_version(conn, key, 1)
+    comfyui_module.list_builtin_workflows(hub)
+    assert workflow_versions.list_versions(hub, key)[0]["source"] == (
+        workflow_versions.FROM_RELEASE
+    )
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+
+
+def test_no_shipped_built_in_gets_a_version_at_a_second_start(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if any shipped file's own keys read as changed against the copy
+    just filed from it: that built-in would gain a version at every start."""
+    hub = workflow_env.server.hub
+    _builtin_folder(
+        tmp_path,
+        monkeypatch,
+        {
+            entry: entry
+            for entry in os.listdir(REAL_BUILTIN_DIR)
+            if entry.endswith(".json")
+        },
+    )
+    filed = comfyui_module.list_builtin_workflows(hub)
+    assert filed
+    comfyui_module.list_builtin_workflows(hub)
+    assert {key: len(workflow_versions.list_versions(hub, key)) for key in filed} == {
+        key: 1 for key in filed
+    }
+
+
 def test_a_built_in_the_owner_edited_keeps_their_graph_after_a_release(
     workflow_env, tmp_path, monkeypatch
 ):

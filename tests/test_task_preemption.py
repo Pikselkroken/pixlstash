@@ -562,6 +562,7 @@ def test_stop_leaves_the_models_to_a_worker_that_outlived_the_wait(monkeypatch):
             _changed_tags_pending_ids=set(),
             _started=False,
             _task_runner=SimpleNamespace(gpu_worker_alive=lambda alive=alive: alive),
+            _engine_build_lock=threading.Lock(),
             _disable_background_workers=False,
             _engine=SimpleNamespace(close=lambda: released.append("engine")),
             db=None,

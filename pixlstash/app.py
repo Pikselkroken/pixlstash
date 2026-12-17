@@ -779,14 +779,11 @@ def main():
         vault.db.run_task(clear_embeddings, priority=1)
         return None
 
-    _t_engine = time.perf_counter()
-    server.vault.ensure_ready()
+    # In the background, so the server answers while a first start downloads
+    # its taggers; the desktop app gives up on a server that does not answer.
+    server.vault.start_engine_build()
     logger.info(
-        "[boot] inference engine ready (models loaded): %.3fs",
-        time.perf_counter() - _t_engine,
-    )
-    logger.info(
-        "[boot] total before serving (config + Server() + engine warm-up): %.3fs",
+        "[boot] total before serving (config + Server()): %.3fs",
         time.perf_counter() - _boot_t0,
     )
     server.run()
