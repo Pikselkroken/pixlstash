@@ -23,6 +23,7 @@ import logging
 import os
 import struct
 
+import numpy as np
 import piexif
 import pytest
 from PIL import Image, ImageOps, PngImagePlugin
@@ -41,6 +42,7 @@ from pixlstash.utils.image_processing.orientation import (
     supports_in_place_rotation,
     write_orientation,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from tests.utils import exif_that_does_not_write_back
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
@@ -784,3 +786,83 @@ def test_a_picture_whose_exif_does_not_write_back_loads_turned(
     bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
     assert bgr is not None
     assert bgr.shape[:2] == (40, 30)
+
+
+# ---------------------------------------------------------------------------
+# 16-bit grey pictures load as value / 256, not clipped to white
+# ---------------------------------------------------------------------------
+
+# 40000 / 256 = 156.25, the value cv2 gives for the same file.
+GREY16_VALUE = 40000
+GREY16_EXPECTED = GREY16_VALUE // 256
+
+_GREY16_FILES = {"png": "grey16.png", "tiff": "grey16.tiff", "tiff_be": "grey16be.tiff"}
+
+
+@pytest.fixture(params=sorted(_GREY16_FILES))
+def grey16_path(request, tmp_path):
+    """A uniform 16-bit grey picture: PNG, TIFF or big-endian TIFF."""
+    kind = request.param
+    path = str(tmp_path / _GREY16_FILES[kind])
+    size = (64, 48)
+    if kind == "tiff_be":
+        raw = GREY16_VALUE.to_bytes(2, "big") * (size[0] * size[1])
+        Image.frombytes("I;16B", size, raw).save(path, "TIFF")
+    else:
+        Image.new("I;16", size, GREY16_VALUE).save(path)
+    return path
+
+
+def test_render_thumbnail_scales_16_bit_grey(grey16_path):
+    with Image.open(grey16_path) as img:
+        assert img.mode.startswith("I;16")
+        thumbnail_bytes, _w, _h, _crop = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail_bytes)) as im:
+        got = np.asarray(im.convert("L")).astype(float)
+    assert abs(got.mean() - GREY16_EXPECTED) <= 1
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ImageUtils.load_image_or_video,
+        lambda p: ImageUtils.load_image_reduced(p, 32),
+        lambda p: ImageUtils.load_image_bgr_reduced(p, 32)[0],
+    ],
+    ids=["load_image_or_video", "load_image_reduced", "load_image_bgr_reduced"],
+)
+def test_shared_loaders_scale_16_bit_grey(grey16_path, load):
+    arr = load(grey16_path)
+    assert arr is not None and arr.dtype == np.uint8
+    assert abs(float(arr.mean()) - GREY16_EXPECTED) <= 1
+
+
+def test_8_bit_pictures_are_unchanged(tmp_path):
+    grey_path = str(tmp_path / "grey8.png")
+    Image.new("L", (64, 48), 156).save(grey_path)
+    rgb_path = str(tmp_path / "rgb8.png")
+    Image.new("RGB", (64, 48), (120, 60, 200)).save(rgb_path)
+
+    with Image.open(grey_path) as img:
+        thumbnail_bytes, _w, _h, _crop = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail_bytes)) as im:
+        assert abs(float(np.asarray(im.convert("L")).mean()) - 156) <= 1
+    assert abs(float(ImageUtils.load_image_or_video(grey_path).mean()) - 156) <= 1
+    rgb = ImageUtils.load_image_or_video(rgb_path)
+    assert tuple(rgb[0, 0]) == (120, 60, 200)
+
+
+@pytest.mark.parametrize("mode", ["I;16", "I;16L", "I;16B"])
+def test_eight_bit_scales_every_16_bit_grey_mode(mode):
+    values = np.array([[0, 255, 256, GREY16_VALUE, 65535]], dtype=np.uint16)
+    order = ">u2" if mode == "I;16B" else "<u2"
+    img = Image.frombytes(mode, (5, 1), values.astype(order).tobytes())
+    out = eight_bit(img)
+    assert out.mode == "L"
+    assert np.asarray(out).tolist() == [[0, 0, 1, GREY16_EXPECTED, 255]]
+
+
+@pytest.mark.parametrize("mode", ["1", "L", "LA", "P", "RGB", "RGBA", "I", "F"])
+def test_eight_bit_returns_other_modes_untouched(mode):
+    img = Image.new(mode, (4, 4))
+    assert eight_bit(img) is img

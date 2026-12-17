@@ -17,6 +17,7 @@ from pixlstash.db_models.picture import (
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.db_models.quality import Quality
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.pixl_logging import get_logger
@@ -448,6 +449,7 @@ class LikenessParameterUtils:
                 return None
             require_regular_file(full_path)
             with Image.open(full_path) as img:
+                img = eight_bit(img)
                 if img.mode != "RGB":
                     img = img.convert("RGB")
                 return LikenessParameterUtils.compute_dhash(img)

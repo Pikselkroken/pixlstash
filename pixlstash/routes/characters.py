@@ -87,6 +87,7 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_WEBP_METHOD,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.scoring import (
     select_reference_faces_for_character,
@@ -1516,11 +1517,12 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 12: a photo stored on its side is cut as shown. (11 made the
+            # 13: a 16-bit grey picture is scaled to 8 bits, not clipped to
+            # white. (12 cut a photo stored on its side as shown; 11 made the
             # automatic crop the best-ranked picture's face; 10 tightened it to
             # the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 12
+            thumbnail_cache_version = 13
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1739,7 +1741,7 @@ def create_router(server) -> APIRouter:
                     raw.load()  # force HEIF/lazy decoders to materialise before conversion
                     # Turned upright, as face boxes are on the picture as shown;
                     # the copy detaches it from any HEIF CtxImage context.
-                    image = exif_transposed(raw).convert("RGB").copy()
+                    image = eight_bit(exif_transposed(raw)).convert("RGB").copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"

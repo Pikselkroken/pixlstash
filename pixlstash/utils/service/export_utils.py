@@ -24,6 +24,7 @@ from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import CaptionUtils
@@ -435,12 +436,7 @@ class ExportUtils:
         try:
             with Image.open(full_path) as img:
                 icc_profile = img.info.get("icc_profile")
-                img = exif_transposed(img)
-                if img.mode.startswith("I;16"):
-                    # 16-bit grey: convert("RGB") clips every value above 255
-                    # to white, so scale it down first. Plain "I" is left
-                    # alone: a 32-bit file can hold 0-255 already.
-                    img = img.convert("I").point(lambda v: v / 256).convert("L")
+                img = eight_bit(exif_transposed(img))
                 if img.mode in {"RGBA", "LA", "PA"} or "transparency" in img.info:
                     rgba = img.convert("RGBA")
                     img = Image.new("RGB", rgba.size, TRAINER_ALPHA_BACKGROUND)

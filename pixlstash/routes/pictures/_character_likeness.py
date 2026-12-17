@@ -35,6 +35,7 @@ from pixlstash.scoring import (
     pack_reference_blobs,
     select_reference_faces_for_character,
 )
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.query.predicate_filter import _SQLITE_MAX_INT, numeric_id
 from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
@@ -757,7 +758,7 @@ def register_routes(router, server):
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
             try:
-                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
+                pil_image = eight_bit(Image.open(BytesIO(raw_bytes))).convert("RGB")
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,

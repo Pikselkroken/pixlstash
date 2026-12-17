@@ -79,6 +79,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.utils.http_cache import conditional_file_response
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.pixel_depth import eight_bit
 from pixlstash.utils.service.smart_set_refresher import (
     refresh_smart_sets,
     refusal_reason,
@@ -1270,7 +1271,9 @@ def create_router(server) -> APIRouter:
                 cards.append(build_card(None))
                 continue
             try:
-                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
+                img = eight_bit(exif_transposed(Image.open(resolved_path))).convert(
+                    "RGB"
+                )
             except Exception:
                 img = None
             cards.append(build_card(img))
