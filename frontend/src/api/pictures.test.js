@@ -351,10 +351,21 @@ describe("api/pictures", () => {
     });
 
     expect(apiClient.get).toHaveBeenCalledWith(
-      "/pictures/42.jpg?v=pixel-hash",
+      "/pictures/42.jpg?original=1&v=pixel-hash",
       { responseType: "blob" },
     );
     expect(result).toBe(blob);
+  });
+
+  it("downloadPicture asks for the stored bytes, not the browser render", async () => {
+    apiClient.get.mockResolvedValue({ data: new Blob(["scan"]) });
+
+    await downloadPicture(7, "tif");
+
+    expect(apiClient.get).toHaveBeenCalledWith(
+      "/pictures/7.tif?original=1",
+      { responseType: "blob" },
+    );
   });
 
   it("getAnomalyRegion passes the tag as a query param", async () => {

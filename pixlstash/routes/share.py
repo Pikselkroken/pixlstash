@@ -119,7 +119,11 @@ def create_router(server) -> APIRouter:
         if transcoded or apply_wm or needs_transpose:
             try:
                 content, out_mime = derived_render(
-                    file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                    file_path,
+                    fmt_lower,
+                    turn=needs_transpose,
+                    watermark=wm_bytes,
+                    transcode=transcoded,
                 )
                 if strip:
                     # A ValueError (a file that cannot be walked) falls to

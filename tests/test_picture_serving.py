@@ -223,6 +223,31 @@ def test_a_tiff_is_served_as_a_png_a_browser_can_draw(server, tmp_path):
     assert decoded["cmyk"] == ("RGB", (255, 0, 0))
 
 
+def test_a_download_of_a_tiff_gets_the_stored_tiff(server, tmp_path):
+    """Save and Save As ask with ``original=1`` and must get the TIFF itself,
+    not the PNG the lightbox draws: a CMYK scan keeps its CMYK pixels."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    stored = folder / "scan.tif"
+    Image.new("CMYK", (8, 6), (0, 255, 255, 0)).save(stored, format="TIFF")
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(folder))
+    )
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        download = owner.get(f"/pictures/{pic_id}.tif?original=1")
+    finally:
+        owner.close()
+
+    assert download.status_code == 200, download.text
+    assert download.headers["content-type"] == "image/tiff"
+    assert download.content == stored.read_bytes()
+
+
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
     as ``filename*`` instead of failing the response."""

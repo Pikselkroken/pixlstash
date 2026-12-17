@@ -7501,10 +7501,13 @@ worth knowing:
   transcodes, watermark compositing — is transposed too, JPEG included, because
   PIL drops the EXIF block on save and the tag would not survive to be applied.
   A TIFF needs no turn of its own: Pillow opens it already upright.
-- **Formats no browser draws are transcoded, never sent raw.** Chromium (the
+- **Formats no browser draws are transcoded for display.** Chromium (the
   desktop app) and Firefox draw neither HEIC nor TIFF, so the picture and
   share routes send HEIC as JPEG and TIFF as PNG
-  (`BROWSER_TRANSCODED_FORMATS`). PNG keeps a TIFF's alpha and 16-bit grey; a
+  (`BROWSER_TRANSCODED_FORMATS`). A download asks the picture route for
+  `?original=1`, which skips only this transcode (a watermark, the turn and the
+  token's metadata strip still apply), so Save and Save As write the stored
+  format under its own extension. PNG keeps a TIFF's alpha and 16-bit grey; a
   mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
   are not disk-cached, because a cache hit takes its media type from the
   stored file's extension.

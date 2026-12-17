@@ -96,19 +96,25 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    file_path: str, fmt_lower: str, *, turn: bool, watermark: bytes | None
+    file_path: str,
+    fmt_lower: str,
+    *,
+    turn: bool,
+    watermark: bytes | None,
+    transcode: bool,
 ) -> tuple[bytes, str]:
     """The picture at *file_path* encoded again, turned upright if *turn* and
     with *watermark* drawn on it if given: the render both the picture route
     and a share link send in place of the stored file.
 
-    A format in :data:`BROWSER_TRANSCODED_FORMATS` comes out in the format it
-    maps to, which browsers can show; every other format comes out as itself,
-    so the content type matches the URL. Returns the bytes and their media
+    With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
+    in the format it maps to, which browsers can show; every other format, and
+    every format without *transcode*, comes out as itself, so the content type
+    matches the URL. Returns the bytes and their media
     type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
     """
-    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower)
+    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
     with Image.open(file_path) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
@@ -173,11 +179,16 @@ def register_routes(router, server):
     @router.get(
         "/pictures/{id}.{ext}",
         summary="Get original picture file",
-        description="Streams the original media file for a picture id when the requested extension matches the stored format.",
+        description=(
+            "Streams the media file for a picture id when the requested extension"
+            " matches the stored format. A format no browser draws (HEIC, TIFF) is"
+            " sent as a JPEG or PNG render unless `original=1` asks for the stored"
+            " bytes, as a download does."
+        ),
         response_class=FileResponse,
         responses={200: {"content": {"image/*": {}}}},
     )
-    def get_picture(request: Request, id: str, ext: str):
+    def get_picture(request: Request, id: str, ext: str, original: bool = False):
         if not isinstance(id, str):
             logger.error(f"Invalid id type: {type(id)} value: {id}")
             raise HTTPException(status_code=400, detail="Invalid picture id type")
@@ -331,7 +342,9 @@ def register_routes(router, server):
         # cache it by ETag.
         # Never disk-cached: the cache file keeps the original's extension,
         # and the media type of a cache hit is taken from it.
-        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS
+        # A download (`original=1`) wants the stored format, so it skips only
+        # this transcode; a watermark and the share metadata rules still apply.
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not original
 
         # Does this response have to arrive already turned?
         #
@@ -409,7 +422,11 @@ def register_routes(router, server):
         if transcoded or apply_wm or needs_transpose:
             try:
                 encoded_bytes, out_mime = derived_render(
-                    file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                    file_path,
+                    fmt_lower,
+                    turn=needs_transpose,
+                    watermark=wm_bytes,
+                    transcode=transcoded,
                 )
             except Exception as exc:
                 logger.error(

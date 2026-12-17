@@ -1016,12 +1016,14 @@ export async function downloadPicture(
 ) {
   const ext = String(format || "").replace(/^\./, "").toLowerCase();
   if (!id || !ext) throw new Error("Picture id and format are required");
-  const query =
-    version === undefined || version === null
-      ? ""
-      : `?v=${encodeURIComponent(version)}`;
+  // `original=1` asks for the stored bytes. Without it the server sends a
+  // format no browser draws (HEIC, TIFF) as the JPEG or PNG it displays.
+  const params = new URLSearchParams({ original: "1" });
+  if (version !== undefined && version !== null) {
+    params.set("v", String(version));
+  }
   return unwrap(apiClient.get(
-    `/pictures/${id}.${encodeURIComponent(ext)}${query}`,
+    `/pictures/${id}.${encodeURIComponent(ext)}?${params}`,
     { responseType: "blob" },
   ));
 }
