@@ -189,6 +189,104 @@ describe("the lightbox toolbar is navigation, filing and view", () => {
   });
 });
 
+// The open rail takes 288px from the bar. The bar used to scroll sideways as a
+// whole, with no scrollbar, so the rail toggle and undo scrolled off its end
+// at the default window. jsdom evaluates no container query, so the mounted
+// tests hold the DOM contract and the last one holds the CSS halves together.
+describe("the lightbox toolbar on a narrow column", () => {
+  const openMenu = async (wrapper) => {
+    await wrapper.find(".lightbox-overflow .tbo-trigger").trigger("click");
+    await flush();
+  };
+
+  it("keeps the ⋯, undo and the rail toggle outside the scrolling tools", async () => {
+    const wrapper = await openMeasured();
+    const bar = wrapper.find(".lightbox-topbar");
+    const tools = bar.find(".lightbox-topbar-tools");
+    expect(tools.exists()).toBe(true);
+    expect(tools.find(".lightbox-back").exists()).toBe(true);
+    expect(tools.find(".lightbox-segmentation-btn").exists()).toBe(true);
+    for (const kept of [".tb-stats-btn", ".uc-btn--undo", ".tbo-trigger"]) {
+      expect(bar.find(kept).exists(), kept).toBe(true);
+      expect(tools.find(kept).exists(), kept).toBe(false);
+    }
+  });
+
+  it("gives each folded tool a row that does what its button does", async () => {
+    const wrapper = await openMeasured();
+    await openMenu(wrapper);
+    const panel = wrapper.find(".lightbox-overflow .tbo-panel");
+    const labels = panel
+      .findAll(".ctx-item .ctx-label-text")
+      .map((label) => label.text());
+    expect(labels).toEqual([
+      "Segmentation boxes",
+      "Compare the two pictures picked",
+      "Full screen",
+    ]);
+    const button = wrapper.find(".lightbox-segmentation-btn");
+    const row = panel.find(".lightbox-overflow-segmentation");
+    expect(row.attributes("aria-checked")).toBe(
+      button.attributes("aria-pressed"),
+    );
+    await row.trigger("click");
+    await flush();
+    expect(button.attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(false);
+
+    await openMenu(wrapper);
+    const compare = wrapper.find(".lightbox-overflow-compare");
+    expect(compare.attributes("aria-disabled")).toBe("true");
+    await compare.trigger("click");
+    await flush();
+    // Nothing picked: the row stays put, as its greyed button does.
+    expect(wrapper.find(".lightbox-overflow .tbo-panel").exists()).toBe(true);
+
+    await wrapper.find(".lightbox-overflow-fullscreen").trigger("click");
+    await flush();
+    expect(document.documentElement.requestFullscreen).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves between the ⋯ rows with the arrows, not between pictures", async () => {
+    const wrapper = await openMeasured();
+    const before = wrapper.find(".lightbox-position").text();
+    await openMenu(wrapper);
+    const rows = wrapper.findAll(".lightbox-overflow .ctx-item");
+    expect(document.activeElement).toBe(rows[0].element);
+    // Compare is greyed with nothing picked, so the arrow passes over it.
+    press("ArrowDown", { target: rows[0].element });
+    await flush();
+    expect(document.activeElement).toBe(rows[2].element);
+    expect(wrapper.find(".lightbox-position").text()).toBe(before);
+  });
+
+  it("hides each folded button in the rung that shows the ⋯", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(
+      `${process.cwd()}/src/components/views/Lightbox.css`,
+      "utf8",
+    );
+    const block = (selector) => {
+      const start = css.indexOf(`${selector} {`);
+      expect(start, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf("\n}", start));
+    };
+    // The shrink chain: the bar never scrolls, its tools do.
+    expect(block("\n.lightbox-topbar")).not.toMatch(/overflow/);
+    expect(block(".lightbox-topbar-tools")).toMatch(/min-width: 0;/);
+    expect(block(".lightbox-topbar-tools")).toMatch(/overflow-x: auto;/);
+    const rung = block("@container lbbar (max-width: 820px)");
+    for (const folded of [
+      ".lightbox-segmentation-btn",
+      ".lightbox-compare-btn",
+      ".lightbox-fullscreen-btn",
+      ".lightbox-overflow",
+    ]) {
+      expect(rung, folded).toContain(folded);
+    }
+  });
+});
+
 describe("hidden chrome", () => {
   const hidden = (wrapper) =>
     wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");
