@@ -110,11 +110,14 @@ macOS, `%LOCALAPPDATA%\pixlstash\pixlstash` on Windows.
 
 ### 1.1 pip + venv (PyPI)
 
-Requires Python 3.11+.
+Requires Python 3.11+. Upgrade pip before installing: the pip 24.0 that a new
+venv gets on Ubuntu 24.04 stops with `ResolutionImpossible` on PixlStash's
+dependencies.
 
 ```bash
 RC=$(curl -s https://api.github.com/repos/Pikselkroken/pixlstash/releases | grep -o '"tag_name": *"v[0-9.]*rc[0-9]*"' | head -1 | grep -o 'v[^"]*'); echo "Testing ${RC:?no release candidate found}"
 python3 -m venv venv
+venv/bin/python -m pip install --upgrade pip
 venv/bin/pip install "pixlstash==${RC#v}"
 venv/bin/pixlstash-server
 ```
@@ -122,6 +125,7 @@ venv/bin/pixlstash-server
 ```powershell
 $RC = ((Invoke-RestMethod https://api.github.com/repos/Pikselkroken/pixlstash/releases) | Where-Object tag_name -match '^v[\d.]+rc\d+$' | Select-Object -First 1).tag_name; "Testing $RC"
 python -m venv venv
+venv\Scripts\python -m pip install --upgrade pip
 venv\Scripts\pip install "pixlstash==$($RC.TrimStart('v'))"
 venv\Scripts\pixlstash-server
 ```
@@ -225,6 +229,10 @@ venv\Scripts\pixlstash-server
 The standalone server installer built by `windows-installer.yml` (distinct
 from the Electron desktop installer, covered in section 3).
 
+Requires Python 3.11 or newer from python.org, installed with **Add Python to
+PATH** checked. Without it the `.exe` shows an error before the wizard and
+installs nothing.
+
 ```powershell
 $RC = ((Invoke-RestMethod https://api.github.com/repos/Pikselkroken/pixlstash/releases) | Where-Object tag_name -match '^v[\d.]+rc\d+$' | Select-Object -First 1).tag_name; "Testing $RC"
 $a = (Invoke-RestMethod "https://api.github.com/repos/Pikselkroken/pixlstash/releases/tags/$RC").assets | Where-Object name -like 'pixlstash-server-*-windows-x64*.exe' | Select-Object -First 1
@@ -256,6 +264,7 @@ RC=$(curl -s https://api.github.com/repos/Pikselkroken/pixlstash/releases | grep
 CONF=~/.config/pixlstash; [ "$(uname)" = Darwin ] && CONF=~/Library/Application\ Support/pixlstash
 grep '"image_root"' "$CONF/server-config.json"   # the library: its vault.db is in this folder
 cp -a "$CONF" ~/pixlstash-config-before-upgrade
+venv/bin/python -m pip install --upgrade pip
 venv/bin/pip install "pixlstash==${RC#v}"
 venv/bin/pixlstash-server
 ```
@@ -264,6 +273,7 @@ venv/bin/pixlstash-server
 $RC = ((Invoke-RestMethod https://api.github.com/repos/Pikselkroken/pixlstash/releases) | Where-Object tag_name -match '^v[\d.]+rc\d+$' | Select-Object -First 1).tag_name; "Testing $RC"
 Select-String '"image_root"' "$env:LOCALAPPDATA\pixlstash\pixlstash\server-config.json"
 Copy-Item -Recurse "$env:LOCALAPPDATA\pixlstash\pixlstash" "$HOME\pixlstash-config-before-upgrade"
+venv\Scripts\python -m pip install --upgrade pip
 venv\Scripts\pip install "pixlstash==$($RC.TrimStart('v'))"
 venv\Scripts\pixlstash-server
 ```
