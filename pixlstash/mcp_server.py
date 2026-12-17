@@ -1298,6 +1298,28 @@ def desktop_window_url(config_path: str) -> str | None:
     return url
 
 
+def window_following_fetch(
+    config_path: str, config: dict, token: str, context: ssl.SSLContext | None
+) -> Fetch:
+    """A :data:`Fetch` that reads the desktop window's address on every call.
+
+    An MCP client can keep this server running while the desktop app restarts,
+    and the window port can change at a restart when the usual one is taken.
+    Reading the small file per request follows the app without the client
+    having to reconnect. With no recorded address it calls the configured port.
+    """
+    current: tuple[str, Fetch] | None = None
+
+    def fetch(*args, **kwargs) -> tuple[int, str, bytes]:
+        nonlocal current
+        url = desktop_window_url(config_path) or configured_url(config)
+        if current is None or current[0] != url:
+            current = (url, http_fetch(url, token, context))
+        return current[1](*args, **kwargs)
+
+    return fetch
+
+
 def configured_url(config: dict | None = None) -> str:
     """Where the server is, from the config the server itself reads.
 
@@ -1394,16 +1416,17 @@ def main(argv: list[str] | None = None) -> int:
     # One config decides the port, the scheme and which certificate to trust,
     # so it is read once and all three come from the same file. The desktop
     # window's address comes first: it is served whether or not remote access
-    # binds the configured port.
+    # binds the configured port. An address the owner names stays fixed; a
+    # discovered one is read again per request, since the app may restart.
     config_path = server_config_path(args.server_config)
     config = read_server_config(config_path)
-    url = (
-        args.url
-        or os.environ.get("PIXLSTASH_URL")
-        or desktop_window_url(config_path)
-        or configured_url(config)
-    )
-    fetch = http_fetch(url, token, ssl_context_for(config))
+    context = ssl_context_for(config)
+    url = args.url or os.environ.get("PIXLSTASH_URL")
+    if url:
+        fetch = http_fetch(url, token, context)
+    else:
+        url = desktop_window_url(config_path) or configured_url(config)
+        fetch = window_following_fetch(config_path, config, token, context)
     # Say so now, on stderr, rather than letting the first tool call be the
     # first the owner hears of it: a client that starts this server at launch
     # shows nothing until something is asked of it. Not fatal - PixlStash may

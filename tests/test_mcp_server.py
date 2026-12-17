@@ -443,17 +443,35 @@ def test_a_non_refusal_keeps_its_own_reason():
     assert "Start PixlStash" not in message
 
 
-def _resolved_url(monkeypatch, argv):
-    """The URL main() hands to http_fetch, with nothing actually served."""
-    used = []
+def _served_fetch(monkeypatch, argv):
+    """Run main() up to serving, with nothing actually served.
+
+    Returns the URLs handed to http_fetch so far and the fetch main() serves
+    with.
+    """
+    used, served = [], []
+
+    def http_fetch(url, *args):
+        used.append(url)
+        return lambda path, params, *a, **k: (200, "application/json", b"{}")
+
     monkeypatch.setenv("PIXLSTASH_TOKEN", "example-token")
-    monkeypatch.setattr(mcp_server, "http_fetch", lambda url, *a: used.append(url))
+    monkeypatch.setattr(mcp_server, "http_fetch", http_fetch)
     monkeypatch.setattr(mcp_server, "warn_if_unreachable", lambda fetch, url: False)
-    monkeypatch.setattr(mcp_server, "serve", lambda fetch, allow_write=False: None)
+    monkeypatch.setattr(
+        mcp_server, "serve", lambda fetch, allow_write=False: served.append(fetch)
+    )
     monkeypatch.setattr(
         mcp_server.sys, "stdin", SimpleNamespace(reconfigure=lambda **k: None)
     )
     assert mcp_server.main(argv) == 0
+    return used, served[0]
+
+
+def _resolved_url(monkeypatch, argv):
+    """The URL main()'s fetch first calls."""
+    used, fetch = _served_fetch(monkeypatch, argv)
+    fetch("/pictures/count", {})
     return used[-1]
 
 
@@ -485,6 +503,31 @@ def test_the_desktop_window_address_is_used_without_remote_access(
         _resolved_url(monkeypatch, [*argv, "--url", "http://other.test"])
         == "http://other.test"
     )
+
+
+def test_the_desktop_window_is_followed_across_an_app_restart(tmp_path, monkeypatch):
+    """An MCP client can keep this server running while the desktop app
+    restarts, and the window port can change at that restart. Holding the
+    first address sent every later call to a closed port."""
+    monkeypatch.delenv("PIXLSTASH_URL", raising=False)
+    config = tmp_path / "server-config.json"
+    config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
+    argv = ["--server-config", str(config)]
+    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62811")
+
+    used, fetch = _served_fetch(monkeypatch, argv)
+    fetch("/pictures/count", {})
+    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62812")
+    fetch("/pictures/count", {})
+    fetch("/pictures/count", {})
+    assert used == ["http://127.0.0.1:62811", "http://127.0.0.1:62812"]
+
+    # An address the owner names is not swapped for the recorded one.
+    monkeypatch.setenv("PIXLSTASH_URL", "http://example.test")
+    used, fetch = _served_fetch(monkeypatch, argv)
+    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62813")
+    fetch("/pictures/count", {})
+    assert used == ["http://example.test"]
 
 
 @pytest.mark.parametrize("contents", ["", "not json", "[]", '{"url": 5}', "{}"])
