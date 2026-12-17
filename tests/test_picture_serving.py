@@ -248,6 +248,80 @@ def test_a_download_of_a_tiff_gets_the_stored_tiff(server, tmp_path):
     assert download.content == stored.read_bytes()
 
 
+@pytest.mark.parametrize(
+    ("who", "name", "pil_format", "served_type"),
+    [
+        ("stripping link", "photo.heic", "HEIF", "image/jpeg"),
+        ("watermark link", "photo.heic", "HEIF", "image/jpeg"),
+        ("turned", "scan.tif", "TIFF", "image/png"),
+    ],
+)
+def test_an_original_that_needs_a_re_encode_gets_the_browser_render(
+    server, tmp_path, who, name, pil_format, served_type
+):
+    """``original=1`` sends the stored bytes only when they can go out as
+    stored. Pillow can neither strip nor write a HEIC, so a stripping link and
+    a watermark link get the JPEG render, without the metadata a stripping
+    link must not receive, and a turned TIFF gets the upright PNG. Before the
+    row is turned or a link made, the owner gets the stored file."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    stored = folder / name
+    exif = Image.Exif()
+    exif[0x0110] = "PixlCam 9000"
+    if who == "turned":
+        # What an in-place rotate leaves: the tag in the file, and on the row.
+        exif[0x0112] = 6
+    Image.new("RGB", (16, 8), (30, 90, 150)).save(stored, format=pil_format, exif=exif)
+    pic_id = _add_picture(
+        server, str(stored), _add_reference_folder(server, str(folder))
+    )
+    url = f"/pictures/{pic_id}{stored.suffix}?original=1"
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        as_stored = owner.get(url)
+        if who == "turned":
+
+            def _turn(session):
+                pic = session.get(Picture, pic_id)
+                pic.orientation = 6
+                session.add(pic)
+                session.commit()
+
+            server.vault.db.run_task(_turn)
+            served = owner.get(url)
+        else:
+            link = mint_read_token(
+                owner,
+                who,
+                resource_type="picture",
+                resource_id=pic_id,
+                watermark=who == "watermark link",
+                strip_metadata=who == "stripping link",
+            )
+    finally:
+        owner.close()
+    if who != "turned":
+        visitor = bearer_client(server, link)
+        try:
+            served = visitor.get(url)
+        finally:
+            visitor.close()
+
+    assert (as_stored.status_code, as_stored.content) == (200, stored.read_bytes())
+    assert served.status_code == 200, served.text
+    assert served.headers["content-type"] == served_type
+    with Image.open(BytesIO(served.content)) as img:
+        if who == "turned":
+            assert img.size == (8, 16)
+        if who == "stripping link":
+            assert img.getexif().get(0x0110) is None
+
+
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
     """Header values are Latin-1, so the suggested name is sent percent-encoded
     as ``filename*`` instead of failing the response."""

@@ -96,25 +96,19 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    file_path: str,
-    fmt_lower: str,
-    *,
-    turn: bool,
-    watermark: bytes | None,
-    transcode: bool,
+    file_path: str, fmt_lower: str, *, turn: bool, watermark: bytes | None
 ) -> tuple[bytes, str]:
     """The picture at *file_path* encoded again, turned upright if *turn* and
     with *watermark* drawn on it if given: the render both the picture route
     and a share link send in place of the stored file.
 
-    With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
-    in the format it maps to, which browsers can show; every other format, and
-    every format without *transcode*, comes out as itself, so the content type
-    matches the URL. Returns the bytes and their media
+    A format in :data:`BROWSER_TRANSCODED_FORMATS` comes out in the format it
+    maps to, which browsers can show; every other format comes out as itself,
+    so the content type matches the URL. Returns the bytes and their media
     type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
     """
-    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
+    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower)
     with Image.open(file_path) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
@@ -182,8 +176,9 @@ def register_routes(router, server):
         description=(
             "Streams the media file for a picture id when the requested extension"
             " matches the stored format. A format no browser draws (HEIC, TIFF) is"
-            " sent as a JPEG or PNG render unless `original=1` asks for the stored"
-            " bytes, as a download does."
+            " sent as a JPEG or PNG render. `original=1`, as a download asks, sends"
+            " the stored bytes instead when the response needs no watermark, turn"
+            " or metadata strip."
         ),
         response_class=FileResponse,
         responses={200: {"content": {"image/*": {}}}},
@@ -342,9 +337,13 @@ def register_routes(router, server):
         # cache it by ETag.
         # Never disk-cached: the cache file keeps the original's extension,
         # and the media type of a cache hit is taken from it.
-        # A download (`original=1`) wants the stored format, so it skips only
-        # this transcode; a watermark and the share metadata rules still apply.
-        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not original
+        # A download (`original=1`) gets the stored bytes only when they can go
+        # out as stored. A watermark, a turn or a metadata strip needs a
+        # re-encode, and Pillow can neither write nor strip a HEIC, so those
+        # responses keep the browser render.
+        orientation = int(getattr(pic, "orientation", None) or 1)
+        as_stored = original and not (apply_wm or strip or orientation != 1)
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not as_stored
 
         # Does this response have to arrive already turned?
         #
@@ -366,7 +365,6 @@ def register_routes(router, server):
         # Re-encoding drops the EXIF block wholesale, so anything on the
         # transcode or watermark path has to be turned here too - including
         # JPEG, which would otherwise lose the tag on its way through PIL.
-        orientation = int(getattr(pic, "orientation", None) or 1)
         reencoding = transcoded or apply_wm
         needs_transpose = orientation != 1 and (
             reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
@@ -422,11 +420,7 @@ def register_routes(router, server):
         if transcoded or apply_wm or needs_transpose:
             try:
                 encoded_bytes, out_mime = derived_render(
-                    file_path,
-                    fmt_lower,
-                    turn=needs_transpose,
-                    watermark=wm_bytes,
-                    transcode=transcoded,
+                    file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
                 )
             except Exception as exc:
                 logger.error(

@@ -7505,9 +7505,11 @@ worth knowing:
   desktop app) and Firefox draw neither HEIC nor TIFF, so the picture and
   share routes send HEIC as JPEG and TIFF as PNG
   (`BROWSER_TRANSCODED_FORMATS`). A download asks the picture route for
-  `?original=1`, which skips only this transcode (a watermark, the turn and the
-  token's metadata strip still apply), so Save and Save As write the stored
-  format under its own extension. PNG keeps a TIFF's alpha and 16-bit grey; a
+  `?original=1`, which sends the stored bytes when the response needs no
+  watermark, turn or metadata strip, so Save and Save As write the stored file
+  under its own extension. A response that needs one of those keeps the render:
+  Pillow can neither write nor strip a HEIC, so a turned, watermarked or
+  stripped HEIC download is the JPEG. PNG keeps a TIFF's alpha and 16-bit grey; a
   mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
   are not disk-cached, because a cache hit takes its media type from the
   stored file's extension.
