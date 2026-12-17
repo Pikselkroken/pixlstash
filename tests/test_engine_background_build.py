@@ -8,8 +8,10 @@ on the CPU. Directions asserted:
 * a setting changed during the build reaches the engine once it is published;
 * a failed build is logged, not raised, and leaves no engine; a finished one
   wakes the planner, which queued no model work while there was no engine.
-* an engine built for a vault that closed during the build (a library switch,
-  a shutdown) is closed, not published.
+* a vault closed during the build (a library switch, a shutdown) waits for it
+  and releases its models on the closing thread, before the next library
+  starts; on Metal a release beside another thread's model work kills the
+  process. A build that would start after the close does not run.
 
 No weights load. The vault and the engine are stand-ins.
 """
@@ -18,6 +20,7 @@ import logging
 import threading
 import types
 
+from pixlstash import vault as vault_module
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.vault import Vault
 
@@ -27,12 +30,14 @@ class _Engine:
 
     query_encoders = None
 
-    def __init__(self):
+    def __init__(self, events=None):
         self.calls = []
         self.closed = False
+        self.events = [] if events is None else events
 
     def close(self):
         self.closed = True
+        self.events.append(("engine closed", threading.current_thread().name))
 
     def __getattr__(self, name):
         if not name.startswith("set_"):
@@ -142,25 +147,64 @@ def test_a_setting_changed_during_a_lazy_build_reaches_the_engine():
     assert ("set_wd14_tagger_enabled", True) in engine.calls
 
 
-def test_a_vault_closed_during_the_build_drops_the_engine():
-    """A library switch can close the vault while the taggers download.
-    Published, the engine would keep its models in memory beside the next
-    library's engine."""
-    engine = _Engine()
+def test_a_vault_closed_during_the_build_waits_and_releases_it(monkeypatch):
+    """A library switch can close the vault while the taggers download. The
+    close waits for the build and releases its models itself, so nothing is
+    flushed from the build thread beside the next library's model loads."""
+    events = []
+    engine = _Engine(events)
     create_engine, inside, release = _held_build(engine)
-    stand_in = _stand_in_vault(create_engine)
+
+    def build_and_record():
+        built = create_engine()
+        events.append(("built", threading.current_thread().name))
+        return built
+
+    stand_in = _stand_in_vault(build_and_record)
+    stand_in._changed_tags_notify_lock = threading.Lock()
+    stand_in._changed_tags_flush_timer = None
+    stand_in._changed_tags_pending_ids = set()
+    stand_in._started = False
+    stand_in._task_runner = None
+    stand_in.db = None
+    stand_in.stop = lambda: Vault.stop(stand_in)
+    monkeypatch.setattr(
+        vault_module.FaceExtractionTask,
+        "release_detection_models",
+        lambda: events.append(("detection released", threading.current_thread().name)),
+    )
+    monkeypatch.setattr(vault_module.ImageEmbeddingTask, "release_models", lambda: None)
+    monkeypatch.setattr(vault_module.cuda_checkpoint, "suspended", lambda: False)
+    close = threading.Thread(
+        target=Vault.close, args=(stand_in,), name="library-switch"
+    )
 
     try:
         thread = Vault.start_engine_build(stand_in)
         assert inside.wait(5), "the build never started"
-        stand_in._closed = True
+        close.start()
+        close.join(0.2)
+        assert close.is_alive(), "close returned while the engine was building"
+        assert events == []
     finally:
         release.set()
     thread.join(5)
+    close.join(5)
 
+    assert events == [
+        ("built", "engine-build"),
+        ("detection released", "library-switch"),
+        ("engine closed", "library-switch"),
+    ]
     assert stand_in._engine is None
-    assert engine.closed, "the engine was dropped without releasing its models"
     assert stand_in.wakes == []
+
+    def no_build():
+        raise AssertionError("an engine was built for a closed vault")
+
+    stand_in._create_engine = no_build
+    Vault.ensure_ready(stand_in)
+    assert stand_in._engine is None
 
 
 def test_a_failed_build_is_logged_and_leaves_no_engine(caplog):

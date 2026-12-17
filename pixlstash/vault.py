@@ -710,19 +710,14 @@ class Vault:
         if self._disable_background_workers or self._planner_finders is not None:
             return
         with self._engine_build_lock:
-            if not self._engine:
-                engine = self._create_engine()
-                if self._closed:
-                    # A library switch or a shutdown closed the vault while the
-                    # background build ran. Published, the engine would hold its
-                    # models beside the next library's until the process exits.
-                    logger.info("Vault closed during the engine build; dropping it")
-                    if not cuda_checkpoint.suspended():
-                        engine.close()
-                    return
-                self._engine = engine
-                self._bind_engine_services()
-                self._reapply_engine_settings()
+            # stop() releases the engine under this lock, so a build that is
+            # already running is released there, before the next library
+            # starts. One that would start after the close must not run.
+            if self._closed or self._engine:
+                return
+            self._engine = self._create_engine()
+            self._bind_engine_services()
+            self._reapply_engine_settings()
 
     def start_engine_build(self) -> threading.Thread:
         """Build the inference engine on a background thread.
@@ -824,7 +819,8 @@ class Vault:
                 time.perf_counter() - started,
             )
             return
-        if self._engine is None:
+        # Closed while it built: the close releases the engine, not the planner.
+        if self._engine is None or self._closed:
             return
         logger.info(
             "[boot] inference engine ready (models loaded): %.3fs",
@@ -1359,17 +1355,23 @@ class Vault:
                 "leaving the models loaded rather than flushing the device under "
                 "it. They stay resident until the process exits."
             )
-        # Suspended for a training run, releasing a model is a CUDA call that
-        # blocks until the run ends; they were unloaded before the suspend.
-        keep_off_device = worker_alive or cuda_checkpoint.suspended()
-        if not self._disable_background_workers and not keep_off_device:
-            FaceExtractionTask.release_detection_models()
-            ImageEmbeddingTask.release_models()
-        if self._engine:
-            if not keep_off_device:
-                self._engine.close()
-            del self._engine
-            self._engine = None
+        # Waits for an engine build still running (the boot build runs on its
+        # own thread). Its models are released here, before a library switch
+        # brings up the next library, and never flushed beside that library's
+        # model loads, which on Metal kills the process.
+        with self._engine_build_lock:
+            # Suspended for a training run, releasing a model is a CUDA call
+            # that blocks until the run ends; they were unloaded before the
+            # suspend.
+            keep_off_device = worker_alive or cuda_checkpoint.suspended()
+            if not self._disable_background_workers and not keep_off_device:
+                FaceExtractionTask.release_detection_models()
+                ImageEmbeddingTask.release_models()
+            if self._engine:
+                if not keep_off_device:
+                    self._engine.close()
+                del self._engine
+                self._engine = None
         if self.db:
             self.db.close()
             del self.db
