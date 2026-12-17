@@ -556,6 +556,7 @@ jobs:
           tests/test_drawn_faces.py
           tests/test_e2e_workflow_run_fakes.py
           tests/test_edit_selection.py
+          tests/test_engine_background_build.py
           tests/test_except_hygiene_guardrail.py
           tests/test_export_api.py
           tests/test_face_clusters.py

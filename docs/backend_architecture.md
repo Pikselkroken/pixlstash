@@ -5777,7 +5777,7 @@ heading, so it reads as a question rather than as one more line of start-up.
 4. A retained `uvicorn.Server` listener enters the **lifespan** (Electron retains both listeners):
    - Optional `_cleanup_missing_pictures()`.
     - Logs server readiness and serves requests.
-5. `InferenceEngine` is built by `Vault.ensure_ready()`: before serving, when a library switch opens another library, and on an import that brings pictures in (for a vault whose build failed).
+5. `InferenceEngine` is built by `Vault.ensure_ready()`: on the `engine-build` thread `Vault.start_engine_build()` starts just before serving, when a library switch opens another library, and on an import that brings pictures in (for a vault whose build failed). The boot build runs in the background because a first start downloads the taggers, and the desktop app restarts a server that does not answer in time on the CPU. The planner's model finders queue nothing until the engine is published; the build thread then wakes the planner. `ensure_ready()` re-applies the stored settings to the published engine (`_reapply_engine_settings`), since a setter called during the build found no engine. A failed boot build is logged and the server keeps serving. An engine finished for a vault that closed during the build (a library switch, a shutdown) is closed rather than published.
 6. On shutdown:
    - `Vault.close()` stops the planner and drains workers.
    - `VaultDatabase` flushes pending writes and closes connections.
