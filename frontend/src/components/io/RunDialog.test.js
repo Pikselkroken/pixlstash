@@ -7300,6 +7300,28 @@ describe("Detail face", () => {
     expect(body.add_loras).toEqual([{ sha256: PERSON_LORA.sha256, strength_model: 1 }]);
   });
 
+  it("grows and feathers the face by Edge blend, and draws the grown box", async () => {
+    // The face is 200 x 80 px on a 1000 x 800 picture: Blend reads 80 px.
+    const wrapper = mount(RunDialog, {
+      props: {
+        source: { ...fromFace, faceDetail: { ...fromFace.faceDetail, width: 1000, height: 800 } },
+        context: {},
+      },
+      global: { ...globalOpts.global, stubs: { ...globalOpts.global.stubs, "v-menu": menuStub } },
+    });
+    await flushPromises();
+    const blend = wrapper.find('[data-testid="rund-blend"]');
+    expect(blend.text()).toContain("8 px");
+    await blend.find('input[type="range"]').setValue("0.25");
+    expect(blend.text()).toContain("20 px");
+    // The face's box stays put; the dashed one is 20 px of 1000, 2% to each side.
+    expect(wrapper.find(".rund-task-box").attributes("style")).toContain("left: 25%");
+    expect(wrapper.find(".rund-task-box--fade").attributes("style")).toContain("left: 23%");
+    await wrapper.vm.submit();
+    const body = runWorkflowCard.mock.calls[0][0];
+    expect(body.selection).toEqual({ ...fromFace.selection, refine: { grow: 20, feather: 20 } });
+  });
+
   it("opens the fold when the form opens with its reason inside it", async () => {
     // An empty picture slot from the first pre-flight: the reason never
     // changes after the form is read, and the fold must open all the same.

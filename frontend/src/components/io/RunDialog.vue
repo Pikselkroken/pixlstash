@@ -202,6 +202,12 @@
                   :style="faceBox"
                   aria-hidden="true"
                 />
+                <span
+                  v-if="faceFadeBox && faceDetail.pictureUrl"
+                  class="rund-task-box rund-task-box--fade"
+                  :style="faceFadeBox"
+                  aria-hidden="true"
+                />
               </span>
               <AppButton
                 size="sm"
@@ -281,6 +287,27 @@
                 />
                 <span class="rund-range-ends" aria-hidden="true">
                   <span>Keeps the face</span><span>Draws it again</span>
+                </span>
+              </div>
+              <div v-if="faceBlendShown" class="rund-f" data-testid="rund-blend">
+                <span class="rund-l">
+                  <label :for="blendId">Edge blend</label>
+                  <span class="rund-sp" />
+                  <span class="rund-task-num">{{ faceBlendText }}</span>
+                </span>
+                <input
+                  :id="blendId"
+                  v-model.number="faceBlend"
+                  class="rund-range"
+                  type="range"
+                  min="0"
+                  :max="FACE_BLEND_MAX"
+                  step="0.01"
+                  :aria-valuetext="faceBlendText"
+                  :disabled="submitting"
+                />
+                <span class="rund-range-ends" aria-hidden="true">
+                  <span>Hard edge</span><span>Fades out wider</span>
                 </span>
               </div>
             </div>
@@ -1648,7 +1675,14 @@ import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
 import { editLorasRoute, loraBase, loraStem } from "../../utils/loraChain";
 import { fitPeople, fitWorkflows } from "../../utils/loraWorkflows";
-import { DETAILER_TYPES } from "../../utils/faceDetail";
+import {
+  DETAILER_TYPES,
+  FACE_BLEND_DEFAULT,
+  FACE_BLEND_MAX,
+  FACE_BLEND_MAX_PX,
+  blendedSelection,
+  faceBlendPx,
+} from "../../utils/faceDetail";
 import { deriveModelName } from "../../utils/modelShelf";
 import { insertWords, namesWord, triggerWord, wordSpans } from "../../utils/triggerWords";
 import { wouldDuplicate } from "../../utils/recipeKey";
@@ -2928,12 +2962,54 @@ const foldChanged = computed(() => {
     addedLoras.value.filter((row) => row.person == null).length
   );
 });
-/** The face as a box over the picture, from the run's selection, or null. */
-const faceBox = computed(() => {
+/** The face's box on the picture (fractions), from the run's selection. */
+const faceRect = computed(() => {
   const box = props.source?.selection?.steps?.[0]?.box;
-  if (!faceDetail.value || !Array.isArray(box) || box.length !== 4) return null;
-  const [left, top, width, height] = box.map((part) => `${part * 100}%`);
+  return faceDetail.value && Array.isArray(box) && box.length === 4 ? box : null;
+});
+const blendId = useId();
+/** Blend, a fraction of the face's shorter side: see `faceBlendPx`. */
+const faceBlend = ref(FACE_BLEND_DEFAULT);
+const faceBlendPxValue = computed(() =>
+  faceBlendPx(
+    faceRect.value,
+    faceDetail.value?.width,
+    faceDetail.value?.height,
+    faceBlend.value,
+  ),
+);
+/** The readout, which says when the server's cap stops it growing. */
+const faceBlendText = computed(() =>
+  faceBlendPxValue.value >= FACE_BLEND_MAX_PX
+    ? `${faceBlendPxValue.value} px (most)`
+    : `${faceBlendPxValue.value} px`,
+);
+/** Blend needs the picture's size, which an older caller does not send. */
+const faceBlendShown = computed(
+  () => Boolean(faceRect.value) && faceDetail.value?.width > 0,
+);
+/** *box* (fractions) as a CSS box over the picture. */
+function boxStyle([x, y, w, h]) {
+  const [left, top, width, height] = [x, y, w, h].map((part) => `${part * 100}%`);
   return { left, top, width, height };
+}
+/** The face as a box over the picture, or null. */
+const faceBox = computed(() => (faceRect.value ? boxStyle(faceRect.value) : null));
+/**
+ * The face's box grown by Edge blend, drawn dashed: the line where the redraw
+ * is half faded out. Null at 0 px, where it is the face's box.
+ */
+const faceFadeBox = computed(() => {
+  const box = faceRect.value;
+  const px = faceBlendPxValue.value;
+  if (!box || !px) return null;
+  const dx = px / (faceDetail.value?.width || 1);
+  const dy = px / (faceDetail.value?.height || 1);
+  const x0 = Math.max(box[0] - dx, 0);
+  const y0 = Math.max(box[1] - dy, 0);
+  const x1 = Math.min(box[0] + box[2] + dx, 1);
+  const y1 = Math.min(box[1] + box[3] + dy, 1);
+  return boxStyle([x0, y0, x1 - x0, y1 - y0]);
 });
 /** The More menu's two rows, refused as the footer buttons they replace are. */
 const canSaveRecipe = computed(
@@ -4816,7 +4892,9 @@ function runBody() {
     // The Edit tab's selection rides along, on its one picture: the server
     // puts it in that picture's alpha, the MASK its loader hands on.
     if (props.source?.selection && pictureIds.value.length === 1) {
-      body.selection = props.source.selection;
+      body.selection = faceDetail.value
+        ? blendedSelection(props.source.selection, faceBlendPxValue.value)
+        : props.source.selection;
     }
     // A picture's own recipe again ("Run recipe", "Make more like these…" on
     // one): the picture is the run's output, so its picture input is what the
@@ -6069,6 +6147,11 @@ void load();
   position: absolute;
   border: 2px solid var(--active-bar);
   border-radius: var(--radius-sm);
+}
+
+/* Edge blend's reach: where the redraw is half faded out. */
+.rund-task-box--fade {
+  border-style: dashed;
 }
 
 .rund-task-fields {

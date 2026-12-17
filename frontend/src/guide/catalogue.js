@@ -1926,7 +1926,7 @@ export const CONCEPTS = [
           { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
           { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail face, then click a face on the picture and press Detail face… in the bar over the picture." },
-          { say: "In the Run popup, set Redraw strength and run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
+          { say: "In the Run popup, set Redraw strength, and raise Edge blend if the edge of the redraw shows, then run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
         ],
       },
       // Hidden while it is not ready (SKIN_DETAIL).

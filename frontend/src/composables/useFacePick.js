@@ -192,7 +192,13 @@ export function useFacePick({ pictureId, pictureUrl, runDialogStore, beforeOpen 
         entityId: face.character_id,
         name: nameOf(face),
       },
-      faceDetail: { name: nameOf(face), pictureUrl: pictureUrl?.value || "" },
+      // The picture's size as the selection's fractions measure it, for Blend.
+      faceDetail: {
+        name: nameOf(face),
+        pictureUrl: pictureUrl?.value || "",
+        width: state.width,
+        height: state.height,
+      },
     });
     state.active = false;
     return true;
