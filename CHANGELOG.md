@@ -3,12 +3,12 @@
 ## Thank you, @DiddyMoe and @Zeks
 
 - **A huge thank you again to [@DiddyMoe](https://github.com/DiddyMoe)**, who
-  contributed 445 of the 715 pull requests in this release. Most of the fixes
+  contributed 445 of the 715 pull requests in this release. Most of the bux fixes
   below are theirs. PixlStash is a much sturdier app for it.
 - **Thank you to [@Zeks](https://github.com/Zeks)**, whose fix makes selecting
-  and deselecting hundreds of pictures in the grid instant.
+  and deselecting hundreds of pictures in the grid much faster.
 
-## New
+## New features
 
 - **The Studio**, a fourth workspace: set up a scene with a cast, outfits, a
   location and props, place everyone, and shoot it as stills. Outfits,
@@ -19,7 +19,7 @@
   Saturation Match filters.
 - **Workflows › Operations** chooses which workflows the sheet, Image to
   Image, Inpaint, Outpaint and Detail face menus list. Your own workflows
-  appear there only once you tick them.
+  appear there only once you tick them to avoid clutter in the operations.
 - **Smart sets** fill themselves from your filters. Search by **colour**,
   filter by **date**.
 - Set and stack **tabs** on grid cards. Drag pictures onto a stack to add
