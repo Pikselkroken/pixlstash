@@ -883,9 +883,10 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     The hash leaves out PixlStash's own top-level keys
     (``workflow_bindings.canonical``), so a release that changes only those
     (a face detailer's ``pixlstash_workflow_type``) is found by comparing
-    them with the copy's, and stored only over a copy no one saved over
-    since it was filed (:func:`_never_saved_over`): an owner's save may
-    change those keys and keep the hash.
+    them with the copy's. It is stored only while the copy's keys are still
+    those of the version start-up last wrote (:func:`_keys_start_up_wrote`):
+    an owner's save may change those keys and keep the hash, and going back
+    to that version makes the copy untouched again.
 
     Returns:
         The version written, or ``None`` when none was.
@@ -899,13 +900,16 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     if stored is None:
         return None  # removed by the owner
     workflow_id, filed = stored
+    # The version before anything else is read: a save after this read fails
+    # the store's check, so nothing read below can be out of date.
+    version = workflow_versions.current_version(hub, workflow_id)
     shipped = _load_workflow_json(path)
     shipped_hash = workflow_inbox.content_hash(shipped)
-    if shipped_hash == filed and (
-        _own_keys(shipped) == _stored_own_keys(hub, workflow_id)
-        or not _never_saved_over(hub, workflow_id)
-    ):
-        return None
+    if shipped_hash == filed:
+        keys = _stored_own_keys(hub, workflow_id)
+        written = _keys_start_up_wrote(hub, workflow_id)
+        if keys == _own_keys(shipped) or written is None or keys != written:
+            return None
 
     def record(conn, _version=None):
         workflow_origin.upsert(
@@ -917,8 +921,6 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
             shipped_hash,
         )
 
-    # The version first: a save between these reads fails the store's check.
-    version = workflow_versions.current_version(hub, workflow_id)
     current = workflow_versions.current_content_hash(hub, workflow_id)
     if current == shipped_hash and shipped_hash != filed:
         with hub.transaction() as conn:
@@ -968,25 +970,40 @@ def _stored_own_keys(hub, workflow_id: str) -> Optional[dict]:
     Raises:
         ValueError: It will not read as JSON.
     """
-    row = hub.fetchone(
-        "SELECT document FROM workflow_document WHERE workflow_id = ?",
-        (workflow_id,),
+    return _keys_of_row(
+        hub.fetchone(
+            "SELECT document FROM workflow_document WHERE workflow_id = ?",
+            (workflow_id,),
+        )
     )
+
+
+def _keys_start_up_wrote(hub, workflow_id: str) -> Optional[dict]:
+    """:func:`_own_keys` of the newest version start-up wrote (the built-in
+    as filed, or a release stored over it); ``None`` for none, as for a
+    workflow an older build made, which has no versions: left alone.
+
+    Raises:
+        ValueError: It will not read as JSON.
+    """
+    return _keys_of_row(
+        hub.fetchone(
+            "SELECT document FROM workflow_version WHERE workflow_id = ? "
+            "AND source IN (?, ?) ORDER BY version DESC LIMIT 1",
+            (workflow_id, "builtin", workflow_versions.FROM_RELEASE),
+        )
+    )
+
+
+def _keys_of_row(row) -> Optional[dict]:
+    """:func:`_own_keys` of a row's ``document``; ``None`` for no row, or a
+    document that is not a JSON object.
+
+    Raises:
+        ValueError: It will not read as JSON.
+    """
     document = json.loads(row[0]) if row is not None else None
     return _own_keys(document) if isinstance(document, dict) else None
-
-
-def _never_saved_over(hub, workflow_id: str) -> bool:
-    """Whether *workflow_id*'s current version is one start-up wrote: the
-    built-in as filed, or a release stored over it. True for a workflow an
-    older build made, which has no versions: its document is the one filed.
-    """
-    row = hub.fetchone(
-        "SELECT source FROM workflow_version WHERE workflow_id = ? "
-        "ORDER BY version DESC LIMIT 1",
-        (workflow_id,),
-    )
-    return row is None or row[0] in ("builtin", workflow_versions.FROM_RELEASE)
 
 
 def _rename_builtin(hub, old: str, new: str) -> None:
