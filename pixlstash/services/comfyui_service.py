@@ -2009,8 +2009,9 @@ def _assign_outputs_to_lora_people(
 
     One person: a fresh output has no faces yet, so this is the deferral a
     drop onto a person uses (``Picture.pending_character_id``, which face
-    extraction turns into the largest face it finds, and drops when it finds
-    none). One whose faces are already in takes its largest unassigned one
+    extraction turns into the face where the source picture shows the person,
+    on a same-size edit such as Detail face, else the largest face it finds,
+    and drops when it finds none). One whose faces are already in takes its largest unassigned one
     instead, and never a face that names somebody else.
 
     Several people: which face is whose is a matter of likeness

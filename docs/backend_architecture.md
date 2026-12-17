@@ -3490,9 +3490,13 @@ less a slot at model strength zero, looked up in
 `_assign_outputs_to_lora_people` links what the run imported or its saver
 reported, after the import event. **One person** goes through
 `move_reconciliation_service.add_person`: `Picture.pending_character_id` for
-a picture with no faces yet, which face extraction turns into its largest face
-and drops when it finds none, or the largest unassigned face of one already
-extracted. **Two or more** are matched to the faces by likeness
+a picture with no faces yet, which face extraction turns into a face and
+drops when it finds none, or the largest unassigned face of one already
+extracted. Extraction gives the person the unassigned face that overlaps their
+face in the picture's source (`source_picture_id`, same size, IoU at least
+`SOURCE_FACE_MIN_IOU`), since an edit such as Detail face leaves its people
+where they were; else the largest. The largest alone named the wrong face on a
+picture of two people where the other one was larger. **Two or more** are matched to the faces by likeness
 (`scoring.match_faces_to_characters`), liberally, since the run loaded
 them: each person is scored against every face nobody names by their
 reference faces (`select_reference_faces_for_character`), the strongest pair
@@ -9452,7 +9456,8 @@ picture_ids)`, which hands those of their pictures that hold a
 `pending_character_id` and at least one face row to
 `Vault._process_pending_character_assignments`, after `run_task` returns; a
 picture with no face row is left for extraction. The resolver gives the person
-the largest face that names nobody: a face naming someone else is never taken,
+the face that names nobody where the picture's source shows them (a same-size
+edit), else the largest face that names nobody: a face naming someone else is never taken,
 and a picture with a face already naming the person is left as it is. An undo
 or redo restores `pending_character_id` as recorded and leaves it pending: a
 face named after its commit would be in neither state of the operation, so no
