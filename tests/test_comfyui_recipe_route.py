@@ -624,6 +624,9 @@ class TestRecipeReadsTheWholeRecipe:
         assert body["positive_prompt"] == "a castle on a hill"
         assert body["negative_prompt"] == "blurry, watermark"
         assert body["seed"] == 4242
+        # The Recipe tab shows the seed from `seed_text`, as on the ComfyUI
+        # branches. Without it an A1111 picture showed no seed at all.
+        assert body["seed_text"] == "4242"
         assert body["models"] == ["sd_xl_base_1.0.safetensors"]
         assert body["loras"] == ["example-style.safetensors"]
         assert [s["strengths"] for s in body["lora_slots"]] == [{"model": 0.8}]
