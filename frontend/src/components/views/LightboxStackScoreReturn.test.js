@@ -14,6 +14,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
+import { useOperationStore } from "../../stores/useOperationStore";
 
 vi.mock("../../utils/apiClient", async () => ({
   API_BASE_URL: "/api/v1",
@@ -202,5 +203,109 @@ describe("Lightbox rating and heart the server refused", () => {
     await selectInStrip(wrapper, 2);
     await selectInStrip(wrapper, 1);
     expect(rail(wrapper).props("score")).toBe(3);
+  });
+});
+
+// An undo of a delete made here puts the sequence back as it was before the
+// delete, with the ratings given since then still on the pictures that stayed.
+describe("Lightbox rating and heart survive an undo of a delete", () => {
+  it("on a picture outside any stack", async () => {
+    const wrapper = await openOn(1, [
+      { id: 1, tags: [] },
+      { id: 2, tags: [] },
+      { id: 3, tags: [] },
+    ]);
+    wrapper.vm.removePictures([1]);
+    await flush();
+    expect(rail(wrapper).props("card").id).toBe(2);
+    await press("4");
+    await press("h");
+
+    useOperationStore().lastRestore = { ids: [1] };
+    await flush();
+    expect(rail(wrapper).props("card").id).toBe(1);
+    await selectInStrip(wrapper, 2);
+
+    expect(rail(wrapper).props("card").id).toBe(2);
+    expect(rail(wrapper).props("score")).toBe(4);
+    expect(rail(wrapper).props("card").favourite).toBe(true);
+  });
+
+  it("on a member of a stack opened here", async () => {
+    const wrapper = await openOn(
+      2,
+      [{ id: 1, tags: [] }, { ...MEMBERS[0] }, { id: 9, tags: [] }],
+      { initialExpandedStackIds: [5] },
+    );
+    await selectInStrip(wrapper, 4);
+    wrapper.vm.removePictures([4]);
+    await flush();
+    expect(rail(wrapper).props("card").id).toBe(3);
+    await press("4");
+    await press("h");
+
+    useOperationStore().lastRestore = { ids: [4] };
+    await flush();
+    expect(rail(wrapper).props("card").id).toBe(4);
+    await selectInStrip(wrapper, 3);
+
+    expect(rail(wrapper).props("card").id).toBe(3);
+    expect(rail(wrapper).props("score")).toBe(4);
+    expect(rail(wrapper).props("card").favourite).toBe(true);
+  });
+});
+
+describe("rapid filmstrip deletes", () => {
+  it("steps twice before confirmation and restores a refused picture in place", async () => {
+    const wrapper = await openOn(1, [1, 2, 3].map((id) => ({ id, tags: [] })));
+    const order = () => strip(wrapper).props("items").map((item) => item.id);
+    const clearFirst = wrapper.vm.previewDelete([1]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+    const clearSecond = wrapper.vm.previewDelete(["2"]);
+    await flush();
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    expect(order()).toEqual([3]);
+    expect(wrapper.vm.previewDelete([3])).toBeUndefined();
+
+    clearFirst();
+    wrapper.vm.removePictures(["2"]);
+    clearSecond();
+    await flush();
+    expect(order()).toEqual([1, 3]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    useOperationStore().lastRestore = { ids: [2] };
+    await flush();
+    expect(order()).toEqual([1, 2, 3]);
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
+
+  it("returns to the displayed pick on Undo even when it was picked second", async () => {
+    const wrapper = await openOn(2, [1, 2, 3].map((id) => ({ id, tags: [] })));
+    const clear = wrapper.vm.previewDelete([1, 2]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    wrapper.vm.removePictures([1, 2]);
+    clear();
+    useOperationStore().lastRestore = { ids: [1, 2] };
+    await flush();
+    expect(wrapper.vm.currentPicture().id).toBe(2);
+  });
+
+  it("skips a pending leader when stepping or folding its stack", async () => {
+    const wrapper = await openOn(
+      2,
+      [{ ...MEMBERS[0] }, { id: 9, tags: [] }],
+      { initialExpandedStackIds: [5] },
+    );
+    const clear = wrapper.vm.previewDelete([2]);
+    expect(wrapper.vm.currentPicture().id).toBe(3);
+    const state = wrapper.vm.$.setupState;
+    state.stepStack(-1);
+    expect(wrapper.vm.currentPicture().id).toBe(4);
+    await state.toggleFilmstripStackExpand(MEMBERS[2]);
+    expect(wrapper.vm.currentPicture().id).toBe(4);
+    expect(wrapper.vm.removePictures([2])).toBe(true);
+    clear();
+    await flush();
+    expect(strip(wrapper).props("items").map((item) => item.id)).toEqual([3, 4, 9]);
   });
 });

@@ -38,9 +38,11 @@ from pixlstash.skin_detail import skin_map as SM
 from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
+    FRECKLE_RANGES,
     MAX_BLEMISHES,
     MAX_MOLES,
-    default_rule,
+    pin_freckle_rule,
+    set_light_angle,
 )
 
 logger = get_logger(__name__)
@@ -114,11 +116,18 @@ class LayerPatch(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
+    sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     moles: Optional[list[dict[str, Any]]] = Field(default=None, max_length=MAX_MOLES)
     picture_id: Optional[int] = None
     face_id: Optional[int] = None
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
     reshuffle: bool = False
+    light_angle: Optional[float] = None
+    size_scale: Optional[float] = None
 
 
 class LayerCopy(BaseModel):
@@ -149,8 +158,15 @@ class LayerDraft(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
+    sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
+    light_angle: Optional[float] = None
+    size_scale: Optional[float] = None
 
 
 class PersonChoice(BaseModel):
@@ -200,8 +216,8 @@ class _Answer(BaseModel):
 
 
 class LayerOut(_Answer):
-    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes`` and ``seed`` on
-    blemishes."""
+    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes``,
+    ``seed``, ``size_scale`` and ``light_angle`` on blemishes."""
 
     id: int
     character_id: int
@@ -614,15 +630,22 @@ def create_router(server) -> APIRouter:
                 raise ValueError("Only a mole layer has moles.")
             dials = {
                 k: getattr(body, k)
-                for k in FRECKLE_LIMITS
+                for k in (*FRECKLE_LIMITS, *FRECKLE_RANGES)
                 if getattr(body, k) is not None
             }
             if dials and kind != "freckles":
                 raise ValueError(
-                    "Only a freckle layer has amount, nose, size, uneven and colour."
+                    "Only a freckle layer has amount, nose, size, uneven, colour, paler, edges and the size, darkness and colour ends."
                 )
-            if (body.count is not None or body.reshuffle) and kind != "blemishes":
-                raise ValueError("Only a blemish layer has a count and reshuffles.")
+            if (
+                body.count is not None
+                or body.reshuffle
+                or body.light_angle is not None
+                or body.size_scale is not None
+            ) and kind != "blemishes":
+                raise ValueError(
+                    "Only a blemish layer has a count, a size scale, a light angle and reshuffles."
+                )
             moles = None
             if body.moles is not None:
                 moles = _mole_records(
@@ -641,12 +664,21 @@ def create_router(server) -> APIRouter:
             try:
                 if row.kind == "freckles" and dials:
                     layer.update(dials)
-                    # A layer saved before the dials keeps their drawing numbers from now on.
-                    layer["draw"].setdefault("dials", default_rule("freckles")["dials"])
+                    # A layer saved before the dials, the centre rule or the hairline fade takes today's numbers
+                    # for them and keeps them from now on.
+                    pin_freckle_rule(layer)
                 elif row.kind == "moles" and moles is not None:
                     layer["moles"] = moles
-                elif row.kind == "blemishes" and (
-                    body.count is not None or body.reshuffle
+                if row.kind == "blemishes" and body.size_scale is not None:
+                    layer["size_scale"] = body.size_scale
+                if row.kind == "blemishes" and body.light_angle is not None:
+                    # A layer saved before the light rule takes today's rule from now on.
+                    set_light_angle(layer, body.light_angle)
+                if row.kind == "blemishes" and (
+                    body.reshuffle
+                    or (
+                        body.count is not None and body.count != len(layer["blemishes"])
+                    )
                 ):
                     seed = _random_seed() if body.reshuffle else layer.get("seed")
                     count = (

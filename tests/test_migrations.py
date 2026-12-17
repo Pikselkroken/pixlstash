@@ -2537,6 +2537,7 @@ def _schema_and_rows(conn, known=None):
                 "WHERE type IN ('index', 'trigger', 'view')"
             ).fetchall()
             if not names_a_new_table(row)
+            and (known is None or row[1] not in _DEPENDENTS_ADDED_AFTER_0156)
         ),
         "columns": columns,
         "foreign_keys": {
@@ -2561,6 +2562,10 @@ def _schema_and_rows(conn, known=None):
 # add columns in parallel do not all edit the set literal above.
 _COLUMNS_ADDED_AFTER_0156 |= {("user", "show_set_tabs")}
 _COLUMNS_ADDED_AFTER_0156 |= {("face", "detail_bbox")}
+
+# Indexes and triggers a later migration puts on a table 0156 rebuilt, by name.
+_DEPENDENTS_ADDED_AFTER_0156 = {"trg_picturestack_drop_when_empty"}
+_DEPENDENTS_ADDED_AFTER_0156 |= {"ix_picture_unscored"}
 
 
 def test_0156_stops_a_populated_library_reusing_deleted_ids():
@@ -2793,6 +2798,35 @@ def test_0164_turns_segment_boxes_onto_the_picture_as_shown():
         shown = ImageOps.exif_transpose(stored)
         expected[f"o{orientation}.jpg"] = list(shown.getbbox())
     assert boxes == expected
+
+
+def test_0164_downgrade_turns_the_boxes_back_and_a_second_upgrade_matches_the_first():
+    """Downgrading puts each turned box back where it was stored, so the build
+    before 0164 draws it right and upgrading again does not turn it twice.
+    """
+    stored_box = [5, 3, 17, 9]
+    photo = dict(format="JPEG", is_video=0, width=40, height=24)
+    pictures = {f"o{o}.jpg": dict(photo, orientation=o) for o in range(1, 9)}
+    pictures["turned.tif"] = dict(photo, format="TIFF", orientation=6)
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        _seed_segment_boxes(db_path, pictures, stored_box)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        turned = _segment_boxes(db_path)
+
+        down = run_alembic(
+            ["downgrade", _REVISION_BEFORE_BOX_TURN], db_url, MIGRATIONS_DIR
+        )
+        assert down.returncode == 0, down.stderr
+        assert _segment_boxes(db_path) == dict.fromkeys(pictures, stored_box)
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+        assert _segment_boxes(db_path) == turned
 
 
 def test_0164_leaves_a_segment_row_with_no_box_alone():

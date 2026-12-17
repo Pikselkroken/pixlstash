@@ -23,6 +23,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.service.user_settings_utils import apply_user_config_patch
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
 
 def _solid_image(w, h, colour=(120, 60, 200)):
@@ -235,6 +236,7 @@ def test_thumbnail_mode_blank_resets_to_square():
 class _FakeDB:
     def __init__(self, image_root):
         self.image_root = image_root
+        self.unprocessable_images = UnprocessableImageRegistry()
 
 
 def _in_root(tmp_path):

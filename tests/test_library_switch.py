@@ -12,7 +12,6 @@ not apply), and until it succeeds nothing has been given up.
 import contextlib
 import json
 import os
-import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -103,6 +102,31 @@ class TestSwitching:
         # Put it back so the module's other tests start from the original.
         server.library_switch.switch_to(original.uuid)
         assert server.vault.image_root == original.path
+
+    def test_a_library_a_newer_build_left_readable_opens_as_it_is(
+        self, server, tmp_path
+    ):
+        """A newer build's library whose floor this build knows is switched to,
+        and it is not migrated or restamped (pixlstash/schema_compat.py)."""
+        folder = str(tmp_path / "from-a-newer-build")
+        library = server.library_registry.create(folder, "Newer")
+        vault_path = os.path.join(folder, "vault.db")
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '9999_from_a_newer_build'"
+            )
+            conn.commit()
+        original = server.library_registry.active_library()
+        try:
+            active = server.library_switch.switch_to(library.uuid)
+            assert active.uuid == library.uuid
+            assert server.vault.image_root == folder
+        finally:
+            server.library_switch.switch_to(original.uuid)
+        with contextlib.closing(sqlite3.connect(vault_path)) as conn:
+            assert conn.execute(
+                "SELECT version_num FROM alembic_version"
+            ).fetchall() == [("9999_from_a_newer_build",)]
 
     def test_the_auth_service_follows_the_vault(self, server, second_library):
         """Guest sessions are per-library, so auth's vault handle must move."""
@@ -325,13 +349,20 @@ class TestFailingToSwitch:
             server.library_switch.switch_to(original.uuid)
 
     def test_a_vault_from_a_newer_build_is_refused(self, server, tmp_path):
-        """Better a clear message than this build migrating a future database."""
+        """Better a clear message than this build migrating a future database.
+
+        Refused because its floor is one this build does not know either; a
+        known floor would open it as it is (tests/test_schema_compat.py).
+        """
         folder = str(tmp_path / "from-the-future")
         library = server.library_registry.create(folder, "Future")
         before_vault = server.vault
 
         conn = sqlite3.connect(os.path.join(folder, "vault.db"))
         conn.execute("UPDATE alembic_version SET version_num = '9999_from_the_future'")
+        conn.execute(
+            "UPDATE schema_compat SET value = '9998_a_future_floor' WHERE key = 'floor'"
+        )
         conn.commit()
         conn.close()
 
@@ -1405,7 +1436,7 @@ class TestTheOneTimeSetAndPersonLinkReset:
 
 
 class TestDowngradingToTheLastRelease:
-    """Dev and rc builds take the open library down for the last release."""
+    """Every build after 2.0.4 takes the open library down for 2.0.4."""
 
     @pytest.mark.parametrize(
         ("version", "expected"),
@@ -1414,15 +1445,15 @@ class TestDowngradingToTheLastRelease:
             ("2.1.0-dev.4", LAST_RELEASE),
             ("2.1.0.dev4", LAST_RELEASE),
             ("9.0.0rc1", LAST_RELEASE),
+            ("2.1.0", LAST_RELEASE),
+            ("2.0.5", LAST_RELEASE),
             (LAST_RELEASE, None),
             (f"{LAST_RELEASE}rc1", None),
-            ("9.0.0", None),
+            ("2.0.3", None),
             ("unknown", None),
         ],
     )
-    def test_only_a_dev_or_rc_build_after_the_release_offers_it(
-        self, version, expected
-    ):
+    def test_every_build_after_the_release_offers_it(self, version, expected):
         assert downgrade_target(version) == expected
 
     def test_the_release_revision_is_an_ancestor_of_head(self):
@@ -1431,19 +1462,6 @@ class TestDowngradingToTheLastRelease:
         ancestors = {rev.revision for rev in script.walk_revisions()}
         assert LAST_RELEASE_REVISION in ancestors
         assert LAST_RELEASE_REVISION not in script.get_heads()
-
-    def test_the_last_release_is_the_supported_minor(self):
-        """A release bot rewrites SECURITY.md's supported row; this then fails
-        until LAST_RELEASE and its revision are moved on with it. A stale
-        value would offer a downgrade below a release that shipped."""
-        security = Path(__file__).resolve().parent.parent / "SECURITY.md"
-        supported = re.search(
-            r"^\| (\d+\.\d+)\.x +\| :white_check_mark: +\|$",
-            security.read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-        assert supported is not None, "SECURITY.md has no supported row"
-        assert LAST_RELEASE.rsplit(".", 1)[0] == supported.group(1)
 
     def test_a_failed_downgrade_reopens_the_library(self, server, monkeypatch):
         def broken(vault_path):

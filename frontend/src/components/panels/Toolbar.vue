@@ -686,6 +686,8 @@ const sortRowOptions = computed(() =>
   filteredSortOptions.value.map((opt) => ({
     id: opt.value,
     label: opt.label,
+    // The Guide rings one order by it (catalogue.js).
+    testid: `sort-${opt.value}`,
   })),
 );
 

@@ -107,10 +107,12 @@ SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
 # lists its own, a video included, under ``images``.
 VHS_FILES_KEY = "gifs"
 
-# Requests that vet or link a ComfyUI go straight to the address asked.
+# Requests to a ComfyUI go straight to the address asked.
 # ``requests`` otherwise honours HTTP_PROXY / HTTPS_PROXY / ALL_PROXY from the
 # environment, and a proxy is a host nobody checked. A ``None`` value drops the
-# environment's entry for that key, so ``all`` must be named as well.
+# environment's entry for that key, so ``all`` must be named as well. Pass it
+# with ``allow_redirects=False``: a redirect followed takes the environment's
+# proxy again.
 NO_PROXY = {"http": None, "https": None, "all": None}
 
 # How many followed prompts' endings are kept for GET /workflows/runs/{id}.
@@ -399,7 +401,13 @@ def cancel_runs(run_ids: list[str]) -> int:
                 calls.insert(0, ("/interrupt", {"prompt_id": prompt_id}))
             refused = False
             for path, body in calls:
-                resp = requests.post(f"{base_url}{path}", json=body, timeout=10)
+                resp = requests.post(
+                    f"{base_url}{path}",
+                    json=body,
+                    timeout=10,
+                    allow_redirects=False,
+                    proxies=NO_PROXY,
+                )
                 if resp.status_code >= 300:
                     refused = True
                     logger.warning(
@@ -565,7 +573,9 @@ def _note_running_prompts(base_url: str) -> None:
     started on it, and through a long model load it says nothing more.
     """
     try:
-        response = requests.get(f"{base_url}/queue", timeout=30)
+        response = requests.get(
+            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -861,6 +871,8 @@ def _upload_image_to_comfyui(
                 files=files,
                 data=data,
                 timeout=30,
+                allow_redirects=False,
+                proxies=NO_PROXY,
             )
         except requests.RequestException as exc:
             logger.warning("ComfyUI upload request failed: %s", exc)
@@ -936,6 +948,8 @@ def _submit_comfyui_prompt(
             f"{base_url}/prompt",
             json=payload,
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI prompt request failed: %s", exc)
@@ -1297,6 +1311,8 @@ def _fetch_comfyui_history(base_url: str, prompt_id: str) -> dict:
         response = requests.get(
             f"{base_url}/history/{prompt_id}",
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI history request failed: %s", exc)
@@ -1423,7 +1439,9 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
     through the history read instead, which raises.
     """
     try:
-        response = requests.get(f"{base_url}/queue", timeout=30)
+        response = requests.get(
+            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -1615,6 +1633,8 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
             f"{base_url}/view",
             params=params,
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI image fetch failed: %s", exc)
@@ -2609,7 +2629,9 @@ def _comfyui_abort(base_url: str) -> dict:
     global _queue_cleared
     result = {"interrupted": False, "queue_cleared": False}
     try:
-        resp = requests.post(f"{base_url}/interrupt", timeout=10)
+        resp = requests.post(
+            f"{base_url}/interrupt", timeout=10, allow_redirects=False, proxies=NO_PROXY
+        )
         result["interrupted"] = resp.status_code < 300
         if not result["interrupted"]:
             logger.warning(
@@ -2621,7 +2643,13 @@ def _comfyui_abort(base_url: str) -> dict:
         logger.warning("ComfyUI /interrupt request failed: %s", exc)
 
     try:
-        resp = requests.post(f"{base_url}/queue", json={"clear": True}, timeout=10)
+        resp = requests.post(
+            f"{base_url}/queue",
+            json={"clear": True},
+            timeout=10,
+            allow_redirects=False,
+            proxies=NO_PROXY,
+        )
         result["queue_cleared"] = resp.status_code < 300
         if not result["queue_cleared"]:
             logger.warning(
@@ -2652,7 +2680,9 @@ def comfyui_pixlstash_scripts(base_url: str) -> set[str] | None:
     registry and git installs; ask the node for its version if that ever breaks.
     """
     try:
-        response = requests.get(f"{base_url}/extensions", timeout=5)
+        response = requests.get(
+            f"{base_url}/extensions", timeout=5, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         scripts = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -2683,7 +2713,10 @@ def comfyui_shelf_loader_current(base_url: str) -> bool | None:
     """
     try:
         response = requests.get(
-            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}", timeout=5
+            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}",
+            timeout=5,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
         response.raise_for_status()
         spec = response.json().get(PIXLSTASH_CHECKPOINT_LOADER)

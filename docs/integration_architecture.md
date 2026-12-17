@@ -1782,7 +1782,7 @@ read/write one.
 | `PATCH /libraries/{library_uuid}` | `local_owner_only` | `{ name }` → the library |
 | `DELETE /libraries/{library_uuid}` | `local_owner_only` | `{ status, library, inert_share_links }` |
 | `POST /libraries/active` | `local_owner_only` | `{ uuid }` → the library |
-| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; dev and rc builds only (`GET /version`'s `downgrade_to`) |
+| `POST /libraries/active/downgrade` | `loopback_owner_only` | no body → `{ version, library, backup }`; every build after 2.0.4 (`GET /version`'s `downgrade_to`) |
 
 **`can_manage` is the single gate the frontend reads.** The listing is
 `owner_only` so the Settings tab renders for any owner; every management verb is
@@ -2348,22 +2348,27 @@ backend §8.3.
 ```
 Layer = { id, character_id, name, kind: "moles"|"freckles"|"blemishes",
           set_ids: [set id...],                 // [] = Not in a set
-          amount, nose, size, uneven, colour,   // freckles only
-          colour_swatches: ["#rrggbb" x 101],   // freckles only: the colour dial's mark per 0.01 step
+          amount, nose, size, uneven, colour, edges, paler,   // freckles only
+          sizes_mm, darkness, colours,          // freckles only: [low, high] ends
+          colour_swatches: ["#rrggbb" x 251],   // freckles only: the colour dial's mark per 0.01 step, 0 to 2.5
           moles: [{id, u, v, d_mm, part}],      // moles only
           blemishes: [{id, kind, u, v, d_mm, seed, part}], seed,   // blemishes only
+          light_angle,                          // blemishes only: degrees; null on a layer saved before it
           created_at, updated_at }
 Set   = { id, character_id, name, colour: int,  // index into the set palette
           layers: [{layer_id, strength}],       // display order
           created_at, updated_at }
 Limits = { strength: {freckles: [min,max,default], moles: [...], blemishes: [...]},
-           freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...]},
+           freckles: {amount: [...], nose: [...], size: [...], uneven: [...], colour: [...], edges: [...], paler: [...],
+                      sizes_mm: [min, max, [low, high]], darkness: [...], colours: [...]},
+           freckle_presets: {subtle: {...}, mild: {...}, medium: {...}, full: {...}},   // slider values; medium = defaults
+           blemishes: {light_angle: [...]},
            moles_d_mm: [min, max, default], max_moles, max_blemishes,
            blemish_count: [min, max, default] }
 ```
 
 `part` is a plain name for where a mark sits. Strength and dial ranges are the
-core's (`STRENGTH_LIMITS`, `FRECKLE_LIMITS`), and they are returned, not
+core's (`STRENGTH_LIMITS`, `FRECKLE_LIMITS`, `BLEMISH_LIMITS`), and they are returned, not
 repeated by the client. A mole's `d_mm` is a diameter in mm of skin.
 
 **Routes** (all under `/api/v1`; reads are character-scoped, writes owner only,
@@ -2376,10 +2381,10 @@ the preview and the face map picture-scoped; see `authz-coverage-matrix.md`)
 | PATCH | `/characters/{character_id}/skin-detail/sets/{set_id}` | Set. Body `{name?, colour?, layers?: [{layer_id, strength}]}`; `layers` replaces the list |
 | DELETE | `/characters/{character_id}/skin-detail/sets/{set_id}?delete_layers=true\|false` | `{deleted_set, deleted_layers: [ids]}`; `true` also deletes layers used by no other set |
 | POST | `/characters/{character_id}/skin-detail/layers` | 201 Layer. Freckles and blemishes take an optional `seed`; a freckle map is made on the server from stored numbers in about a second, with no picture. Optional `set_id` adds the layer to that set at the kind's default strength |
-| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, size?, uneven?, colour?, moles?, count?, reshuffle?}` |
+| PATCH | `/characters/{character_id}/skin-detail/layers/{layer_id}` | Layer. Body `{name?, amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?, moles?, count?, reshuffle?, light_angle?}` (the three ends are `[low, high]`). A blemish layer saved before the light rule takes it when `light_angle` is set |
 | POST | `/characters/{character_id}/skin-detail/layers/{layer_id}/copy` | 201 Layer. Body `{name?, replace_in_set?: set id}` |
 | DELETE | `/characters/{character_id}/skin-detail/layers/{layer_id}` | 204; the layer's map file goes too |
-| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?}` (freckles), `{moles: [{u, v, d_mm}]}` or `{count}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
+| POST | `/pictures/{picture_id}/skin-detail/preview` | `image/jpeg`, saved nothing. Body `{people: {"<character_id>": {set_id, strengths?, layers?, hidden?}}}`. `hidden` lists layer ids of that set left out of the drawing (the eye in a layer row); the plugin's `people` parameter takes it too. `layers` maps a layer id in that set to its unsaved settings, drawn as if saved: `{amount?, nose?, size?, uneven?, colour?, edges?, paler?, sizes_mm?, darkness?, colours?}` (freckles), `{moles: [{u, v, d_mm}]}` (moles) or `{count?, light_angle?}` (blemishes); a setting the kind lacks or one past its limits is a 422. Headers `X-Skin-Detail-Drawn`, `X-Skin-Detail-Skipped` |
 | GET | `/pictures/{picture_id}/skin-detail/original` | `{original_id, format}`: the picture a skin-detail result was drawn on; both null for any other picture, and `original_id` null to a token that cannot see the original |
 | POST | `/pictures/{picture_id}/skin-detail/face-map` | `{face_id, bbox, to_picture: [{x, y, d_px}], to_map: [{u, v, d_mm, part}]}`. Body `{character_id, face_id?, to_picture?: [{u, v, d_mm}], to_map?: [{x, y, d_px}]}` (picture pixels) |
 
@@ -2399,7 +2404,13 @@ already on the picture (comma-separated, empty for none).
 **A run draws on the original.** `POST /pictures/plugins/skin_detail` swaps a
 skin-detail result for the picture it was drawn on before it runs, and the new
 result replaces the original's earlier results: they go to the Scrapheap (one
-undoable move), named in the answer's `replaced_picture_ids`. The preview and
+undoable move), named in the answer's `replaced_picture_ids`. An open
+lightbox drops those from its stack after it has moved to the new result, or
+declined to (`ImageGrid.runPluginWithParameters` → `Lightbox.removePictures`,
+which records the drop like a delete made there, so an undo puts it back). A
+scrapheaped result keeps its `stack_id`, but no stack read lists or counts it:
+`GET /stacks/{id}` and `GET /pictures/{id}/stack` name live members only, as
+`GET /stacks/{id}/pictures` does. The preview and
 the face map draw the picture in their path, so the client asks
 `…/skin-detail/original` first and sends them the original.
 
@@ -2560,7 +2571,7 @@ Per-type payload specifics (all carry the envelope fields above):
 |-------------|---------|---------------|--------------------|
 | `pictures_changed` | Picture metadata/score/quality updated | optional `fields: string[]` | Routed through the decision rule (§8.2). When `fields` is present and **none** of the named fields affect the SPA's current sort/filters (e.g. `["smart_score"]` under a date sort), a same-view change is applied silently or ignored. Omit `fields` for changes that may affect any view (user edits) so the SPA always reconciles. |
 | `picture_imported` | New picture entered the vault (ComfyUI, watch folder, API) | — | Slick in-place insert for the initiating tab, targeted insert for a foreign owner tab, or the **"New pictures"** pill for external imports (§8.2). |
-| `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list) |
+| `characters_changed` | Character created/updated/deleted or face reassigned | — | Refresh sidebar (character list), and the Studio's overview while the Studio is shown |
 | `tags_changed` | Tags or tag predictions changed | `picture_ids: number[]` | Bump `wsTagUpdate` so affected grid cards re-render |
 | `descriptions_changed` | Picture descriptions/captions changed | `picture_ids: number[]` | Refresh affected descriptions |
 | `plugin_progress` | Image plugin run progress; with `plugin: "ComfyUI"`, how a run ended (`status` `completed` or `failed`, `run_id` `comfyui-<prompt_id>`, `workflow_id` the workflow that ran; a `failed` one carries the sentence to show in `message`, naming the node that failed and why, and `stopped: true` when the run was interrupted or taken off ComfyUI's queue; a `completed` one carries `notice`, null or the sentence saying it made a picture the library already had, counted only for pictures imported before the run began so a watched output folder's import of the run's own file is not one) | `plugin`, `progress`, `total`, `picture_id` | Update `wsPluginProgress` for the plugin progress UI (not for `plugin: "ai-toolkit"`, a training run, whose progress is its lease's row in the Tasks tab); for a ComfyUI run `App.vue` asks `useTasksStore` for a poll at once, so the run's row goes with its ending (the row itself is `GET /workers/progress`'s `runs`), raises a failure as a notice (and a `completed` run's `notice` as an info one), and records it on its workflow (`useRunDialogStore.failures`), which the workflow's card and the Workflow tab show until it is dismissed or run again |
@@ -2586,7 +2597,7 @@ Per-type payload specifics (all carry the envelope fields above):
 
 ### 8.1 Client id & origin attribution
 
-Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). It is:
+Each browser **tab** generates one opaque id (`crypto.randomUUID()`), persisted in `sessionStorage` (survives reload; in-memory fallback in private mode). The detached Lightbox window keeps its own under another key, because `window.open` copies the opener's `sessionStorage` and one shared id hid each window's changes from the other (#3773). It is:
 
 - stored in `useWsStore` and mirrored into `apiClient.js` module scope (to dodge Pinia-init timing);
 - sent on **every mutating HTTP request** as the `X-Client-Id` header (≤200 chars — an oversized value is **dropped, not truncated**, so a crafted long value can never collide with a legitimate short one);
@@ -4258,8 +4269,8 @@ carry the whole consent and the client must show all three:
   present it as a failure.
 - `cross_volume_count` — pictures sitting across a mount point from where the
   layout would put them. **Those cannot be moved at all**: the destination is
-  claimed with `os.link` and then `os.replace`, and both refuse to cross a
-  device, so they are refused in the plan rather than attempted. They are also
+  claimed with `os.link` and then `os.replace` (on Windows, `os.rename`), and
+  each refuses to cross a device, so they are refused in the plan rather than attempted. They are also
   in `skipped_counts` as `destination_other_volume`, they are not in
   `picture_count`, and they stay exactly where they are. Non-zero is worth
   saying out loud before the run — it is the one case where "make it all match"
@@ -4516,6 +4527,14 @@ available on `/`. **Either shape must name somewhere INSIDE the folder**: a
 shape carrying a `.` or `..` segment — selects the folder root instead, the
 same refusal an out-of-tree absolute path has always got.
 
+**A `?path=` ending in `/**` takes the folder and every folder below it**
+(`PredicateFilter.file_path_prefix_predicates`, `SUBTREE_SUFFIX`), on every
+route that reads `file_path_prefix`. Without it a folder filter shows only the
+folder's own files. The Media sidebar's Folders tree sends it for a plain
+folder (#3830): the path is relative to the library root, as library pictures
+are stored, and the row's count covers the whole sub-tree. Both separators
+match between levels, for rows older code wrote with `\`.
+
 **`?face=with_face|without_face`** is the face facet, additive like
 `?stack_state=` — an absent or unrecognised value leaves
 `useFilterStore.faceBboxFilter` alone.
@@ -4583,8 +4602,10 @@ never composes a prompt: it asks the scene for one.
 | Run | `POST /workflows/run` | `inputs` filled in order from `references`, one per non-fixed picture input the pre-flight names |
 | Follow | `POST /studio/scenes/{id}/runs` | the run keys the run answered with |
 | Read | `GET /studio/scenes/{id}` | files ended runs as `takes`; `ended` says `completed`, `failed` or `lost` |
+| 3D figures | `GET /studio/figures`, `POST /studio/figures/install` (loopback owner), `POST /studio/scenes/{id}/figure-shoot` → `{job_id}`, `GET /studio/figure-shoots/{job_id}` | when the picked still workflow is the built-in *Qwen-Image 2.1 3D Figures Scene*: the server runs the whole chain (`pixlstash/studio_figures/`) and files the one finished picture as a take; the client polls the job's `state`, `step`, `notes` and reloads the scene when it ends. 409 until installed or while a shoot runs; 422 names what the scene lacks |
 | Items | `PUT`/`DELETE /studio/items/{set_id}` | a set as an outfit, location or prop; the sheet dialog calls `PUT` for each set it makes |
 | Favourites | `PUT /studio/favourites` | `{kind, item_id, favourite}` |
 | New location | `POST /character-sheets/prompt` (`kind: location`, `single: true`), run *MiniMax H3 Image T2I* (`hold`, four), then More angles from the chosen one; *Use* creates the set | the client orders the runs and makes the set; the server writes the wide prompt from the place, which the owner sees read-only and changes through the place before a draw or a redraw of the four |
-| Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot |
+| Embellish | `GET /workflows/{id}/export` of *Krea 2 Scene*, else *Qwen-Image 2.1 Sheet*, for its text encoder loader, then `POST /item-sheets/prompt/embellish` `{loader, prompt}` → `{prompt}` | offered only when the loader's `type` names a chat-LLM encoder; the server runs it through ComfyUI's Generate Text (`services/prompt_llm.py`), 409 when it cannot. The request carries an `ask_id`; while it waits the button reads *Abort*, which sends `POST /item-sheets/prompt/embellish/{ask_id}/stop` to take the prompt off ComfyUI's queue or interrupt it, and the request then answers 409 |
 | More angles | `POST /item-sheets/shots/prompt` (1-4 shots; `last_picture` for two pictures, run on *…First and Last* with `ends_on_picture` on the frames call), run *MiniMax H3 Location Shots* with its duration (the `value` of the node titled *duration*, from `GET /workflows/{id}/form-inputs`) set to the prompt's `seconds`, `POST /item-sheets/shots`, run *MiniMax H3 Restore a Frame* per frame (`hold`), `POST /item-sheets/shots/check` | the client orders the runs; the server writes the prompt, finds the frames and checks the views |
+| More angles, Qwen-Image 2.1 | `POST /item-sheets/turns` (`sides`: `left`, `right` or both; no timeout, the first call reads the camera), then run *Qwen-Image 2.1 Location Turn* (`hold`) on each turned picture it imported | the server turns the picture; the client runs the outpaints, keeps the views and sends the turned pictures to the Scrapheap |

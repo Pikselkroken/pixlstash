@@ -17,8 +17,10 @@
     :textUpdate="wsStore.wsTextUpdate"
     :orientationUpdate="wsStore.wsOrientationUpdate"
     :facesUpdate="wsStore.wsFacesUpdate"
+    :stackUpdate="wsStore.wsStackUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
+    :stackColorFor="getStackCardColor"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
     :in-scrapheap="isScrapheapView"
@@ -173,6 +175,7 @@
       @rotate-left="rotateSelectedPictures(ROTATE_CCW)"
       @rotate-right="rotateSelectedPictures(ROTATE_CW)"
       @open-with="openPictureInApp"
+      @show-in-folder="showPictureInFolder"
     />
 
     <!-- ── Lightbox context menu ─────────────────────
@@ -206,6 +209,7 @@
       @remove-from-group="handleLightboxScrapheapRestore"
       @use-as-input="runWorkflowOnPicture"
       @open-with="openPictureInApp"
+      @show-in-folder="showPictureInFolder"
     />
 
     <!-- ── New person from the context menu (#645) ─────────────
@@ -605,6 +609,8 @@
             {
               'image-card-stack-expanded': isStackExpandedForImage(img),
               'image-card-stack-reorder-target': isStackReorderTarget(img),
+              'image-card-stack-add-target':
+                img.id != null && stackAddHoverId === String(img.id),
               'image-card-stack-reorder-left': isStackReorderTargetSide(
                 img,
                 'left',
@@ -762,7 +768,7 @@
                   type="button"
                   class="thumbnail-reference-badge thumbnail-badge"
                   :aria-label="`Open reference location for ${imageCardAriaLabel(img)}`"
-                  @click.stop="openReferenceLocation(img.id)"
+                  @click.stop="showPictureInFolder(img.id)"
                 >
                   <Tooltip
                     :text="img.file_path || 'Reference picture'"
@@ -1331,6 +1337,7 @@ import {
   watch,
   nextTick,
   onUnmounted,
+  toRaw,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
@@ -1368,6 +1375,7 @@ import {
 } from "../../composables/useBottomAnchor";
 import { FLOATING_BOTTOM_GAP_PX } from "../../utils/floatingBottom";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
+import { SKIN_DETAIL } from "../../utils/skinDetail";
 import { markEnd, markStart } from "../../utils/perfMarks";
 import { useScopedNotice } from "../../composables/useScopedNotice";
 import { buildPurgeBadge } from "../../utils/retention.js";
@@ -1436,6 +1444,7 @@ import {
   appendShareToken,
   isReadOnly,
   newOperationBatchId,
+  onSessionReset,
 } from "../../utils/apiClient";
 import {
   getPictureMetadata,
@@ -1546,6 +1555,7 @@ import {
   selectNewestStackMember,
   shouldShowStackBadge,
 } from "../../utils/stack.js";
+import { changedOnlyAt } from "../../utils/gridSelection.js";
 import { useVirtualScroll } from "../../composables/useVirtualScroll.js";
 import {
   rowOfIndex,
@@ -2018,7 +2028,10 @@ async function fetchAvailablePlugins() {
   try {
     const body = await listPicturePlugins();
     const plugins = Array.isArray(body?.plugins) ? body.plugins : [];
-    availablePlugins.value = plugins.filter((plugin) => plugin && plugin.name);
+    // Skin detail is hidden while it is not ready (SKIN_DETAIL).
+    availablePlugins.value = plugins.filter(
+      (plugin) => plugin && plugin.name && (SKIN_DETAIL || plugin.name !== "skin_detail"),
+    );
   } catch (err) {
     console.warn("Failed to load image plugins:", err);
     availablePlugins.value = [];
@@ -2125,6 +2138,8 @@ async function runPluginWithParameters(
     const createdIds = Array.isArray(res?.created_picture_ids)
       ? res.created_picture_ids
       : [];
+    // The lightbox's move to the new picture, if it makes one.
+    let shown = null;
     // A deterministic filter re-run produces a byte-identical output, which the
     // importer correctly refuses as a duplicate. Nothing is created and nothing
     // moves on screen, so without this the run is indistinguishable from one
@@ -2161,7 +2176,7 @@ async function runPluginWithParameters(
         const newest = newIds[newIds.length - 1];
         if (lightboxOpen.value && compare) {
           // Taken only while the reader is still on the source picture.
-          lightboxRef.value?.showRunResult?.(
+          shown = lightboxRef.value?.showRunResult?.(
             newest,
             shownId ?? pictureIds[0],
             null,
@@ -2169,9 +2184,28 @@ async function runPluginWithParameters(
         } else if (lightboxOpen.value) {
           // Through the lightbox, not the URL alone: the new picture is in
           // neither of its lists yet, and a bare move would find nothing.
-          lightboxRef.value?.showPicture?.(newest);
+          shown = lightboxRef.value?.showPicture?.(newest);
         }
       }
+    }
+    // Skin detail sends the results it replaced to the Scrapheap. The open
+    // lightbox still holds them as stack members, which hides its stack
+    // arrows while the stack's count disagrees. Dropped after the lightbox
+    // has moved to the new picture (or declined to), so dropping the one on
+    // screen does not step away from it first.
+    const replacedIds = Array.isArray(res?.replaced_picture_ids)
+      ? res.replaced_picture_ids
+      : [];
+    if (lightboxOpen.value && replacedIds.length) {
+      void Promise.resolve(shown)
+        .catch((err) =>
+          console.warn(`Could not show the new picture ${createdIds}:`, err),
+        )
+        .then(() => {
+          if (lightboxOpen.value) {
+            lightboxRef.value?.removePictures?.(replacedIds);
+          }
+        });
     }
     preserveScrollOnNextFetch.value = true;
     debouncedFetchAllGridImages();
@@ -4327,6 +4361,7 @@ async function deleteSelected(
   idsOverride = null,
   moveTo = null,
   expandedStacks = null,
+  lightboxDelete = null,
 ) {
   const scoped = Array.isArray(idsOverride) && idsOverride.length > 0;
   const baseIds = scoped ? idsOverride : selectedImageIds.value;
@@ -4434,12 +4469,21 @@ async function deleteSelected(
     noticeStore.info(`Moving to ${moveTo.name}…`, { key: "pictures-move" });
   }
 
+  // The lightbox can advance once stack membership and local locks are known.
+  if (lightboxDelete) {
+    if (lightboxDelete.cancelled) return [];
+    lightboxDelete.preview(idsToRemove);
+    await lightboxDelete.previous;
+    if (lightboxDelete.cancelled) return [];
+  }
+
   // Retain confirmed successes if a later chunk fails or loses its response.
   // Named by the server, never inferred from a missing skip/failure outcome.
   const movedIds = new Set();
   // A delete chunk commits as one operation and names only what it skipped,
   // so an answered chunk's other ids are confirmed deleted.
   const deletedIds = new Set();
+  let chunk;
   try {
     // Soft-delete via the bulk endpoint instead of one DELETE per id, which
     // floods the browser/Electron per-host connection pool on large selections
@@ -4461,10 +4505,11 @@ async function deleteSelected(
     // One selection remains one undo batch across request chunks.
     const batchId = newOperationBatchId();
     for (let i = 0; i < idsToRemove.length; i += BULK_DELETE_CHUNK) {
-      const chunk = idsToRemove.slice(i, i + BULK_DELETE_CHUNK);
+      chunk = idsToRemove.slice(i, i + BULK_DELETE_CHUNK);
       const resp = moveTo
         ? await movePicturesToLibrary(chunk, moveTo.uuid, batchId)
         : await deletePictures(chunk, batchId);
+      if (lightboxDelete?.cancelled) return [];
       const skipped = resp?.skipped_locked;
       if (Array.isArray(skipped)) {
         for (const id of skipped) skippedLocked.add(String(id));
@@ -4551,6 +4596,16 @@ async function deleteSelected(
     }
     return removedIds;
   } catch (err) {
+    if (lightboxDelete?.cancelled) {
+      // Keep the failure diagnosable without logging the old request headers
+      // or reconciling its results into the new session.
+      console.warn("Lightbox delete failed after session reset", {
+        ids: chunk,
+        error: err?.code ?? err?.name,
+        status: err?.response?.status,
+      });
+      return [];
+    }
     console.error(moveTo ? "Move to library failed" : "Bulk delete failed", err);
     // Earlier chunks may have committed, and even the failed request may have
     // committed before its response was lost: re-read the grid and sidebar
@@ -6034,16 +6089,21 @@ async function confirmRestoreScrapheap() {
   }
 }
 
-async function openReferenceLocation(picId) {
+// A reference tile's folder button and Show in folder in both context menus.
+// The reasons match the rail's Show in folder: 403 is a page opened from
+// another machine, 404 a file gone since it was imported.
+async function showPictureInFolder(picId) {
   try {
     await openPictureLocation(picId);
   } catch (err) {
-    // Was a silent ignore ("the OS might not support it"), which left a click
-    // doing nothing with no explanation. The cause is worth stating: it is
-    // usually a headless/remote server with no desktop file manager.
+    const status = err?.response?.status;
     console.warn(`Failed to open the location of picture ${picId}`, err);
     noticeStore.warning(
-      "Couldn't open that folder - the server has no desktop file manager.",
+      status === 403
+        ? "A file manager opens on the machine running PixlStash, so this only works when you are sitting at it."
+        : status === 404
+          ? "That file is not where PixlStash last saw it."
+          : "Couldn't open that folder - the machine running PixlStash has no desktop file manager.",
       { key: "open-location" },
     );
   }
@@ -6979,6 +7039,7 @@ const {
   dragOverlayVisible,
   dragOverlayMessage,
   isDragSourceImage,
+  dragSourceImageIds,
   stackReorderDrag,
   stackReorderHoverId,
   stackReorderHoverSide,
@@ -7200,6 +7261,7 @@ const {
   mapGridImages,
   getStackRunMark,
   getStackMatHue,
+  getStackCardColor,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
   refreshExpandedStacksAfterFetch,
@@ -7210,6 +7272,7 @@ const {
   prefetchStackMembers,
   emitStackStats,
   syncExpandAllStacksFromFetchedImages,
+  stackAddHoverId,
   handleStackReorderDragOver,
   handleStackReorderDragLeave,
   handleStackReorderDrop,
@@ -7240,6 +7303,7 @@ const {
     preserveScrollOnNextFetch,
     loadFoldsStacks,
     imagesLoading,
+    dragSourceImageIds,
   },
   props,
   emit,
@@ -7805,7 +7869,7 @@ function fetchThumbnailsForRangeNow(start, end, reason = "manual-now") {
   void fetchThumbnailsBatch(safeStart, safeEnd, { reason, force: true });
 }
 
-function _resetGridState() {
+function _resetGridState({ keepSelection = false } = {}) {
   gridReady.value = false;
   emptyStateDelayPassed.value = false;
   resetThumbnailState();
@@ -7814,9 +7878,53 @@ function _resetGridState() {
   expandedStackIds.value = new Set();
   expandedStackMembers.value = new Map();
   expandedStackLoading.value = new Set();
-  selectedImageIds.value = [];
-  lastSelectedImageId.value = null;
+  if (!keepSelection) {
+    selectedImageIds.value = [];
+    lastSelectedImageId.value = null;
+  }
+  // The keyboard cursor is a grid index, and the grid is about to be rebuilt.
+  // Arrow keys start again from the first selected picture.
+  cursorIdx.value = null;
   initialRender.value = true;
+}
+
+// The view watcher's sources that only reorder the same pictures: the sort,
+// its direction and the person a "Similarity to" sort compares against.
+const SORT_ONLY_WATCH_INDICES = [10, 11, 12];
+
+/**
+ * After a new sort (#3823): drop selected pictures the rebuilt grid does not
+ * show, such as members of a stack the reset closed, so an action on the
+ * selection never reaches a picture the user cannot see. Then bring the
+ * chosen picture into view at its new place, with the keyboard cursor on it.
+ */
+function followSelectionAfterSort({ reveal = true } = {}) {
+  const shown = gridCardById.value;
+  const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
+  if (kept.length !== selectedImageIds.value.length) {
+    selectedImageIds.value = kept;
+  }
+  if (
+    lastSelectedImageId.value != null &&
+    !shown.has(String(lastSelectedImageId.value))
+  ) {
+    lastSelectedImageId.value = null;
+  }
+  if (!reveal || !kept.length) return;
+  // The picture last clicked, else the first selected one in the new order.
+  const keptIds = new Set(kept.map(String));
+  const anchor = lastSelectedImageId.value;
+  const idx = allGridImages.value.findIndex((img) =>
+    anchor != null
+      ? String(img?.id) === String(anchor)
+      : keptIds.has(String(img?.id)),
+  );
+  if (idx < 0) return;
+  cursorIdx.value = idx;
+  void nextTick(() => {
+    scrollCursorIntoView(idx, { center: true });
+    recalculateVisibleRange();
+  });
 }
 
 watch(
@@ -7869,7 +7977,12 @@ watch(
       dropSearchesForViewChange(next[0], next[1]);
     }
     if (scrollWrapper.value) scrollWrapper.value.scrollTop = 0;
-    _resetGridState();
+    // A new sort mostly shows the same pictures in a new order, so the
+    // selection stays, and the pictures it no longer shows drop out of it once
+    // the grid is rebuilt (a "Similarity to" sort can show fewer). Anything
+    // else here starts again with nothing selected.
+    const sortOnly = changedOnlyAt(next, prev, SORT_ONLY_WATCH_INDICES);
+    _resetGridState({ keepSelection: sortOnly });
     updateSelectedGroupName();
     // The counts read only the person, the sets and the project (indices 0-2,
     // 7 and 8); a set-overlap view's count is written by the grid fetch below.
@@ -7877,7 +7990,20 @@ watch(
       fetchAllPicturesCount();
     }
     debouncedFetchAllGridImages.cancel();
-    fetchAllGridImages({ force: true, showProgress: true });
+    const fetchKey = buildGridFetchKey();
+    const fetched = fetchAllGridImages({ force: true, showProgress: true });
+    if (sortOnly) {
+      fetched.then((result) => {
+        // A newer view change owns the grid now, and it prunes or clears the
+        // selection itself. Under the lightbox the rows wait until it closes,
+        // and closing it selects the picture it ended on.
+        if (fetchKey !== buildGridFetchKey() || lightboxOpen.value) return;
+        // A failed load still prunes, to what it left on screen.
+        if (result?.success || result?.error) {
+          followSelectionAfterSort({ reveal: result.success === true });
+        }
+      });
+    }
   },
 );
 
@@ -8686,8 +8812,11 @@ async function fetchThumbnailsBatch(start, end, meta = {}) {
 function unloadedRenderWindow() {
   let start = Math.max(0, renderStart.value);
   let end = Math.min(allGridImages.value.length, renderEnd.value);
+  // Read once, not through the reactive proxy at every slot: the scan runs on
+  // each scroll step, over one range per batch loaded so far.
+  const ranges = toRaw(loadedRanges.value);
   const loadedAt = (slot) =>
-    loadedRanges.value.some(([from, to]) => slot >= from && slot < to);
+    ranges.some(([from, to]) => slot >= from && slot < to);
   while (start < end && loadedAt(start)) start++;
   while (end > start && loadedAt(end - 1)) end--;
   if (start >= end || rangeCovers(pendingRanges, start, end)) return null;
@@ -8980,39 +9109,62 @@ function openLightboxSegmentDialog() {
   segmentDialogOpen.value = true;
 }
 
-// One lightbox delete at a time: a held Delete steps through the pictures it
-// has been shown, never ahead of them on queued key repeats.
-let lightboxDeleteBusy = false;
+// Explicit gestures can advance immediately. Keep writes in order for Undo,
+// and never queue auto-repeats or a second delete of the last visible picture.
+const pendingLightboxDeletes = new Set();
+let lightboxDeleteTail = Promise.resolve();
 
-/**
- * Delete the picture on screen and move on to the next one (#2346). The tile
- * behind leaves the grid the same way a grid delete's does, and the lightbox's
- * receipt carries the Undo.
- * @param {Object} [img] - the picture; the context menu's by default.
- * @param {{repeat?: boolean, ids?: Array}} [options] - `repeat` from a key
- *   held down; `ids` in place of `img`, the filmstrip menu's picks.
- */
 async function handleLightboxDelete(img = lightboxCtxImage.value, options) {
-  const ids = options?.ids ?? (img?.id == null ? [] : [img.id]);
-  if (!ids.length || lightboxDeleteBusy) return;
-  // Delete forever asks first: a held key must not open its confirm again the
-  // moment it is cancelled.
-  if (isScrapheapView.value && (options?.repeat || deleteForeverOpen.value)) {
+  const requested = options?.ids ?? (img?.id == null ? [] : [img.id]);
+  if (!requested.length) return;
+  if (isScrapheapView.value) {
+    // Delete forever only advances after confirmation.
+    if (
+      !options?.repeat &&
+      !deleteForeverOpen.value &&
+      !deleteForeverLoading.value
+    ) {
+      await deleteSelected(requested);
+    }
     return;
   }
-  lightboxDeleteBusy = true;
+  if (options?.repeat && pendingLightboxDeletes.size) return;
+  const ids = requested.filter((id) => !pendingLightboxDeletes.has(String(id)));
+  if (!ids.length) return;
+  for (const id of ids) pendingLightboxDeletes.add(String(id));
+
+  const previous = lightboxDeleteTail;
+  let release;
+  const done = new Promise((resolve) => {
+    release = resolve;
+  });
+  lightboxDeleteTail = previous.then(() => done);
+  let clearPreview;
+  const gesture = {
+    previous,
+    cancelled: false,
+    preview(resolved) {
+      clearPreview = lightboxRef.value?.previewDelete?.(resolved);
+    },
+  };
+  const unregister = onSessionReset(() => {
+    gesture.cancelled = true;
+  });
   try {
-    // Scoped to this picture (idsOverride). In the Scrapheap this only opens
-    // the Delete-forever confirm, and `runScrapheapSelectionPurge` moves on
-    // once it is confirmed.
     const removed = await deleteSelected(
       ids,
       null,
       lightboxRef.value?.expandedStackIds?.(),
+      gesture,
     );
-    if (removed.length) leaveDeletedLightboxPictures(removed);
+    if (!gesture.cancelled && removed.length) {
+      leaveDeletedLightboxPictures(removed);
+    }
   } finally {
-    lightboxDeleteBusy = false;
+    clearPreview?.();
+    unregister();
+    for (const id of ids) pendingLightboxDeletes.delete(String(id));
+    release();
   }
 }
 

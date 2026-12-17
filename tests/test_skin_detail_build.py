@@ -12,8 +12,10 @@ import cv2
 import numpy as np
 import pytest
 
+from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import layers as L
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.skin_detail.apply import (
     FaceLandmarks,
@@ -38,6 +40,16 @@ def _map_mm_per_px():
 PAD = (
     150  # the picture is padded this much so there is picture outside the face to check
 )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _no_hair():
+    """The face parser is a 53 MB download; the synthetic picture has no hair for it to find."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            A, "parse_hair", lambda img, face, classes: np.zeros(img.shape[:2], bool)
+        )
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -165,9 +177,11 @@ def test_freckle_maps_shapes_and_fields(scene):
         scene["lab"], scene["ext"][G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP]
     )
     f = scene["fields"]
-    assert f["amount"] == 0.24 and f["nose"] == 0.3
+    # A new layer starts at the Medium look measured on real faces.
+    medium = L.FRECKLE_PRESETS["medium"]
+    assert {k: f[k] for k in medium} == medium
     # A new layer starts with the freckles' newer look: bigger, uneven and browner than a layer saved before.
-    assert (f["size"], f["uneven"], f["colour"]) == (0.5, 0.5, 0.6)
+    assert (f["size"], f["uneven"], f["colour"]) == (0.4, 0.5, 0.6)
     assert set(f["seeds"]) == {"nose", "face", "face_thin", "map_thin"}
     assert all(isinstance(v, int) and v >= 0 for v in f["seeds"].values())
     assert f["map"] == {"master_blur_map_px": 1.422}
@@ -193,40 +207,48 @@ def test_the_map_has_freckles_on_a_zero_mean_skin(scene):
 
 
 def test_the_placement_grid_puts_the_freckles_where_it_says(scene):
-    # Per grid cell with skin, the share of skin in a dark spot follows the stored grid. A transposed or flipped
-    # grid would follow its own copy instead (seed 5: 0.85 against the grid, at most 0.60 against a flip).
+    # Per grid cell with skin, the share of skin in a dark spot, over four seeds, follows the stored grid (the
+    # density measured on real faces). A transposed or upside-down grid would follow its own copy instead (0.54
+    # against the grid, at most 0.13 against those). The grid is its own mirror image: the measured density was
+    # folded left onto right.
     grid = np.asarray(B.program()["grid"]["dots"])
     n = grid.shape[0]
     c = G.MAP // n
     skin = SM.skin_mask() > 0.5
-    dark = cv2.GaussianBlur(scene["lab"][..., 0], (0, 0), 1.5) < -2.5
-    rate = np.full((n, n), np.nan)
-    for i in range(n):
-        for j in range(n):
-            sl = (slice(i * c, (i + 1) * c), slice(j * c, (j + 1) * c))
-            if skin[sl].mean() > 0.5:
-                rate[i, j] = dark[sl][skin[sl]].mean()
+    rate = np.zeros((n, n))
+    for seed in (5, 6, 7, 8):
+        lab = scene["lab"] if seed == 5 else B.freckle_maps(seed)[0]
+        dark = cv2.GaussianBlur(lab[..., 0], (0, 0), 1.5) < -2.5
+        for i in range(n):
+            for j in range(n):
+                sl = (slice(i * c, (i + 1) * c), slice(j * c, (j + 1) * c))
+                rate[i, j] += (
+                    dark[sl][skin[sl]].mean() if skin[sl].mean() > 0.5 else np.nan
+                )
     ok = ~np.isnan(rate)
 
     def corr(g):
         return float(np.corrcoef(g[ok], rate[ok])[0, 1])
 
-    others = [corr(grid.T), corr(grid[:, ::-1]), corr(grid[::-1])]
-    assert corr(grid) > 0.5 and corr(grid) > max(others) + 0.2, (corr(grid), others)
+    others = [corr(grid.T), corr(grid[::-1])]
+    assert corr(grid) > 0.45 and corr(grid) > max(others) + 0.2, (corr(grid), others)
 
 
-def _applied(scene, tmp_path):
-    """The scene's picture with its freckle maps saved, reloaded and applied the way the plugin applies them."""
+def _applied(scene, tmp_path, amount=None, nose=None, texture_l=None):
+    """The scene's picture with its freckle maps saved, reloaded and applied the way the plugin applies them.
+    texture_l: None, or the haze's skin texture in its place."""
     path = tmp_path / "freckles.npz"
     sha = save_maps(path, scene["lab"], scene["ext"])
     f = scene["fields"]
     layer = new_layer(
         "freckles",
-        amount=f["amount"],
-        nose=f["nose"],
+        amount=f["amount"] if amount is None else amount,
+        nose=f["nose"] if nose is None else nose,
         seeds=f["seeds"],
         map=dict(sha256=sha, master_blur_map_px=f["map"]["master_blur_map_px"]),
     )
+    if texture_l is not None:
+        layer["draw"]["haze"]["texture_l"] = texture_l
     check_layer(layer)
     return apply(
         scene["img"], [scene["lm"]], [StackEntry(layer, 1.0, load_maps(path, sha))]
@@ -246,6 +268,30 @@ def test_an_applied_map_changes_the_face_and_nothing_far_from_it(scene, tmp_path
     )
     assert far.sum() > 1000, far.sum()
     assert np.array_equal(out[far], img[far])
+
+
+def test_a_freckle_layer_lightens_the_skin_only_by_its_texture(scene, tmp_path):
+    # The map is high-passed; drawn whole, its lighter half was a crust of pale flecks between the freckles. Only
+    # the haze's skin texture may lighten, and only a little.
+    def lightened(texture_l):
+        out, _ = _applied(scene, tmp_path, amount=40.0, texture_l=texture_l)
+        lab = [
+            cv2.cvtColor(x, cv2.COLOR_BGR2LAB)[..., 0].astype(int)
+            for x in (out, scene["img"])
+        ]
+        return lab[0] - lab[1]
+
+    assert lightened(0.0).max() <= 1
+    textured = lightened(None)
+    # OpenCV's 8-bit L is L* x 2.55: at most about 2.5 L* lighter, on under 1 % of the picture.
+    assert 1 < textured.max() <= 6 and (textured > 1).mean() < 0.01
+
+
+def test_a_freckle_layer_at_no_amount_leaves_the_skin_as_it_was(scene, tmp_path):
+    # The map's grain between the dots once drew at every amount: a crust that came and went with the layer.
+    out, report = _applied(scene, tmp_path, amount=0.0, nose=0.0)
+    assert len(report.drawn) == 1 and not report.skipped
+    assert np.array_equal(out, scene["img"])
 
 
 @pytest.mark.parametrize("seed", [-2, 1.5, True, "3"])

@@ -510,6 +510,15 @@
   right: -3px;
 }
 
+/* A stack that takes the pictures being dragged (#3324): the drop ring the
+   sidebar's folder targets use, inset over the hover wash, on the container's
+   overlay layer as the focus ring is. */
+.image-card-stack-add-target .thumbnail-container::after {
+  opacity: 1;
+  background: var(--hover-wash);
+  box-shadow: inset 0 0 0 var(--focus-width) var(--focus-stroke);
+}
+
 .selection-overlay {
   position: absolute;
   inset: 0;

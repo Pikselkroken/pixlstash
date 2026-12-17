@@ -30,7 +30,9 @@ from . import geometry as G
 from .colour import EPS, NoEdgesError, edge_sigma, lin64, srgb
 from .layers import (
     BLEMISH_KINDS,
+    BLEMISH_LIMITS,
     FRECKLE_LIMITS,
+    FRECKLE_RANGES,
     KINDS,
     MAX_BLEMISHES,
     MAX_MOLES,
@@ -39,8 +41,13 @@ from .layers import (
     draw_blemishes,
     draw_freckles,
     default_rule,
+    hairline_row,
+    keep_on_skin,
+    fade_in_nostrils,
+    NOT_SKIN_CLASSES,
     draw_moles,
     freckle_dials,
+    light_angle,
 )
 
 logger = logging.getLogger(__name__)
@@ -144,9 +151,14 @@ def check_layer(layer):
         raise ValueError(f"layer schema {layer.get('schema')!r} is not {LAYER_SCHEMA}")
     rule = layer.get("draw")
     shape = RULES[kind]
-    if kind == "freckles" and isinstance(rule, dict) and "dials" not in rule:
-        # Saved before the size, uneven and colour dials: those draw at FRECKLE_LEGACY with today's numbers.
-        shape = {k: v for k, v in shape.items() if k != "dials"}
+    if kind == "freckles" and isinstance(rule, dict):
+        # Saved before the size, uneven and colour dials (they draw at FRECKLE_LEGACY with today's numbers), or
+        # before the centre rule or the hairline fade (drawn as it was then).
+        late = {"dials", "centre", "hairline", "measured", "haze", "bunch"} - set(rule)
+        shape = {k: v for k, v in shape.items() if k not in late}
+    if kind == "blemishes" and isinstance(rule, dict) and "light" not in rule:
+        # Saved before the light rule: drawn as it was then.
+        shape = {k: v for k, v in shape.items() if k != "light"}
     if not _shaped_like(rule, shape):
         raise ValueError(
             f"{kind} layer's drawing rule is not shaped like the one this version draws with"
@@ -157,6 +169,19 @@ def check_layer(layer):
             v = dials[k]
             if not _number(v) or not lo <= v <= hi:
                 raise ValueError(f"freckles.{k} = {v!r} outside {lo}..{hi}")
+        for k, (lo, hi, _) in FRECKLE_RANGES.items():
+            v = layer.get(k)
+            if v is None:
+                continue
+            if not (
+                isinstance(v, (list, tuple))
+                and len(v) == 2
+                and all(_number(x) for x in v)
+                and lo <= v[0] <= v[1] <= hi
+            ):
+                raise ValueError(
+                    f"freckles.{k} = {v!r} must be two numbers, low end first, within {lo}..{hi}"
+                )
         seeds = layer.get("seeds") or {}
         for k in ("nose", "face", "face_thin", "map_thin"):
             if not _seed(seeds.get(k)):
@@ -180,6 +205,14 @@ def check_layer(layer):
         for m in moles:
             _check_place(m, f"mole {m.get('id')}")
     else:
+        lo, hi, default = BLEMISH_LIMITS["size_scale"]
+        scale = layer.get("size_scale", default)
+        if not _number(scale) or not lo <= scale <= hi:
+            raise ValueError(f"blemishes.size_scale = {scale!r} outside {lo}..{hi}")
+        angle = light_angle(layer)
+        lo, hi, _ = BLEMISH_LIMITS["light_angle"]
+        if angle is not None and not lo <= angle <= hi:
+            raise ValueError(f"blemishes.light_angle = {angle!r} outside {lo}..{hi}")
         recs = layer.get("blemishes")
         if not isinstance(recs, list) or len(recs) > MAX_BLEMISHES:
             raise ValueError(
@@ -346,7 +379,37 @@ def _measurer(img, face):
     return face_blur
 
 
-def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
+def parse_hair(img, face, classes):
+    """(H, W) bool: where the face parser sees one of classes (face_parser.parse_hair)."""
+    # Local: torch and the parser's weights load only for a layer that fades to the hairline.
+    from . import face_parser
+
+    return face_parser.parse_hair(img, face, classes)
+
+
+def _hair_measurer(img, face):
+    """The parser's hair on img and its hairline row (layers.hairline_row), for a hairline rule; each measured
+    once."""
+    found = {}
+
+    def hair(rule):
+        key = json.dumps(rule, sort_keys=True)
+        if key not in found:
+            mask = parse_hair(img, face, rule["classes"])
+            row = (
+                rule["character_row"]
+                if "character_row" in rule
+                else hairline_row(mask, face, img.shape, rule)
+            )
+            found[key] = (mask, row)
+        return found[key]
+
+    return hair
+
+
+def draw_face(
+    img, face, stack, cache=None, face_blur=None, base=None, hair=None, not_skin=None
+):
     """Every layer of the stack drawn alone on one face, then combined. Returns (picture, records).
 
     cache: an optional ArrayCache. A layer drawn before on the same pixels and face, with the same dict and
@@ -354,11 +417,23 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
     face_blur: how the face's blur is measured, (rounded, rule) -> sigma. None measures it on img.
     base: the cache key of everything the drawing reads besides the layer (None: img and face). A caller that
     measures the blur elsewhere names what it read there too.
+    hair: how the hair is measured, rule -> (mask on img, hairline row). None measures it on img.
+    not_skin: () -> where the face parser sees no skin on img, which freckles are kept off. None parses img,
+    once, for the first freckle layer.
     """
     if cache is not None and base is None:
         base = _content_key(img, face)
     if face_blur is None:
         face_blur = _measurer(img, face)
+    if hair is None:
+        hair = _hair_measurer(img, face)
+    if not_skin is None:
+        parsed = []
+
+        def not_skin():
+            if not parsed:
+                parsed.append(parse_hair(img, face, NOT_SKIN_CLASSES))
+            return parsed[0]
 
     drawn, records = [], []
     for entry in stack:
@@ -375,7 +450,12 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
                 continue
         if kind == "freckles":
             s_face = face_blur(False, layer["draw"]["face_blur"])
-            out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face)
+            hl = layer["draw"].get("hairline")
+            if hl is not None and "character_hairline" in layer:
+                hl = dict(hl, character_row=layer["character_hairline"])
+            out, rec = draw_freckles(img, face, layer, entry.maps, strength, s_face,
+                                     None if hl is None else hair(hl))  # fmt: skip
+            out = keep_on_skin(img, out, not_skin(), face)
             cover = None
         else:
             s_face = face_blur(True, layer["draw"]["face_blur"])
@@ -385,7 +465,7 @@ def draw_face(img, face, stack, cache=None, face_blur=None, base=None):
             cache.put(key, (out, cover, rec))
         drawn.append((kind, out, cover))
         records.append(dict(kind=kind, **rec))
-    return compose(img, drawn), records
+    return fade_in_nostrils(img, compose(img, drawn), face), records
 
 
 def _crop_box(face, shape):
@@ -417,8 +497,9 @@ def draw_face_cropped(img, face, stack, cache=None):
     as draw_face leaves them, and a large picture costs no more than its face does.
 
     The face's blur is still measured on the whole picture: its edge finder follows a connected edge however far
-    it runs, so an edge cut by the crop could change it. With a cache, the blur and each layer's drawing are kept
-    under a digest of the whole picture and the face, and the crop's box."""
+    it runs, so an edge cut by the crop could change it. So is the hair: the parser reads a square much larger
+    than the crop. With a cache, the blur, the hair and each layer's drawing are kept under a digest of the whole
+    picture and the face, and the crop's box."""
     box = _crop_box(face, img.shape)
     if box is None:
         return draw_face(img, face, stack, cache)
@@ -437,9 +518,43 @@ def draw_face_cropped(img, face, stack, cache=None):
             cache.put(key, hit)
         return hit[0]
 
+    measure_hair = _hair_measurer(img, face)
+
+    def hair(rule):
+        if cache is None:
+            mask, row = measure_hair(rule)
+        else:
+            key = ("hair", whole, json.dumps(rule, sort_keys=True))
+            hit = cache.get(key)
+            if hit is None:
+                hit = measure_hair(rule)
+                cache.put(key, hit)
+            mask, row = hit
+        return mask[y0:y1, x0:x1], row
+
+    parsed = []
+
+    def not_skin():
+        if not parsed:
+            key = ("not skin", whole)
+            hit = cache.get(key) if cache is not None else None
+            if hit is None:
+                hit = (parse_hair(img, face, NOT_SKIN_CLASSES),)
+                if cache is not None:
+                    cache.put(key, hit)
+            parsed.append(hit[0][y0:y1, x0:x1])
+        return parsed[0]
+
     part = np.ascontiguousarray(img[y0:y1, x0:x1])
     drawn, records = draw_face(
-        part, _moved(face, x0, y0), stack, cache, face_blur, base=(whole, box)
+        part,
+        _moved(face, x0, y0),
+        stack,
+        cache,
+        face_blur,
+        base=(whole, box),
+        hair=hair,
+        not_skin=not_skin,
     )
     out = img.copy()
     out[y0:y1, x0:x1] = drawn

@@ -78,16 +78,20 @@ LOOPS = {
         40,
         185,
     ],
-    "nostrils": [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48],
 }
-FEATURE_PAD = {
-    "eye_l": 34,
-    "eye_r": 34,
-    "brow_l": 22,
-    "brow_r": 22,
-    "lips": 22,
-    "nostrils": 10,
+FEATURE_PAD = {  # map px (about 0.18 mm each): a thin edge only; the face parser keeps marks off the features
+    "eye_l": 4,
+    "eye_r": 4,
+    "brow_l": 4,
+    "brow_r": 4,
+    "lips": 4,
 }
+
+
+def pad_kernel(k):
+    """The round kernel that keeps feature k clear by its FEATURE_PAD (a square one made boxy corners)."""
+    r = FEATURE_PAD[k]
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 
 
 def _frozen(a):
@@ -107,7 +111,7 @@ def skin_mask(edge_erode=EDGE_ERODE):
     for k, loop in LOOPS.items():
         f = np.zeros_like(m)
         cv2.fillPoly(f, [UV_PX[loop].astype(np.int32)], 1)
-        f = cv2.dilate(f, np.ones((FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
+        f = cv2.dilate(f, pad_kernel(k))
         m[f > 0] = 0
     return _frozen(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 6))
 
@@ -206,6 +210,10 @@ NOSE_LOOP = [
     193,
 ]
 HOLES = [[79, 166, 59, 75, 60, 20, 238, 239], [309, 392, 289, 305, 290, 250, 458, 459]]
+# The bottom of the nose, from the tip's lowest row to the upper lip and both wing bases: the "underside" part. The
+# mesh's nostrils are not exact, so nothing is cut out for them here: what is dark on the picture is spared when a
+# layer is drawn (layers.fade_in_nostrils).
+NOSE_BOTTOM = [64, 98, 97, 2, 326, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48]
 UNDERSIDE = [239, 238, 20, 242, 141, 94, 370, 462, 250, 458, 459, 457, 274, 1, 44, 237]
 
 
@@ -251,7 +259,7 @@ PART_LOOPS = {  # map-left half; True = midline part, drawn whole
     "inner cheek": ([114, 47, 121, 120, 100, 101, 36, 203, 129, 209, 198, 217], False),
 }
 NOSE_ONLY_PARTS = ("bridge", "upper side", "lower side", "tip", "wing")
-NOSE_REGION_PARTS = list(PART_LOOPS) + ["outer cheek"]
+NOSE_REGION_PARTS = list(PART_LOOPS) + ["underside", "outer cheek"]
 EXTRA_PARTS = {"forehead": "forehead", "temple": "temple", "side cheek": "outer cheek", "upper lip": "upper lip",
                "jaw": "jaw", "chin": "chin"}  # fmt: skip
 PARTS = NOSE_REGION_PARTS + list(EXTRA_PARTS) + ["cheek rest"]
@@ -285,6 +293,9 @@ def _nose_region_parts():
         m &= ~taken  # first listed part wins on shared edges
         out[name] = m
         taken |= m
+    under = _poly(NOSE_BOTTOM) & ~taken
+    out["underside"] = under
+    taken |= under
     out["outer cheek"] = cheek() & ~taken
     return out
 

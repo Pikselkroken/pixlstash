@@ -11,6 +11,7 @@ from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
@@ -69,7 +70,12 @@ class DescriptionTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
-        return True
+        plugin_name = self._engine_override
+        if plugin_name is None:
+            plugin_name = self._workflow.tagger_settings.get(
+                "active_description_plugin", "florence2"
+            )
+        return plugin_allows_cpu_spillover(plugin_name, self._workflow.tagger_settings)
 
     def enable_cpu_spillover(self) -> None:
         self._cpu_spillover_enabled = True

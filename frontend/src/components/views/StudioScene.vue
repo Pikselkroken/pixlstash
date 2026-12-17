@@ -348,7 +348,6 @@
           :in-scene="castInScene"
           :prop-counts="propCounts"
           :landing="landing"
-          :narrowed="store.scope === 'any'"
           @add="shelfAdd"
           @recast="shelfRecast"
           @new="shelfNew"
@@ -552,18 +551,54 @@
             <p v-if="framePixels" class="studio-hint" data-testid="scene-frame-pixels">
               About {{ framePixels.width }} × {{ framePixels.height }} pixels
             </p>
-            <Segmented v-model="count" full :options="COUNTS" aria-label="How many takes" />
+            <Segmented v-if="!figuresRoute" v-model="count" full :options="COUNTS" aria-label="How many takes" />
+            <template v-if="figuresRoute && figures && !figures.installed">
+              <p class="studio-hint" data-testid="scene-figures-install-hint">
+                {{
+                  figures.installing
+                    ? "Installing the 3D figure packages. This takes a few minutes."
+                    : `This workflow builds a 3D figure of each person first. It needs about ${figures.size_mb} MB of extra packages, installed once.`
+                }}
+              </p>
+              <AppButton
+                v-if="!figures.installing"
+                variant="secondary"
+                icon-left="download"
+                block
+                data-testid="scene-figures-install"
+                @click="installFigurePackages"
+                >Install the 3D figure packages</AppButton
+              >
+              <p v-if="figures.error" class="studio-hint scene-error" role="alert">{{ figures.error }}</p>
+            </template>
             <AppButton
               variant="primary"
               icon-left="camera-iris"
               key-hint="ctrl+enter"
               block
-              :disabled="!stillWorkflow || shooting"
-              :loading="shooting"
+              :disabled="
+                !stillWorkflow ||
+                shooting ||
+                (figuresRoute && (!figures?.installed || figures?.running || figureJob?.state === 'running'))
+              "
+              :loading="shooting || (figuresRoute && figureJob?.state === 'running')"
               data-testid="scene-shoot"
               @click="shoot('still')"
-              >Shoot {{ count }}</AppButton
+              >{{ figuresRoute ? "Shoot 1" : `Shoot ${count}` }}</AppButton
             >
+            <p v-if="figureJob?.state === 'running'" class="studio-hint" data-testid="scene-figures-step">
+              {{ figureJob.step }}…
+            </p>
+            <p
+              v-else-if="figuresRoute && figures?.running"
+              class="studio-hint"
+              data-testid="scene-figures-busy"
+            >
+              A 3D figure shoot is running. Shoot again when it ends.
+            </p>
+            <p v-for="note in figureJob?.notes || []" :key="note" class="studio-hint" data-testid="scene-figures-note">
+              {{ note }}
+            </p>
             <template v-if="SCENE_CLIPS">
             <AppSelect
               :model-value="clipWorkflow ?? ''"
@@ -759,10 +794,14 @@ import { onMenuKeydown } from "../../utils/menuKeyboard";
 import {
   deleteScene,
   followSceneRuns,
+  getFigureShoot,
+  getFiguresStatus,
   getScene,
+  installFigures,
   patchScene,
   removeTake,
   setStudioFavourite,
+  startFigureShoot,
   writeShot,
 } from "../../api/studio";
 import {
@@ -773,6 +812,7 @@ import {
 import { useConfirm } from "../../composables/useConfirm";
 import {
   SCENE_CLIPS,
+  isFiguresWorkflow,
   isSceneClipCandidate,
   isSceneStillWorkflow,
   isSceneWorkflow,
@@ -1079,23 +1119,16 @@ const propCounts = computed(() => {
   return counts;
 });
 const shelfFind = ref("");
-// One project's cast and props fit the shelf; Any project's would not, so
-// there it lists favourites, whoever is in the scene and the scene's project,
-// until Find asks for everyone.
-const shelfKeeps = (item, inScene) => {
-  if (store.scope !== "any" || shelfFind.value.trim()) return true;
-  const project = scene.value?.project_id;
-  return item.favourite || inScene || (project != null && (item.project_ids || []).includes(project));
-};
+// Everyone and every prop in the scope; Find is the only filter.
 const shelfCast = computed(() =>
-  store.overview.cast
-    .filter((c) => shelfKeeps(c, castInScene.value.has(c.id)))
-    .map((c) => ({ id: c.id, name: c.name, picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null })),
+  store.overview.cast.map((c) => ({
+    id: c.id,
+    name: c.name,
+    picture: c.thumbnail_picture_id ?? c.headshot_ids?.[0] ?? null,
+  })),
 );
 const shelfProps = computed(() =>
-  store.overview.props
-    .filter((p) => shelfKeeps(p, propCounts.value.has(p.id)))
-    .map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
+  store.overview.props.map((p) => ({ id: p.id, name: p.name, picture: p.picture_ids?.[0] ?? null })),
 );
 const shelfName = (drag) => (drag.kind === "cast" ? personName(drag.id) : propName(drag.id));
 
@@ -1741,7 +1774,9 @@ const stillCards = computed(() =>
 const stillOptions = computed(() =>
   stillCards.value.length
     ? stillCards.value.map((c) => ({
-        label: isSceneWorkflow(c)
+        label: isFiguresWorkflow(c)
+          ? `${c.name} · one take, people as 3D figures`
+          : isSceneWorkflow(c)
           ? `${c.name} · takes every picture`
           : `${c.name} · ${c.reference_inputs} ${c.reference_inputs === 1 ? "picture" : "pictures"} in`,
         value: c.id,
@@ -1846,6 +1881,7 @@ function fillInputs(inputs, references) {
 async function shoot(kind, fromPictureId = null) {
   const workflowId = kind === "clip" ? clipWorkflow.value : stillWorkflow.value;
   if (!workflowId || shooting.value) return;
+  if (kind === "still" && figuresRoute.value) return figureShoot();
   shooting.value = true;
   shootError.value = "";
   try {
@@ -1902,6 +1938,119 @@ async function shoot(kind, fromPictureId = null) {
     shootError.value = `Couldn't shoot. ${errorMessage(e, "Please try again.")}`;
   } finally {
     shooting.value = false;
+  }
+}
+
+// ── the 3D-figure route ───────────────────────────────────────────────────
+// The Qwen-Image 2.1 3D Figures Scene workflow is not run as a workflow: the
+// server builds each person's 3D figure in the room, renders over their depth,
+// swaps the heads and files the one finished picture as a take
+// (`POST /studio/scenes/{id}/figure-shoot`). Its packages are installed on
+// demand, once.
+const figuresRoute = computed(() =>
+  isFiguresWorkflow(cards.value.find((c) => c.id === stillWorkflow.value)),
+);
+const figures = ref(null);
+const figureJob = ref(null);
+let figureTimer = null;
+let installTimer = null;
+
+async function readFigures() {
+  try {
+    const status = await getFiguresStatus();
+    if (!alive) return;
+    const untracked = figureJob.value?.state !== "running";
+    const ended = untracked && figures.value?.running && !status.running;
+    figures.value = status;
+    clearTimeout(installTimer);
+    // Installing, or a shoot running (another scene's, or this one's from
+    // before the panel was opened): ask again until it ends.
+    if (status.installing || (status.running && untracked)) {
+      installTimer = setTimeout(readFigures, POLL_MS);
+    } else if (ended) {
+      // That shoot may have filed its take in this scene.
+      await load({ keepDraft: true });
+      emit("changed");
+    }
+  } catch (e) {
+    console.warn("Couldn't read whether the 3D figure packages are installed", e);
+    // Ask again while nothing has been read yet (Shoot is off with no hint),
+    // or an install or an untracked shoot may still be going.
+    const waiting =
+      !figures.value ||
+      figures.value.installing ||
+      (figures.value.running && figureJob.value?.state !== "running");
+    if (waiting) installTimer = setTimeout(readFigures, POLL_MS);
+  }
+}
+watch(figuresRoute, (on) => on && readFigures(), { immediate: true });
+
+async function installFigurePackages() {
+  try {
+    figures.value = await installFigures();
+    readFigures();
+  } catch (e) {
+    noticeStore.error(`Couldn't install the 3D figure packages. ${errorMessage(e, "Please try again.")}`, {
+      key: "studio-figures-install",
+    });
+  }
+}
+
+async function figureShoot() {
+  // Ctrl+Enter reaches here past the disabled button.
+  if (!figures.value?.installed || figures.value?.running || figureJob.value?.state === "running") return;
+  shooting.value = true;
+  shootError.value = "";
+  try {
+    await save([]);
+    const { job_id: jobId } = await startFigureShoot(props.sceneId);
+    figureJob.value = { job_id: jobId, state: "running", step: "Starting", notes: [] };
+    figureReadFailures = 0;
+    followFigureShoot(jobId);
+  } catch (e) {
+    shootError.value = `Couldn't shoot. ${errorMessage(e, "Please try again.")}`;
+  } finally {
+    shooting.value = false;
+  }
+}
+
+// Reads of a shoot that may fail in a row before the panel stops asking.
+const FIGURE_READ_TRIES = 20;
+let figureReadFailures = 0;
+
+async function followFigureShoot(jobId) {
+  try {
+    const job = await getFigureShoot(jobId);
+    if (!alive || figureJob.value?.job_id !== jobId) return;
+    figureReadFailures = 0;
+    figureJob.value = job;
+    if (job.state === "running") {
+      figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
+      return;
+    }
+    if (job.state === "failed") shootError.value = `Couldn't shoot. ${job.error || "Please try again."}`;
+    readFigures();
+    await load({ keepDraft: true });
+    emit("changed");
+  } catch (e) {
+    if (!alive) return;
+    // A lost answer may come next time; a 404 means the server restarted.
+    if (e?.response?.status === 404) {
+      figureJob.value = null;
+      shootError.value = "The server restarted during the 3D figure shoot. Please shoot again.";
+      readFigures();
+      return;
+    }
+    console.warn("Couldn't read how the 3D figure shoot is going", jobId, e);
+    figureReadFailures += 1;
+    if (figureReadFailures >= FIGURE_READ_TRIES) {
+      figureJob.value = null;
+      shootError.value = "Lost track of the 3D figure shoot. Its picture joins the takes if it finishes.";
+      // Status polling takes over: it reloads the scene when the shoot ends.
+      readFigures();
+      return;
+    }
+    figureTimer = setTimeout(() => followFigureShoot(jobId), POLL_MS);
   }
 }
 
@@ -2231,6 +2380,8 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   alive = false;
+  clearTimeout(figureTimer);
+  clearTimeout(installTimer);
   stopDrag?.();
   clearTimeout(pollTimer);
   if (saveTimer) {

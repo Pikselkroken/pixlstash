@@ -155,15 +155,48 @@ export async function locationPictureThings(pictureId) {
 }
 
 /**
+ * The picture as its own camera sees it turned 30 degrees to each side asked,
+ * imported in no set, for *Qwen-Image 2.1 Location Turn* to outpaint: the
+ * photo part kept (opaque), the rest white (transparent). Reads the room's
+ * camera the first time, which can take a minute, so no timeout.
+ *
+ * @param {number} pictureId
+ * @param {Array<"left"|"right">} sides
+ * @returns {Promise<{picture_ids: number[]}>} in the order of *sides*.
+ */
+export async function turnLocationPicture(pictureId, sides) {
+  return unwrap(
+    apiClient.post("/item-sheets/turns", { picture_id: pictureId, sides }, { timeout: 0 }),
+  );
+}
+
+/**
  * A prompt rewritten richer by the LLM a workflow already loads as its text
  * encoder (its CLIPLoader node), run on ComfyUI's Generate Text node.
  *
  * @param {{class_type: string, inputs: Object<string, string>}} loader
  * @param {string} prompt
+ * @param {string} [askId] names it for stopEmbellish
  * @returns {Promise<{prompt: string}>}
  */
-export async function embellishPrompt(loader, prompt) {
+export async function embellishPrompt(loader, prompt, askId) {
   return unwrap(
-    apiClient.post("/item-sheets/prompt/embellish", { loader, prompt }, { timeout: 0 }),
+    apiClient.post(
+      "/item-sheets/prompt/embellish",
+      { loader, prompt, ask_id: askId },
+      { timeout: 0 },
+    ),
+  );
+}
+
+/**
+ * Stop the rewrite embellishPrompt was asked for with *askId*.
+ *
+ * @param {string} askId
+ * @returns {Promise<{stopped: boolean}>}
+ */
+export async function stopEmbellish(askId) {
+  return unwrap(
+    apiClient.post(`/item-sheets/prompt/embellish/${encodeURIComponent(askId)}/stop`),
   );
 }

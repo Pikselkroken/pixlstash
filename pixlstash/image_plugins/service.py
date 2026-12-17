@@ -14,6 +14,7 @@ from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Face,
     Picture,
     PictureProjectMember,
     PictureSetMember,
@@ -70,9 +71,7 @@ def _load_input_images(
             raise ValueError(f"Picture not found: {picture_id}")
         if not pic.file_path:
             raise ValueError(f"Picture missing file path: {picture_id}")
-        resolved_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        resolved_path = server.vault.library_picture_path(pic.file_path)
         if not resolved_path or not os.path.isfile(resolved_path):
             raise ValueError(f"Picture file missing: {picture_id}")
         frame = ImageUtils.load_image_or_video(resolved_path)
@@ -712,6 +711,58 @@ def _mark_skin_detail_applied(
     server.vault.db.run_task(write)
 
 
+def _copy_source_faces(
+    server,
+    source_picture_ids: list[int],
+    ordered_output_ids: list[int],
+    new_ids: list[int],
+) -> None:
+    """Give each new output a copy of its source's face rows, people included.
+
+    Only for outputs with the source's faces where they were, at the same size.
+    An output that already has faces keeps its own.
+    """
+    new_id_set = set(new_ids)
+    pairs = [
+        (out_id, src_id)
+        for src_id, out_id in zip(source_picture_ids, ordered_output_ids)
+        if out_id in new_id_set and src_id != out_id
+    ]
+    if not pairs:
+        return
+
+    def copy(session: Session):
+        copied = 0
+        for out_id, src_id in pairs:
+            if session.exec(select(Face.id).where(Face.picture_id == out_id)).first():
+                continue
+            for face in session.exec(
+                select(Face).where(Face.picture_id == src_id)
+            ).all():
+                session.add(
+                    Face(
+                        picture_id=out_id,
+                        frame_index=face.frame_index,
+                        face_index=face.face_index,
+                        character_id=face.character_id,
+                        bbox_=face.bbox_,
+                        detail_bbox_=face.detail_bbox_,
+                        features=face.features,
+                        model_pack=face.model_pack,
+                    )
+                )
+                copied += 1
+        session.commit()
+        logger.info(
+            "Plugin outputs: copied %d face row(s) from their sources onto %d picture(s): %s",
+            copied,
+            len(pairs),
+            pairs,
+        )
+
+    server.vault.db.run_task(copy)
+
+
 def import_derived_outputs(
     server,
     sources: list[Picture],
@@ -719,6 +770,7 @@ def import_derived_outputs(
     *,
     stack: bool = True,
     keep_skin_detail: bool = False,
+    copy_faces: bool = False,
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs as new pictures derived from ``sources``.
 
@@ -729,7 +781,9 @@ def import_derived_outputs(
     stack. Shared by the image plugins and the Open-with edit copies.
     With ``keep_skin_detail`` (a filter or an edit of the same pixels, not a
     newly generated picture) each new output also gets its source's record of
-    skin-detail layers already drawn.
+    skin-detail layers already drawn. With ``copy_faces`` (every output has
+    its source's faces where they were, at the same size) each new output gets
+    a copy of its source's face rows, people included.
 
     Returns:
         ``(new_ids, duplicate_ids, ordered_output_ids)``.
@@ -781,9 +835,16 @@ def import_derived_outputs(
     # without ever looking at the output's pixels. Real detection plus a
     # similarity gate answers both questions properly, and it costs one
     # extraction pass the finder was going to be able to do anyway.
+    #
+    # ``copy_faces`` is the one exception, for a plugin that draws on the faces
+    # and never moves them (skin detail): same pixels, same size, so the
+    # source's rows are the output's. Without them a person's grid kept showing
+    # the old stack leader until detection caught up, seconds later.
     _set_source_picture_ids_on_new_outputs(
         server, source_picture_ids, ordered_output_ids, new_ids
     )
+    if copy_faces:
+        _copy_source_faces(server, source_picture_ids, ordered_output_ids, new_ids)
     if keep_skin_detail:
         # The source's skin detail is in a filtered or edited copy's pixels too. Only new pictures:
         # a duplicate hit is a picture that already has its own record.
@@ -870,6 +931,22 @@ def _picture_contexts(server, picture_ids: list[int], images: list[Image.Image])
         bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
         contexts.append(picture_context(server, picture_id, bgr))
     return contexts
+
+
+def _kept_size(plugin, loaded, outputs, changed) -> bool:
+    """Whether every changed output is its input's size, as a keeps_faces plugin promises."""
+    wrong = [
+        (loaded[i][0].id, loaded[i][1].size, outputs[i].size)
+        for i in changed
+        if outputs[i].size != loaded[i][1].size
+    ]
+    if wrong:
+        logger.warning(
+            "Plugin %s keeps faces but changed the size of (picture, in, out) %s: their faces are detected again",
+            plugin.name,
+            wrong,
+        )
+    return not wrong
 
 
 def apply_plugin_to_pictures(
@@ -995,6 +1072,8 @@ def apply_plugin_to_pictures(
             output_entries,
             stack=stack,
             keep_skin_detail=True,
+            copy_faces=plugin.keeps_faces
+            and _kept_size(plugin, loaded, outputs, changed),
         )
         if changed
         else ([], [], [])

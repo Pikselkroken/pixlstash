@@ -42,6 +42,7 @@ from pixlstash.hub.registry import (
     resolve_path,
     validate_vault_folder,
 )
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.hub.bootstrap import (
     known_vault_revisions,
@@ -131,10 +132,12 @@ def assert_vault_not_newer(vault_path: str) -> None:
     a clean refusal. Checking first turns a potential corruption into a message.
 
     A vault with no ``alembic_version`` row is accepted: that is a brand-new
-    database about to be initialised, not a future one.
+    database about to be initialised, not a future one. So is a newer vault
+    whose floor this build knows: it opens as it is (:mod:`pixlstash.schema_compat`).
 
     Raises:
-        LibrarySwitchError: The vault names a revision this build does not have.
+        LibrarySwitchError: The vault names a revision this build does not have
+            and a floor it does not know, or it could not be read.
     """
     import sqlite3
 
@@ -146,15 +149,12 @@ def assert_vault_not_newer(vault_path: str) -> None:
         raise LibrarySwitchError(f"{vault_path} could not be opened: {exc}") from exc
 
     try:
-        rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
-    except sqlite3.Error:
-        # No alembic_version table: nothing to compare against.
-        return
+        unknown = schema_compat.blocking_revisions(conn, known_vault_revisions())
+    except sqlite3.Error as exc:
+        raise LibrarySwitchError(f"{vault_path} could not be read: {exc}") from exc
     finally:
         conn.close()
 
-    known = known_vault_revisions()
-    unknown = [row[0] for row in rows if row[0] and row[0] not in known]
     if unknown:
         raise LibrarySwitchError(
             newer_library_message(unknown, library=f"The library at {vault_path}")

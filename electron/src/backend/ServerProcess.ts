@@ -76,23 +76,29 @@ export function devPythonPath(
 }
 
 /**
- * The backend's stdio, and the PIXLSTASH_DESKTOP_SHELL_FD value that names the
- * shell pipe in it. On macOS and Linux nothing else tells the backend this
- * process has died: a crash or SIGKILL skips the quit handlers, and a detached
- * backend is not in our process group. The kernel closes our end of the pipe
- * however we end, and the backend stops itself when it sees that
- * (listeners.py). Without the pipe the value is explicitly empty, so a
- * parent-shell value never names a file descriptor the backend was not given.
+ * The backend's stdio, and the values that tell the backend how to see this
+ * process die. Nothing else tells it: a crash or kill skips the quit handlers,
+ * a detached backend is not in our process group, and Windows does not end a
+ * child with its parent. On macOS and Linux PIXLSTASH_DESKTOP_SHELL_FD names a
+ * pipe whose end the kernel closes however we end; on Windows, which gets no
+ * pipe, PIXLSTASH_DESKTOP_SHELL_PID names this process for the backend to wait
+ * on. The backend stops itself when either says we are gone (listeners.py).
+ * The value not in use is explicitly empty, so a parent-shell value never names
+ * a descriptor or process the backend was not given.
  */
-export function backendStdio(platform: NodeJS.Platform): { stdio: IOType[]; shellFd: string } {
+export function backendStdio(platform: NodeJS.Platform): {
+  stdio: IOType[];
+  shellFd: string;
+  shellPid: string;
+} {
   return platform === 'win32'
-    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '' }
-    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3' };
+    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '', shellPid: String(process.pid) }
+    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3', shellPid: '' };
 }
 
 /**
  * Spawn the backend with the shell pipe where {@link backendStdio} puts it, and
- * tell the backend which descriptor that is.
+ * tell the backend how to see this process die.
  */
 export function spawnBackend(
   python: string,
@@ -100,9 +106,9 @@ export function spawnBackend(
   env: NodeJS.ProcessEnv,
   detached: boolean,
 ): ChildProcess {
-  const { stdio, shellFd } = backendStdio(process.platform);
+  const { stdio, shellFd, shellPid } = backendStdio(process.platform);
   const child = spawn(python, args, {
-    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd },
+    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd, PIXLSTASH_DESKTOP_SHELL_PID: shellPid },
     detached,
     stdio,
   });

@@ -19,11 +19,20 @@ _E = 6 / 29
 EPS = 1e-4  # linear-light floor for the compositor's log ratio
 
 
-def to_linear(bgr255):
-    c = np.asarray(bgr255, np.float64) / 255.0
+def _to_linear(c):
     return np.where(
         c <= 0.04045, c / 12.92, ((np.maximum(c, 0.04045) + 0.055) / 1.055) ** 2.4
     ).astype(np.float32)
+
+
+# to_linear of every 8-bit value, by the same formula: an 8-bit picture is looked up, not computed per pixel.
+_LINEAR_8BIT = _to_linear(np.arange(256, dtype=np.float64) / 255.0)
+
+
+def to_linear(bgr255):
+    if isinstance(bgr255, np.ndarray) and bgr255.dtype == np.uint8:
+        return _LINEAR_8BIT[bgr255]
+    return _to_linear(np.asarray(bgr255, np.float64) / 255.0)
 
 
 def to_srgb255(lin):
@@ -38,8 +47,7 @@ def to_srgb255(lin):
 
 def bgr_to_lab(bgr255):
     """...x3 BGR 0..255 -> ...x3 CIELAB (sRGB, D65), exact float (OpenCV's float conversion is quantised)."""
-    x = np.asarray(bgr255, np.float64)
-    lin = to_linear(x).astype(np.float64)[..., ::-1]
+    lin = to_linear(bgr255).astype(np.float64)[..., ::-1]
     t = (lin @ _M.T) / _WHITE
     f = np.where(t > _E**3, np.cbrt(t), t / (3 * _E**2) + 4 / 29)
     lab = np.stack(
@@ -63,14 +71,22 @@ def lab_to_bgr255(lab):
 
 
 def add_lab(img_bgr, d):
-    """Add a picture-sized CIELAB difference d to the picture."""
-    out = lab_to_bgr255(bgr_to_lab(img_bgr) + d)
-    return np.clip(np.round(out), 0, 255).astype(np.uint8)
+    """Add a picture-sized CIELAB difference d to the picture. Only the pixels d changes are converted: where d is
+    zero the CIELAB round trip gives back every 8-bit colour exactly, so the rest are copied as they are."""
+    out = np.array(img_bgr, np.uint8, copy=True)
+    sel = np.any(d != 0, axis=-1)
+    if sel.any():
+        px = lab_to_bgr255(bgr_to_lab(out[sel]) + d[sel])
+        out[sel] = np.clip(np.round(px), 0, 255).astype(np.uint8)
+    return out
 
 
-def apply_drop(img_bgr, D, tint, exponent=2.2):
+def apply_drop(img_bgr, D, tint, exponent=2.2, chroma=None, hue=None, knee=None):
     """A picture-sized drop D (0..1) of the sRGB-encoded value as a CIELAB change: encoded x (1 - D) is about
     Y x (1 - D)^2.2, so L* + 16 scales by (1 - D)^(2.2 / 3); a* and b* move by tint per unit of dL*.
+    chroma, hue: optional picture-sized fields that scale the tint and turn it by hue degrees, per pixel.
+    knee: None, or the L* at which the colour levels off: a* and b* move by tint per unit of
+    knee x (1 - exp(dL* / knee)) instead, as much as dL* for a small drop and never more than knee.
 
     Only the box where D is not zero is converted: where D is zero the CIELAB round trip gives back every
     8-bit colour exactly, so the pixels outside it are copied as they are."""
@@ -83,8 +99,15 @@ def apply_drop(img_bgr, D, tint, exponent=2.2):
     lab = bgr_to_lab(img_bgr[box]).astype(np.float64)
     dL = (lab[..., 0] + 16.0) * (np.power(1.0 - d, exponent / 3.0) - 1.0)
     lab[..., 0] += dL
-    lab[..., 1] += tint[0] * dL
-    lab[..., 2] += tint[1] * dL
+    ta, tb = (t[box] if np.ndim(t) == 2 else t for t in tint)
+    if hue is not None:
+        h = np.radians(hue[box])
+        ta, tb = ta * np.cos(h) - tb * np.sin(h), ta * np.sin(h) + tb * np.cos(h)
+    if chroma is not None:
+        ta, tb = ta * chroma[box], tb * chroma[box]
+    cdl = dL if knee is None else -knee * (1.0 - np.exp(dL / knee))
+    lab[..., 1] += ta * cdl
+    lab[..., 2] += tb * cdl
     out[box] = np.clip(np.round(lab_to_bgr255(lab)), 0, 255).astype(np.uint8)
     return out
 

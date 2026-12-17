@@ -11,15 +11,18 @@ checks which person, set and layer a request names.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import os
 import shutil
 import threading
 import uuid
+from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+import cv2
 import numpy as np
 from sqlmodel import Session, select
 
@@ -39,12 +42,21 @@ from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
+    BLEMISH_LIMITS,
     FRECKLE_LIMITS,
+    FRECKLE_PRESETS,
+    FRECKLE_RANGES,
     MAX_BLEMISHES,
     MAX_MOLES,
     STRENGTH_LIMITS,
+    default_rule,
+    hairline_row,
     freckle_dials,
+    freckle_ranges,
     freckle_swatches,
+    light_angle,
+    pin_freckle_rule,
+    set_light_angle,
 )
 from pixlstash.utils import insightface_landmarks as IL
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -161,10 +173,16 @@ def iso(value: datetime) -> str:
 
 
 def limits() -> dict[str, Any]:
-    """The dial and strength ranges as [min, max, default], straight from the core."""
+    """The dial and strength ranges as [min, max, default], straight from the core. A two-ended freckle slider's
+    default is its [low end, high end]."""
     return {
         "strength": {k: list(v) for k, v in STRENGTH_LIMITS.items()},
-        "freckles": {k: list(v) for k, v in FRECKLE_LIMITS.items()},
+        "freckles": {
+            **{k: list(v) for k, v in FRECKLE_LIMITS.items()},
+            **{k: [lo, hi, list(d)] for k, (lo, hi, d) in FRECKLE_RANGES.items()},
+        },
+        "freckle_presets": copy.deepcopy(FRECKLE_PRESETS),
+        "blemishes": {k: list(v) for k, v in BLEMISH_LIMITS.items()},
         "max_moles": MAX_MOLES,
         "max_blemishes": MAX_BLEMISHES,
         "blemish_count": [0, MAX_BLEMISHES, BLEMISH_COUNT_DEFAULT],
@@ -188,8 +206,11 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
     }
     if row.kind == "freckles":
         out.update(freckle_dials(layer))
+        out.update(freckle_ranges(layer))
         # The colour slider's mark at each 0.01 step, from the layer's own stored rule.
-        out["colour_swatches"] = freckle_swatches(layer["draw"])
+        out["colour_swatches"] = freckle_swatches(
+            layer["draw"], FRECKLE_RANGES["colours"][1]
+        )
     elif row.kind == "moles":
         out["moles"] = [dict(m, part=_part(m["u"], m["v"])) for m in layer["moles"]]
     else:
@@ -197,6 +218,9 @@ def layer_view(row: SkinDetailLayer, layer: dict, set_ids: list[int]) -> dict[st
             dict(b, part=_part(b["u"], b["v"])) for b in layer["blemishes"]
         ]
         out["seed"] = layer.get("seed")
+        # None on a layer saved before the light rule: it takes the rule when its Light angle is next saved.
+        out["light_angle"] = light_angle(layer)
+        out["size_scale"] = layer.get("size_scale", BLEMISH_LIMITS["size_scale"][2])
     return out
 
 
@@ -296,20 +320,25 @@ def picture_bgr(server, picture_id: int) -> tuple[Picture, np.ndarray]:
     pic = studio_db.run_read(server.vault, fetch)
     if pic is None:
         raise LookupError("Picture not found")
-    path = ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
+    path = server.vault.library_picture_path(pic.file_path)
     if not path or not os.path.isfile(path):
         raise ValueError("The picture's file is missing on disk.")
     st = os.stat(path)
     key = (path, st.st_mtime_ns, st.st_size)
+    return pic, _read_bgr(key)
+
+
+def _read_bgr(key):
+    path = key[0]
     hit = _pictures.get(key)
     if hit is not None:
-        return pic, hit[0]
+        return hit[0]
     bgr = ImageUtils.load_image_or_video_bgr(path)
     if bgr is None:
         raise ValueError("The picture's file could not be read.")
     bgr.setflags(write=False)  # shared by the requests that read it from the cache
     _pictures.put(key, (bgr,))
-    return pic, bgr
+    return bgr
 
 
 def face_landmarks(bgr: np.ndarray, face_id: int, bbox) -> A.FaceLandmarks:
@@ -404,6 +433,100 @@ def new_id(prefix: str) -> str:
 # ---- the person's stacks, and drawing them -----------------------------------------------------------------------
 
 
+_hairline_lock = threading.Lock()
+
+
+def _hairline_sources(session, cid):
+    """A bounded, repeatable sample of originals, independent of the picture being drawn."""
+    return session.exec(
+        select(Face.id, Face.bbox_, Picture.file_path)
+        .join(Picture, Picture.id == Face.picture_id)
+        .outerjoin(SkinDetailRender, SkinDetailRender.picture_id == Picture.id)
+        .where(
+            Face.character_id == cid,
+            Face.frame_index == 0,
+            Face.bbox_.is_not(None),
+            Picture.deleted.is_(False),
+            SkinDetailRender.picture_id.is_(None),
+        )
+        .order_by(Face.id)
+        .limit(8)
+    ).all()
+
+
+@functools.lru_cache(maxsize=256)
+def _reference_hairline(path, mtime_ns, size, face_id, bbox):
+    """Cache even a cropped forehead, but retry unreadable files and failed model loads."""
+    img = _read_bgr((path, mtime_ns, size))
+    face = fit(face_landmarks(img, face_id, json.loads(bbox)))
+    rule = default_rule("freckles")["hairline"]
+    mask = A.parse_hair(img, face, rule["classes"])
+    return abs(face.yaw), hairline_row(mask, face, img.shape, rule)
+
+
+def _saved_hairline(path):
+    try:
+        with open(path, encoding="utf-8") as saved:
+            row = float(saved.read(64))
+        if -G.PAD <= row < G.MAP:
+            return row
+    except FileNotFoundError:
+        return None  # not measured yet: the caller measures it
+    except (OSError, ValueError) as exc:
+        logger.warning("Skin detail: cannot read hairline %s: %s", path, exc)
+    return None
+
+
+def _character_hairline(path, sources):
+    """Keep one map row with the character's maps. Only visible hairlines contribute.
+
+    Measured outside the lock, so one character's first measurement does not hold up every other
+    preview. Two previews of the same character may both measure; they get the same row.
+    """
+    # Another preview may have finished measuring since this context was built.
+    saved_row = _saved_hairline(path)
+    if saved_row is not None:
+        return saved_row
+    samples = []
+    seen = set()
+    for face_id, bbox, source in sources:
+        if not source or source in seen:
+            continue
+        try:
+            st = os.stat(source)
+            yaw, row = _reference_hairline(
+                source, st.st_mtime_ns, st.st_size, face_id, bbox
+            )
+        except (OSError, ValueError, np.linalg.LinAlgError, cv2.error) as exc:
+            logger.debug("Skin detail: skipping reference face %s: %s", face_id, exc)
+            continue
+        if row is not None:
+            samples.append((yaw, row))
+            seen.add(source)
+    if not samples:
+        return None
+    # Prefer frontal views and resist a low fringe in one picture.
+    samples.sort(key=lambda sample: sample[0])
+    frontal = [row for yaw, row in samples if yaw <= 35]
+    row = float(np.median(frontal[:5] or [samples[0][1]]))
+    with _hairline_lock:
+        # The first row saved wins, so every picture of the character uses the same one.
+        saved_row = _saved_hairline(path)
+        if saved_row is not None:
+            return saved_row
+        temp = f"{path}.{uuid.uuid4().hex}.tmp"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(temp, "x", encoding="utf-8") as saved:
+                saved.write(str(row))
+            os.replace(temp, path)
+        except OSError as exc:
+            logger.warning("Skin detail: cannot save hairline %s: %s", path, exc)
+            with suppress(OSError):
+                os.remove(temp)
+    return row
+
+
 def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
     """What the plugin needs for one picture, read from the database here and never by the plugin.
 
@@ -454,7 +577,27 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
         people: dict[str, Any] = {}
         for cid in cids:
             own_sets = [s for s in sets if s.character_id == cid]
+            has_freckles = any(
+                layer.character_id == cid and layer.kind == "freckles"
+                for layer in layers.values()
+            )
+            hairline_path = None
+            if has_freckles:
+                try:
+                    hairline_path = resolve_path_within(
+                        server.vault.image_root, MAP_DIR, str(cid), "hairline.txt"
+                    )
+                except ValueError as exc:
+                    logger.warning(
+                        "Skin detail: inaccessible hairline for %s: %s", cid, exc
+                    )
+            saved_row = _saved_hairline(hairline_path) if hairline_path else None
             people[str(cid)] = {
+                "hairline": saved_row,
+                "hairline_path": hairline_path,
+                "references": _hairline_sources(session, cid)
+                if hairline_path and saved_row is None
+                else [],
                 "name": names.get(cid, f"person {cid}"),
                 # Nothing to draw without a set, so no landmarks are worth measuring.
                 "faces": [(f.id, f.bbox) for f in faces if f.character_id == cid]
@@ -524,7 +667,14 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
                         )
                 layers.append(dict(lay, map_path=map_path))
             sets.append(dict(s, layers=layers))
+        references = person["references"]
         people[key] = {
+            "hairline": person["hairline"],
+            "hairline_path": person["hairline_path"],
+            "references": [
+                (fid, box, server.vault.library_picture_path(path))
+                for fid, box, path in references
+            ],
             "name": person["name"],
             "faces": faces,
             "unfitted": unfitted,
@@ -537,14 +687,15 @@ def picture_context(server, picture_id: int, bgr: np.ndarray) -> dict[str, Any]:
 def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     """A copy of a saved layer with the unsaved settings of a preview applied, checked as a saved layer is.
 
-    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``), ``moles`` as face-map points (moles) or ``count``
-    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would). ValueError for a setting the
+    ``draft`` may hold the freckle dials (FRECKLE_LIMITS: ``amount``, ``nose``, ``size``, ``uneven``, ``colour``, ``paler``, ``edges``), ``moles`` as face-map points (moles), or ``count``
+    (blemishes, placed with the layer's own seed away from ``avoid`` as a save would) and ``size_scale``, ``light_angle``
+    (blemishes, BLEMISH_LIMITS; a layer saved before the light rule takes today's rule). ValueError for a setting the
     layer's kind does not have, or one outside its limits."""
     kind = layer["kind"]
     allowed = {
-        "freckles": set(FRECKLE_LIMITS),
+        "freckles": set(FRECKLE_LIMITS) | set(FRECKLE_RANGES),
         "moles": {"moles"},
-        "blemishes": {"count"},
+        "blemishes": {"count", *BLEMISH_LIMITS},
     }
     wrong = sorted(set(draft) - allowed[kind])
     if wrong:
@@ -553,6 +704,11 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
     for k in FRECKLE_LIMITS:
         if k in draft:
             out[k] = float(draft[k])
+    for k in FRECKLE_RANGES:
+        if k in draft:
+            out[k] = [float(x) for x in draft[k]]
+    if kind == "freckles" and draft:
+        pin_freckle_rule(out)  # as the save will: the preview shows what saving draws
     if "moles" in draft:
         out["moles"] = [
             dict(
@@ -560,7 +716,11 @@ def _drafted(layer: dict, draft: dict, avoid: list) -> dict:
             )
             for i, m in enumerate(draft["moles"])
         ]
-    if "count" in draft:
+    if "size_scale" in draft:
+        out["size_scale"] = float(draft["size_scale"])
+    if "light_angle" in draft:
+        set_light_angle(out, draft["light_angle"])
+    if "count" in draft and draft["count"] != len(layer["blemishes"]):
         out["blemishes"] = B.place_blemishes(
             int(layer["seed"]), int(draft["count"]), avoid
         )
@@ -599,6 +759,8 @@ def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry
     if not (choice or {}).get("reapply"):
         hidden |= {str(lid) for lid in person.get("applied") or ()}
     stack = []
+    hairline = person.get("hairline")
+    measured = hairline is not None
     for key, lay in by_id.items():
         if key in hidden:
             continue
@@ -617,6 +779,14 @@ def _stack(person: dict, choice: Optional[dict]) -> list[tuple[int, A.StackEntry
         layer = lay["layer"]
         if key in drafts:
             layer = _drafted(layer, drafts[key], choice.get("avoid") or [])
+        if layer["draw"].get("hairline") and person.get("hairline_path"):
+            if not measured:
+                hairline = _character_hairline(
+                    person["hairline_path"], person["references"]
+                )
+                measured = True
+            if hairline is not None:
+                layer = dict(layer, character_hairline=hairline)
         stack.append(
             (
                 int(lay["layer_id"]),

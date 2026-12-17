@@ -7,6 +7,7 @@
     @close="emit('close')"
   >
     <AppSelect
+      v-if="stepOptions.length > 1"
       v-model="stepName"
       label="Step"
       :options="stepOptions"
@@ -60,6 +61,7 @@ import { listPicturePlugins, runPicturePlugin } from "../../api/pictures";
 import { fileFinishedTakes } from "../../api/studio";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorMessage } from "../../utils/apiError";
+import { SKIN_DETAIL } from "../../utils/skinDetail";
 
 /**
  * The picture plugins a take is finished with, first step first. `skin_detail`
@@ -94,7 +96,7 @@ const stepTitle = computed(() =>
 );
 const stepOptions = computed(() => [
   { label: step.value?.display_name || "Saturation match", value: FINISHING_STEPS[0] },
-  { label: "Skin detail", value: SKIN_STEP },
+  ...(SKIN_DETAIL ? [{ label: "Skin detail", value: SKIN_STEP }] : []),
 ]);
 const canRun = computed(() =>
   isSkinStep.value ? !!skinPeople.value : !!step.value,
@@ -110,7 +112,7 @@ watch(
         ? ""
         : "The saturation match filter isn't installed here.";
       // Only the saturation step needs the plugin list; Skin detail runs anyway.
-      if (!step.value) stepName.value = SKIN_STEP;
+      if (!step.value && SKIN_DETAIL) stepName.value = SKIN_STEP;
     } catch (e) {
       loadError.value = `Couldn't read the filters. ${errorMessage(e, "Please try again.")}`;
     }
