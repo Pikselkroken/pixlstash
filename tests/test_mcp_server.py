@@ -366,10 +366,11 @@ def test_an_unreadable_config_falls_back_to_the_default_port(
 
 
 def test_a_closed_port_says_why_rather_than_connection_refused():
-    """The desktop app binds the configured port only for remote access.
+    """ "Connection refused" alone sends the owner hunting for a crashed server.
 
-    "Connection refused" alone sends the owner hunting for a crashed server,
-    when the likelier cause is that the port is simply not being served.
+    The message says what to do instead. It no longer sends the owner to turn
+    on remote access, which opens the library to the network and is not needed
+    now that the desktop app records its window address.
     """
     # Bind and drop a port, so nothing is listening on an address that exists.
     with socket.socket() as probe:
@@ -382,7 +383,8 @@ def test_a_closed_port_says_why_rather_than_connection_refused():
 
     assert result["isError"] is True
     assert f"Nothing is listening on http://127.0.0.1:{dead_port}" in text
-    assert "remote access" in text
+    assert "Start PixlStash, or the desktop app" in text
+    assert "remote access" not in text
     assert "--url" in text
     # The probe reports the same thing, so start-up says it before any tool.
     assert mcp_server.warn_if_unreachable(fetch, "irrelevant") is False
@@ -433,12 +435,71 @@ def test_the_start_up_probe_sees_a_rejected_token(monkeypatch):
 
 
 def test_a_non_refusal_keeps_its_own_reason():
-    """Only a refused connection gets the remote-access explanation."""
+    """Only a refused connection gets the start-PixlStash explanation."""
     message = mcp_server.unreachable_message(
         "http://127.0.0.1:9537", OSError("name resolution went wrong")
     )
     assert "name resolution went wrong" in message
-    assert "remote access" not in message
+    assert "Start PixlStash" not in message
+
+
+def _resolved_url(monkeypatch, argv):
+    """The URL main() hands to http_fetch, with nothing actually served."""
+    used = []
+    monkeypatch.setenv("PIXLSTASH_TOKEN", "example-token")
+    monkeypatch.setattr(mcp_server, "http_fetch", lambda url, *a: used.append(url))
+    monkeypatch.setattr(mcp_server, "warn_if_unreachable", lambda fetch, url: False)
+    monkeypatch.setattr(mcp_server, "serve", lambda fetch, allow_write=False: None)
+    monkeypatch.setattr(
+        mcp_server.sys, "stdin", SimpleNamespace(reconfigure=lambda **k: None)
+    )
+    assert mcp_server.main(argv) == 0
+    return used[-1]
+
+
+def test_the_desktop_window_address_is_used_without_remote_access(
+    tmp_path, monkeypatch
+):
+    """The desktop app serves its window on loopback whether or not remote
+    access is on, and records that address beside its server-config.json.
+
+    Without it, the shim reached for the configured port, which the desktop
+    app binds only for remote access, and every tool answered "Nothing is
+    listening".
+    """
+    monkeypatch.delenv("PIXLSTASH_URL", raising=False)
+    config = tmp_path / "server-config.json"
+    config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
+    argv = ["--server-config", str(config)]
+
+    # The positive control: no recorded window, so the configured port.
+    assert _resolved_url(monkeypatch, argv) == "http://127.0.0.1:8000"
+
+    mcp_server.record_desktop_window(str(config), "http://127.0.0.1:62811")
+    assert _resolved_url(monkeypatch, argv) == "http://127.0.0.1:62811"
+
+    # An address the owner names still wins.
+    monkeypatch.setenv("PIXLSTASH_URL", "http://example.test")
+    assert _resolved_url(monkeypatch, argv) == "http://example.test"
+    assert (
+        _resolved_url(monkeypatch, [*argv, "--url", "http://other.test"])
+        == "http://other.test"
+    )
+
+
+@pytest.mark.parametrize("contents", ["", "not json", "[]", '{"url": 5}', "{}"])
+def test_a_damaged_desktop_window_file_is_ignored_and_logged(
+    tmp_path, monkeypatch, caplog, contents
+):
+    monkeypatch.delenv("PIXLSTASH_URL", raising=False)
+    config = tmp_path / "server-config.json"
+    config.write_text(json.dumps({"port": 8000}), encoding="utf-8")
+    (tmp_path / mcp_server.DESKTOP_WINDOW_FILE).write_text(contents, encoding="utf-8")
+
+    with caplog.at_level("WARNING"):
+        url = _resolved_url(monkeypatch, ["--server-config", str(config)])
+    assert url == "http://127.0.0.1:8000"
+    assert mcp_server.DESKTOP_WINDOW_FILE in caplog.text
 
 
 def test_membership_filters_reach_the_listing_as_query_params():

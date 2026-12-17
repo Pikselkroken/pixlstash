@@ -50,6 +50,7 @@ from typing import Callable
 from platformdirs import user_cache_dir, user_config_dir
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.atomic_write import write_json_atomic
 from pixlstash.utils.workflow_ids import WORKFLOW_ID_PATTERN
 
 logger = get_logger(__name__)
@@ -60,6 +61,11 @@ DEFAULT_PORT = 9537
 # `app.py`'s SERVER_CONFIG_PATH, spelled again rather than imported: importing
 # `pixlstash.app` to read one integer would build the whole FastAPI app.
 SERVER_CONFIG_PATH = os.path.join(user_config_dir(SERVER_NAME), "server-config.json")
+# Written by the desktop backend beside its server-config.json, naming the
+# loopback address its window is served on. The configured port is bound only
+# when remote access is on, so without this an agent on the same computer had
+# nothing to reach.
+DESKTOP_WINDOW_FILE = "desktop-window.json"
 # The newest protocol revision this server speaks. A client asking for a
 # revision we know is answered with it; anything else gets ours.
 PROTOCOL_VERSION = "2025-06-18"
@@ -647,9 +653,9 @@ def unreachable_message(base: str, reason) -> str:
     """Why nothing answered, in terms the owner can act on.
 
     "Connection refused" on its own sends people hunting for a crashed server.
-    The likelier cause on the desktop is that the port is simply not being
-    served: the app's own window runs on a private port it picks per launch,
-    and the *configured* port is bound only when remote access is switched on.
+    The desktop app's address is read from the file it writes at start-up, so
+    a refusal there means the app is not running, or is a version that does
+    not write the file yet.
     """
     if isinstance(reason, ssl.SSLError):
         # urllib wraps the handshake in URLError, so this is where a TLS
@@ -664,12 +670,9 @@ def unreachable_message(base: str, reason) -> str:
     if not isinstance(reason, ConnectionRefusedError):
         return f"Could not reach PixlStash at {base}: {reason}"
     return (
-        f"Nothing is listening on {base}. Either PixlStash is not running, or "
-        "it is the desktop app with remote access switched off - the app "
-        "serves its own window on a private port that changes every launch, "
-        "and only binds the configured port when remote access is enabled in "
-        "its settings. Enable it, start the server, or point this server "
-        "somewhere else with --url or PIXLSTASH_URL."
+        f"Nothing is listening on {base}. Start PixlStash, or the desktop app, "
+        "and try again. If PixlStash runs somewhere else, point this server at "
+        "it with --url or PIXLSTASH_URL."
     )
 
 
@@ -1231,7 +1234,7 @@ def read_server_config(path: str | None = None) -> dict:
     somebody else's port and scheme, so the desktop shim passes its path
     explicitly rather than letting us guess.
     """
-    path = path or os.environ.get("PIXLSTASH_SERVER_CONFIG") or SERVER_CONFIG_PATH
+    path = server_config_path(path)
     try:
         with open(path, encoding="utf-8") as handle:
             config = json.load(handle)
@@ -1241,6 +1244,58 @@ def read_server_config(path: str | None = None) -> dict:
     except (OSError, ValueError) as exc:
         logger.warning("[mcp] Could not read %s (%s); using defaults", path, exc)
         return {}
+
+
+def server_config_path(path: str | None = None) -> str:
+    """Which ``server-config.json`` to read: *path*, the environment, the default."""
+    return path or os.environ.get("PIXLSTASH_SERVER_CONFIG") or SERVER_CONFIG_PATH
+
+
+def _desktop_window_path(config_path: str) -> str:
+    return os.path.join(
+        os.path.dirname(os.path.abspath(config_path)), DESKTOP_WINDOW_FILE
+    )
+
+
+def record_desktop_window(config_path: str, url: str) -> None:
+    """Write the desktop window's address beside *config_path*.
+
+    The desktop backend calls this at start-up. A failure is logged and the
+    app still starts: only ``pixlstash-mcp`` reads the file.
+    """
+    path = _desktop_window_path(config_path)
+    try:
+        write_json_atomic(path, {"url": url})
+    except OSError as exc:
+        logger.warning(
+            "[mcp] Could not write %s (%s); pixlstash-mcp will not find the "
+            "desktop window at %s",
+            path,
+            exc,
+            url,
+        )
+
+
+def desktop_window_url(config_path: str) -> str | None:
+    """The address the desktop backend recorded beside *config_path*, if any.
+
+    No file is the usual case outside the desktop app and is not logged. A
+    damaged file is logged and ignored, as an unreadable config is.
+    """
+    path = _desktop_window_path(config_path)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            recorded = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning("[mcp] Could not read %s (%s); ignoring it", path, exc)
+        return None
+    url = recorded.get("url") if isinstance(recorded, dict) else None
+    if not isinstance(url, str) or not url:
+        logger.warning("[mcp] %s names no url (%r); ignoring it", path, recorded)
+        return None
+    return url
 
 
 def configured_url(config: dict | None = None) -> str:
@@ -1304,8 +1359,9 @@ def build_parser() -> argparse.ArgumentParser:
         # argparse has not read yet while the defaults are being built.
         default=None,
         help="Base URL of the PixlStash server. Defaults to $PIXLSTASH_URL, "
-        "else the scheme and port in server-config.json, else "
-        f"http://127.0.0.1:{DEFAULT_PORT}.",
+        f"else the desktop window address in {DESKTOP_WINDOW_FILE} beside "
+        "server-config.json, else the scheme and port in server-config.json, "
+        f"else http://127.0.0.1:{DEFAULT_PORT}.",
     )
     parser.add_argument(
         "--server-config",
@@ -1336,9 +1392,17 @@ def main(argv: list[str] | None = None) -> int:
         print("PIXLSTASH_TOKEN is not set; mint an API token first.", file=sys.stderr)
         return 1
     # One config decides the port, the scheme and which certificate to trust,
-    # so it is read once and all three come from the same file.
-    config = read_server_config(args.server_config)
-    url = args.url or os.environ.get("PIXLSTASH_URL") or configured_url(config)
+    # so it is read once and all three come from the same file. The desktop
+    # window's address comes first: it is served whether or not remote access
+    # binds the configured port.
+    config_path = server_config_path(args.server_config)
+    config = read_server_config(config_path)
+    url = (
+        args.url
+        or os.environ.get("PIXLSTASH_URL")
+        or desktop_window_url(config_path)
+        or configured_url(config)
+    )
     fetch = http_fetch(url, token, ssl_context_for(config))
     # Say so now, on stderr, rather than letting the first tool call be the
     # first the owner hears of it: a client that starts this server at launch
