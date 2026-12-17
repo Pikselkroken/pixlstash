@@ -6606,6 +6606,18 @@ def test_a_release_that_only_declares_a_type_updates_the_built_in(
     comfyui_module.list_builtin_workflows(hub)
     assert len(workflow_versions.list_versions(hub, key)) == 2
 
+    # The owner's save that changes only those keys is theirs: the graph
+    # hashes the same, and the next start must not store the file back.
+    edited = {
+        k: v
+        for k, v in manual_document(hub, key).items()
+        if k != "pixlstash_workflow_type"
+    }
+    comfyui_module.store_over_workflow(hub, key, edited, "mcp", expected_version=2)
+    comfyui_module.list_builtin_workflows(hub)
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)][0] == "mcp"
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
 
 def test_no_shipped_built_in_gets_a_version_at_a_second_start(
     workflow_env, tmp_path, monkeypatch

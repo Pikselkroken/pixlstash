@@ -870,20 +870,22 @@ def _keep_builtin_thumbnail(hub, path: str, workflow_id: str) -> None:
 def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     """Store the shipped built-in at *path* over its stored copy, if untouched.
 
-    The origin row's hash is the file as last filed. It leaves out PixlStash's
-    own keys (``workflow_bindings.canonical``), so a file that still hashes so
-    is the copy already stored only when those keys match the copy's too: a
-    release that only declares what the graph is (a face detailer's
-    ``pixlstash_workflow_type``) changes the file as much as a new node does.
-    One a release changed is stored as the workflow's next version
-    (``release``), so the
-    graph it replaces stays restorable and name, defaults, pins, recipes and
-    pictures stay where they are, **only when the current version is still
-    the one filed**. A copy the owner saved over is theirs: it is left alone
-    and logged at every start until they take the new file (remove the
-    workflow and add the built-in back) or go back to the version filed. A
-    copy that already holds the new file just records it. Callers hold
+    The origin row's hash is the file as last filed. One a release changed is
+    stored as the workflow's next version (``release``), so the graph it
+    replaces stays restorable and name, defaults, pins, recipes and pictures
+    stay where they are, **only when the current version is still the one
+    filed**. A copy the owner saved over is theirs: it is left alone and
+    logged at every start until they take the new file (remove the workflow
+    and add the built-in back) or go back to the version filed. A copy that
+    already holds the new file just records it. Callers hold
     ``workflow_inbox.INBOX_LOCK``.
+
+    The hash leaves out PixlStash's own top-level keys
+    (``workflow_bindings.canonical``), so a release that changes only those
+    (a face detailer's ``pixlstash_workflow_type``) is found by comparing
+    them with the copy's, and stored only over a copy no one saved over
+    since it was filed (:func:`_never_saved_over`): an owner's save may
+    change those keys and keep the hash.
 
     Returns:
         The version written, or ``None`` when none was.
@@ -899,8 +901,10 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     workflow_id, filed = stored
     shipped = _load_workflow_json(path)
     shipped_hash = workflow_inbox.content_hash(shipped)
-    same_keys = _own_keys(shipped) == _stored_own_keys(hub, workflow_id)
-    if shipped_hash == filed and same_keys:
+    if shipped_hash == filed and (
+        _own_keys(shipped) == _stored_own_keys(hub, workflow_id)
+        or not _never_saved_over(hub, workflow_id)
+    ):
         return None
 
     def record(conn, _version=None):
@@ -916,7 +920,7 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     # The version first: a save between these reads fails the store's check.
     version = workflow_versions.current_version(hub, workflow_id)
     current = workflow_versions.current_content_hash(hub, workflow_id)
-    if current == shipped_hash and same_keys:
+    if current == shipped_hash and shipped_hash != filed:
         with hub.transaction() as conn:
             record(conn)
         return None
@@ -970,6 +974,19 @@ def _stored_own_keys(hub, workflow_id: str) -> Optional[dict]:
     )
     document = json.loads(row[0]) if row is not None else None
     return _own_keys(document) if isinstance(document, dict) else None
+
+
+def _never_saved_over(hub, workflow_id: str) -> bool:
+    """Whether *workflow_id*'s current version is one start-up wrote: the
+    built-in as filed, or a release stored over it. True for a workflow an
+    older build made, which has no versions: its document is the one filed.
+    """
+    row = hub.fetchone(
+        "SELECT source FROM workflow_version WHERE workflow_id = ? "
+        "ORDER BY version DESC LIMIT 1",
+        (workflow_id,),
+    )
+    return row is None or row[0] in ("builtin", workflow_versions.FROM_RELEASE)
 
 
 def _rename_builtin(hub, old: str, new: str) -> None:

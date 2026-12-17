@@ -3785,8 +3785,10 @@ start-up pass, for each live one): the origin row's `content_hash` is the file
 as last filed, so a file that still hashes so costs one read and a hash, plus
 a read of the copy's document: the hash leaves out the top-level `pixlstash_`
 keys, so those are compared against the copy's (after placeholder migration,
-as stored), and a file that only changed them (a `pixlstash_workflow_type`
-added to a face detailer) counts as changed. One that differs is stored over the workflow as its next version (`source`
+as stored). A file that only changed them (a `pixlstash_workflow_type`
+added to a face detailer) is stored only over a copy whose current version
+start-up wrote (`source` `builtin` or `release`), since an owner's save can
+change those keys and keep the hash. A file whose graph differs is stored over the workflow as its next version (`source`
 `release`, "updated with PixlStash" in the version menu) through
 `store_over_workflow`, with the origin row's hash moved to the new file in the
 same transaction, **only when the current version's `content_hash` is still
