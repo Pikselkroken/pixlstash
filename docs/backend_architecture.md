@@ -174,6 +174,7 @@ pixlstash/
 │   ├── library_roots.py                 # The one blocklist of directories a library owns
 │   ├── serialization_utils.py           # safe_model_dict (moved out of service/)
 │   ├── system_utils.py                  # default_max_vram_gb (moved out of service/)
+│   ├── std_streams.py                   # UTF-8 stdout/stderr for the server and the CLI
 │   ├── host_path_utils.py
 │   ├── reference_folder_watcher.py
 │   ├── reference_folder_validator.py
