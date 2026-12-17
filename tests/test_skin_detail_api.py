@@ -27,6 +27,7 @@ from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
 from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.utils import (
     API_PREFIX,
     bearer_client,
@@ -1549,6 +1550,34 @@ def test_a_result_is_redrawn_in_place_from_its_original(env, body):
         f"{API_PREFIX}/pictures/{env.picture}/skin-detail/redraw", json={"people": {}}
     )
     assert r.status_code == 404, r.text
+
+
+def test_a_redraw_whose_thumbnail_is_not_written_leaves_it_to_the_finder(
+    env, body, monkeypatch
+):
+    # A strength no other test draws at, so the result is a new picture.
+    spec = _people(body, paint=False)
+    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.43}
+    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+    monkeypatch.setattr(
+        ImageUtils, "write_thumbnail_bytes", staticmethod(lambda *_a, **_k: None)
+    )
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{result}/skin-detail/redraw",
+        json={"people": _people(body)},
+    )
+    assert r.status_code == 200, r.text
+
+    def read(session):
+        pic = session.get(Picture, result)
+        return pic.file_path, pic.thumbnail_width
+
+    rel, width = env.server.vault.db.run_task(read)
+    # The missing-thumbnail finder makes it, which it does only for a row without a width: never the old
+    # file's numbers with no thumbnail behind them.
+    assert width is None or os.path.exists(
+        ImageUtils.get_thumbnail_path(env.image_root, rel)
+    )
 
 
 def test_apply_as_a_new_picture_keeps_the_result_it_was_made_from(env, body):

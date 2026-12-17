@@ -5208,13 +5208,18 @@ watch(
   },
   { immediate: true },
 );
-// Moves when the picture's thumbnail is rebuilt: a redraw changes the bitmap under the same id and orientation,
-// so the URL alone would be read from the browser's cache.
-const pixelStamp = ref(0);
+// Per picture, moves when that picture's thumbnail is rebuilt: a redraw changes the bitmap under the same id and
+// orientation, so the URL alone would be read from the browser's cache. Stepping to another picture moves none,
+// so every other picture is still read from the cache.
+const pixelStamps = ref({});
+function bumpPixelStamp(id) {
+  if (id == null) return;
+  pixelStamps.value = { ...pixelStamps.value, [id]: (pixelStamps.value[id] ?? 0) + 1 };
+}
 watch(
-  () => image.value?.thumbnail,
-  (next, prev) => {
-    if (prev && next && next !== prev) pixelStamp.value += 1;
+  () => [image.value?.id, image.value?.thumbnail],
+  ([id, next], [prevId, prev] = []) => {
+    if (id === prevId && prev && next && next !== prev) bumpPixelStamp(id);
   },
 );
 const fullImageSrc = computed(() => {
@@ -5223,8 +5228,9 @@ const fullImageSrc = computed(() => {
     pinnedOrientation.value === null
       ? buildFullImageSrc({ ...image.value, orientation: null })
       : buildFullImageSrc(image.value);
-  if (!src || !pixelStamp.value) return src;
-  return `${src}${src.includes("?") ? "&" : "?"}p=${pixelStamp.value}`;
+  const stamp = pixelStamps.value[image.value.id];
+  if (!src || !stamp) return src;
+  return `${src}${src.includes("?") ? "&" : "?"}p=${stamp}`;
 });
 
 // How long the outgoing picture stays up while the next one loads (#3774).
@@ -7235,7 +7241,7 @@ function onSkinRedrawn({ pictureId, people }) {
 async function refreshPicturePixels(imageId) {
   await fetchLightboxMetadata(imageId);
   if (String(image.value?.id) !== String(imageId)) return;
-  pixelStamp.value += 1;
+  bumpPixelStamp(image.value.id);
 }
 
 // Stacked, merged or unstacked in another tab or window. Every picture the

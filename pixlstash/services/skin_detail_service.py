@@ -1183,22 +1183,31 @@ def redraw_result(
         "perceptual_hash": None,
         "colour_shares": None,
     }
-    if rendered is not None:
-        thumb, bmp_w, bmp_h, crop = rendered
-        if ImageUtils.write_thumbnail_bytes(server.vault.image_root, new_rel, thumb):
-            columns.update(
-                thumbnail_width=bmp_w,
-                thumbnail_height=bmp_h,
-                square_crop_x=crop["x"],
-                square_crop_y=crop["y"],
-                square_crop_side=crop["side"],
-            )
+    if rendered is not None and ImageUtils.write_thumbnail_bytes(
+        server.vault.image_root, new_rel, rendered[0]
+    ):
+        _thumb, bmp_w, bmp_h, crop = rendered
+        columns.update(
+            thumbnail_width=bmp_w,
+            thumbnail_height=bmp_h,
+            square_crop_x=crop["x"],
+            square_crop_y=crop["y"],
+            square_crop_side=crop["side"],
+        )
     else:
+        # The replaced file's thumbnail numbers would be wrong for the new one; with them all cleared the
+        # missing-thumbnail finder makes it.
         logger.warning(
             "Skin detail: no thumbnail for redrawn result %s; the finder makes it",
             result_id,
         )
-        columns["thumbnail_width"] = None
+        columns.update(
+            thumbnail_width=None,
+            thumbnail_height=None,
+            square_crop_x=None,
+            square_crop_y=None,
+            square_crop_side=None,
+        )
     spec_text = people_text(spec if people is None else people)
 
     def write(session: Session) -> Optional[str]:
