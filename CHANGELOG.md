@@ -1,3 +1,70 @@
+# [2.1.0] [Security:Moderate]
+
+## Thank you, @DiddyMoe and @Zeks
+
+- **A huge thank you again to [@DiddyMoe](https://github.com/DiddyMoe)**, who
+  contributed 445 of the 715 pull requests in this release. Most of the fixes
+  below are theirs. PixlStash is a much sturdier app for it.
+- **Thank you to [@Zeks](https://github.com/Zeks)**, whose fix makes selecting
+  and deselecting hundreds of pictures in the grid instant.
+
+## New
+
+- **The Studio**, a fourth workspace: set up a scene with a cast, outfits, a
+  location and props, place everyone, and shoot it as stills. Outfits,
+  locations and props can be drawn as sheets like characters, in a style you
+  pick. Four new ComfyUI loader nodes take pictures from your Studio cards.
+- **Edit tab:** *Extend* (X) outpaints past the picture's edges, and *Detail
+  face* redraws a face sharper with that person's LoRA. New Camera Filter and
+  Saturation Match filters.
+- **Workflows › Operations** chooses which workflows the sheet, Image to
+  Image, Inpaint, Outpaint and Detail face menus list. Your own workflows
+  appear there only once you tick them.
+- **Smart sets** fill themselves from your filters. Search by **colour**,
+  filter by **date**.
+- Set and stack **tabs** on grid cards. Drag pictures onto a stack to add
+  them. A new stack leads with its best picture.
+- Faces are now found in **anime and cartoon** pictures.
+- The **Lightbox** can move to its own window. Videos the browser can't play
+  now play, show their frames and a waveform, and a frame can be kept as a
+  picture.
+- A **Guide** (F1) shows everything PixlStash can do and walks you through it.
+- Training recipes for **Ideogram 4.6** and **MiniMax H3 Image**.
+- Settings › Appearance has a **Font size** choice. Settings › Libraries can
+  take a library back to v2.0.4.
+- **Changed:** NVIDIA GPU acceleration moves to CUDA 13.2. It needs driver 580
+  or newer (595 for the Docker GPU image).
+
+## Security
+
+- Share links now see only what they cover, and a new link strips location
+  and generation data from files. Watermarked links and tokens no longer get
+  unmarked pictures or videos.
+- The server refuses request bodies over 128 MiB, even from people who are not
+  signed in.
+- Links and system directories can no longer lead imports, model moves or
+  exports to read, copy or delete files outside their folder.
+- urllib3 2.8.0 and uvicorn 0.53.0 are now required, for upstream fixes.
+
+## Fixes
+
+- **Unplugged drives and unreadable files:** pictures are kept instead of
+  removed as deleted, and wait for their drive instead of being analysed
+  wrongly. They no longer stall background work for the rest of the library.
+- **Import, export and restore:** they survive a dropped connection and long
+  runs. Damaged backups are refused, and locked sets keep their pictures.
+- **Speed:** search, sorting, duplicates, undo, bulk tagging and face
+  clusters are much faster on large libraries.
+- **Grid and lightbox:** the grid keeps your place and selection, and ratings
+  and stacks stay where you put them.
+- **Input methods:** typing Japanese, Chinese or Korean no longer triggers
+  shortcuts or closes menus.
+- **Sideways photos:** crops, boxes, tags and shares are now the right way up.
+- **Desktop app:** the server stops when the app does, and first start no
+  longer falls back to the CPU.
+- Many smaller fixes to training, snapshots, smart scores, the Scrapheap,
+  plugins, counts and the API.
+
 # [2.0.4] [Security:Moderate]
 
 ## Thank you, @DiddyMoe
