@@ -8,14 +8,89 @@ external listener). ``Server`` inherits ``ListenersMixin`` so the original
 """
 
 import asyncio
+import os
 import signal
 import socket
+import threading
 
+import psutil
 import uvicorn
 
+from pixlstash.auth import uvicorn_forwarded_allow_ips
 from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 
 logger = get_logger(__name__)
+
+# The file descriptor of a pipe the desktop shell holds the other end of, set by
+# the shell on macOS and Linux.
+DESKTOP_SHELL_FD_ENV = "PIXLSTASH_DESKTOP_SHELL_FD"
+
+# The desktop shell's process id, set by the shell on Windows, which passes no
+# pipe and does not end a child process when its parent ends.
+DESKTOP_SHELL_PID_ENV = "PIXLSTASH_DESKTOP_SHELL_PID"
+
+# How long a stopping server waits for open requests before it cancels them,
+# so that the lifespan shutdown that closes the vault starts inside the ten
+# seconds ``docker stop`` allows before it sends SIGKILL. It does not bound the
+# close itself, which can take longer: a stop with a slow close is still killed.
+GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
+
+
+def _stop_when_the_shell_is_gone(fd, loop, stop):
+    """Read *fd* until the shell's end closes, then run *stop* on *loop*.
+
+    The kernel closes the shell's end however the shell ends, a crash or SIGKILL
+    included, which skip its quit handlers. The shell never writes to it.
+    """
+    try:
+        while os.read(fd, 4096):
+            pass
+    except OSError as exc:
+        logger.warning(
+            "Can't read the desktop shell's pipe (fd %d): %s. The backend will "
+            "not stop by itself when the shell goes.",
+            fd,
+            exc,
+        )
+        return
+    _stop_now_the_shell_is_gone(loop, stop)
+
+
+def _stop_when_the_shell_process_exits(pid, loop, stop):
+    """Wait for the shell process *pid* to end, then run *stop* on *loop*.
+
+    A process created after this one holds a reused id, so the shell had already
+    gone.
+    """
+    try:
+        shell = psutil.Process(pid)
+        if shell.create_time() <= psutil.Process().create_time():
+            shell.wait()
+        else:
+            logger.info(
+                "The desktop shell's process id %d now belongs to a newer "
+                "process, so the shell had already gone.",
+                pid,
+            )
+    except psutil.NoSuchProcess:
+        logger.info("The desktop shell (pid %d) had already gone.", pid)
+    except psutil.Error as exc:
+        logger.warning(
+            "Can't watch the desktop shell's process (pid %d): %s. The backend "
+            "will not stop by itself when the shell goes.",
+            pid,
+            exc,
+        )
+        return
+    _stop_now_the_shell_is_gone(loop, stop)
+
+
+def _stop_now_the_shell_is_gone(loop, stop):
+    logger.warning("The desktop shell has gone; stopping the backend.")
+    try:
+        loop.call_soon_threadsafe(stop)
+    except RuntimeError:
+        logger.info("The desktop shell went after the backend stopped serving.")
 
 
 def _get_lan_ip() -> str | None:
@@ -102,12 +177,18 @@ class ListenersMixin:
         ``(label, url)`` rows. Pure (no side effects beyond logging) so it can be
         unit-tested without binding sockets.
         """
+        forwarded_allow_ips = uvicorn_forwarded_allow_ips(
+            self._server_config.get("trusted_proxies") or []
+        )
         configs = [
             uvicorn.Config(
                 self.api,
                 host=loop_host,
                 port=loop_port,
                 log_config=uvicorn_log_config,
+                proxy_headers=True,
+                forwarded_allow_ips=forwarded_allow_ips,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
         ]
         banner = [("Window", f"http://{loop_host}:{loop_port}")]
@@ -123,11 +204,22 @@ class ListenersMixin:
                 return configs, banner
             ext_host = "0.0.0.0"
             ext_port = int(self._server_config.get("port", 9537))
+            if not self._server_config.get("require_ssl", False):
+                logger.warning(
+                    "Remote access is enabled over plain HTTP on %s:%s: the owner "
+                    "password and session cookie cross the network in cleartext. "
+                    "Enable require_ssl to serve the remote listener over HTTPS.",
+                    ext_host,
+                    ext_port,
+                )
             ext_kwargs = dict(
                 host=ext_host,
                 port=ext_port,
                 log_config=uvicorn_log_config,
                 lifespan="off",
+                proxy_headers=True,
+                forwarded_allow_ips=forwarded_allow_ips,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
             )
             scheme = "http"
             if self._server_config.get("require_ssl", False):
@@ -149,7 +241,8 @@ class ListenersMixin:
 
         See :meth:`_build_electron_configs` for the listener layout. The two
         servers run in one event loop; a single combined signal handler stops
-        both on SIGTERM/SIGINT.
+        both on SIGTERM/SIGINT, and so does the shell going (see
+        ``DESKTOP_SHELL_FD_ENV`` and ``DESKTOP_SHELL_PID_ENV``).
         """
         configs, banner = self._build_electron_configs(loop_host, loop_port)
         self._print_banner(version, banner)
@@ -190,6 +283,34 @@ class ListenersMixin:
                         "shell force-kills the process tree).",
                         sig,
                     )
+            for env, kind, watch in (
+                (DESKTOP_SHELL_FD_ENV, "file descriptor", _stop_when_the_shell_is_gone),
+                (
+                    DESKTOP_SHELL_PID_ENV,
+                    "process id",
+                    _stop_when_the_shell_process_exits,
+                ),
+            ):
+                value = os.environ.get(env)
+                if not value:
+                    continue
+                try:
+                    handle = int(value)
+                except ValueError:
+                    logger.warning(
+                        "%s=%r is not a %s. The backend will not stop by itself "
+                        "when the desktop shell goes.",
+                        env,
+                        value,
+                        kind,
+                    )
+                    continue
+                threading.Thread(
+                    target=watch,
+                    args=(handle, running_loop, _stop),
+                    name="desktop-shell-watch",
+                    daemon=True,
+                ).start()
 
             async def _serve_one(server, label):
                 # Wrap each listener so a bind failure (e.g. the external

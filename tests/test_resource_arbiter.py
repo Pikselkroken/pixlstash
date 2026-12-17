@@ -15,48 +15,27 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
+import requests
 
 from pixlstash import gpu_select
+from pixlstash.inference import engine as engine_module
+from pixlstash.inference.engine import InferenceEngine
 from pixlstash.resources import arbiter as arbiter_module
+from pixlstash.resources import comfyui_tenant, cuda_checkpoint
 from pixlstash.resources.arbiter import (
+    CUDA_CONTEXT_ESTIMATE_MB,
     LeaseKind,
     LeaseState,
     ResourceArbiter,
     Tenant,
     safety_margin_mb,
 )
-from pixlstash.resources.ledger import DeviceReading, Ledger
+from pixlstash.resources.comfyui_tenant import ComfyUIProbe
+from pixlstash.resources.ledger import DeviceReading, Ledger, SmiNvml
+from pixlstash.utils.accelerator import empty_accelerator_cache
+from tests.arbiter_fakes import CARD, TOTAL, FakeCheckpoint, FakeLedger, make
 
-CARD = "GPU-00000000-0000-0000-0000-000000000001"
-TOTAL = 24576  # 24 GB; margin is 5 % = 1228 MB
 MARGIN = safety_margin_mb(TOTAL)
-
-
-class FakeLedger:
-    def __init__(self, used_mb=0, measurable=True):
-        self.used_mb = used_mb
-        self.measurable = measurable
-
-    def devices(self, max_age_s=1.0):
-        return [
-            DeviceReading(
-                uuid=CARD,
-                name="Test GPU",
-                total_mb=TOTAL if self.measurable else 0,
-                used_mb=self.used_mb,
-                free_mb=TOTAL - self.used_mb if self.measurable else 0,
-                measurable=self.measurable,
-            )
-        ]
-
-    def device(self, uuid):
-        return next((d for d in self.devices() if d.uuid == uuid), None)
-
-    def pixlstash_device(self):
-        return CARD
-
-    def other_processes(self, limit=3):
-        return []
 
 
 class FakeComfy:
@@ -110,21 +89,6 @@ class FakeComfy:
             return False
         self.usage = 0
         return True
-
-
-def make(used_mb=0, pixl_usage=None, measurable=True, enforcing=True, thread=True):
-    fake = FakeLedger(used_mb, measurable)
-    usage = {"mb": pixl_usage}
-    arb = ResourceArbiter(
-        fake,
-        usage=lambda: usage["mb"],
-        ram_reader=lambda: {"total_mb": 65536, "available_mb": 32768},
-        enforcing=enforcing,
-    )
-    if not thread:
-        # The test drives the reclaim ladder itself, one rung at a time.
-        arb._ensure_thread = lambda: None
-    return arb, fake, usage
 
 
 def budget(free_mb):
@@ -533,6 +497,79 @@ def test_a_failed_pass_does_not_end_the_thread_waiting_leases_need(monkeypatch):
     assert failed, "the pass never read the card"
     assert lease.state is LeaseState.GRANTED, "the thread died on one bad reading"
     lease.release()
+
+
+def end_loop(arb):
+    """Wake the loop after the last release, which leaves it to its poll, so
+    its thread ends with the test."""
+    loop = arb._thread
+    arb.kick()
+    if loop is not None:
+        loop.join(5)
+        assert not loop.is_alive()
+
+
+def test_a_release_grants_the_next_waiter_without_waiting_out_the_poll():
+    """The released holder's memory shows only in the next reading; the pass
+    that takes it runs on the release, not a poll later."""
+    arb, fake, _ = make(used_mb=4000)
+    real = fake.devices
+    read_by_pass = threading.Event()
+
+    def devices(*args, **kwargs):
+        reading = real(*args, **kwargs)
+        if threading.current_thread().name == "vram-arbiter":
+            read_by_pass.set()
+        return reading
+
+    fake.devices = devices
+    holder = arb.request(Tenant.AITOOLKIT, "holder", device=CARD, need_mb=16000)
+    assert holder.state is LeaseState.GRANTED
+    fake.used_mb = 20000
+    waiter = arb.request(Tenant.AITOOLKIT, "waiter", device=CARD, need_mb=16000)
+    assert waiter.state is LeaseState.WAITING
+    # The loop has read the loaded card, so it now sleeps out its poll.
+    assert read_by_pass.wait(5)
+    fake.used_mb = 4000
+    holder.release()
+    deadline = time.monotonic() + arbiter_module.POLL_S / 2
+    while waiter.state is LeaseState.WAITING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert waiter.state is LeaseState.GRANTED
+    waiter.release()
+    end_loop(arb)
+
+
+def test_a_release_with_nothing_waiting_leaves_the_loop_to_its_poll():
+    """A light lease ends once per batch; with no lease waiting, its release
+    starts no pass that reads the card and the tenants."""
+    arb, fake, _ = make(used_mb=4000)
+    real = fake.devices
+    passes = []
+
+    def devices(*args, **kwargs):
+        reading = real(*args, **kwargs)
+        if threading.current_thread().name == "vram-arbiter":
+            passes.append(reading)
+        return reading
+
+    fake.devices = devices
+    holder = arb.request(Tenant.AITOOLKIT, "holder", device=CARD, need_mb=8000)
+    assert holder.state is LeaseState.GRANTED
+    # A granted heavy lease keeps the loop alive once it runs.
+    arb.kick()
+    deadline = time.monotonic() + 5
+    while not passes and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert passes
+    light = arb.try_light("Tagging", need_mb=0)
+    assert light is not None and light.state is LeaseState.GRANTED
+    read = len(passes)
+    light.release()
+    time.sleep(arbiter_module.POLL_S / 4)
+    assert len(passes) == read
+    holder.release()
+    end_loop(arb)
 
 
 def test_a_card_whose_use_keeps_moving_does_not_spin_the_poll(monkeypatch):
@@ -997,6 +1034,8 @@ def test_a_chosen_gpu_wins_and_a_vanished_one_falls_back_to_auto():
 
 
 def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_path):
+    # apply() writes os.environ itself, which monkeypatch cannot undo.
+    monkeypatch.setattr(os, "environ", os.environ.copy())
     config = tmp_path / "server-config.json"
     config.write_text('{"compute_gpu": "auto", "comfyui_gpu_uuid": "GPU-big"}')
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: [BIG, SPARE])
@@ -1024,6 +1063,8 @@ def test_apply_sets_the_visible_device_and_an_own_setting_wins(monkeypatch, tmp_
 
 
 def test_one_gpu_is_nothing_to_choose(monkeypatch, tmp_path):
+    # apply() writes os.environ itself, which monkeypatch cannot undo.
+    monkeypatch.setattr(os, "environ", os.environ.copy())
     monkeypatch.setattr(gpu_select, "inventory", lambda nvml=None: [BIG])
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     assert gpu_select.apply(str(tmp_path / "missing.json")) is None
@@ -1333,6 +1374,8 @@ def test_the_ledger_lists_one_cards_processes_without_its_own():
     assert ledger.processes("GPU-0") == {4242: 13254}
     assert ledger.processes("GPU-1") == {5151: 800}, "not available is no figure"
     assert ledger.processes() == {4242: 13254, 5151: 800}
+    assert ledger.own_mb("GPU-0") == 900, "its own figure, only for itself"
+    assert ledger.own_mb("GPU-1") is None
 
 
 def test_a_local_comfyui_loading_a_model_is_still_on_this_card(monkeypatch):
@@ -1382,6 +1425,48 @@ def test_a_comfyui_on_a_card_a_gb_off_in_size_is_not_on_this_card(monkeypatch):
     assert probe.device() is None
 
 
+def test_a_comfyui_on_a_card_whose_name_only_starts_alike_is_not_on_this_card(
+    monkeypatch,
+):
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test GPU Ti : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() is None
+
+
+def test_a_comfyui_on_a_card_whose_driver_name_has_extra_spaces_is_on_this_card(
+    monkeypatch,
+):
+    """NVML and torch read the same driver name, and ComfyUI's is collapsed
+    before the compare. A card missed here reads as remote, whose runs are
+    granted unchecked."""
+
+    class SpacedLedger(FakeLedger):
+        def devices(self, max_age_s=1.0, strict=False):
+            return [
+                DeviceReading(
+                    uuid=CARD,
+                    name="Test  GPU ",
+                    total_mb=TOTAL,
+                    used_mb=0,
+                    free_mb=TOTAL,
+                )
+            ]
+
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test  GPU  : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", SpacedLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() == CARD
+
+
 def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     monkeypatch,
 ):
@@ -1397,6 +1482,236 @@ def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     probe.watch("http://comfy.invalid")
     probe._get = lambda path: next(reads, _comfy_stats(TOTAL, TOTAL - 3000))
     assert probe.device() is None
+
+
+@pytest.mark.parametrize("key", ["vram_total", "vram_free", "torch_vram_total"])
+def test_a_comfyui_figure_that_is_no_number_reads_as_missing(monkeypatch, key):
+    """ComfyUI's JSON may carry NaN, which ``int()`` refuses, and
+    GET /compute/gpus asks this probe for ComfyUI's card."""
+    fake = _ProcessLedger({CARD: {4242: 13254}})
+    monkeypatch.setattr(comfyui_tenant, "ledger", lambda: fake)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0][key] = float("nan")
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    if key == "torch_vram_total":
+        probe._mapping, probe._pid = (time.monotonic(), CARD), 4242
+        assert probe.usage_mb() == 13254, "the process's figure, as with none"
+    else:
+        assert probe.device() is None
+
+
+@pytest.mark.parametrize("stats", [["x"], {"devices": {"0": {}}}])
+def test_comfyui_stats_of_another_shape_read_as_unread(monkeypatch, stats):
+    """ComfyUI's answer is outside input: JSON that is not an object, or
+    ``devices`` that is not a list, is no reading, and GET /compute/gpus asks
+    this probe for ComfyUI's card."""
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    # Unread, so taken as sharing PixlStash's card, as an unreachable one is.
+    assert probe.device() == CARD
+    assert probe.usage_mb() is None
+
+
+_BUSY_QUEUE = {
+    "queue_running": [[0, "p", {}, {"client_id": "someone-else"}]],
+    "queue_pending": [],
+}
+_EMPTY_QUEUE = {"queue_running": [], "queue_pending": []}
+
+
+def _join(threads):
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads), "a caller never returned"
+
+
+@pytest.mark.parametrize("hung", [False, True], ids=["answered", "timed-out"])
+def test_a_read_of_the_old_address_is_not_kept_after_watch(monkeypatch, hung):
+    """A switched connection re-points the probe while reads of the old
+    ComfyUI are in flight. Kept, their answers stood as the new ComfyUI's:
+    its memory and queue, a failed read for ten seconds, and the least the
+    old one held as the new one's floor."""
+    old, new = "http://comfy-a.invalid", "http://comfy-b.invalid"
+    new_stats = _comfy_stats(TOTAL, TOTAL, torch_mb=700)
+    in_flight = threading.Barrier(3)  # a stats read, a queue read and the test
+    release = threading.Event()
+
+    def read(path):
+        # As the real read: its address is taken as it starts.
+        if probe.base_url != old:
+            return new_stats if path == "/system_stats" else _EMPTY_QUEUE
+        in_flight.wait(timeout=10)
+        assert release.wait(timeout=10)
+        if hung:
+            raise requests.Timeout(f"{old}{path} timed out")
+        if path == "/queue":
+            return _BUSY_QUEUE
+        return _comfy_stats(TOTAL, TOTAL, torch_mb=5000)
+
+    # A queue read stands as long as the stats read asked for below.
+    monkeypatch.setattr(comfyui_tenant, "STATS_TTL_S", 60.0)
+    probe = ComfyUIProbe("test-client")
+    probe.watch(old)
+    probe._get = read
+    readers = [
+        threading.Thread(target=probe.usage_mb, daemon=True),
+        threading.Thread(target=probe.busy, daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        in_flight.wait(timeout=10)
+        probe.watch(new)
+    finally:
+        release.set()
+    _join(readers)
+    # Whatever read is kept, however old it is, is the new ComfyUI's.
+    assert probe.stats(max_age_s=60.0) == new_stats, (
+        "the old ComfyUI's memory, as the new one's"
+    )
+    assert probe.idle(), "the old ComfyUI's queue, as the new one's"
+    assert probe.kept_mb() is None, "the old ComfyUI's least held, as the new one's"
+
+
+def test_a_card_match_begun_before_watch_is_not_kept_after_it(monkeypatch):
+    """A switched connection re-points the probe while the old ComfyUI's card
+    match is in flight. Kept, the old one's "remote" stood as the new local
+    ComfyUI's for a minute, and its runs were granted unchecked."""
+    old, new = "http://comfy-a.invalid", "http://comfy-b.invalid"
+    remote = _comfy_stats(TOTAL, TOTAL)
+    remote["devices"][0]["name"] = "cuda:0 Other GPU : cudaMallocAsync"
+    matching = threading.Event()
+    release = threading.Event()
+    old_reads = []
+
+    def read(path):
+        # As the real read: its address is taken as it starts.
+        if probe.base_url != old:
+            return _comfy_stats(TOTAL, TOTAL)
+        old_reads.append(path)
+        if len(old_reads) == 2:  # the match's own fresh read
+            matching.set()
+            assert release.wait(timeout=10)
+        return remote
+
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch(old)
+    probe._get = read
+    mapped = []
+    reader = threading.Thread(target=lambda: mapped.append(probe.device()), daemon=True)
+    reader.start()
+    try:
+        assert matching.wait(timeout=10)
+        probe.watch(new)
+    finally:
+        release.set()
+    _join([reader])
+    assert mapped == [None]  # its caller asked of the old, remote ComfyUI
+    assert probe.device() == CARD, "the old ComfyUI's card match, as the new one's"
+
+
+def test_a_process_search_begun_before_watch_names_no_process(monkeypatch):
+    """A search for ComfyUI's process outlasting a switch named the old
+    card's listener as the new ComfyUI's, the process ``quit`` would end."""
+    searching = threading.Event()
+    release = threading.Event()
+
+    class SlowLedger(_ProcessLedger):
+        def processes(self, uuid=None):
+            if not searching.is_set():
+                searching.set()
+                assert release.wait(timeout=10)
+            return super().processes(uuid)
+
+    class Listening:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def net_connections(self, kind="inet"):
+            return [
+                SimpleNamespace(
+                    status=psutil.CONN_LISTEN, laddr=SimpleNamespace(port=7801)
+                )
+            ]
+
+    fake = SlowLedger({CARD: {4242: 9000}})
+    monkeypatch.setattr(comfyui_tenant, "ledger", lambda: fake)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    monkeypatch.setattr(comfyui_tenant.psutil, "Process", Listening)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy-a.invalid:7801")
+    probe._get = lambda path: _comfy_stats(TOTAL, TOTAL, torch_mb=160)
+    assert probe.device() == CARD
+    reader = threading.Thread(target=probe.usage_mb, daemon=True)
+    reader.start()
+    try:
+        assert searching.wait(timeout=10)
+        # Another machine's ComfyUI on the same port.
+        probe.watch("http://comfy-b.invalid:7801")
+    finally:
+        release.set()
+    _join([reader])
+    assert not probe.can_quit(), "the old card's process, as the new ComfyUI's"
+
+
+def test_quit_never_ends_a_process_after_the_address_changed_under_it(monkeypatch):
+    """A connection switched while ``quit`` checked ComfyUI's process sent its
+    queue read to the new address: the old ComfyUI, mid-job, was ended on the
+    new one's empty queue. The port check cannot tell them apart when both
+    use ComfyUI's default port."""
+    old, new = "http://comfy-a.invalid:7801", "http://comfy-b.invalid:7802"
+    ended = []
+
+    class FakeProcess:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def terminate(self):
+            ended.append(self.pid)
+
+        def wait(self, timeout=None):
+            return 0
+
+    checking = threading.Event()
+    release = threading.Event()
+
+    def listening(pids):
+        # The first process check is held open while the connection switches.
+        if not checking.is_set():
+            checking.set()
+            assert release.wait(timeout=10)
+        return 4242
+
+    monkeypatch.setattr(comfyui_tenant.psutil, "Process", FakeProcess)
+    probe = ComfyUIProbe("test-client")
+    probe.watch(old)
+    probe._pid = 4242
+    # As the real read: its address is taken as it starts.
+    probe._get = lambda path: _BUSY_QUEUE if probe.base_url == old else _EMPTY_QUEUE
+    probe._listening_pid = listening
+    quitting = []
+    asking = threading.Thread(target=lambda: quitting.append(probe.quit()), daemon=True)
+    asking.start()
+    try:
+        assert checking.wait(timeout=10)
+        probe.watch(new)
+    finally:
+        release.set()
+    _join([asking])
+    assert quitting == [False] and ended == [], (
+        "the old ComfyUI ended mid-job on the new one's queue"
+    )
+
+    # The new ComfyUI's own idle process, its address unchanged: ended.
+    probe._pid = 4242
+    assert probe.quit() and ended == [4242]
 
 
 def test_a_granted_lease_carries_its_live_progress_in_the_snapshot():
@@ -1465,3 +1780,622 @@ def test_a_probe_can_name_the_memory_it_reports():
     arb.register_probe(Tenant.AITOOLKIT, leftover)
     labels = {row["label"] for row in arb.snapshot()["holders"]}
     assert "AI Toolkit · memory not released" in labels
+
+
+# ── suspending PixlStash's CUDA context (#2557) ─────────────────────────────
+
+CONTEXT_MB = 700
+
+
+def _suspend_scene(used_mb=4000, enforcing=True, measurable=True):
+    ckpt = FakeCheckpoint()
+    arb, fake, usage = make(
+        used_mb=used_mb,
+        pixl_usage=CONTEXT_MB,
+        measurable=measurable,
+        enforcing=enforcing,
+        thread=False,
+        checkpoint=ckpt,
+    )
+
+    fake.own = CONTEXT_MB
+
+    def leave_the_card():
+        fake.used_mb -= CONTEXT_MB
+
+    ckpt.on_suspend = leave_the_card
+    asked = []
+    arb.set_suspender(lambda: asked.append(True))
+    return arb, fake, ckpt, asked
+
+
+def _train(arb):
+    lease = arb.request(
+        Tenant.AITOOLKIT, "train", device=CARD, need_mb=8000, kind=LeaseKind.EXCLUSIVE
+    )
+    assert lease.state is LeaseState.GRANTED
+    return lease
+
+
+def test_pixlstash_suspends_only_under_another_tenants_exclusive_lease():
+    arb, _fake, ckpt, asked = _suspend_scene()
+    arb._suspend_step()
+    assert asked == [] and arb.suspend_pixlstash("SuspendCuda") is False
+    heavy = arb.request(Tenant.AITOOLKIT, "heavy", device=CARD, need_mb=1000)
+    arb._suspend_step()
+    assert asked == [] and arb.suspend_pixlstash("SuspendCuda") is False
+    heavy.release()
+
+    lease = _train(arb)
+    arb._suspend_step()
+    assert asked == [True]
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert ckpt.suspends == 1 and ckpt.suspended()
+    # Suspended, it is not asked again.
+    arb._suspend_step()
+    assert asked == [True]
+    lease.release()
+
+
+def test_suspend_waits_for_pixlstash_gpu_work_in_flight_but_not_its_own_task():
+    arb, _fake, ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    # Interactive work is never kept off by an exclusive lease, only by a
+    # suspend: one already on the GPU holds it off.
+    search = arb.try_light("Search", need_mb=0, urgent=True)
+    assert search is not None
+    assert arb.suspend_pixlstash("SuspendCuda") is False
+    assert ckpt.suspends == 0 and not ckpt.suspended()
+    search.release()
+    own = arb.try_light("SuspendCuda", worker_type="SuspendCuda", urgent=True)
+    assert own is not None
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    own.release()
+    lease.release()
+
+
+def test_suspended_refuses_every_gpu_lease_and_counts_nothing_on_the_card():
+    arb, _fake, _ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert arb.try_light("Search", need_mb=0, urgent=True) is None
+    assert arb.try_light("Tagging", need_mb=0) is None
+    arb._refresh()
+    holders = {row["tenant"] for row in arb.snapshot()["holders"]}
+    assert "pixlstash" not in holders
+    assert arb._suspended_mb == CONTEXT_MB
+    lease.release()
+
+
+def test_restore_waits_until_the_card_has_room_for_what_was_saved():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    # Still held: no restore, whatever the room.
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 0
+    lease.release()
+    # Released, but another app filled the card: a restore now would fail
+    # for good, so it waits.
+    fake.used_mb = TOTAL - MARGIN - (CONTEXT_MB - 1)
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 0 and ckpt.suspended()
+    assert arb.try_light("Tagging", need_mb=0) is None
+    fake.used_mb = TOTAL - MARGIN - CONTEXT_MB
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 1 and not ckpt.suspended()
+    light = arb.try_light("Tagging", need_mb=0)
+    assert light is not None
+    light.release()
+
+
+def test_a_shrunk_training_lease_gives_pixlstash_its_context_back():
+    arb, _fake, ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert lease.shrink(6000) is True
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 1 and not ckpt.suspended()
+    lease.release()
+
+
+def test_a_failed_restore_keeps_pixlstash_off_the_gpu_and_says_so():
+    arb, _fake, ckpt, asked = _suspend_scene()
+    events = []
+    arb.add_listener(events.append)
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    ckpt.resume_works = False
+    lease.release()
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 1
+    assert [e["code"] for e in events if e["change"] == "warning"] == [
+        "cuda_restore_failed"
+    ]
+    assert arb.try_light("Tagging", need_mb=0) is None
+    # Never tried again, and the next run does not suspend it again.
+    arb._suspend_step()
+    _train(arb)
+    arb._suspend_step()
+    assert ckpt.resumes == 1 and asked == []
+
+
+def test_a_failed_suspend_is_not_asked_again_for_the_same_lease():
+    arb, _fake, ckpt, asked = _suspend_scene()
+    ckpt.suspend_result = False
+    lease = _train(arb)
+    arb._suspend_step()
+    assert arb.suspend_pixlstash("SuspendCuda") is False
+    arb._suspend_step()
+    assert asked == [True]
+    assert arb.try_light("Search", need_mb=0, urgent=True) is not None
+    lease.release()
+
+
+@pytest.mark.parametrize(
+    "scene", [{"enforcing": False}, {"measurable": False}], ids=["rollback", "nvml"]
+)
+def test_never_suspends_when_not_enforcing_or_the_card_cannot_be_measured(scene):
+    arb, _fake, ckpt, asked = _suspend_scene(**scene)
+    lease = arb.request(
+        Tenant.AITOOLKIT, "train", device=CARD, need_mb=8000, kind=LeaseKind.EXCLUSIVE
+    )
+    arb._refresh()
+    arb._suspend_step()
+    assert asked == [] and arb.suspend_pixlstash("SuspendCuda") is False
+    assert ckpt.suspends == 0
+    lease.release()
+
+
+def test_a_restore_needs_a_fresh_reading_of_the_card():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    lease.release()
+    fake.unreadable = True
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 0, "the last reading may be from before a fill"
+    fake.unreadable = False
+    arb._suspend_step()
+    assert ckpt.resumes == 1
+
+
+def test_a_lease_granted_while_the_card_is_read_keeps_it_suspended():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    lease.release()
+    later = []
+    fake.while_reading = lambda: later.append(_train(arb))
+    arb._refresh()
+    arb._suspend_step()
+    assert later and ckpt.resumes == 0
+    later[0].release()
+
+
+def test_a_strict_ledger_read_raises_where_a_plain_one_keeps_the_last():
+    failing = {"now": False}
+
+    def count():
+        if failing["now"]:
+            raise RuntimeError("NVML went away")
+        return 1
+
+    nvml = SimpleNamespace(
+        nvmlInit=lambda: None,
+        nvmlDeviceGetCount=count,
+        nvmlDeviceGetHandleByIndex=lambda index: index,
+        nvmlDeviceGetMemoryInfo=lambda handle: SimpleNamespace(
+            total=TOTAL * 1024 * 1024, used=0
+        ),
+        nvmlDeviceGetUUID=lambda handle: CARD,
+        nvmlDeviceGetName=lambda handle: "Test GPU",
+    )
+    ledger = Ledger(nvml)
+    assert ledger.devices(max_age_s=0.0)[0].uuid == CARD
+    failing["now"] = True
+    assert ledger.devices(max_age_s=0.0)[0].uuid == CARD, "the last one stands"
+    with pytest.raises(RuntimeError):
+        ledger.devices(max_age_s=0.0, strict=True)
+
+
+def test_the_restore_is_sized_after_the_calls_in_flight_have_ended():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    # A search encoding on the GPU grew the context before the drain ended.
+    ckpt.on_drain = lambda: setattr(fake, "own", CONTEXT_MB + 300)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert arb._suspended_mb == CONTEXT_MB + 300
+    lease.release()
+
+
+def test_a_drain_that_does_not_end_leaves_the_context_and_asks_again():
+    arb, _fake, ckpt, asked = _suspend_scene()
+    ckpt.drains = False
+    lease = _train(arb)
+    arb._suspend_step()
+    assert arb.suspend_pixlstash("SuspendCuda") is False
+    assert ckpt.suspends == 0 and not ckpt.suspended()
+    arb._suspend_step()
+    assert asked == [True, True]
+    lease.release()
+
+
+def test_a_restore_that_cannot_be_sized_is_never_risked():
+    arb, fake, ckpt, asked = _suspend_scene()
+    # Neither NVML nor nvidia-smi says what it holds.
+    fake.own = None
+    fake.unreadable = True
+    lease = _train(arb)
+    arb._suspend_step()
+    assert arb.suspend_pixlstash("SuspendCuda") is False
+    assert ckpt.suspends == 0 and not ckpt.suspended()
+    arb._suspend_step()
+    assert asked == [True], "not asked again for the same lease"
+    lease.release()
+
+
+def test_in_a_container_the_card_is_read_either_side_of_the_suspend():
+    """NVML lists host pids there, so none is ours (#2818)."""
+    arb, fake, ckpt, _asked = _suspend_scene()
+    fake.own = None
+
+    def leave_the_card():
+        fake.used_mb -= 1500
+
+    ckpt.on_suspend = leave_the_card
+    arb._usage = lambda: 0  # torch's cache is empty after the unload
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert arb._suspended_mb == 1500
+    lease.release()
+    # Restored only once the card has room for that figure.
+    fake.used_mb = TOTAL - MARGIN - 1499
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 0 and ckpt.suspended()
+    fake.used_mb = TOTAL - MARGIN - 1500
+    arb._refresh()
+    arb._suspend_step()
+    assert ckpt.resumes == 1 and not ckpt.suspended()
+
+
+def test_a_training_run_allocating_during_the_suspend_leaves_the_floor():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    fake.own = None
+
+    def trainer_loads_while_we_leave():
+        fake.used_mb += 3000 - CONTEXT_MB
+
+    ckpt.on_suspend = trainer_loads_while_we_leave
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    # torch's reserved memory (CONTEXT_MB here) plus the context estimate.
+    assert arb._suspended_mb == CONTEXT_MB + CUDA_CONTEXT_ESTIMATE_MB
+    lease.release()
+
+
+def test_the_floor_is_read_after_the_calls_in_flight_have_ended():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    fake.own = None
+    # A search encoding on the GPU grew torch's cache before the drain ended.
+    ckpt.on_drain = lambda: setattr(arb, "_usage", lambda: CONTEXT_MB + 2000)
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert arb._suspended_mb == CONTEXT_MB + 2000 + CUDA_CONTEXT_ESTIMATE_MB
+    lease.release()
+
+
+def test_a_card_unread_after_the_suspend_is_sized_at_the_floor():
+    arb, fake, ckpt, _asked = _suspend_scene()
+    fake.own = None
+
+    def leave_and_lose_the_card():
+        fake.used_mb -= 2000
+        fake.unreadable = True
+
+    ckpt.on_suspend = leave_and_lose_the_card
+    lease = _train(arb)
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    assert arb._suspended_mb == CONTEXT_MB + CUDA_CONTEXT_ESTIMATE_MB
+    lease.release()
+
+
+def test_a_suspend_not_possible_now_is_asked_again():
+    arb, _fake, ckpt, asked = _suspend_scene()
+    ckpt.suspend_result = None
+    lease = _train(arb)
+    arb._suspend_step()
+    assert arb.suspend_pixlstash("SuspendCuda") is False
+    assert not ckpt.suspended()
+    arb._suspend_step()
+    assert asked == [True, True]
+    ckpt.suspend_result = True
+    assert arb.suspend_pixlstash("SuspendCuda") is True
+    lease.release()
+
+
+def test_the_unload_before_a_suspend_waits_for_pixlstash_gpu_work():
+    arb, _fake, _ckpt, _asked = _suspend_scene()
+    lease = _train(arb)
+    search = arb.try_light("Search", need_mb=0, urgent=True)
+    own = arb.try_light("SuspendCuda", worker_type="SuspendCuda", urgent=True)
+    assert not arb.wants_suspend("SuspendCuda")
+    search.release()
+    assert arb.wants_suspend("SuspendCuda")
+    assert not arb.wants_suspend(), "its own lease counts for anyone else"
+    own.release()
+    lease.release()
+    assert not arb.wants_suspend("SuspendCuda")
+
+
+def test_pixlstashs_own_exclusive_work_never_suspends_it():
+    arb, _fake, ckpt, asked = _suspend_scene()
+    own = arb.request(
+        Tenant.PIXLSTASH, "own", device=CARD, need_mb=1000, kind=LeaseKind.EXCLUSIVE
+    )
+    assert own.state is LeaseState.GRANTED
+    arb._suspend_step()
+    assert asked == [] and arb.suspend_pixlstash("SuspendCuda") is False
+    assert ckpt.suspends == 0
+    own.release()
+
+
+def test_a_suspended_context_is_never_flushed(monkeypatch):
+    flushes = []
+    cuda = SimpleNamespace(
+        is_available=lambda: True, empty_cache=lambda: flushes.append(1)
+    )
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", True)
+    assert empty_accelerator_cache("cuda") is False
+    assert flushes == []
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    assert empty_accelerator_cache("cuda") is True
+    assert flushes == [1]
+
+
+def test_a_search_encodes_on_cpu_copies_while_suspended(monkeypatch):
+    built = []
+
+    class Copies:
+        def load(self):
+            pass
+
+        def services(self):
+            return ("cpu-clip", "cpu-sbert")
+
+    monkeypatch.setattr(
+        engine_module, "cpu_query_encoders", lambda: built.append(1) or Copies()
+    )
+    engine = SimpleNamespace(
+        _query_lock=threading.Lock(),
+        query_encoders=None,
+        _suspended_query_encoders=None,
+        clip_service="cuda-clip",
+        sbert_service="cuda-sbert",
+    )
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", True)
+    for _ in range(2):
+        with InferenceEngine.query_services(engine) as services:
+            assert services == ("cpu-clip", "cpu-sbert")
+    assert built == [1]
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
+    with InferenceEngine.query_services(engine) as services:
+        assert services == ("cuda-clip", "cuda-sbert")
+        assert cuda_checkpoint._in_flight == 1, "a suspend waits for this encode"
+    assert cuda_checkpoint._in_flight == 0
+    assert engine._suspended_query_encoders is None
+
+
+def _fake_nvml(calls):
+    mb = 1024 * 1024
+
+    def record(name, value):
+        def call(*args):
+            calls.append(name)
+            return value(*args) if callable(value) else value
+
+        return call
+
+    return SimpleNamespace(
+        nvmlInit=lambda: None,
+        nvmlDeviceGetCount=record("count", 1),
+        nvmlDeviceGetHandleByIndex=record("handle", lambda index: object()),
+        nvmlDeviceGetMemoryInfo=record(
+            "memory",
+            SimpleNamespace(total=TOTAL * mb, used=3000 * mb, free=(TOTAL - 3000) * mb),
+        ),
+        nvmlDeviceGetUUID=record("uuid", CARD),
+        nvmlDeviceGetName=record("name", "Test GPU"),
+        nvmlDeviceGetComputeRunningProcesses=record("procs", []),
+        NVML_VALUE_NOT_AVAILABLE=-1,
+    )
+
+
+def _fake_smi(monkeypatch, runs):
+    from pixlstash.resources import ledger as ledger_module
+
+    def run(command, **_kwargs):
+        runs.append(command[1])
+        if command[1].startswith("--query-gpu"):
+            out = f"{CARD}, Test GPU, {TOTAL}, {TOTAL - 2300}\n"
+        else:
+            out = (
+                f"{CARD}, 4242, 1500\n{CARD}, {os.getpid()}, 200\n{CARD}, 6161, [N/A]\n"
+            )
+        return SimpleNamespace(stdout=out)
+
+    monkeypatch.setattr(ledger_module.subprocess, "run", run)
+
+
+def test_the_ledger_reads_nvidia_smi_while_cuda_is_suspended(monkeypatch):
+    """Every NVML call made in a suspended process blocks until the restore."""
+    calls, runs = [], []
+    _fake_smi(monkeypatch, runs)
+    ledger = Ledger(_fake_nvml(calls))
+    assert ledger.devices(max_age_s=0.0)[0].used_mb == 3000
+    assert calls and not runs
+
+    calls.clear()
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", True)
+    reading = ledger.devices(max_age_s=0.0)[0]
+    # Used as NVML counts it: total less free, driver reserve included.
+    assert (reading.uuid, reading.used_mb, reading.free_mb) == (
+        CARD,
+        2300,
+        TOTAL - 2300,
+    )
+    assert ledger.processes(CARD) == {4242: 1500}, "not its own, nor N/A"
+    assert calls == [], "NVML itself was never called while suspended"
+    # The gpu picker reads through the ledger's binding.
+    assert [g["free_mb"] for g in gpu_select.inventory(ledger.nvml())] == [TOTAL - 2300]
+
+    # A handle handed out while suspended still goes to nvidia-smi after.
+    handle = ledger.nvml().nvmlDeviceGetHandleByIndex(0)
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    assert ledger.nvml().nvmlDeviceGetUUID(handle) == CARD
+    assert calls == []
+    assert ledger.devices(max_age_s=0.0)[0].used_mb == 3000
+
+
+def test_the_smi_reading_is_read_again_once_the_context_moves(monkeypatch):
+    runs = []
+    _fake_smi(monkeypatch, runs)
+    smi = SmiNvml()
+    smi.nvmlDeviceGetCount()
+    smi.nvmlDeviceGetCount()
+    assert len(runs) == 2, "one pass shares one reading"
+    monkeypatch.setattr(cuda_checkpoint, "_generation", cuda_checkpoint._generation + 1)
+    smi.nvmlDeviceGetCount()
+    assert len(runs) == 4, "a reading from before the checkpoint is not reused"
+    # One taken while the calls in flight ran would size the restore too small.
+    monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
+    assert cuda_checkpoint.drain()
+    smi.nvmlDeviceGetCount()
+    assert len(runs) == 6, "a reading from before the drain ended is not reused"
+
+
+def test_a_suspend_waits_for_the_device_calls_in_flight(monkeypatch):
+    order = []
+
+    def driver_call(name):
+        return lambda *args: order.append(name) or 0
+
+    lib = SimpleNamespace(
+        cuCheckpointProcessLock=driver_call("lock"),
+        cuCheckpointProcessCheckpoint=driver_call("checkpoint"),
+        cuCheckpointProcessUnlock=driver_call("unlock"),
+        cuCheckpointProcessRestore=driver_call("restore"),
+    )
+    monkeypatch.setattr(cuda_checkpoint, "_cuda", lambda: lib)
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
+    assert cuda_checkpoint.enter_device_call()
+
+    def finish():
+        time.sleep(0.3)
+        order.append("call done")
+        cuda_checkpoint.leave_device_call()
+
+    threading.Thread(target=finish).start()
+    cuda_checkpoint.begin()
+    assert not cuda_checkpoint.enter_device_call(), "none starts once it began"
+    assert cuda_checkpoint.suspend()
+    assert order == ["call done", "lock", "checkpoint"]
+    assert cuda_checkpoint.resume()
+    assert not cuda_checkpoint.suspended()
+    assert order[-2:] == ["restore", "unlock"]
+
+
+def test_a_driver_without_checkpoint_support_is_not_asked_again(monkeypatch):
+    codes = []
+    lib = SimpleNamespace(cuCheckpointProcessLock=lambda *args: codes.pop(0))
+    torch = SimpleNamespace(cuda=SimpleNamespace(is_initialized=lambda: True))
+    monkeypatch.setattr(cuda_checkpoint, "loaded_module", lambda name: torch)
+    monkeypatch.setattr(cuda_checkpoint, "_cuda", lambda: lib)
+    monkeypatch.setattr(cuda_checkpoint, "_suspended", False)
+    monkeypatch.setattr(cuda_checkpoint, "_in_flight", 0)
+    monkeypatch.setattr(cuda_checkpoint, "_failed", False)
+    monkeypatch.setattr(cuda_checkpoint, "_unsupported", False)
+
+    codes.append(909)  # CUDA_ERROR_TIMEOUT
+    cuda_checkpoint.begin()
+    assert cuda_checkpoint.suspend() is None, "a lock that timed out is tried again"
+    assert cuda_checkpoint.available()
+
+    codes.append(801)  # CUDA_ERROR_NOT_SUPPORTED, from WSL's libcuda
+    cuda_checkpoint.begin()
+    assert cuda_checkpoint.suspend() is False
+    assert not cuda_checkpoint.available(), "a driver that cannot is not asked again"
+    assert cuda_checkpoint.enter_device_call(), "the context stays usable"
+    cuda_checkpoint.leave_device_call()
+
+
+def test_the_vault_queues_one_unload_and_suspend_on_the_gpu_worker():
+    from pixlstash.vault import CUDA_SUSPEND_TASK, Vault
+
+    submitted = []
+    runner = SimpleNamespace(gpu_worker_alive=lambda: True, submit=submitted.append)
+    steps = []
+    vault = SimpleNamespace(
+        _closed=False,
+        _task_runner=runner,
+        _cuda_suspend_task=None,
+        _arbiter=SimpleNamespace(
+            wants_suspend=lambda worker_type=None: worker_type == CUDA_SUSPEND_TASK,
+            suspend_pixlstash=lambda worker_type: steps.append(
+                ("suspend", worker_type)
+            ),
+        ),
+        unload_models=lambda: steps.append(("unload", None)),
+    )
+    vault._unload_and_suspend = lambda: Vault._unload_and_suspend(vault)
+    Vault._queue_cuda_suspend(vault)
+    Vault._queue_cuda_suspend(vault)
+    assert len(submitted) == 1, "one at a time"
+    task = submitted[0]
+    assert task.type == CUDA_SUSPEND_TASK
+    task.run()
+    assert steps == [("unload", None), ("suspend", CUDA_SUSPEND_TASK)]
+    Vault._queue_cuda_suspend(vault)
+    assert len(submitted) == 2, "asked again once the last one ran"
+
+
+_REAL_SUSPEND = """
+import torch
+from pixlstash.resources import cuda_checkpoint
+x = torch.randn(256, 256, device="cuda")
+y = (x @ x).sum().item()
+assert cuda_checkpoint.available()
+cuda_checkpoint.begin()
+assert cuda_checkpoint.suspend(), "suspend"
+assert cuda_checkpoint.suspended()
+assert cuda_checkpoint.resume(), "resume"
+assert not cuda_checkpoint.suspended()
+assert (x @ x).sum().item() == y
+print("ok")
+"""
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux")
+    or cuda_checkpoint._cuda() is None
+    or "--force-cpu" in sys.argv,
+    reason="needs an NVIDIA driver with the CUDA checkpoint API (570+)",
+)
+def test_the_driver_suspends_and_restores_a_real_context():
+    done = subprocess.run(
+        [sys.executable, "-c", _REAL_SUSPEND],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr[-2000:]

@@ -81,6 +81,23 @@ vi.mock("../../api/workflows", () => ({
   sheetCopyWorkflow: gen.sheetCopyWorkflow,
 }));
 
+// The Character sheet menu as the owner ticked it on its page: every workflow
+// the test lists, the most recently used first.
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: async () => {
+    const latest = await gen.listWorkflowCards.mock.results.at(-1)?.value;
+    const listed = [...(latest?.cards || [])]
+      .sort((a, b) => String(b.last_used || "").localeCompare(String(a.last_used || "")))
+      .map((card) => card.id);
+    return {
+      operations: { character_sheet: { listed, off: [], default_id: null } },
+    };
+  },
+  setOperationChoice: async (operation, choice) => ({
+    operations: { [operation]: choice },
+  }),
+}));
+
 import TrainingSetBuild from "./TrainingSetBuild.vue";
 import CharacterSheetStep from "../io/CharacterSheetStep.vue";
 import PicturePicker from "../widgets/PicturePicker.vue";
@@ -1089,6 +1106,63 @@ describe("TrainingSetBuild: generating the pictures", () => {
     const recent = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
     expect(recent["photoLook:krea2:sheet:look"]).toEqual(["Polaroid"]);
     expect(recent).toHaveProperty("top");
+    expect(gen.buildSheetPrompt.mock.lastCall[0].style).toBe("photo");
+    wrapper.unmount();
+    // Any other style takes no photo look: no group, no switch, none sent.
+    const anime = mountDialog();
+    await flushPromises();
+    anime
+      .findAllComponents({ name: "AppSelect" })
+      .find((c) => c.props("label") === "Sheet workflow")
+      .vm.$emit("update:modelValue", "manual:krea");
+    await flushPromises();
+    expect(anime.find('[data-testid="pa"]').exists()).toBe(true);
+    await anime.find('[data-testid="cs-style-anime"]').trigger("click");
+    await flushPromises();
+    expect(anime.find('[data-testid="pa"]').exists()).toBe(false);
+    expect(anime.find('[data-testid="cs-photo-look"]').exists()).toBe(false);
+    await anime.find('[data-testid="cts-generate-primary"]').trigger("click");
+    await flushPromises();
+    const asked = gen.buildSheetPrompt.mock.lastCall[0];
+    expect(asked.style).toBe("anime");
+    expect(asked).not.toHaveProperty("look_added_by_run");
+    expect(gen.runWorkflowCard.mock.lastCall[0]).not.toHaveProperty("prompt_assist");
+    anime.unmount();
+  });
+
+  it("a Custom style draws from words, offering the ones drawn with before", async () => {
+    api.fetchCharacterSetSuggestion.mockResolvedValue(
+      suggestion({ stillsGroup: emptyGroup() }),
+    );
+    sheetsWorld({ description: "Adult woman, copper bob" });
+    gen.listWorkflowCards.mockResolvedValue({ cards: [MOSS_CARD, KREA_CARD] });
+    localStorage.setItem(
+      "pixlstash:characterSheetChoices",
+      JSON.stringify({ recent: { custom_style: ["stained glass"] } }),
+    );
+    const wrapper = mountDialog();
+    await flushPromises();
+    const field = () => wrapper.find('[data-testid="cs-custom-style"]');
+    expect(field().exists()).toBe(false);
+    await wrapper.find('[data-testid="cs-style-custom"]').trigger("click");
+    await flushPromises();
+    expect(field().find("input").element.value).toBe("stained glass");
+    expect(field().findComponent({ name: "BaseModelInput" }).props("options")).toEqual([
+      "stained glass",
+    ]);
+    await field().find("input").setValue(" ");
+    await flushPromises();
+    const draw = () => wrapper.find('[data-testid="cts-generate-primary"]');
+    expect(draw().attributes("disabled")).toBeDefined();
+    await field().find("input").setValue("heraldic art");
+    await flushPromises();
+    await draw().trigger("click");
+    await flushPromises();
+    expect(gen.buildSheetPrompt.mock.lastCall[0]).toEqual(
+      expect.objectContaining({ style: "custom", custom_style: "heraldic art" }),
+    );
+    const recent = JSON.parse(localStorage.getItem("pixlstash:characterSheetChoices")).recent;
+    expect(recent.custom_style).toEqual(["heraldic art", "stained glass"]);
     wrapper.unmount();
   });
 
@@ -3580,6 +3654,46 @@ describe("TrainingSetBuild: the build is kept on the set", () => {
     ]);
     expect(sheets[1].attributes("aria-pressed")).toBe("true");
     expect(wrapper.find('[data-testid="cs-description"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps a saved No LoRA on a saved Krea 2 workflow", async () => {
+    api.fetchCharacterSetSuggestion.mockResolvedValue(
+      suggestion({ stillsGroup: emptyGroup() }),
+    );
+    sheetsWorld({
+      description: "Adult woman",
+      loras: [
+        { sha256: "krea1", display_name: "Anna Krea", base_model_family: "krea2", added_at: "2026-11-09" },
+        { sha256: "moss1", display_name: "Anna v1", base_model_family: "moss_image", added_at: "2026-11-08" },
+      ],
+    });
+    // MOSS-Image was used last, so it is the step's own first pick.
+    gen.listWorkflowCards.mockResolvedValue({
+      cards: [
+        MOSS_CARD,
+        { id: "manual:krea", name: "Krea sheet", type: "txt2img", last_used: "2026-11-01T20:00:00Z", models: [{ kind: "unet", base_model_family: "krea2" }] },
+      ],
+    });
+    const wrapper = mountDialog({
+      v: 1,
+      stage: "generate",
+      stepped: true,
+      sheets: {
+        phase: "describe",
+        form: { description: "Adult woman" },
+        mode: "text",
+        workflow_id: "manual:krea",
+        lora_sha: "",
+      },
+    });
+    await flushPromises();
+    const select = (label) =>
+      wrapper
+        .findAllComponents({ name: "AppSelect" })
+        .find((c) => c.props("label") === label);
+    expect(select("Sheet workflow").props("modelValue")).toBe("manual:krea");
+    expect(select("Character LoRA · optional").props("modelValue")).toBe("");
     wrapper.unmount();
   });
 

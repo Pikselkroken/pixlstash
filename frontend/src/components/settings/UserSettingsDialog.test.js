@@ -25,12 +25,26 @@ const sectionStub = vi.hoisted(() => ({
 }));
 vi.mock("./AccountSection.vue", () => ({ default: sectionStub }));
 vi.mock("./AppearanceSection.vue", () => ({ default: sectionStub }));
-vi.mock("./BehaviourSection.vue", () => ({ default: sectionStub }));
+vi.mock("./BehaviourSection.vue", () => ({
+  default: {
+    props: { open: Boolean, active: Boolean },
+    template:
+      '<div class="behaviour-stub" :data-open="String(open)" :data-active="String(active)" />',
+  },
+}));
 vi.mock("./ComputeSection.vue", () => ({
   default: { template: '<div class="compute-stub" />' },
 }));
 vi.mock("./LibrariesSection.vue", () => ({ default: sectionStub }));
-vi.mock("./ImportFoldersSection.vue", () => ({ default: sectionStub }));
+// The section carries its own deep-link anchor, on its heading (#2807).
+vi.mock("./ImportFoldersSection.vue", () => ({
+  default: {
+    template:
+      '<div class="section-stub"><div id="settings-anchor-import-folders" /></div>',
+  },
+}));
+vi.mock("./VideoCopiesSection.vue", () => ({ default: sectionStub }));
+vi.mock("./StacksSection.vue", () => ({ default: sectionStub }));
 vi.mock("./ModelFoldersSection.vue", () => ({ default: sectionStub }));
 vi.mock("./PrivacySection.vue", () => ({ default: sectionStub }));
 vi.mock("./SharingSection.vue", () => ({ default: sectionStub }));
@@ -87,8 +101,8 @@ describe("UserSettingsDialog library navigation", () => {
 
     // The whole order, headings included, not an adjacency: an index
     // comparison between two entries also holds when one of them is missing.
-    // Server is desktop-only and absent under jsdom; GPU & compute and
-    // ComfyUI stay, because a browser has a GPU picker and connects ComfyUI.
+    // Server, GPU & compute and ComfyUI all show under jsdom: a browser has
+    // the API reference link, a GPU picker, and connects ComfyUI.
     // No Library layout item: the layout belongs to whichever library is
     // open, so it is a dialog off the active library's overflow menu.
     expect(
@@ -102,6 +116,7 @@ describe("UserSettingsDialog library navigation", () => {
       "Library",
       "settings-nav-libraries",
       "settings-nav-recovery",
+      "settings-nav-stacks",
       "Tags",
       "settings-nav-behaviour",
       "settings-nav-smart-score",
@@ -111,6 +126,7 @@ describe("UserSettingsDialog library navigation", () => {
       "settings-nav-comfyui",
       "settings-nav-compute",
       "Access",
+      "settings-nav-backend",
       "settings-nav-account",
     ]);
   });
@@ -205,6 +221,7 @@ describe("UserSettingsDialog library navigation", () => {
         "settings-nav-privacy",
         "settings-nav-libraries",
         "settings-nav-recovery",
+        "settings-nav-stacks",
         "settings-nav-behaviour",
         "settings-nav-smart-score",
         "settings-nav-models",
@@ -229,6 +246,29 @@ describe("UserSettingsDialog library navigation", () => {
       delete window.pixlstashDesktop;
       vi.resetModules();
     }
+  });
+
+  // The Behaviour pane polls the taggers' loaded state while `active`, and
+  // its pane stays mounted behind v-show on every other tab.
+  it("tells the Behaviour pane it is active only on its own tab while open", async () => {
+    sessionContext.value = { scope: "ALL" };
+    const wrapper = mount(UserSettingsDialog, {
+      props: { open: true, initialTab: "behaviour" },
+      global: { stubs: { VIcon: true } },
+    });
+    await nextTick();
+    const pane = () => wrapper.find(".behaviour-stub");
+    expect(pane().attributes("data-active")).toBe("true");
+
+    await wrapper.find("#settings-nav-libraries").trigger("click");
+    expect(pane().attributes("data-open")).toBe("true");
+    expect(pane().attributes("data-active")).toBe("false");
+
+    await wrapper.find("#settings-nav-behaviour").trigger("click");
+    expect(pane().attributes("data-active")).toBe("true");
+
+    await wrapper.setProps({ open: false });
+    expect(pane().attributes("data-active")).toBe("false");
   });
 
   it("does not disclose the nav entry or pane in read-only/share mode", async () => {

@@ -1,7 +1,7 @@
 import logging
 import time
 
-from sqlalchemy import bindparam, desc, func, update
+from sqlalchemy import bindparam, func, update
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
@@ -18,10 +18,12 @@ from pixlstash.scoring.smart_score import (
     fetch_main_face_mpx,
     prepare_smart_score_inputs,
     resolve_penalised_tag_weights,
+    smart_score_anchor_selects,
 )
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.smart_score_invalidation import anomaly_state_signature
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask
 
@@ -168,24 +170,11 @@ class SmartScoreTask(BaseTask):
             owner_penalised_tags: The owner's ``{tag: weight}`` table, resolved from the
                 hub by the caller - ``session`` is a vault one and holds no identity.
         """
-        good = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score >= 4)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(desc(Picture.score), desc(Picture.created_at))
-            .limit(200)
-        ).all()
-
-        bad = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score <= 1)
-            .where(Picture.score > 0)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(Picture.score, desc(Picture.created_at))
-            .limit(200)
-        ).all()
+        good_stmt, bad_stmt = smart_score_anchor_selects(
+            Picture.image_embedding, Picture.score
+        )
+        good = session.exec(good_stmt).all()
+        bad = session.exec(bad_stmt).all()
 
         query = (
             select(Picture, Quality)
@@ -353,22 +342,30 @@ class SmartScoreTask(BaseTask):
         return to_write
 
     @classmethod
-    def count_remaining(cls, session: Session) -> int:
-        """Count pictures that have an embedding but no stored smart score."""
-        result = session.exec(
+    def count_remaining(
+        cls, session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Count pictures that have an embedding but no stored smart score,
+        leaving out *suppressed_ids* as the finder does."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def find_pictures_missing_smart_score(session: Session, limit: int) -> list:
-        """Fetch pictures that need smart score computation.
+    def find_pictures_missing_smart_score(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ) -> list:
+        """Fetch pictures that need smart score computation, leaving out
+        *suppressed_ids*.
 
         Only the ids are loaded. This is an idle probe the WorkPlanner runs on
         every sweep, and the full-ORM form read every column of every candidate -
@@ -383,12 +380,13 @@ class SmartScoreTask(BaseTask):
         candidates with ``getattr(picture, "id", None)``, so a scalar/tuple result
         would silently claim nothing and the finder would never produce a task.
         """
-        return session.exec(
+        stmt = (
             select(Picture)
             .where(Picture.image_embedding.is_not(None))
             .where(Picture.smart_score.is_(None))
             .where(Picture.deleted.is_(False))
-            .options(load_only(Picture.id))
-            .order_by(Picture.id)
-            .limit(limit)
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(
+            stmt.options(load_only(Picture.id)).order_by(Picture.id).limit(limit)
         ).all()

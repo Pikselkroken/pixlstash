@@ -366,7 +366,7 @@
         + {{ hiddenSingles }} more on one picture
       </button>
       <p v-if="tagDataCapped" class="rail-tags__note">
-        Tags of the first {{ MAX_TAG_FETCH }}.
+        Counts cover all {{ n.toLocaleString() }} selected.
       </p>
     </div>
 
@@ -430,6 +430,9 @@
           class="rail-tags__note rail-tags__note--error"
         >
           Some pictures' rejected tags couldn't be read.
+        </p>
+        <p v-if="tagDataCapped" class="rail-tags__note">
+          Rejected tags of the first {{ MAX_TAG_FETCH }}.
         </p>
         <div v-if="shownRejected.length" class="rail-tags__chips">
           <span
@@ -599,7 +602,7 @@
                   placeholder="Group name"
                   autocomplete="off"
                   spellcheck="false"
-                  @keydown.esc.stop.prevent="cancelNaming"
+                  @keydown.esc.stop.prevent="!isImeKey($event) && cancelNaming()"
                 />
               </form>
             </div>
@@ -634,22 +637,16 @@
 </template>
 
 <script>
-// What every mount completes against and marks as anomalies, read at most
-// every 30 s and shared, so a rail that remounts per selection reads it once.
-const libraryCache = { tags: [], fetchedAt: 0 };
-const anomalyCache = { tags: new Set(), fetchedAt: 0 };
 const listSerial = { n: 0 };
 </script>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { isReadOnly, newOperationBatchId } from "../../utils/apiClient";
-import { listTags } from "../../api/tags";
 import { listTaggers } from "../../api/taggers";
 import { resetPicturesTags } from "../../api/pictures";
-import { getUserConfig } from "../../api/config";
-import { getPenalisedTags } from "../../api/users";
 import { confirmRetag } from "../../composables/confirmRetag";
+import { confirmTagRemoval } from "../../composables/confirmTagRemoval";
 import {
   MAX_TAG_FETCH,
   useSelectionTags,
@@ -658,6 +655,7 @@ import {
   splitTagText,
   useTagClipboardStore,
 } from "../../stores/useTagClipboardStore";
+import { useFilterListsStore } from "../../stores/useFilterListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -671,6 +669,7 @@ import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { vSubmenuFit } from "../../utils/submenuFit";
 import KeyCap from "../widgets/KeyCap.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   /** The pictures being tagged, in selection order. */
@@ -749,45 +748,30 @@ const {
   addTagToRemaining,
   addTagsToAll,
   confirmPredictionOnAll,
-  rejectTagOnAll,
 } = useSelectionTags(() => props.ids, {
   onApplied: (payload) => emit("tags-applied", payload),
 });
 
 // ── Reads ────────────────────────────────────────────────────────────────────
-const anomalies = ref(anomalyCache.tags);
+// What every mount completes against and marks as anomalies, shared with the
+// search field.
+const filterLists = useFilterListsStore();
+const library = computed(() => filterLists.lists.tags);
+const anomalies = computed(
+  () => new Set(filterLists.lists.anomalies.map(fold).filter(Boolean)),
+);
 
 async function fetchAnomalies() {
-  if (Date.now() - anomalyCache.fetchedAt < 30_000) return;
   try {
-    // A READ share session cannot read the whole config, so it asks the
-    // narrower endpoint for the same list.
-    const body = isReadOnly.value
-      ? await getPenalisedTags()
-      : await getUserConfig();
-    const raw = body?.smart_score_penalised_tags;
-    const list = Array.isArray(raw) ? raw : Object.keys(raw || {});
-    anomalyCache.tags = new Set(
-      list.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean),
-    );
-    anomalyCache.fetchedAt = Date.now();
-    anomalies.value = anomalyCache.tags;
+    await filterLists.load("anomalies");
   } catch (e) {
     console.warn("Couldn't read the anomaly tags; none are marked", e);
   }
 }
 
-const library = ref(libraryCache.tags);
-
 async function fetchLibrary({ force = false } = {}) {
-  if (!force && Date.now() - libraryCache.fetchedAt < 30_000) return;
   try {
-    const rows = await listTags();
-    if (Array.isArray(rows)) {
-      libraryCache.tags = rows;
-      libraryCache.fetchedAt = Date.now();
-      library.value = rows;
-    }
+    await filterLists.load("tags", { force });
   } catch (e) {
     console.warn("Couldn't read the tag list; completions stay as they were", e);
   }
@@ -961,26 +945,38 @@ const isDragSource = (from, name) =>
   drag.value?.from === from && drag.value.names.includes(name);
 
 /**
- * ×: the tag goes and the tagger is told it was wrong, one gesture, so one
- * undo step. Several tags (a selection) are one gesture too.
+ * ×: the tag goes from every selected picture and the tagger is told it was
+ * wrong (the server records that with the removal), one gesture, so one undo
+ * step. Several tags (a selection) are one gesture too, and a large one asks
+ * once first, not once per tag.
  */
 async function removeAndReject(...tags) {
+  // A tag the summary missed is counted only from the pictures read one by
+  // one, but the removal reaches the whole selection: ask about all of it.
+  const asked = tags.map((t) =>
+    t.fromRows && tagDataCapped.value
+      ? { ...t, count: totalWithTagData.value }
+      : t,
+  );
+  if (!(await confirmTagRemoval(asked))) return;
   const batchId = newOperationBatchId();
-  for (const t of tags) {
-    await removeTagFromAll(t, { batchId });
-    await rejectTagOnAll(t, { batchId });
-  }
+  for (const t of tags) await removeTagFromAll(t, { batchId });
 }
 
-/** A part-tinted chip's click adds it to the rest of the selection. */
-const addsToRest = (t) => !readOnly.value && t.count < totalWithTagData.value;
+/**
+ * A part-tinted chip's click adds it to the rest of the selection. Not past
+ * the read cap: there "the rest" is every picture not read one by one, a
+ * request each, so the click selects instead (#3323).
+ */
+const addsToRest = (t) =>
+  !readOnly.value && !tagDataCapped.value && t.count < totalWithTagData.value;
 
 function chipTip(t) {
   if (many.value) {
     const total = totalWithTagData.value;
     if (t.count === total) return `On all ${total}`;
     const rest = total - t.count;
-    return readOnly.value
+    return !addsToRest(t)
       ? `On ${t.count} of ${total}`
       : `On ${t.count} of ${total} · click to add it to the other ${rest}`;
   }
@@ -1531,10 +1527,10 @@ async function commit() {
 
 function onKey(event) {
   const list = suggestions.value;
-  if (event.key === "Enter") {
+  if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     void commit();
-  } else if (event.key === "ArrowDown") {
+  } else if (event.key === "ArrowDown" && !isImeKey(event)) {
     if (!list.length) return;
     event.preventDefault();
     if (!suggestionsOpen.value) {
@@ -1543,11 +1539,11 @@ function onKey(event) {
       return;
     }
     suggestionIndex.value = Math.min(suggestionIndex.value + 1, list.length - 1);
-  } else if (event.key === "ArrowUp") {
+  } else if (event.key === "ArrowUp" && !isImeKey(event)) {
     if (!suggestionsOpen.value) return;
     event.preventDefault();
     suggestionIndex.value = Math.max(suggestionIndex.value - 1, -1);
-  } else if (event.key === "Tab") {
+  } else if (event.key === "Tab" && !isImeKey(event)) {
     // Tab completes, never writes. With nothing to complete it falls through
     // and focus moves on (WCAG 2.1.2).
     if (!suggestionsOpen.value) return;
@@ -1558,6 +1554,7 @@ function onKey(event) {
     // Esc (clear the selection) waits for the next press.
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     if (suggestionsOpen.value) {
       dismissedFor.value = draft.value;
       suggestionIndex.value = -1;
@@ -1687,6 +1684,12 @@ watch(
   },
 );
 
+// The live stream reopened without replaying the tag changes it missed.
+watch(
+  () => wsStore.wsResync,
+  () => void refreshSelectionTags(),
+);
+
 onMounted(() => {
   fetchAnomalies();
   // The map answers nothing to a read share session: the rail stays a list.
@@ -1710,6 +1713,8 @@ defineExpose({
   /** The caret is in the tag field: a host defers re-renders that would blur it. */
   editing: focused,
   pasteClipboard,
+  /** The pictures' tags are still being read. */
+  loading: tagDataLoading,
 });
 </script>
 
@@ -1880,7 +1885,7 @@ defineExpose({
   background: rgba(var(--ink), var(--a));
   /* A colour-named chip sets --chip-ink (tagColour.js); the rest stay on-surface. */
   color: rgb(var(--chip-ink, var(--v-theme-on-surface)));
-  font-size: var(--tag-chip-font, var(--text-xs));
+  font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
 

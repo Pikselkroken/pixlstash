@@ -124,7 +124,7 @@
             class="rs-board-filter-input"
             type="text"
             placeholder="Filter tags… ( / )"
-            @keydown.escape.stop.prevent="clearFilter"
+            @keydown.escape.stop.prevent="!isImeKey($event) && clearFilter()"
           />
         </div>
         <button
@@ -481,6 +481,7 @@ import {
   zeroYieldReason,
   zeroTailStart,
 } from "./tagHealthBoardLogic";
+import { isImeKey } from "../../utils/keyboard";
 
 defineProps({
   // Where the controls draw: the view's toolbar line. Null draws them in place.

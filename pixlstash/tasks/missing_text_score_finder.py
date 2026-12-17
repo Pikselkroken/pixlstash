@@ -23,7 +23,9 @@ class MissingTextScoreFinder(SimpleMissingFinder):
         return TextScoreTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
-        return TextScoreTask.find_pictures_missing_text_score(session, limit)
+        return TextScoreTask.find_pictures_missing_text_score(
+            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+        )
 
     def _create_task(self, pictures: list):
         return TextScoreTask(database=self._db, pictures=pictures)

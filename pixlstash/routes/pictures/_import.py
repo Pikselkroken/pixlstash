@@ -1,5 +1,7 @@
 import asyncio
+import functools
 import os
+import posixpath
 import shutil
 import threading
 import time
@@ -20,7 +22,7 @@ from fastapi import (
 from sqlalchemy import (
     delete,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select, Session
 from typing import Literal, Optional
 
@@ -40,7 +42,10 @@ from pixlstash.services import (
     scrapheap_service,
 )
 from pixlstash.tasks import TaskType
-from pixlstash.tasks.picture_import_task import PictureImportTask
+from pixlstash.tasks.picture_import_task import (
+    IMPORT_YIELD_LEASE_S,
+    PictureImportTask,
+)
 from pixlstash.db_models.tag import (
     TAG_PENDING_SENTINEL,
     is_tag_sentinel,
@@ -53,6 +58,9 @@ from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
 from pixlstash.services.set_lock_service import locked_set_ids
 from pixlstash.utils.media_files import SUPPORTED_MEDIA_EXTS
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 
 from ._helpers import (
     _create_picture_imports,
@@ -76,11 +84,68 @@ _STAGING_MAX_FILE_BYTES = 20 * 1024**3  # 20 GB per streamed file / zip
 _STAGING_MAX_ZIP_ENTRIES = 50_000  # max files inside a single zip
 _STAGING_MAX_ZIP_DECOMPRESSED_BYTES = 50 * 1024**3  # 50 GB total decompressed
 
+# A ``relpath`` form field longer than this is refused. It only names the
+# folder a dropped file sat in, and a browser path is far shorter.
+_RELPATH_MAX_LEN = 4096
+
+# Why the one-shot import left a file out, chosen by what the file raised: the
+# reader raises ``ValueError`` for content it cannot decode as a picture or a
+# video, and a failed write or read raises ``OSError``. The exception's own
+# text can name a server path, so it goes to the server log instead.
+FILE_UNREADABLE_REASON = "Not a picture or video this library can read."
+FILE_NOT_WRITTEN_REASON = "The file could not be written to the library."
+
+
+# Bytes asked for per read while a zip member is decompressed, so the budget is
+# checked as the bytes arrive rather than after the whole member is in memory.
+_ZIP_READ_CHUNK_BYTES = 1024 * 1024
+
+
+class _ZipReadBudget:
+    """Byte budget for the members of one zip, counted as they decompress.
+
+    A member's declared ``file_size`` is written by whoever made the archive, so
+    the declared-size checks only refuse early. This one counts what the stream
+    yields, which is what the memory is spent on.
+    """
+
+    def __init__(self, zip_name: str, *, total_bytes: int, per_member_bytes: int):
+        self._zip_name = zip_name
+        self._remaining = total_bytes
+        self._per_member_bytes = per_member_bytes
+
+    def read_member(self, zip_file: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+        """Return the member's bytes, refusing with 413 once they exceed the budget."""
+        limit = min(self._remaining, self._per_member_bytes)
+        chunks: list[bytes] = []
+        size = 0
+        with zip_file.open(info) as handle:
+            while True:
+                chunk = handle.read(_ZIP_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"Zip '{self._zip_name}' holds more data than its "
+                            f"declared sizes say: '{info.filename}' decompresses "
+                            f"past the {limit // 1024**2} MB this import allows."
+                        ),
+                    )
+                chunks.append(chunk)
+        self._remaining -= size
+        return b"".join(chunks)
+
+
 # Reaper bounds. An opened-but-never-committed session leaks its .staging/ dir
 # and memory; a finished session is never popped otherwise. The reaper (run
 # opportunistically from the staging routes) evicts both.
 _STAGING_SESSION_TTL_S = 3600  # evict a session with no activity for this long
-_STAGING_TERMINAL_GRACE_S = 300  # keep a finished session briefly for a last poll
+# Keep a finished session, or a finished one-shot import's task, briefly for a
+# last poll.
+_STAGING_TERMINAL_GRACE_S = 300
 
 
 def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
@@ -135,6 +200,57 @@ def _reap_staging_sessions(server, now_ms: Optional[int] = None) -> None:
         )
 
 
+def _file_failure_reason(exc: OSError | ValueError) -> str:
+    """The sentence an import status gives for a file that raised *exc*."""
+    if isinstance(exc, ValueError):
+        return FILE_UNREADABLE_REASON
+    return FILE_NOT_WRITTEN_REASON
+
+
+def _relpath_folder(raw: str) -> str:
+    """The folder a dropped file sat in, read from its ``relpath`` form field.
+
+    ``relpath`` is the dropped entry's path as the browser reports it
+    (``/holiday/beach/x.png``). The caller controls it, so it is only ever a
+    label that groups a caption with the media beside it: it is never joined
+    to a filesystem path, opened or stored. A value that climbs (a ``..``
+    segment), carries a NUL or is overlong is refused rather than tidied,
+    because a browser never sends one. A backslash is not a separator, so
+    ``a\\b\\x.png`` is a file name at the top of the drop.
+
+    Returns:
+        The folder as a ``/``-joined label with no leading ``/``, or ``""``
+        for a file at the top of the drop or one sent without a path.
+
+    Raises:
+        HTTPException: 400 ``invalid_relpath`` for a refused value.
+    """
+    if "\x00" in raw or len(raw) > _RELPATH_MAX_LEN or ".." in raw.split("/"):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "invalid_relpath",
+                "message": (
+                    "Each relpath must be a path inside the drop of at most "
+                    f"{_RELPATH_MAX_LEN} characters, with no '..' segment or "
+                    "NUL character."
+                ),
+            },
+        )
+    return posixpath.dirname(posixpath.normpath(raw.lstrip("/") or "."))
+
+
+def _zip_member_folder(upload_folder: str, member_name: str) -> str:
+    """The folder label of a zip member: the zip's own folder in the drop,
+    then the member's folder inside the archive.
+
+    Like ``_relpath_folder`` this only groups captions with media and is
+    never used as a path, so an odd member name is not refused here.
+    """
+    inner = posixpath.dirname(posixpath.normpath(member_name.lstrip("/") or "."))
+    return posixpath.join(upload_folder, inner) if inner else upload_folder
+
+
 class StagingOpenRequest(BaseModel):
     """Body for opening an async-import staging session."""
 
@@ -152,8 +268,10 @@ class StagingOpenRequest(BaseModel):
     (a drop-to-character target; deferred via ``pending_character_id`` until face
     extraction runs). Independent of ``set_id``."""
 
-    total_files: Optional[int] = None
-    """Client-declared file count (a hint for the progress UI / safe threshold);
+    total_files: Optional[int] = Field(None, ge=0)
+    """Client-declared count of the media files and archives it will stream,
+    caption ``.txt`` files not counted. Over ``_STAGING_MAX_FILES`` the open is
+    refused (413); otherwise a hint for the progress UI / safe threshold, and
     the actual import uses whatever was streamed before commit."""
 
 
@@ -223,8 +341,8 @@ class StagingStatusResponse(BaseModel):
 
     staging_id: str
     stage: str
-    """One of ``staging`` / ``importing`` / ``completed`` / ``failed`` /
-    ``cancelled``."""
+    """One of ``staging`` / ``committing`` / ``importing`` / ``completed`` /
+    ``failed`` / ``cancelled``."""
 
     staged: int
     total: int
@@ -284,11 +402,17 @@ class ImportResultEntry(BaseModel):
 
     status: str
     """``success`` (a new picture), ``duplicate`` (content already live in the
-    vault), or ``scrapheaped`` (content matched a picture in the Scrapheap: not
-    imported again, the picture is restored instead)."""
+    vault), ``scrapheaped`` (content matched a picture in the Scrapheap: not
+    imported again, the picture is restored instead), or ``failed`` (the file
+    could not be imported and was left out; the rest of the upload imports)."""
 
     picture_id: Optional[int] = None
     file: Optional[str] = None
+    """The picture's stored path, or for a ``failed`` entry the uploaded file
+    name."""
+
+    error: Optional[str] = None
+    """Why a ``failed`` file could not be imported."""
 
 
 class ImportStatusResponse(BaseModel):
@@ -310,10 +434,15 @@ class ImportStatusResponse(BaseModel):
     """Files whose content matched a picture in the Scrapheap.
 
     Counted per FILE, so ``imported_count + duplicate_count +
-    scrapheaped_count == total``. These files were not imported again (that
-    would double the bytes on disk and refill the duplicate queue); the import
-    restored the matching picture instead.
+    scrapheaped_count + failed_count == total``. These files were not imported
+    again (that would double the bytes on disk and refill the duplicate queue);
+    the import restored the matching picture instead.
     """
+
+    failed_count: Optional[int] = None
+    """Files left out because they could not be imported, each with a
+    ``failed`` entry in ``results``. When every file fails, the import's
+    ``status`` is ``failed`` instead."""
 
     scrapheaped_picture_ids: Optional[list[int]] = None
     """Distinct pictures behind ``scrapheaped_count`` that the import restored.
@@ -371,8 +500,11 @@ def register_routes(router, server):
         logger.debug("Importing pictures to folder: " + str(dest_folder))
         os.makedirs(dest_folder, exist_ok=True)
         uploaded_files = []
-        uploaded_file_stems: list[str] = []
-        sidecar_text_by_stem: dict[str, str] = {}
+        # Captions and media are paired by ``(folder, stem)``: a caption only
+        # tags media with its stem in the same folder. A plain upload has no
+        # folder; a zip member's folder is its directory inside the archive.
+        uploaded_file_keys: list[tuple[str, str]] = []
+        sidecar_text_by_key: dict[tuple[str, str], str] = {}
         allowed_caption_exts = {".txt"}
         if file is not None:
             for upload in file:
@@ -406,6 +538,11 @@ def register_routes(router, server):
                                     detail=f"Zip '{upload.filename}' contains too many files (max {_MAX_ZIP_ENTRIES:,}).",
                                 )
                             total_decompressed = sum(i.file_size for i in entries)
+                            budget = _ZipReadBudget(
+                                upload.filename or "upload",
+                                total_bytes=_MAX_ZIP_DECOMPRESSED_BYTES,
+                                per_member_bytes=_MAX_UPLOAD_BYTES,
+                            )
                             if total_decompressed > _MAX_ZIP_DECOMPRESSED_BYTES:
                                 raise HTTPException(
                                     status_code=413,
@@ -422,20 +559,22 @@ def register_routes(router, server):
                                     and inner_ext not in allowed_caption_exts
                                 ):
                                     continue
-                                with zip_file.open(info) as handle:
-                                    data = handle.read()
+                                data = budget.read_member(zip_file, info)
                                 if not data:
                                     continue
                                 base_name = os.path.basename(info.filename)
-                                stem = _normalise_sidecar_stem(base_name)
+                                sidecar_key = (
+                                    _zip_member_folder("", info.filename),
+                                    _normalise_sidecar_stem(base_name),
+                                )
                                 if inner_ext in allowed_caption_exts:
-                                    sidecar_text_by_stem.setdefault(
-                                        stem,
+                                    sidecar_text_by_key.setdefault(
+                                        sidecar_key,
                                         data.decode("utf-8", errors="ignore"),
                                     )
                                     continue
                                 uploaded_files.append((data, inner_ext, base_name))
-                                uploaded_file_stems.append(stem)
+                                uploaded_file_keys.append(sidecar_key)
                                 added += 1
                             if added == 0:
                                 logger.warning(
@@ -462,9 +601,8 @@ def register_routes(router, server):
                             ),
                         )
                     if ext in allowed_caption_exts:
-                        stem = _normalise_sidecar_stem(upload.filename)
-                        sidecar_text_by_stem.setdefault(
-                            stem,
+                        sidecar_text_by_key.setdefault(
+                            ("", _normalise_sidecar_stem(upload.filename)),
                             contents.decode("utf-8", errors="ignore"),
                         )
                         continue
@@ -475,7 +613,9 @@ def register_routes(router, server):
                         )
                         continue
                     uploaded_files.append((contents, ext, upload.filename))
-                    uploaded_file_stems.append(_normalise_sidecar_stem(upload.filename))
+                    uploaded_file_keys.append(
+                        ("", _normalise_sidecar_stem(upload.filename))
+                    )
         else:
             logger.error("No files provided for import")
             raise HTTPException(status_code=400, detail="No image provided")
@@ -491,21 +631,22 @@ def register_routes(router, server):
         logger.info(
             "Import request received: files=%d, sidecar_txt=%d, project_id=%s, total_bytes=%d",
             len(uploaded_files),
-            len(sidecar_text_by_stem),
+            len(sidecar_text_by_key),
             project_id,
             total_import_bytes_log,
         )
 
-        sidecar_tags_by_stem: dict[str, list[str]] = {}
-        if sidecar_text_by_stem:
-            media_stem_set = set(uploaded_file_stems)
-            for stem, raw_text in sidecar_text_by_stem.items():
-                # Only consume caption sidecars that have a corresponding media file.
-                if stem not in media_stem_set:
+        sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
+        if sidecar_text_by_key:
+            media_key_set = set(uploaded_file_keys)
+            for sidecar_key, raw_text in sidecar_text_by_key.items():
+                # Only consume caption sidecars that have a media file with the
+                # same stem in the same folder.
+                if sidecar_key not in media_key_set:
                     continue
                 parsed_tags = _parse_sidecar_tags(raw_text)
                 if parsed_tags:
-                    sidecar_tags_by_stem[stem] = parsed_tags
+                    sidecar_tags_by_key[sidecar_key] = parsed_tags
 
         total_import_bytes = sum(len(data) for data, *_ in uploaded_files)
         free_bytes = shutil.disk_usage(dest_folder).free
@@ -524,6 +665,15 @@ def register_routes(router, server):
 
         task_id = str(uuid.uuid4())
         now_ms = int(time.time() * 1000)
+        # This route is the only one that adds tasks, so it drops the finished
+        # ones once their client has had the grace to poll a last time.
+        for old_id, old_task in list(server.import_tasks.items()):
+            if (
+                old_task["status"] != "in_progress"
+                and now_ms - old_task["last_update_epoch_ms"]
+                > _STAGING_TERMINAL_GRACE_S * 1000
+            ):
+                del server.import_tasks[old_id]
         server.import_tasks[task_id] = {
             "status": "in_progress",
             "stage": "queued",
@@ -544,7 +694,18 @@ def register_routes(router, server):
         )
 
         def run_import_task(server, vault, background_lease):
+            # Background lanes yield the CPU to the import while it runs
+            # (#2842); see IMPORT_YIELD_LEASE_S.
+            planner = getattr(vault, "_work_planner", None)
+            yield_owner = f"import:{task_id}"
             try:
+                if planner is not None:
+                    planner.hold(yield_owner, IMPORT_YIELD_LEASE_S)
+                    logger.info(
+                        "import yield: holding background work (owner=%s task_id=%s)",
+                        yield_owner,
+                        task_id,
+                    )
                 task = server.import_tasks[task_id]
 
                 def _mark_stage(stage: str, **extra):
@@ -564,6 +725,15 @@ def register_routes(router, server):
                 def _on_picture_written():
                     task["processed"] = task.get("processed", 0) + 1
                     task["last_update_epoch_ms"] = int(time.time() * 1000)
+                    if planner is not None:
+                        planner.hold(yield_owner, IMPORT_YIELD_LEASE_S)
+
+                # Upload index -> why that file could not be imported. The
+                # other files of the upload still import.
+                failed_errors: dict[int, str] = {}
+
+                def _on_file_failed(index: int, exc: Exception):
+                    failed_errors[index] = _file_failure_reason(exc)
 
                 fingerprints, existing_map, scrapheaped_map, new_picture_map = (
                     _create_picture_imports(
@@ -571,8 +741,20 @@ def register_routes(router, server):
                         uploaded_files,
                         dest_folder,
                         progress_callback=_on_picture_written,
+                        on_file_failed=_on_file_failed,
                     )
                 )
+                if len(failed_errors) == len(uploaded_files):
+                    # Nothing came in, so the import failed, and a caller that
+                    # sends one file per import is told why.
+                    reasons = "; ".join(
+                        f"{uploaded_files[index][2]}: {reason}"
+                        for index, reason in list(failed_errors.items())[:5]
+                    )
+                    raise RuntimeError(
+                        f"None of the {len(uploaded_files)} file(s) could be "
+                        f"imported: {reasons}"
+                    )
 
                 # Duplicates are instantly "processed" - credit them now so that
                 # the progress bar stays accurate even when most files are dupes.
@@ -582,7 +764,9 @@ def register_routes(router, server):
                 # by subtracting from the total.
                 fresh_seen = set()
                 duplicate_count_initial = 0
-                for fingerprint in fingerprints:
+                for index, fingerprint in enumerate(fingerprints):
+                    if index in failed_errors:
+                        continue
                     if fingerprint in existing_map or fingerprint in fresh_seen:
                         duplicate_count_initial += 1
                     elif fingerprint not in scrapheaped_map:
@@ -595,6 +779,7 @@ def register_routes(router, server):
                     len(new_pictures)
                     + duplicate_count_initial
                     + scrapheaped_count_initial
+                    + len(failed_errors)
                 )
                 task["last_update_epoch_ms"] = int(time.time() * 1000)
 
@@ -614,7 +799,7 @@ def register_routes(router, server):
 
                     def import_task(session):
                         # A file the library scan indexed while this import
-                        # was still writing keeps the scan's row.
+                        # was still writing keeps the scan's row (§10).
                         fresh = import_dedup_service.insert_or_adopt_in_session(
                             session, new_pictures
                         )
@@ -643,6 +828,7 @@ def register_routes(router, server):
                 imported_count = 0
                 duplicate_count = 0
                 scrapheaped_count = 0
+                failed_count = 0
                 picture_id_sidecar_tags: dict[int, set[str]] = defaultdict(set)
                 duplicate_picture_id_set: set[int] = set()
                 # Distinct scrapheaped pictures this import restores. Several
@@ -652,13 +838,27 @@ def register_routes(router, server):
                 scrapheaped_picture_ids: list[int] = []
                 seen_scrapheaped_ids: set[int] = set()
                 seen_new_fingerprints = set()
-                for stem, _, fingerprint in zip(
-                    uploaded_file_stems, uploaded_files, fingerprints
+                index = -1
+                for sidecar_key, _, fingerprint in zip(
+                    uploaded_file_keys, uploaded_files, fingerprints
                 ):
-                    # Three disjoint outcomes per uploaded file. `existing_map`
+                    index += 1
+                    # Four disjoint outcomes per uploaded file. `existing_map`
                     # and `scrapheaped_map` are disjoint by construction (a live
-                    # row outranks a soft-deleted one for the same hash), so the
-                    # branches below cannot double-count.
+                    # row outranks a soft-deleted one for the same hash), and a
+                    # failed file is in neither, so the branches below cannot
+                    # double-count.
+                    if index in failed_errors:
+                        results.append(
+                            {
+                                "status": "failed",
+                                "picture_id": None,
+                                "file": uploaded_files[index][2],
+                                "error": failed_errors[index],
+                            }
+                        )
+                        failed_count += 1
+                        continue
                     if fingerprint in existing_map:
                         pic = existing_map[fingerprint]
                         results.append(
@@ -712,14 +912,13 @@ def register_routes(router, server):
 
                     if (
                         pic.id is not None
-                        and stem in sidecar_tags_by_stem
-                        and sidecar_tags_by_stem[stem]
+                        and sidecar_tags_by_key.get(sidecar_key)
                         # A restored match comes back as it was: its tags are
                         # not replaced (it may sit in a locked set).
                         and fingerprint not in scrapheaped_map
                     ):
                         picture_id_sidecar_tags[pic.id].update(
-                            sidecar_tags_by_stem[stem]
+                            sidecar_tags_by_key[sidecar_key]
                         )
 
                 if duplicate_count:
@@ -745,19 +944,30 @@ def register_routes(router, server):
                         matched_ids,
                         scrapheaped_picture_ids,
                     )
-                bucket_total = imported_count + duplicate_count + scrapheaped_count
+                if failed_count:
+                    logger.warning(
+                        "Import task %s left out %d file(s) out of %d that could "
+                        "not be imported.",
+                        task_id,
+                        failed_count,
+                        len(uploaded_files),
+                    )
+                bucket_total = (
+                    imported_count + duplicate_count + scrapheaped_count + failed_count
+                )
                 if bucket_total != len(uploaded_files):
-                    # The three buckets are the whole story of this import; a
+                    # The four buckets are the whole story of this import; a
                     # mismatch means the summary the user reads is wrong, so say
                     # so loudly rather than let a silently-lossy count ship.
                     logger.error(
                         "Import task %s bucket arithmetic is inconsistent: "
-                        "imported=%d + duplicate=%d + scrapheaped=%d = %d, but "
-                        "%d file(s) were uploaded.",
+                        "imported=%d + duplicate=%d + scrapheaped=%d + failed=%d "
+                        "= %d, but %d file(s) were uploaded.",
                         task_id,
                         imported_count,
                         duplicate_count,
                         scrapheaped_count,
+                        failed_count,
                         bucket_total,
                         len(uploaded_files),
                     )
@@ -766,6 +976,7 @@ def register_routes(router, server):
                 server.import_tasks[task_id]["imported_count"] = imported_count
                 server.import_tasks[task_id]["duplicate_count"] = duplicate_count
                 server.import_tasks[task_id]["scrapheaped_count"] = scrapheaped_count
+                server.import_tasks[task_id]["failed_count"] = failed_count
                 server.import_tasks[task_id]["scrapheaped_picture_ids"] = (
                     scrapheaped_picture_ids
                 )
@@ -802,48 +1013,57 @@ def register_routes(router, server):
                         ).all()
                         changed_ids = []
                         replaced_ids = []
-                        for pic in pics:
-                            tag_values = mapping.get(pic.id) or set()
-                            if not tag_values:
-                                continue
-                            existing_values = {
-                                (row[0] if isinstance(row, tuple) else row or "")
-                                .strip()
-                                .lower()
-                                for row in session.exec(
-                                    select(Tag.tag).where(Tag.picture_id == pic.id)
-                                ).all()
-                            }
-                            changed = False
-                            if pic.id in replace_ids:
-                                # For duplicate imports with sidecar captions,
-                                # replace old tags with sidecar-provided tags.
-                                session.exec(
-                                    delete(Tag).where(Tag.picture_id == pic.id)
-                                )
-                                for tag_value in sorted(tag_values):
-                                    session.add(Tag(tag=tag_value, picture_id=pic.id))
-                                replaced_ids.append(pic.id)
-                                changed = True
-                            else:
-                                if any(is_tag_sentinel(v) for v in existing_values):
+                        with invalidate_on_anomaly_change(
+                            session,
+                            [pic.id for pic in pics],
+                            context="upload sidecar tags",
+                        ):
+                            for pic in pics:
+                                tag_values = mapping.get(pic.id) or set()
+                                if not tag_values:
+                                    continue
+                                existing_values = {
+                                    (row[0] if isinstance(row, tuple) else row or "")
+                                    .strip()
+                                    .lower()
+                                    for row in session.exec(
+                                        select(Tag.tag).where(Tag.picture_id == pic.id)
+                                    ).all()
+                                }
+                                changed = False
+                                if pic.id in replace_ids:
+                                    # For duplicate imports with sidecar captions,
+                                    # replace old tags with sidecar-provided tags.
                                     session.exec(
-                                        delete(Tag).where(
-                                            Tag.picture_id == pic.id,
-                                            Tag.tag.like(
-                                                TAG_SENTINEL_LIKE_PATTERN,
-                                                escape=TAG_SENTINEL_ESCAPE_CHAR,
-                                            ),
-                                        )
+                                        delete(Tag).where(Tag.picture_id == pic.id)
                                     )
+                                    for tag_value in sorted(tag_values):
+                                        session.add(
+                                            Tag(tag=tag_value, picture_id=pic.id)
+                                        )
+                                    replaced_ids.append(pic.id)
                                     changed = True
-                                for tag_value in sorted(tag_values):
-                                    if tag_value in existing_values:
-                                        continue
-                                    session.add(Tag(tag=tag_value, picture_id=pic.id))
-                                    changed = True
-                            if changed:
-                                changed_ids.append(pic.id)
+                                else:
+                                    if any(is_tag_sentinel(v) for v in existing_values):
+                                        session.exec(
+                                            delete(Tag).where(
+                                                Tag.picture_id == pic.id,
+                                                Tag.tag.like(
+                                                    TAG_SENTINEL_LIKE_PATTERN,
+                                                    escape=TAG_SENTINEL_ESCAPE_CHAR,
+                                                ),
+                                            )
+                                        )
+                                        changed = True
+                                    for tag_value in sorted(tag_values):
+                                        if tag_value in existing_values:
+                                            continue
+                                        session.add(
+                                            Tag(tag=tag_value, picture_id=pic.id)
+                                        )
+                                        changed = True
+                                if changed:
+                                    changed_ids.append(pic.id)
                         session.commit()
                         vault.db.tag_resets.mark_reset(replaced_ids)
                         return changed_ids
@@ -858,11 +1078,13 @@ def register_routes(router, server):
 
                 if all_imported_ids:
                     _mark_stage("finalizing_import_context")
-                    # Queue face extraction asynchronously - do not block on it.
-                    for pic in new_pictures:
-                        vault.get_worker_future(
-                            TaskType.FACE_EXTRACTION, Picture, pic.id, "faces"
-                        )
+                    # The workers find the new pictures themselves. A vault can
+                    # lack an engine (a library switch whose build failed keeps
+                    # the library open), and its model workers stay idle until
+                    # one is built, so an import that brought pictures in
+                    # builds it.
+                    if new_pictures:
+                        vault.ensure_ready()
 
                     def apply_import_context(
                         session,
@@ -905,11 +1127,6 @@ def register_routes(router, server):
                         all_imported_ids,
                         project_id,
                     )
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
-                    server.import_tasks[task_id]["last_update_epoch_ms"] = int(
-                        time.time() * 1000
-                    )
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -938,11 +1155,6 @@ def register_routes(router, server):
                             },
                         )
                 else:
-                    server.import_tasks[task_id]["status"] = "completed"
-                    server.import_tasks[task_id]["stage"] = "completed"
-                    server.import_tasks[task_id]["last_update_epoch_ms"] = int(
-                        time.time() * 1000
-                    )
                     vault.notify(
                         EventType.CHANGED_PICTURES,
                         {
@@ -951,16 +1163,28 @@ def register_routes(router, server):
                             "change_kind": "updated",
                         },
                     )
-                logger.info("Import task completed: task_id=%s", task_id)
-            except Exception as exc:
-                server.import_tasks[task_id]["status"] = "failed"
-                server.import_tasks[task_id]["stage"] = "failed"
-                server.import_tasks[task_id]["error"] = str(exc)
+                # Completed only after the announcements: a caller that polls
+                # until then may watch for events of its own next. The
+                # timestamp goes first: the next import drops a task that is no
+                # longer in progress once it is past the grace.
                 server.import_tasks[task_id]["last_update_epoch_ms"] = int(
                     time.time() * 1000
                 )
+                server.import_tasks[task_id]["status"] = "completed"
+                server.import_tasks[task_id]["stage"] = "completed"
+                logger.info("Import task completed: task_id=%s", task_id)
+            except Exception as exc:
+                server.import_tasks[task_id]["last_update_epoch_ms"] = int(
+                    time.time() * 1000
+                )
+                server.import_tasks[task_id]["status"] = "failed"
+                server.import_tasks[task_id]["stage"] = "failed"
+                server.import_tasks[task_id]["error"] = str(exc)
                 logger.error(f"Import task {task_id} failed: {exc}")
             finally:
+                if planner is not None:
+                    planner.release(yield_owner)
+                    logger.info("import yield: released (owner=%s)", yield_owner)
                 server.library_coordinator.release_read(background_lease)
 
         # Schedule independently from the ASGI/event-loop lifecycle. Using
@@ -1049,11 +1273,12 @@ def register_routes(router, server):
         }
         if task["status"] == "completed":
             payload["results"] = task.get("results") or []
-            # The three disjoint buckets, each counted directly while the results
+            # The four disjoint buckets, each counted directly while the results
             # were built: never derived from the total by subtraction.
             payload["imported_count"] = task.get("imported_count")
             payload["duplicate_count"] = task.get("duplicate_count")
             payload["scrapheaped_count"] = task.get("scrapheaped_count")
+            payload["failed_count"] = task.get("failed_count")
             payload["scrapheaped_picture_ids"] = (
                 task.get("scrapheaped_picture_ids") or []
             )
@@ -1168,6 +1393,14 @@ def register_routes(router, server):
         _validate_association_targets(
             payload.set_id, payload.character_id, payload.project_id
         )
+        if (payload.total_files or 0) > _STAGING_MAX_FILES:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"An import of {payload.total_files:,} files exceeds the "
+                    f"maximum of {_STAGING_MAX_FILES:,} files"
+                ),
+            )
 
         staging_id = str(uuid.uuid4())
         staging_dir = os.path.join(_staging_base_dir(), staging_id)
@@ -1190,8 +1423,10 @@ def register_routes(router, server):
             "character_id": payload.character_id,
             "declared_total": declared_total,
             "staged_files": [],
-            # stem -> raw sidecar text, from .txt uploads and zip .txt entries.
-            "sidecar_text_by_stem": {},
+            # (folder, stem) -> raw sidecar text, from .txt uploads and zip
+            # .txt entries. The folder is a label from the upload's relpath
+            # and the zip member's directory, never a filesystem path.
+            "sidecar_text_by_key": {},
             "task": None,
             "task_id": None,
             "origin_client_id": origin_client_id,
@@ -1218,7 +1453,14 @@ def register_routes(router, server):
         description=(
             "Streams one batch of media files into an open staging session. "
             "May be called repeatedly during the unsafe (tab-open) window. "
-            "Unsupported or empty files are skipped and reported."
+            "Unsupported or empty files are skipped and reported.\n\n"
+            "Folders: send one optional `relpath` field per `file`, in the "
+            "same order, with the path the file had in the drop "
+            "(`/holiday/x.png`). It only pairs a `.txt` caption with the media "
+            "of the same name in the same folder; the staged file is still "
+            "named by the server. Without it every file counts as the top of "
+            "the drop. A relpath with a `..` segment, a NUL or over 4096 "
+            "characters gets 400 `invalid_relpath` and stages nothing."
         ),
         response_model=StagingFilesResponse,
     )
@@ -1227,6 +1469,7 @@ def register_routes(router, server):
         staging_id: str,
         file: list[UploadFile] = File(None),
         key: list[str] = Form(None),
+        relpath: list[str] = Form(None),
     ):
         session = _get_session_or_404(request, staging_id)
         if session["stage"] != "staging":
@@ -1242,7 +1485,7 @@ def register_routes(router, server):
 
         staging_dir = session["staging_dir"]
         staged_files: list[dict] = session["staged_files"]
-        sidecar_text_by_stem: dict[str, str] = session["sidecar_text_by_stem"]
+        sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
         received: list[str] = []
         skipped: list[str] = []
         # The client's own handle for each file, sent as one ``key`` field per
@@ -1251,6 +1494,12 @@ def register_routes(router, server):
         # a caller that sends none gets ``None`` keys.
         keys: list[str] = list(key or [])
         current_key: Optional[str] = None
+        # The folder each file sat in, from one ``relpath`` field per ``file``
+        # in the same order; a file without one is at the top of the drop.
+        # Every value is checked before anything is written.
+        folders = [_relpath_folder(value) for value in relpath or []]
+        folders += [""] * (len(file) - len(folders))
+        current_folder = ""
 
         def _stage_media_bytes(data: bytes, ext: str, original_name: str) -> bool:
             """Write already-read media bytes into the staging dir (zip entries)."""
@@ -1281,6 +1530,7 @@ def register_routes(router, server):
                     "file_path": dest_path,
                     "original_file_name": os.path.basename(original_name),
                     "client_key": current_key,
+                    "sidecar_folder": _zip_member_folder(current_folder, original_name),
                 }
             )
             return True
@@ -1318,6 +1568,11 @@ def register_routes(router, server):
                             " GB limit."
                         ),
                     )
+                budget = _ZipReadBudget(
+                    zip_name,
+                    total_bytes=_STAGING_MAX_ZIP_DECOMPRESSED_BYTES,
+                    per_member_bytes=_STAGING_MAX_FILE_BYTES,
+                )
                 added = 0
                 for info in entries:
                     if session["stage"] != "staging":
@@ -1347,19 +1602,20 @@ def register_routes(router, server):
                     inner_ext = os.path.splitext(info.filename)[1].lower()
                     base_name = os.path.basename(info.filename)
                     if inner_ext in STAGING_ALLOWED_CAPTION_EXTS:
-                        with zip_file.open(info) as handle:
-                            data = handle.read()
+                        data = budget.read_member(zip_file, info)
                         if data:
-                            sidecar_text_by_stem.setdefault(
-                                _normalise_sidecar_stem(base_name),
+                            sidecar_text_by_key.setdefault(
+                                (
+                                    _zip_member_folder(current_folder, info.filename),
+                                    _normalise_sidecar_stem(base_name),
+                                ),
                                 data.decode("utf-8", errors="ignore"),
                             )
                         continue
                     if inner_ext not in STAGING_ALLOWED_MEDIA_EXTS:
                         continue
-                    with zip_file.open(info) as handle:
-                        data = handle.read()
-                    if _stage_media_bytes(data, inner_ext, base_name):
+                    data = budget.read_member(zip_file, info)
+                    if _stage_media_bytes(data, inner_ext, info.filename):
                         added += 1
             if not added:
                 logger.warning(
@@ -1380,18 +1636,20 @@ def register_routes(router, server):
                 )
                 break
             current_key = keys[upload_index] if upload_index < len(keys) else None
+            current_folder = folders[upload_index]
             if not upload.filename:
                 continue
             ext = os.path.splitext(upload.filename)[1].lower()
 
-            # --- Caption sidecar (.txt): stored by stem, matched to an image at
-            # commit; mirrors the one-shot import's sidecar_text_by_stem. ---
+            # --- Caption sidecar (.txt): stored by folder and stem, matched to
+            # an image at commit; mirrors the one-shot import's
+            # sidecar_text_by_key. ---
             if ext in STAGING_ALLOWED_CAPTION_EXTS:
                 try:
                     await upload.seek(0)
                     raw = await upload.read()
-                    sidecar_text_by_stem.setdefault(
-                        _normalise_sidecar_stem(upload.filename),
+                    sidecar_text_by_key.setdefault(
+                        (current_folder, _normalise_sidecar_stem(upload.filename)),
                         raw.decode("utf-8", errors="ignore"),
                     )
                     received.append(upload.filename)
@@ -1533,6 +1791,7 @@ def register_routes(router, server):
                     "file_path": dest_path,
                     "original_file_name": os.path.basename(upload.filename),
                     "client_key": current_key,
+                    "sidecar_folder": current_folder,
                 }
             )
             received.append(upload.filename)
@@ -1544,14 +1803,14 @@ def register_routes(router, server):
             len(received),
             len(skipped),
             len(staged_files),
-            len(sidecar_text_by_stem),
+            len(sidecar_text_by_key),
         )
         return {
             "staging_id": staging_id,
             "staged": len(staged_files),
             "received": received,
             "skipped": skipped,
-            "sidecars": len(sidecar_text_by_stem),
+            "sidecars": len(sidecar_text_by_key),
         }
 
     @router.post(
@@ -1573,6 +1832,18 @@ def register_routes(router, server):
                 status_code=409,
                 detail=f"Staging session already handed off (stage={session['stage']})",
             )
+        # The checks below can outlast a proxy's or the client's timeout. A
+        # poll meanwhile reads "committing", so a client whose commit got no
+        # answer waits instead of taking it for one that never started and
+        # discarding the files it hands off. A refused commit is put back.
+        session["stage"] = "committing"
+        try:
+            return _hand_off_staging_session(request, session, staging_id)
+        finally:
+            if session["stage"] == "committing":
+                session["stage"] = "staging"
+
+    def _hand_off_staging_session(request: Request, session: dict, staging_id: str):
         staged_files: list[dict] = session["staged_files"]
         if not staged_files:
             raise HTTPException(status_code=400, detail="No staged files to import")
@@ -1591,32 +1862,39 @@ def register_routes(router, server):
             session["set_id"], session["character_id"], session["project_id"]
         )
 
-        # Resolve caption sidecars to their images by basename stem, parsing each
-        # via the one-shot import's tag rule (comma-separated tag lists). Orphan
-        # sidecars (no matching staged image) are logged and skipped, not applied.
-        sidecar_text_by_stem: dict[str, str] = session["sidecar_text_by_stem"]
-        sidecar_tags_by_stem: dict[str, list[str]] = {}
-        if sidecar_text_by_stem:
-            media_stems = {
-                _normalise_sidecar_stem(entry.get("original_file_name") or "")
+        # Resolve caption sidecars to their images by folder and basename stem,
+        # parsing each via the one-shot import's tag rule (comma-separated tag
+        # lists). A caption only matches an image in its own folder; one at the
+        # top of the drop only matches an image there. Orphan sidecars (no
+        # matching staged image) are logged and skipped, not applied.
+        sidecar_text_by_key: dict[tuple[str, str], str] = session["sidecar_text_by_key"]
+        sidecar_tags_by_key: dict[tuple[str, str], list[str]] = {}
+        if sidecar_text_by_key:
+            media_keys = {
+                (
+                    entry["sidecar_folder"],
+                    _normalise_sidecar_stem(entry.get("original_file_name") or ""),
+                )
                 for entry in staged_files
             }
-            for stem, raw_text in sidecar_text_by_stem.items():
-                if stem not in media_stems:
+            for sidecar_key, raw_text in sidecar_text_by_key.items():
+                if sidecar_key not in media_keys:
                     logger.info(
-                        "Staging %s: caption sidecar '%s' has no matching image; "
-                        "skipping",
+                        "Staging %s: caption sidecar %r in folder %r has no "
+                        "matching image; skipping",
                         staging_id,
-                        stem,
+                        sidecar_key[1],
+                        sidecar_key[0],
                     )
                     continue
                 parsed = _parse_sidecar_tags(raw_text)
                 if parsed:
-                    sidecar_tags_by_stem[stem] = parsed
+                    sidecar_tags_by_key[sidecar_key] = parsed
 
-        # Guard against committing more than the vault can hold: the background
-        # import copies each staged file into the canonical vault location before
-        # the staging dir is removed, so it briefly needs room for both.
+        # Guard against committing more than the vault can hold. The background
+        # import moves each staged file into the library, so the files need no
+        # more room than they take already; the 10% is headroom for thumbnails
+        # and the database.
         try:
             staged_bytes = sum(
                 os.path.getsize(entry["file_path"])
@@ -1624,7 +1902,7 @@ def register_routes(router, server):
                 if entry.get("file_path") and os.path.isfile(entry["file_path"])
             )
             free_bytes = shutil.disk_usage(server.vault.image_root).free
-            if int(staged_bytes * 1.1) > free_bytes:
+            if int(staged_bytes * 0.1) > free_bytes:
                 raise HTTPException(
                     status_code=507,
                     detail=(
@@ -1642,34 +1920,48 @@ def register_routes(router, server):
                 exc,
             )
 
+        # The import holds the library until it settles, like the one-shot
+        # import: a switch would otherwise stop it half way and delete the
+        # staged files it had not reached.
+        lease = server.library_coordinator.acquire_read()
+        if lease is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Library is switching or unavailable. Try again.",
+            )
         task = PictureImportTask(
             server.vault,
             list(staged_files),
             project_id=session["project_id"],
             set_id=session["set_id"],
             character_id=session["character_id"],
-            sidecar_tags_by_stem=sidecar_tags_by_stem,
+            sidecar_tags_by_key=sidecar_tags_by_key,
             staging_id=staging_id,
             staging_dir=session["staging_dir"],
             origin_client_id=session["origin_client_id"],
             restore_context=operation_log_service.request_context(request),
+            library_lease_release=functools.partial(
+                server.library_coordinator.release_read, lease
+            ),
         )
-        # Handed off before the submit: a cancel landing meanwhile must be
-        # refused, not discard the staging dir the task is about to read.
+        # Handed off before the submit: a cancel landing meanwhile must stop
+        # this task, not discard the staging dir it is about to read.
         session["task"] = task
         session["stage"] = "importing"
         try:
             task_id = server.vault.submit_task(task)
         except Exception:
             # Never submitted: put the session back, or it reads as importing
-            # for ever and can no longer be cancelled.
+            # for ever and a cancel stops a task nobody runs.
             session["task"] = None
             session["stage"] = "staging"
+            task.release_library_lease()
             logger.exception("Staging %s: submitting the import failed", staging_id)
             raise
         if task_id is None:
             session["task"] = None
             session["stage"] = "staging"
+            task.release_library_lease()
             raise HTTPException(status_code=503, detail="Task runner is not available")
         session["task_id"] = task_id
         session["last_update_epoch_ms"] = int(time.time() * 1000)
@@ -1689,19 +1981,46 @@ def register_routes(router, server):
         "/pictures/import/staging/{staging_id}",
         summary="Cancel a staging session",
         description=(
-            "Cancels an async import staging session that has not yet been "
-            "committed, discarding its streamed files. After commit the import "
-            "runs to completion in the background and cannot be cancelled here."
+            "Before commit, discards the session and its streamed files. After "
+            "commit, stops the background import at the next file: the pictures "
+            "it already brought in are kept, the rest are dropped with the "
+            "staging dir, and the import completes with them in "
+            "``cancelled_count``. Poll the status for the outcome."
         ),
         response_model=StagingStatusResponse,
     )
     def cancel_staging_session(request: Request, staging_id: str):
         session = _get_session_or_404(request, staging_id)
+        task = session.get("task")
+        task_status = getattr(getattr(task, "status", None), "value", None)
+        # A task that already ended has nothing to stop, polled or not.
+        if (
+            session["stage"] == "importing"
+            and task is not None
+            and task_status not in ("completed", "failed", "cancelled")
+        ):
+            # The task checks this between files and still inserts what it had
+            # already copied in, so the import ends as ``completed``.
+            task.on_cancel()
+            session["last_update_epoch_ms"] = int(time.time() * 1000)
+            logger.info(
+                "Staging session import stopping: staging_id=%s task_id=%s",
+                staging_id,
+                session.get("task_id"),
+            )
+            return {
+                "staging_id": staging_id,
+                "stage": "importing",
+                "staged": len(session.get("staged_files") or []),
+                "total": int(getattr(task, "_total_count", 0) or 0),
+                "processed": int(getattr(task, "_processed_count", 0) or 0),
+                "task_id": session.get("task_id"),
+            }
         if session["stage"] not in ("staging",):
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "Cannot cancel a committed staging session "
+                    "Cannot cancel a finished staging session "
                     f"(stage={session['stage']})"
                 ),
             )
@@ -1758,6 +2077,10 @@ def register_routes(router, server):
             outcomes = list(task.outcomes[max(0, outcomes_from) :])
             status = getattr(task, "status", None)
             status_value = getattr(status, "value", status)
+            if status_value == "completed" and not task.announced.is_set():
+                # Done, but its pictures are not announced yet. A caller that
+                # polls until "completed" may watch for events of its own next.
+                status_value = "running"
             if status_value == "completed":
                 stage = "completed"
                 result = task.result if isinstance(task.result, dict) else {}

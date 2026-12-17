@@ -184,6 +184,7 @@ import { VIcon } from "vuetify/components";
 
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
 import StackLayer from "./StackLayer.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 defineOptions({ inheritAttrs: false });
 
@@ -349,20 +350,22 @@ function footAct() {
 function onKeydown(event) {
   const list = matches.value;
   if (event.key === "ArrowDown") {
+    // Kept from the host either way; a composition's arrow is the input
+    // method's, so it neither opens the menu nor moves the highlight.
+    event.stopPropagation();
+    if (isImeKey(event)) return;
+    event.preventDefault();
     // The one gesture that OPENS the menu: with it shut, the first press asks
     // for it rather than moving a highlight nobody can see.
     if (!menuShown.value) {
-      event.preventDefault();
-      event.stopPropagation();
       open();
       return;
     }
-    event.preventDefault();
-    event.stopPropagation();
     index.value = Math.min(shown.value + 1, rowCount.value - 1);
   } else if (event.key === "ArrowUp" && menuShown.value) {
-    event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
+    event.preventDefault();
     index.value = Math.max(shown.value - 1, -1);
   } else if (
     event.key === "Delete" &&
@@ -373,6 +376,10 @@ function onKeydown(event) {
     event.stopPropagation();
     emit("remove", list[index.value].value);
     index.value = Math.min(index.value, rowCount.value - 2);
+  } else if (event.key === "Tab" && isImeKey(event)) {
+    // An input method's Tab belongs to its composition. Kept from the host, so
+    // a menu around the field does not close on it.
+    event.stopPropagation();
   } else if (
     event.key === "Tab" &&
     !event.shiftKey &&
@@ -386,6 +393,7 @@ function onKeydown(event) {
   } else if (event.key === "Enter") {
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     if (menuShown.value && shown.value === list.length && footShown.value) {
       footAct();
       return;
@@ -399,11 +407,17 @@ function onKeydown(event) {
     nextTick(() => emit("confirm"));
   } else if (event.key === "Escape") {
     // The first Escape only takes the menu back; it does not throw the edit
-    // away, and it is left to bubble once there is no menu to close.
+    // away, and it is left to bubble once there is no menu to close. An input
+    // method's Escape cancels its composition, so it never bubbles.
     if (menuShown.value) {
       event.preventDefault();
       event.stopPropagation();
+      if (isImeKey(event)) return;
       close();
+      return;
+    }
+    if (isImeKey(event)) {
+      event.stopPropagation();
       return;
     }
     emit("cancel");

@@ -1,6 +1,4 @@
 import asyncio
-import contextlib
-import functools
 import hashlib
 import ipaddress
 import os
@@ -9,12 +7,15 @@ import secrets
 import threading
 import time
 import uuid
+from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
 
+import anyio
+from anyio.lowlevel import RunVar
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from passlib.hash import bcrypt
@@ -107,6 +108,20 @@ WRITE_ENABLED_SCOPES: frozenset[str] = frozenset({"WRITE"})
 # in ``COMFYUI_SCOPE_ROUTES`` and no access to anything else. ComfyUI serves
 # its settings, key included, to anyone who can reach it, so the key is worth
 # only what the ComfyUI-PixlStash nodes call.
+# Most sources (client addresses) whose password-login failures are tracked at
+# once. Past this, the least recently failing source is forgotten first.
+_MAX_LOGIN_SOURCES = 4096
+# Failures from one source that lock it out. Verifications in flight for the
+# source count against the same limit, so a burst cannot run more than this many
+# password checks before the lockout arms.
+_LOGIN_SOURCE_FAILURES = 5
+# Process-wide floor on password login: this many failures from any mix of
+# sources inside the window pause password login for everyone for the pause.
+# A single source cannot reach it alone: its own lockout (five failures, then one
+# attempt per minute) gives it about fifteen failures in ten minutes.
+_LOGIN_FLOOR_FAILURES = 30
+_LOGIN_FLOOR_WINDOW_SECONDS = 600
+_LOGIN_FLOOR_PAUSE_SECONDS = 60
 COMFYUI_SCOPE = "COMFYUI"
 COMFYUI_SCOPE_REFUSAL = "This key only works for what ComfyUI's PixlStash nodes do."
 
@@ -125,6 +140,9 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # The pickers, through the pack's proxy.
         ("GET", "/api/v1/projects"),
+        # The Studio loaders' item and angle pickers, and their run-time
+        # check that the chosen angle is still on its card.
+        ("GET", "/api/v1/studio/overview"),
         ("GET", "/api/v1/picture_sets"),
         ("GET", "/api/v1/characters"),
         ("GET", "/api/v1/sort_mechanisms"),
@@ -196,6 +214,9 @@ READ_SAFE_POST_PATHS: frozenset[str] = frozenset(
         # Bulk tag lookup - POST only because it carries an id list; the handler
         # is a pure SELECT and scope-filters its ids (see tags.bulk_fetch_tags).
         "/api/v1/pictures/tags/bulk_fetch",
+        # Tag counts over a selection - a pure GROUP BY that scope-filters its
+        # ids (see tags.tag_summary).
+        "/api/v1/pictures/tags/summary",
         "/api/v1/pictures/guest-scores",
         "/api/v1/pictures/guest-scores/session",
         # Membership lookup endpoints use POST for body size but are semantically read-only.
@@ -243,6 +264,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/server-config/watch-folders",
         "/api/v1/server-config/filesystem-roots",
         "/api/v1/filesystem/browse",
+        # The host's drives and home folders, for the same picker.
+        "/api/v1/filesystem/places",
         # Walks the server filesystem from a client-supplied path to detect
         # sidecar naming. A folder/filesystem endpoint, so READ tokens (handed
         # out to view a shared gallery) must not reach it.
@@ -259,6 +282,11 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # (Open with). LOOPBACK_OWNER_ONLY at the gate; untemplated (the picture
         # is a query parameter) precisely so it can sit on this belt.
         "/api/v1/open-with",
+        # The Studio's scenes, cast and items (#2819); its templated reads sit
+        # under the /api/v1/studio/ prefix below.
+        "/api/v1/studio/overview",
+        # Whether the 3D-figure route's packages are installed (OWNER_ONLY).
+        "/api/v1/studio/figures",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path
@@ -334,6 +362,10 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/libraries",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
+        # The pictures one Folders-tree folder holds (#3831).
+        "/api/v1/library/folders/pictures",
+        # Playable video copies of the open library (#2807): count and size.
+        "/api/v1/library/video-copies",
         "/api/v1/model-folders",
         "/api/v1/model-folders/comfyui-reads",
         "/api/v1/model-folders/devices",
@@ -364,6 +396,7 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/users/me/shared-resource-ids",
         "/api/v1/users/me/token",
         "/api/v1/workflows",
+        "/api/v1/workflow-operations",
         # The looks the owner's pictures were made with (v1.12 F6): their
         # prompts verbatim, across a whole stack. `/api/v1/recipes/` is in the
         # prefix belt below and refuses this today, but a prefix is the
@@ -433,6 +466,8 @@ READ_BLOCKED_GET_PREFIXES: tuple[str, ...] = (
     "/api/v1/recipes/",
     "/api/v1/reviews/",
     "/api/v1/snapshots/",
+    # The Studio (#2819): the owner's scenes, takes and the prompts they write.
+    "/api/v1/studio/",
     "/api/v1/training/jobs/",
     "/api/v1/workflows/",
 )
@@ -459,6 +494,20 @@ def is_auth_excluded_path(path: str) -> bool:
             return True
 
     return False
+
+
+def uvicorn_forwarded_allow_ips(trusted_proxies: list[str]) -> str:
+    """Return the ``forwarded_allow_ips`` value for a uvicorn listener.
+
+    uvicorn rewrites the client address from ``X-Forwarded-For`` only when the
+    TCP peer is listed here. Both loopback peers stay listed (uvicorn's own
+    default has only ``127.0.0.1``): a reverse proxy on this machine that
+    connects over IPv6 would otherwise make every client read as ``::1``, which
+    is local, and its TLS as plain HTTP. Every configured ``trusted_proxies``
+    entry is added, so the transport and :func:`get_real_client_ip` trust the
+    same hops.
+    """
+    return ",".join(["127.0.0.1", "::1", *trusted_proxies])
 
 
 def get_real_client_ip(request: Request, trusted_proxies: list[str]) -> str:
@@ -683,6 +732,7 @@ class TokenScope:
     expires_at: Optional[datetime]
     include_attachments: bool = False
     watermark: bool = False
+    strip_metadata: bool = False
 
 
 @dataclass(frozen=True)
@@ -709,6 +759,37 @@ class WebSocketAuth:
     expires_at: Optional[datetime] = None
 
 
+# A token check that misses the cache runs bcrypt and reads the hub, so the
+# HTTP middleware runs it on a worker thread, this many at once and apart from
+# the threads that serve sync routes.
+_TOKEN_CHECK_THREADS = 4
+_token_check_limiter: RunVar[anyio.CapacityLimiter] = RunVar("_token_check_limiter")
+# WebSocket handshakes are checked this many at once. A handshake takes its slot
+# before its library read lease, which a library switch waits to drain, so one
+# waiting for a slot holds no lease.
+_WEBSOCKET_CHECK_SLOTS = 2
+_websocket_check_limiter: RunVar[anyio.CapacityLimiter] = RunVar(
+    "_websocket_check_limiter"
+)
+
+
+def _loop_limiter(
+    var: RunVar[anyio.CapacityLimiter], total_tokens: int
+) -> anyio.CapacityLimiter:
+    """The limiter *var* holds for the running event loop, made on first use.
+
+    One per loop, as anyio keeps its default thread limiter: a release wakes the
+    next waiter through the releasing loop, so a waiter on another loop could
+    sleep on. The tests run a loop per client.
+    """
+    try:
+        return var.get()
+    except LookupError:
+        limiter = anyio.CapacityLimiter(total_tokens)
+        var.set(limiter)
+        return limiter
+
+
 class AuthService:
     def __init__(
         self, db: VaultDatabase, server_config: dict, server_config_path: str, logger
@@ -724,6 +805,11 @@ class AuthService:
         # Set by ``Server``; left None for a Vault built without one (tests, the
         # CLI tools), where minting is not exercised.
         self.library_uuid_provider = None
+        # Called with no arguments once a full restore's drain has closed every
+        # socket, with the gate still closed. ``Server`` rolls the updates
+        # epoch here, so only a socket opened after the restore carries the
+        # new one. Left None without a server.
+        self.on_restore_drained = None
         # The *active library's* database, as distinct from ``self._db``, which
         # is the hub. This service is not purely identity: guest sessions are
         # per-library state and stay in the vault (plan §9), so the guest-session
@@ -766,11 +852,24 @@ class AuthService:
         self.user: Optional[User] = None
         self.password_hash: Optional[str] = None
         self.username: Optional[str] = None
-        self._failed_login_attempts: int = 0
-        self._login_lockout_until: float = 0.0
+        # Password-login failures and lockouts, per source address:
+        # source -> (consecutive failures, lockout expiry on time.monotonic()).
+        # One source's failures never lock another source out.
+        self._login_failures: OrderedDict[str, tuple[int, float]] = OrderedDict()
+        self._login_failures_lock = threading.Lock()
+        # Password checks running now, per source. Guarded by _login_failures_lock.
+        self._login_inflight: dict[str, int] = {}
+        # Monotonic times of recent failed logins from any source, and the time
+        # the process-wide pause ends. Both guarded by _login_failures_lock.
+        self._login_floor_events: deque[float] = deque()
+        self._login_floor_until: float = 0.0
         # Cache of recently-verified tokens: digest(token_value) → (UserToken, expiry_monotonic)
         # Avoids a bcrypt.verify() call on every authenticated request.
         self._token_cache: dict[str, tuple[UserToken, float]] = {}
+        # Values that matched no token: digest → expiry_monotonic, so a client
+        # repeating a wrong or removed value costs one check per TTL. Guarded by
+        # _token_cache_lock and cleared with _token_cache.
+        self._unmatched_token_digests: dict[str, float] = {}
         # The last address each source-bound token was refused from, by
         # ``public_id``, so the ComfyUI link status can say its key is being
         # used from somewhere else (ComfyUI's address changed, or someone else
@@ -803,14 +902,30 @@ class AuthService:
         self._RESTORE_DRAIN_TIMEOUT_SECONDS = 30.0
         # How long the restore lets one handler end by itself after closing its
         # socket before cancelling it. uvicorn hands the handler its disconnect
-        # as it sends the close, so only a stuck handler waits this out.
+        # as it writes the close, so only a stuck handler, or a close waiting
+        # on a tab that stopped reading, waits this out.
         self._RESTORE_SOCKET_EXIT_SECONDS = 2.0
-        # In-memory guest session tracking: session_id → last_active_at (monotonic seconds).
+        # Closes still waiting on a peer that stopped reading, by ``id`` of
+        # their socket, so a second close of that socket joins the first and
+        # nothing ends its handler while the frame waits. The socket is kept
+        # with its close, since an id can name a newer socket once the close
+        # has ended. The event loop holds tasks only weakly, so this also keeps
+        # them alive until they finish.
+        self._closes_awaiting_peer: dict[int, tuple[object, asyncio.Task]] = {}
+        # A socket's expiry timer runs on the loop's clock, which stops while
+        # the machine sleeps, so it wakes at least this often to compare the
+        # expiry with the wall clock.
+        self._WEBSOCKET_EXPIRY_CHECK_SECONDS = 60.0
+        # In-memory guest session tracking: (token_public_id, session_id) →
+        # last_active_at, in epoch
+        # seconds from the wall clock, the clock that stamps the UTC datetime
+        # GuestSession.last_active_at: these windows measure how long a guest has
+        # been away, and the monotonic clock stops during a suspend.
         # Entries expire after _GUEST_SESSION_INACTIVE_TTL (30 days) and are pruned lazily
         # in record_guest_activity().  When the cache reaches _guest_max_tracked_sessions
         # the oldest entry is evicted, provided it is at least _GUEST_SESSION_EVICT_MIN_AGE
         # old (4 hours), so a truly-active burst of sessions is never silently dropped.
-        self._guest_sessions: dict[str, float] = {}
+        self._guest_sessions: dict[tuple[str, str], float] = {}
         self._guest_sessions_lock = threading.Lock()
         self._GUEST_SESSION_ACTIVE_TTL = 3600.0  # 1 hour - "currently active"
         self._GUEST_SESSION_INACTIVE_TTL = 30 * 86400.0  # 30 days - hard expiry
@@ -879,18 +994,7 @@ class AuthService:
             lease = self._next_restore_admission_id()
             expiry = None
             if auth.expires_at is not None:
-                remaining = auth.expires_at - datetime.now(timezone.utc)
-                expiry = loop.call_later(
-                    max(0.0, remaining.total_seconds()),
-                    functools.partial(
-                        self._schedule_websocket_termination,
-                        websocket,
-                        loop,
-                        task,
-                        code=1008,
-                        reason="Token expired",
-                    ),
-                )
+                expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
             self._active_restore_websockets[lease] = (
                 websocket,
                 loop,
@@ -899,6 +1003,52 @@ class AuthService:
                 expiry,
             )
             return lease
+
+    def _arm_websocket_expiry(self, lease: int, expires_at: datetime, loop):
+        remaining = (expires_at - datetime.now(timezone.utc)).total_seconds()
+        return loop.call_later(
+            max(0.0, min(remaining, self._WEBSOCKET_EXPIRY_CHECK_SECONDS)),
+            lambda: self.check_websocket_expiry(lease, rearm=True),
+        )
+
+    def check_websocket_expiry(
+        self, lease: int, *, now: Optional[datetime] = None, rearm: bool = False
+    ) -> None:
+        """Close the socket if its token has expired by the wall clock.
+
+        Args:
+            lease: The socket's admission lease.
+            now: The wall-clock time to compare the expiry with, read here if
+                not given. A broadcast passes the time it found the token
+                expired at, since it has already taken the socket off its
+                list: a clock step back before a second read would leave the
+                socket open and sent nothing.
+            rearm: Arm the next check if the token has not expired. Only the
+                socket's own timer passes it, from the socket's loop: a
+                broadcast can run on another loop, where arming or cancelling
+                the socket's timer is unsafe, and that timer is still pending.
+        """
+        with self._restore_admission_condition:
+            entry = self._active_restore_websockets.get(lease)
+            if entry is None:
+                return
+            websocket, loop, task, auth, _expiry = entry
+            if now is None:
+                now = datetime.now(timezone.utc)
+            if now < auth.expires_at:
+                if rearm:
+                    expiry = self._arm_websocket_expiry(lease, auth.expires_at, loop)
+                    self._active_restore_websockets[lease] = (
+                        websocket,
+                        loop,
+                        task,
+                        auth,
+                        expiry,
+                    )
+                return
+        self._schedule_websocket_termination(
+            websocket, loop, task, auth, code=1008, reason="Token expired", lease=lease
+        )
 
     def unregister_authenticated_websocket(self, lease: Optional[int]) -> None:
         if lease is None:
@@ -910,6 +1060,38 @@ class AuthService:
             _websocket, _loop, _task, _auth, expiry = entry
             if expiry is not None:
                 expiry.cancel()
+
+    def close_websocket(self, websocket, *, code: int, reason: str) -> asyncio.Task:
+        """Start closing ``websocket``, or join a close of it already waiting.
+
+        uvicorn writes no frame while the peer's buffer is full, so a close to
+        a tab that stopped reading waits for it to read again. The close runs
+        in its own task, which no caller cancels: cancelled, the frame is never
+        written. A failure is logged here, since a caller may have stopped
+        waiting; a caller that awaits the task sees it too.
+
+        Call on the socket's event loop.
+        """
+        closing = self._close_awaiting_peer(websocket)
+        if closing is not None:
+            return closing
+        key = id(websocket)
+        closing = asyncio.ensure_future(websocket.close(code=code, reason=reason))
+        self._closes_awaiting_peer[key] = (websocket, closing)
+
+        def _done(task: asyncio.Task) -> None:
+            if self._closes_awaiting_peer.get(key, (None, None))[1] is task:
+                del self._closes_awaiting_peer[key]
+            if not task.cancelled() and task.exception() is not None:
+                self._logger.warning(
+                    "WebSocket close (%s, code %d) failed: %s",
+                    reason,
+                    code,
+                    task.exception(),
+                )
+
+        closing.add_done_callback(_done)
+        return closing
 
     def _close_websockets_of_ended_credentials(
         self, token_public_ids: Iterable[str] = ()
@@ -929,9 +1111,9 @@ class AuthService:
         with self._restore_admission_condition:
             self._admission_generation += 1
             ended = [
-                (websocket, loop, task)
-                for websocket, loop, task, auth, _expiry in (
-                    self._active_restore_websockets.values()
+                (lease, websocket, loop, task, auth)
+                for lease, (websocket, loop, task, auth, _expiry) in (
+                    self._active_restore_websockets.items()
                 )
                 if (
                     auth.session_id is not None
@@ -939,31 +1121,66 @@ class AuthService:
                 )
                 or auth.token_public_id in removed
             ]
-        for websocket, loop, task in ended:
+        for lease, websocket, loop, task, auth in ended:
             self._schedule_websocket_termination(
-                websocket, loop, task, code=1008, reason="Credential ended"
+                websocket,
+                loop,
+                task,
+                auth,
+                code=1008,
+                reason="Credential ended",
+                lease=lease,
             )
 
     def _schedule_websocket_termination(
-        self, websocket, loop, handler_task, *, code: int, reason: str
+        self,
+        websocket,
+        loop,
+        handler_task,
+        auth: WebSocketAuth,
+        *,
+        code: int,
+        reason: str,
+        lease: Optional[int],
     ) -> None:
-        """Run :meth:`_terminate_authenticated_websocket` on the socket's loop."""
+        """Run :meth:`_terminate_authenticated_websocket` on the socket's loop.
+
+        A failure is logged with the socket's peer and its token's public id.
+        """
         termination = self._terminate_authenticated_websocket(
-            websocket, handler_task, code=code, reason=reason
+            websocket, handler_task, code=code, reason=reason, lease=lease
         )
         try:
             future = asyncio.run_coroutine_threadsafe(termination, loop)
         except Exception as exc:
             termination.close()
             self._logger.error(
-                "Could not schedule closing a WebSocket (%s): %s", reason, exc
+                "Could not schedule closing a WebSocket (%s; %s): %s",
+                self._websocket_log_label(websocket, auth),
+                reason,
+                exc,
+                exc_info=True,
             )
             return
         future.add_done_callback(
-            lambda done: self._log_termination_failure(done, code=code, reason=reason)
+            lambda done: self._log_termination_failure(
+                done, websocket, auth, code=code, reason=reason
+            )
         )
 
-    def _log_termination_failure(self, future, *, code: int, reason: str) -> None:
+    def _websocket_log_label(self, websocket, auth: WebSocketAuth) -> str:
+        """Name a socket for a log line by its peer and its token's public id.
+
+        A session is named only as one, since its id is the cookie value.
+        """
+        peer = self._get_real_client_ip_ws(websocket)
+        if auth.token_public_id is not None:
+            return f"{peer}, token {auth.token_public_id}"
+        return f"{peer}, a session"
+
+    def _log_termination_failure(
+        self, future, websocket, auth: WebSocketAuth, *, code: int, reason: str
+    ) -> None:
         """Log what a scheduled close raised, since nothing reads its future.
 
         A close cancelled with its loop, as at shutdown, is not a failure.
@@ -973,32 +1190,60 @@ class AuthService:
         exc = future.exception()
         if exc is not None:
             self._logger.error(
-                "Closing a WebSocket (%s, code %d) failed: %s",
+                "Closing a WebSocket (%s; %s, code %d) failed: %s",
+                self._websocket_log_label(websocket, auth),
                 reason,
                 code,
                 exc,
                 exc_info=exc,
             )
 
+    def _close_awaiting_peer(self, websocket) -> Optional[asyncio.Task]:
+        """The close of ``websocket`` still registered, if there is one."""
+        entry = self._closes_awaiting_peer.get(id(websocket))
+        if entry is None or entry[0] is not websocket:
+            return None
+        return entry[1]
+
     async def _terminate_authenticated_websocket(
-        self, websocket, handler_task, *, code: int, reason: str
+        self, websocket, handler_task, *, code: int, reason: str, lease: Optional[int]
     ) -> None:
         """Close one established socket and let its handler end by itself.
 
-        A handler still running after ``_RESTORE_SOCKET_EXIT_SECONDS`` is
-        cancelled, as is a close that has not returned by then.
+        A handler still running ``_RESTORE_SOCKET_EXIT_SECONDS`` after the
+        close began is cancelled, unless the close is still waiting on a peer
+        that stopped reading. Ending the handler then would close the
+        connection without the frame, and the tab picks its next step from the
+        frame's reason: it reconnects at once without one. So the handler is
+        left until the frame goes out, which hands it its disconnect, or the
+        connection ends; once the bound has passed, its lease is released,
+        since nothing can be sent on a socket closed from this side, and a
+        restore's drain does not wait on that tab.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._RESTORE_SOCKET_EXIT_SECONDS
+        # A restore, an expiry, a broadcast and more than one credential end
+        # can each reach one socket. Only the first closes it; the rest join
+        # its close while it waits, and a second close would raise.
+        closing = self._close_awaiting_peer(websocket)
+        if (
+            closing is None
+            and websocket.application_state is not WebSocketState.DISCONNECTED
+        ):
+            closing = self.close_websocket(websocket, code=code, reason=reason)
         try:
-            # A restore, an expiry and more than one credential end can each
-            # reach one socket, and a second close raises.
-            if websocket.application_state is not WebSocketState.DISCONNECTED:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        websocket.close(code=code, reason=reason),
-                        timeout=self._RESTORE_SOCKET_EXIT_SECONDS,
-                    )
+            if closing is not None:
+                done, _ = await asyncio.wait(
+                    {closing}, timeout=self._RESTORE_SOCKET_EXIT_SECONDS
+                )
+                if not done:
+                    self.unregister_authenticated_websocket(lease)
+                    # ponytail: no bound past here. The close ends when the tab
+                    # reads or its connection dies, which also bounds the old
+                    # transport; add one if lingering handlers ever add up.
+                    await asyncio.wait({closing})
+                    deadline = loop.time() + self._RESTORE_SOCKET_EXIT_SECONDS
+                closing.result()
         finally:
             current = asyncio.current_task()
             if handler_task is not None and handler_task is not current:
@@ -1032,7 +1277,7 @@ class AuthService:
             sockets = list(self._active_restore_websockets.items())
             self._restore_admission_condition.notify_all()
 
-        for lease, (websocket, loop, handler_task, _auth, _expiry) in sockets:
+        for lease, (websocket, loop, handler_task, auth, _expiry) in sockets:
             if loop.is_closed() or not loop.is_running():
                 self.unregister_authenticated_websocket(lease)
                 continue
@@ -1040,8 +1285,10 @@ class AuthService:
                 websocket,
                 loop,
                 handler_task,
+                auth,
                 code=1012,
                 reason="Database restore in progress",
+                lease=lease,
             )
 
         with self._restore_admission_condition:
@@ -1062,6 +1309,8 @@ class AuthService:
                         "restore; authentication remains disabled."
                     )
                 self._restore_admission_condition.wait(timeout=remaining)
+        if self.on_restore_drained is not None:
+            self.on_restore_drained()
 
     def reopen_auth_after_restore(self) -> None:
         """Re-enable authentication after a fully successful restore."""
@@ -1084,15 +1333,19 @@ class AuthService:
             headers={"Retry-After": "5"},
         )
 
-    def record_guest_activity(self, session_id: str) -> None:
+    def record_guest_activity(self, session_id: str, token_public_id: str) -> None:
         """Record or refresh the in-memory last-active timestamp for a guest session.
+
+        Entries are keyed by the owning READ token as well as the session id, so
+        the concurrent-session cap in ``count_active_guest_sessions`` is per token.
 
         Also performs two bounded maintenance operations while the lock is held:
         1. Prune all entries that have been inactive for more than 30 days.
         2. If the cache still exceeds the configured cap after pruning, evict the
-           single oldest entry provided it is at least 4 hours old.
+           single oldest entry provided it is at least 4 hours old. Such an entry
+           is outside the 1-hour active window, so eviction never changes a count.
         """
-        now = time.monotonic()
+        now = time.time()
         expire_before = now - self._GUEST_SESSION_INACTIVE_TTL
         evict_before = now - self._GUEST_SESSION_EVICT_MIN_AGE
         with self._guest_sessions_lock:
@@ -1112,15 +1365,15 @@ class AuthService:
                 if self._guest_sessions[oldest_sid] < evict_before:
                     del self._guest_sessions[oldest_sid]
 
-            self._guest_sessions[session_id] = now
+            self._guest_sessions[(token_public_id, session_id)] = now
 
-    def count_active_guest_sessions(self) -> int:
-        """Return the number of guest sessions with activity in the last hour.
+    def count_active_guest_sessions(self, token_public_id: str) -> int:
+        """Return the number of guest sessions of one token active in the last hour.
 
         Expired entries (inactive > 30 days) are pruned while the lock is held
         so the dict stays bounded between calls to record_guest_activity().
         """
-        now = time.monotonic()
+        now = time.time()
         active_cutoff = now - self._GUEST_SESSION_ACTIVE_TTL
         expire_before = now - self._GUEST_SESSION_INACTIVE_TTL
         with self._guest_sessions_lock:
@@ -1129,7 +1382,11 @@ class AuthService:
             ]
             for sid in expired:
                 del self._guest_sessions[sid]
-            return sum(1 for ts in self._guest_sessions.values() if ts >= active_cutoff)
+            return sum(
+                1
+                for (tid, _sid), ts in self._guest_sessions.items()
+                if tid == token_public_id and ts >= active_cutoff
+            )
 
     def clear_guest_session_tracking(self) -> None:
         """Drop availability-only guest activity when the active library changes."""
@@ -1830,19 +2087,13 @@ class AuthService:
         # Fast path: check in-memory cache first.
         digest = hashlib.sha256(token_value.encode()).hexdigest()
         now_mono = time.monotonic()
-        with self._token_cache_lock:
-            # Sampled before the database read below, so any removal that
-            # lands from here on moves the epoch and blocks the write.
-            epoch_at_start = self._token_cache_epoch
-            cached = self._token_cache.get(digest)
-            if cached is not None:
-                token_obj, expires_mono = cached
-                if now_mono < expires_mono:
-                    # Validate token hasn't been expired server-side either.
-                    if not is_token_expired(token_obj):
-                        return token_obj
-                # Cache entry stale - remove and fall through to verification.
-                self._token_cache.pop(digest, None)
+        # The epoch is sampled before the database read below, so any removal
+        # that lands from here on moves the epoch and blocks the write.
+        cached, epoch_at_start = self._cached_token(digest, now_mono)
+        if cached is not None:
+            return cached
+        if self._recently_unmatched(digest, now_mono):
+            return None
 
         user = self.get_user()
         if user is None:
@@ -1865,6 +2116,15 @@ class AuthService:
         if legacy:
             token = self._verify_legacy_token(user.id, token_value, now)
         if token is None:
+            # Tokens are minted with fresh random values, and older ones are
+            # copied in only at start-up, so a value that matches nothing now
+            # will not match later.
+            with self._token_cache_lock:
+                self._unmatched_token_digests[digest] = now_mono + self._TOKEN_CACHE_TTL
+                if len(self._unmatched_token_digests) > 1000:
+                    self._unmatched_token_digests.pop(
+                        next(iter(self._unmatched_token_digests))
+                    )
             return None
         # A legacy row gets its prefix, so it leaves the slow path for good.
         self._record_token_last_used(token.id, prefix if legacy else None)
@@ -1890,6 +2150,55 @@ class AuthService:
                     token.id,
                 )
         return token
+
+    def _cached_token(
+        self, digest: str, now_mono: float
+    ) -> tuple[Optional[UserToken], int]:
+        """The cached, unexpired token whose value hashes to *digest*, or None,
+        and the revocation epoch read with it."""
+        with self._token_cache_lock:
+            epoch = self._token_cache_epoch
+            cached = self._token_cache.get(digest)
+            if cached is not None:
+                token_obj, expires_mono = cached
+                if now_mono < expires_mono:
+                    # Validate token hasn't been expired server-side either.
+                    if not is_token_expired(token_obj):
+                        return token_obj, epoch
+                # Cache entry stale - remove and fall through to verification.
+                self._token_cache.pop(digest, None)
+        return None, epoch
+
+    def _recently_unmatched(self, digest: str, now_mono: float) -> bool:
+        """Whether the value hashing to *digest* matched no token when it was
+        last checked, within _TOKEN_CACHE_TTL and since the last flush."""
+        with self._token_cache_lock:
+            expires_mono = self._unmatched_token_digests.get(digest)
+            if expires_mono is None:
+                return False
+            if now_mono < expires_mono:
+                return True
+            del self._unmatched_token_digests[digest]
+            return False
+
+    async def _token_from_value_off_loop(self, token_value: str) -> Optional[UserToken]:
+        """:meth:`_token_from_value` for async code. A cached token is answered
+        on the loop; a check that would run bcrypt and read the hub runs on a
+        worker thread, so it stalls no other request."""
+        if not token_value:
+            return None
+        digest = hashlib.sha256(token_value.encode()).hexdigest()
+        now_mono = time.monotonic()
+        cached, _epoch = self._cached_token(digest, now_mono)
+        if cached is not None:
+            return cached
+        if self._recently_unmatched(digest, now_mono):
+            return None
+        return await anyio.to_thread.run_sync(
+            self._token_from_value,
+            token_value,
+            limiter=_loop_limiter(_token_check_limiter, _TOKEN_CHECK_THREADS),
+        )
 
     def _verify_legacy_token(
         self, user_id: int, token_value: str, now: datetime
@@ -1942,7 +2251,7 @@ class AuthService:
         return legacy
 
     def _flush_token_cache(self) -> None:
-        """Drop every cached token verification and invalidate in-flight lookups.
+        """Drop every remembered token check and invalidate in-flight lookups.
 
         The single invalidation chokepoint. Every path that removes or changes
         a token (``delete_token``, ``update_token``,
@@ -1958,6 +2267,7 @@ class AuthService:
         """
         with self._token_cache_lock:
             self._token_cache.clear()
+            self._unmatched_token_digests.clear()
             self._token_cache_epoch += 1
 
     def _record_token_last_used(
@@ -2105,13 +2415,13 @@ class AuthService:
             return user.id if user else None
         return None
 
-    def _token_from_query_param(self, request: Request) -> Optional[UserToken]:
+    async def _token_from_query_param(self, request: Request) -> Optional[UserToken]:
         """Validate a ?token= query parameter.  Only READ-scoped tokens are
         accepted this way - ALL-scoped tokens must not be placed in URLs."""
         token_value = request.query_params.get("token")
         if not token_value:
             return None
-        matched = self._token_from_value(token_value)
+        matched = await self._token_from_value_off_loop(token_value)
         if matched is None:
             return None
         if matched.scope != "READ":
@@ -2188,6 +2498,14 @@ class AuthService:
     # (CSWSH), which the auth check alone cannot stop because the browser
     # auto-attaches the victim's session cookie to a cross-site handshake.
     # ------------------------------------------------------------------
+
+    def websocket_check_slot(self) -> anyio.CapacityLimiter:
+        """The running loop's limit on WebSocket handshakes being checked.
+
+        A handshake holds a slot from before it takes its library read lease
+        until it is admitted or refused.
+        """
+        return _loop_limiter(_websocket_check_limiter, _WEBSOCKET_CHECK_SLOTS)
 
     def authenticate_websocket(self, websocket) -> "Optional[WebSocketAuth]":
         """Authenticate a WebSocket handshake. Call BEFORE ``accept()``.
@@ -2466,6 +2784,7 @@ class AuthService:
         include_attachments: bool = False,
         watermark: bool = False,
         bound_address: Optional[str] = None,
+        strip_metadata: Optional[bool] = None,
     ):
         self.ensure_secure_when_required(request)
         user_id = self.require_user_id(request)
@@ -2562,6 +2881,19 @@ class AuthService:
                     "in this library to share.",
                 )
 
+        # Unset, a share link (a READ token tied to a resource) strips and a
+        # general key, such as an AI agent's, does not. Only a READ token is
+        # served pictures as a share; on any other the flag would read as a
+        # promise nothing keeps, so it is refused as update_token refuses it.
+        if strip_metadata is None:
+            strip_metadata = resource_type is not None
+        if strip_metadata and scope != "READ":
+            raise HTTPException(
+                status_code=400,
+                detail="Only a read-only share token can remove metadata.",
+            )
+        strip_metadata = bool(strip_metadata)
+
         token_value = secrets.token_urlsafe(32)
         token_hash = bcrypt.hash(token_value)
         token_prefix = token_value[:8]
@@ -2579,6 +2911,7 @@ class AuthService:
             include_attachments: bool,
             watermark: bool,
             bound_address: Optional[str],
+            strip_metadata: bool,
         ):
             user = session.get(User, user_id)
             if user is None:
@@ -2597,6 +2930,7 @@ class AuthService:
                 include_attachments=include_attachments,
                 watermark=watermark,
                 bound_address=bound_address,
+                strip_metadata=strip_metadata,
             )
             session.add(token)
             session.commit()
@@ -2616,6 +2950,7 @@ class AuthService:
             include_attachments,
             watermark,
             bound_address,
+            strip_metadata,
             priority=DBPriority.IMMEDIATE,
         )
 
@@ -2629,6 +2964,7 @@ class AuthService:
             "expires_at": token.expires_at,
             "include_attachments": token.include_attachments,
             "watermark": token.watermark,
+            "strip_metadata": token.strip_metadata,
         }
 
     def list_tokens(self, request: Request):
@@ -2700,6 +3036,7 @@ class AuthService:
                 "last_used_at": token.last_used_at,
                 "include_attachments": token.include_attachments,
                 "watermark": token.watermark,
+                "strip_metadata": token.strip_metadata,
                 "all_libraries": token_follows_active_library(token),
                 "source_bound": token.bound_address is not None,
             }
@@ -2751,8 +3088,15 @@ class AuthService:
             self._close_websockets_of_ended_credentials((removed_public_id,))
         return {"status": "success", "deleted_id": token_id}
 
-    def update_token(self, request: Request, token_id: int, watermark: bool):
-        """Update mutable fields on an existing token (currently: watermark)."""
+    def update_token(
+        self,
+        request: Request,
+        token_id: int,
+        watermark: Optional[bool] = None,
+        strip_metadata: Optional[bool] = None,
+    ):
+        """Update the mutable fields of a token: ``watermark`` and
+        ``strip_metadata``. A field left ``None`` keeps its value."""
         self.ensure_secure_when_required(request)
         user_id = self.require_user_id(request)
 
@@ -2762,22 +3106,35 @@ class AuthService:
             )
         self._refuse_bound_token(request, "change tokens")
 
-        def _update(session: Session, user_id: int, token_id: int, watermark: bool):
+        def _update(session: Session, user_id: int, token_id: int):
             token = session.get(UserToken, token_id)
             if token is None or token.user_id != user_id:
                 raise HTTPException(status_code=404, detail="Token not found")
-            token.watermark = watermark
+            if watermark is not None:
+                token.watermark = watermark
+            if strip_metadata is not None:
+                if strip_metadata and token.scope != "READ":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Only a read-only share token can remove metadata.",
+                    )
+                token.strip_metadata = strip_metadata
             session.add(token)
             session.commit()
             session.refresh(token)
             return token
 
         token = self._db.run_task(
-            _update, user_id, token_id, watermark, priority=DBPriority.IMMEDIATE
+            _update, user_id, token_id, priority=DBPriority.IMMEDIATE
         )
-        # Flush the token cache so the updated watermark setting takes effect immediately.
+        # Flush the token cache so the updated settings take effect immediately.
         self._flush_token_cache()
-        return {"status": "success", "id": token.id, "watermark": token.watermark}
+        return {
+            "status": "success",
+            "id": token.id,
+            "watermark": token.watermark,
+            "strip_metadata": token.strip_metadata,
+        }
 
     def set_token_libraries(self, request: Request, token_id: int, all_libraries: bool):
         """Set whether a token covers every library or only the active one.
@@ -3205,36 +3562,116 @@ class AuthService:
 
     def login(self, request, http_request: Optional[Request] = None) -> Response:
         self._require_local_for_write(http_request)
-        remaining = self._login_lockout_until - time.monotonic()
-        if remaining > 0:
-            raise HTTPException(
-                status_code=429,
-                detail="Too many failed login attempts. Try again later.",
-                headers={"Retry-After": str(int(remaining) + 1)},
+        source = self._login_source(http_request)
+        now = time.monotonic()
+        with self._login_failures_lock:
+            failures, lockout_until = self._login_failures.get(source, (0, 0.0))
+            paused_until = max(lockout_until, self._login_floor_until)
+            inflight = self._login_inflight.get(source, 0)
+            remaining = paused_until - now
+            # Past an expired lockout the stored count stays at the limit, so the
+            # next failure re-arms it at once; it must not also hold the door
+            # shut, or the lockout never ends. Count at most one under the limit.
+            counted = (
+                failures
+                if lockout_until > now
+                else min(failures, _LOGIN_SOURCE_FAILURES - 1)
             )
+            if remaining <= 0 and counted + inflight >= _LOGIN_SOURCE_FAILURES:
+                # Enough checks are already running for this source to reach the
+                # limit: refuse until they settle, rather than run one more.
+                remaining = 1.0
+            if remaining > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed login attempts. Try again later.",
+                    headers={"Retry-After": str(int(remaining) + 1)},
+                )
+            self._login_inflight[source] = inflight + 1
         try:
             response = self._do_login(request, http_request)
         except HTTPException as exc:
             if exc.status_code == 401:
-                self._failed_login_attempts += 1
-                if self._failed_login_attempts >= 5:
-                    self._login_lockout_until = time.monotonic() + 60
-                    self._logger.warning(
-                        "5 failed login attempts - locked out for 60s."
-                    )
-                else:
-                    self._logger.warning(
-                        "Login failure #%d.", self._failed_login_attempts
-                    )
+                self._record_login_failure(source, now)
             raise
-        if self._failed_login_attempts:
+        finally:
+            with self._login_failures_lock:
+                left = self._login_inflight.get(source, 1) - 1
+                if left > 0:
+                    self._login_inflight[source] = left
+                else:
+                    self._login_inflight.pop(source, None)
+        if failures:
             self._logger.info(
-                "Login succeeded after %d failure(s). Resetting lockout.",
-                self._failed_login_attempts,
+                "Login from %s succeeded after %d failure(s). Resetting lockout.",
+                source,
+                failures,
             )
-        self._failed_login_attempts = 0
-        self._login_lockout_until = 0.0
+        with self._login_failures_lock:
+            self._login_failures.pop(source, None)
         return response
+
+    def reset_login_failures(self) -> None:
+        """Forget every failed login and any pause (tests and owner resets)."""
+        with self._login_failures_lock:
+            self._login_failures.clear()
+            self._login_inflight.clear()
+            self._login_floor_events.clear()
+            self._login_floor_until = 0.0
+
+    def _login_source(self, http_request: Optional[Request]) -> str:
+        """Return the address a password login is counted against.
+
+        Programmatic calls with no HTTP request share one source; every HTTP
+        login is counted against its real client address.
+        """
+        if http_request is None:
+            return "programmatic"
+        return self._get_real_client_ip(http_request)
+
+    def _record_login_failure(self, source: str, now: float) -> None:
+        """Count one failed login for *source* and arm a 60 s lockout at five.
+
+        The count is read and written under the lock, so concurrent failures
+        from one source each add one. The table is capped at
+        ``_MAX_LOGIN_SOURCES``; the least recently failing source is dropped first.
+        """
+        with self._login_failures_lock:
+            stored, lockout_until = self._login_failures.get(source, (0, 0.0))
+            failures = stored + 1
+            if failures >= _LOGIN_SOURCE_FAILURES:
+                lockout_until = max(lockout_until, now + 60)
+            self._login_failures[source] = (failures, lockout_until)
+            self._login_failures.move_to_end(source)
+            while len(self._login_failures) > _MAX_LOGIN_SOURCES:
+                self._login_failures.popitem(last=False)
+            events = self._login_floor_events
+            events.append(now)
+            cutoff = now - _LOGIN_FLOOR_WINDOW_SECONDS
+            while events and events[0] < cutoff:
+                events.popleft()
+            floor_tripped = len(events) >= _LOGIN_FLOOR_FAILURES
+            if floor_tripped:
+                self._login_floor_until = max(
+                    self._login_floor_until, now + _LOGIN_FLOOR_PAUSE_SECONDS
+                )
+                events.clear()
+        if floor_tripped:
+            self._logger.warning(
+                "%d failed password logins within %ds from any source - password "
+                "login paused for all sources for %ds.",
+                _LOGIN_FLOOR_FAILURES,
+                _LOGIN_FLOOR_WINDOW_SECONDS,
+                _LOGIN_FLOOR_PAUSE_SECONDS,
+            )
+        if failures >= _LOGIN_SOURCE_FAILURES:
+            self._logger.warning(
+                "%d failed login attempts from %s - locked out for 60s.",
+                failures,
+                source,
+            )
+        else:
+            self._logger.warning("Login failure #%d from %s.", failures, source)
 
     def _do_login(self, request, http_request: Optional[Request] = None) -> Response:
         if not request.token and self._server_config.get(
@@ -3420,12 +3857,18 @@ class AuthService:
             self._logger.warning(
                 "cookie_samesite=None requires cookie_secure=True for cross-site cookies to work in browsers."
             )
+        # A login answered over TLS always gets a Secure cookie, whatever
+        # cookie_secure says, so an HTTPS listener never hands out a session
+        # cookie that can be sent back over plain HTTP.
+        served_over_tls = (
+            http_request is not None and http_request.url.scheme == "https"
+        )
         response.set_cookie(
             key="session_id",
             value=session_id,
             httponly=True,
             samesite=cookie_samesite,
-            secure=bool(cookie_secure),
+            secure=bool(cookie_secure) or served_over_tls,
         )
         return response
 
@@ -3555,9 +3998,9 @@ class AuthService:
                 auth_header = request.headers.get("Authorization", "")
                 if auth_header.startswith("Bearer "):
                     token_value = auth_header[len("Bearer ") :]
-                    matched_token = self._token_from_value(token_value)
+                    matched_token = await self._token_from_value_off_loop(token_value)
                 if matched_token is None:
-                    matched_token = self._token_from_query_param(request)
+                    matched_token = await self._token_from_query_param(request)
 
                 if matched_token is not None:
                     lease = getattr(request.state, "library_lease", None)
@@ -3647,6 +4090,9 @@ class AuthService:
                                 watermark=bool(
                                     getattr(matched_token, "watermark", False)
                                 ),
+                                strip_metadata=bool(
+                                    getattr(matched_token, "strip_metadata", False)
+                                ),
                             )
                             request.state.token_id = matched_token.id
                             # Guest sessions and guest scores live in the vault
@@ -3691,7 +4137,9 @@ class AuthService:
                                 gs = lease.db.run_immediate_read_task(_lookup_by_token)
                                 if gs is not None:
                                     request.state.guest_session_id = gs.session_id
-                                    self.record_guest_activity(gs.session_id)
+                                    self.record_guest_activity(
+                                        gs.session_id, matched_token.public_id
+                                    )
                                     self._logger.info(
                                         "[guest-scores] Resolved guest_session cookie for %s → session_id=%r",
                                         request.url.path,

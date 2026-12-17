@@ -6,18 +6,20 @@ import hashlib
 import os
 import piexif
 import piexif.helper
+import re
 import tempfile
 import uuid
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from fractions import Fraction
 import json
 
 from io import BytesIO
-from typing import Optional
+from typing import BinaryIO, Optional
 
 import numpy as np
-from PIL import ExifTags, Image, ImageOps
+from PIL import ExifTags, Image
 
 try:
     from PIL.TiffImagePlugin import IFDRational
@@ -26,9 +28,16 @@ except Exception:  # pragma: no cover - optional import
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
+from pixlstash.services import model_mover
 from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
-from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
+from pixlstash.utils.image_processing.orientation import (
+    ORIENTATION_TAG,
+    exif_transposed,
+    opens_upright,
+    readable_exif,
+)
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import lexically_within, require_regular_file
 
 logger = get_logger(__name__)
 
@@ -49,6 +58,61 @@ THUMBNAIL_WEBP_METHOD = 2
 # cap (extreme panoramas). The bitmap is never upscaled beyond the source.
 THUMBNAIL_SHORT_EDGE = 384
 THUMBNAIL_LONG_EDGE_CAP = 1024
+#: How far above the thumbnail the cheap integer shrink (JPEG ``draft``,
+#: ``Image.reduce``) stops before LANCZOS finishes the job. Pillow documents
+#: 3.0 as indistinguishable from resampling the full frame in most cases.
+_THUMBNAIL_REDUCING_GAP = 3.0
+#: EXIF orientation -> the transpose that makes the frame upright, as in
+#: ``ImageOps.exif_transpose``; the last four swap width and height.
+_EXIF_TRANSPOSE = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+_SWAPPING_TRANSPOSES = frozenset(
+    _EXIF_TRANSPOSE[orientation] for orientation in (5, 6, 7, 8)
+)
+#: A video's storyboard: this many evenly spaced frames, first to last, laid
+#: left to right in one WebP, each scaled to this height (2x for an ~80 CSS px
+#: strip). The lightbox mirrors the count.
+STORYBOARD_FRAMES = 11
+STORYBOARD_TILE_HEIGHT = 160
+#: Files derived from a picture's file and kept beside its thumbnail, keyed by
+#: the same path hash: kind -> (file-name suffix, folder under the library
+#: root). Deleting and moving a picture handle every kind listed here.
+DERIVED_MEDIA_KINDS = {
+    "storyboard": ("_storyboard.webp", THUMBNAIL_DIR_NAME),
+    "waveform": ("_waveform.json", THUMBNAIL_DIR_NAME),
+}
+#: Playable copies of videos the browser refuses (#2807), one per picture and
+#: named by its id, so they are not a derived kind: a move needs no carry. Kept
+#: out of backups; their ``video_copy`` rows say which are still fresh.
+VIDEO_COPY_DIR = os.path.join(THUMBNAIL_DIR_NAME, "video-copies")
+#: A finished copy's file name. Nothing else in the folder is ever deleted as
+#: a copy, so a stray file the owner put there is left alone.
+VIDEO_COPY_NAME = re.compile(r"^\d+\.mp4$")
+# The picture route caches a watermarked or turned render of a picture in the
+# vault beside its original, as ``{stem}{suffix}{ext}``. A cached render is
+# valid by mtime alone, so a cache takes a new name whenever what its renders
+# hold changes, and none written by an earlier version is served.
+# "_watermarked" renders could be unmarked (#3047); "_watermarked-v2" and
+# "_oriented" ones could keep an orientation in their XMP or EXIF text, or
+# drop the EXIF (#3023, #3117).
+WATERMARK_CACHE_SUFFIX = "_watermarked-v3"
+ORIENTED_CACHE_SUFFIX = "_oriented-v2"
+#: Every suffix a cached render has been written under. Only the first two are
+#: served; renders under the others stay on disk from earlier versions.
+RENDER_CACHE_SUFFIXES = (
+    WATERMARK_CACHE_SUFFIX,
+    ORIENTED_CACHE_SUFFIX,
+    "_watermarked-v2",
+    "_watermarked",
+    "_oriented",
+)
 
 
 class ImageUtils:
@@ -121,6 +185,7 @@ class ImageUtils:
             return {"comfyui": graphs} if graphs else {}
         metadata = {}
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 info = img.info or {}
                 png_text = {}
@@ -196,6 +261,7 @@ class ImageUtils:
     @functools.lru_cache(maxsize=512)
     def _frame_count_cached(file_path: str, mtime: float) -> Optional[int]:
         try:
+            require_regular_file(file_path)
             if VideoUtils.is_video_file(file_path):
                 cap = cv2.VideoCapture(file_path)
                 try:
@@ -229,10 +295,153 @@ class ImageUtils:
         return os.path.join(image_root, file_path)
 
     @staticmethod
+    def require_readable(file_path: str) -> None:
+        """Read the first byte of *file_path*; raise `OSError` if that fails.
+
+        For a caller whose decoder returned nothing without saying why: it tells
+        a file whose bytes cannot be read from one that reads but does not
+        decode.
+        """
+        require_regular_file(file_path)
+        with open(file_path, "rb") as handle:
+            handle.read(1)
+
+    @staticmethod
     def _hashed_thumbnail_name(file_path: str) -> str:
+        return ImageUtils._hashed_name(file_path, f"_thumb{THUMBNAIL_EXTENSION}")
+
+    @staticmethod
+    def _hashed_name(file_path: str, suffix: str) -> str:
         path_hash = hashlib.sha256(file_path.encode()).hexdigest()[:16]
         stem = os.path.splitext(os.path.basename(file_path))[0]
-        return f"{stem}_{path_hash}_thumb{THUMBNAIL_EXTENSION}"
+        return f"{stem}_{path_hash}{suffix}"
+
+    @staticmethod
+    def derived_media_path(
+        image_root: Optional[str], file_path: Optional[str], kind: str
+    ) -> Optional[str]:
+        """Where the *kind* file derived from *file_path* is cached, or ``None``.
+
+        Named like the thumbnail (:meth:`get_thumbnail_path`) with the kind's
+        suffix from ``DERIVED_MEDIA_KINDS``, so it is keyed on the STORED path
+        too and has to be carried when a picture moves
+        (:meth:`carry_derived_media`). ``None`` without a library root: the
+        caller then works in memory and caches nothing.
+        """
+        if not file_path or not image_root:
+            return None
+        suffix, folder = DERIVED_MEDIA_KINDS[kind]
+        return os.path.join(
+            image_root, folder, ImageUtils._hashed_name(file_path, suffix)
+        )
+
+    @staticmethod
+    def video_copy_path(image_root: str, picture_id: int) -> str:
+        """Where picture *picture_id*'s playable copy lives (``VIDEO_COPY_DIR``)."""
+        return os.path.join(image_root, VIDEO_COPY_DIR, f"{picture_id}.mp4")
+
+    @staticmethod
+    def remove_video_copy(image_root: str, picture_id: int) -> int:
+        """Delete a picture's playable copy; its size in bytes, 0 if none.
+
+        A failure is logged, not raised: the copy is only a cache, and the
+        start-up sweep removes a copy file that has no row.
+        """
+        path = ImageUtils.video_copy_path(image_root, picture_id)
+        try:
+            size = os.path.getsize(path)
+            os.remove(path)
+            return size
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            logger.warning("Failed to delete the video copy %s: %s", path, exc)
+            return 0
+
+    @staticmethod
+    def carry_derived_media(
+        image_root: Optional[str], old_stored: str, new_stored: str
+    ) -> None:
+        """Rename every derived file of a moved picture to its new path's name.
+
+        Best effort, per kind: a file that is not there is skipped and a rename
+        that fails is logged, because a derived file is regenerated on demand
+        and nothing sweeps one stranded at the old name.
+        """
+        for kind in DERIVED_MEDIA_KINDS:
+            old = ImageUtils.derived_media_path(image_root, old_stored, kind)
+            new = ImageUtils.derived_media_path(image_root, new_stored, kind)
+            if not old or not new or old == new or not os.path.isfile(old):
+                continue
+            try:
+                os.makedirs(os.path.dirname(new), exist_ok=True)
+                os.replace(old, new)
+            except OSError as exc:
+                logger.warning(
+                    "Could not carry the %s %s -> %s (%s); it will be made again "
+                    "and %s may be left behind.",
+                    kind,
+                    old,
+                    new,
+                    exc,
+                    old,
+                )
+
+    @staticmethod
+    def carry_thumbnail(
+        image_root: Optional[str],
+        old_stored: str,
+        new_stored: str,
+        is_picture: Optional[Callable[[str], bool]] = None,
+    ) -> bool:
+        """Move a moved picture's thumbnail and derived files to its new name.
+
+        **Both arguments are the STORED form of the path, never the absolute
+        one**, because every cached file's name is a hash of exactly that
+        string: a library picture is keyed by its root-relative path and a
+        reference-folder picture by its absolute one, and handing over the
+        other form looks for a name nobody wrote and strands the bitmap at the
+        old name, where nothing ever collects it. ``find_thumbnail`` also
+        brings a pre-#1164 sibling bitmap home before the rename.
+
+        The renders the picture route cached beside the old path are deleted
+        when the caller passes *is_picture*, so a different file given the old
+        name later is never served one. A file at a render's name may itself be
+        a picture, the moved one or another moved there, so *is_picture* must
+        answer ``True`` for every stored path a picture holds once the move is
+        made, *new_stored* included, and for a file that holds a picture's
+        bytes (``layout_move_service.pictures_at_renders`` answers both).
+        Without it the renders stay: a caller whose old path can have none
+        passes nothing.
+
+        Returns:
+            ``True`` when the new path now has the thumbnail, so the caller can
+            keep the stored dimensions; ``False`` when there was nothing to
+            carry or the rename failed, and the thumbnail is regenerated.
+        """
+        ImageUtils.carry_derived_media(image_root, old_stored, new_stored)
+        if is_picture is not None:
+            ImageUtils.remove_renders(image_root, old_stored, keep=is_picture)
+        old_thumb = ImageUtils.find_thumbnail(image_root, old_stored)
+        new_thumb = ImageUtils.get_thumbnail_path(image_root, new_stored)
+        if not old_thumb or not new_thumb:
+            return False
+        if old_thumb == new_thumb:
+            return os.path.exists(new_thumb)
+        try:
+            os.makedirs(os.path.dirname(new_thumb), exist_ok=True)
+            os.replace(old_thumb, new_thumb)
+            return True
+        except OSError as exc:
+            logger.warning(
+                "Could not carry the thumbnail %s -> %s (%s); it will be "
+                "regenerated and %s may be left behind.",
+                old_thumb,
+                new_thumb,
+                exc,
+                old_thumb,
+            )
+            return False
 
     @staticmethod
     def get_thumbnail_path(
@@ -284,7 +493,14 @@ class ImageUtils:
                     ImageUtils._hashed_thumbnail_name(file_path),
                 )
             ]
-        resolved = ImageUtils.resolve_picture_path(image_root, file_path)
+        # Normalised and contained: a row climbing out with `..` (a restored
+        # archive's, say) never had a sibling thumbnail in the library, and the
+        # deletes and moves that follow this path must act on the path checked.
+        resolved = os.path.normpath(
+            ImageUtils.resolve_picture_path(image_root, file_path)
+        )
+        if not lexically_within(resolved, (image_root,)):
+            return []
         base, _ = os.path.splitext(resolved)
         return [f"{base}_thumb{THUMBNAIL_EXTENSION}"]
 
@@ -296,9 +512,8 @@ class ImageUtils:
 
         Looks at :meth:`get_thumbnail_path` first. A bitmap still at a legacy
         location is MOVED home and the new path returned, so the library
-        migrates itself one picture at a time - the startup pass in
-        ``maintenance.py`` visits every row, the thumbnail route catches the
-        rest - and no thumbnail is ever re-rendered for having moved house. A
+        migrates itself one picture at a time as thumbnails are read, and no
+        thumbnail is ever re-rendered for having moved house. A
         move that fails is logged and the legacy path is served from where it
         is; the next read tries again.
         """
@@ -326,17 +541,84 @@ class ImageUtils:
         return None
 
     @staticmethod
-    def remove_thumbnail(image_root: Optional[str], file_path: Optional[str]) -> int:
+    def render_cache_path(
+        image_root: Optional[str], file_path: Optional[str], suffix: str
+    ) -> Optional[str]:
+        """Where the picture route caches a *suffix* render of *file_path*.
+
+        ``{stem}{suffix}{ext}`` beside a picture in the library's own folder.
+        ``None`` for a reference-folder picture, whose stored path is absolute:
+        nothing is cached beside it, so a file there with a render's name is
+        the owner's own. ``None`` too for a stored path that leaves
+        *image_root*.
+        """
+        if not image_root or not file_path or os.path.isabs(file_path):
+            return None
+        # Normalised and contained like the legacy thumbnail: a row climbing out
+        # with `..` never had a render cached in the library.
+        resolved = os.path.normpath(os.path.join(image_root, file_path))
+        if not lexically_within(resolved, (image_root,)):
+            return None
+        stem, ext = os.path.splitext(resolved)
+        return f"{stem}{suffix}{ext}"
+
+    @staticmethod
+    def cached_renders(
+        image_root: Optional[str], file_path: Optional[str]
+    ) -> list[tuple[str, str]]:
+        """The renders the picture route cached for *file_path* that are on disk.
+
+        Each is ``(stored, path)``: the name in *file_path*'s stored form, which
+        is what a picture row at that name holds, and where the file is.
+        """
+        if not file_path:
+            return []
+        stem, ext = os.path.splitext(file_path)
+        found = []
+        for suffix in (WATERMARK_CACHE_SUFFIX, ORIENTED_CACHE_SUFFIX):
+            path = ImageUtils.render_cache_path(image_root, file_path, suffix)
+            if path and os.path.isfile(path):
+                found.append((f"{stem}{suffix}{ext}", path))
+        return found
+
+    @staticmethod
+    def remove_thumbnail(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+        sibling: bool = True,
+    ) -> int:
         """Delete the thumbnail for *file_path* wherever it is; count removed.
 
-        Both the current home and every legacy location, so deleting a picture
+        Its derived files (``DERIVED_MEDIA_KINDS``) go with it, and so do the
+        renders the picture route cached beside a picture in the vault. Both
+        the current home and every legacy location, so deleting a picture
         indexed before #1164 does not leave its bitmap behind in the owner's
-        folder. Failures are logged, not raised: the picture is already gone
-        and a stray bitmap is the lesser problem.
+        folder. A render, or the legacy thumbnail beside a library picture,
+        stays when *keep* answers ``True`` for its stored path: the owner may
+        have renamed a picture to that name.
+
+        With *sibling* ``False`` the legacy ``<stem>_thumb.webp`` beside a
+        library picture stays. A scan passes that: it only knows the picture's
+        file has gone, and a file at that name in the owner's folder may be
+        another tool's. Delete forever removes it, because the owner asked for
+        the picture to go. Failures are logged, not raised: the picture is
+        already gone and a stray bitmap is the lesser problem.
         """
         removed = 0
         candidates = [ImageUtils.get_thumbnail_path(image_root, file_path)]
-        candidates += ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        legacy = ImageUtils.legacy_thumbnail_paths(image_root, file_path)
+        if legacy and not os.path.isabs(file_path):
+            stem, _ = os.path.splitext(file_path)
+            if not sibling or (
+                keep is not None and keep(f"{stem}_thumb{THUMBNAIL_EXTENSION}")
+            ):
+                legacy = []
+        candidates += legacy
+        candidates += [
+            ImageUtils.derived_media_path(image_root, file_path, kind)
+            for kind in DERIVED_MEDIA_KINDS
+        ]
         for path in dict.fromkeys(p for p in candidates if p):
             if not os.path.isfile(path):
                 continue
@@ -345,6 +627,28 @@ class ImageUtils:
                 removed += 1
             except OSError as exc:
                 logger.warning("Failed to delete thumbnail %s: %s", path, exc)
+        return removed + ImageUtils.remove_renders(image_root, file_path, keep)
+
+    @staticmethod
+    def remove_renders(
+        image_root: Optional[str],
+        file_path: Optional[str],
+        keep: Optional[Callable[[str], bool]] = None,
+    ) -> int:
+        """Delete the renders the picture route cached for *file_path*; count removed.
+
+        A render whose stored path *keep* answers ``True`` for is left alone.
+        Failures are logged, not raised, as :meth:`remove_thumbnail` does.
+        """
+        removed = 0
+        for stored, path in ImageUtils.cached_renders(image_root, file_path):
+            if keep is not None and keep(stored):
+                continue
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError as exc:
+                logger.warning("Failed to delete cached render %s: %s", path, exc)
         return removed
 
     @staticmethod
@@ -365,35 +669,53 @@ class ImageUtils:
         if not thumbnail:
             return None
         thumb_path = ImageUtils.get_thumbnail_path(image_root, file_path)
-        if not thumb_path:
+        return ImageUtils._write_atomic(thumb_path, thumbnail)
+
+    @staticmethod
+    def write_derived_media_bytes(
+        image_root: Optional[str], file_path: Optional[str], kind: str, data: bytes
+    ) -> Optional[str]:
+        """Write a derived file atomically and return its path, or None."""
+        if not data:
             return None
-        thumb_dir = os.path.dirname(thumb_path)
+        path = ImageUtils.derived_media_path(image_root, file_path, kind)
+        return ImageUtils._write_atomic(path, data)
+
+    @staticmethod
+    def _write_atomic(path: Optional[str], data: bytes) -> Optional[str]:
+        """Write *data* to *path* through a temp file and ``os.replace``.
+
+        Returns the path, or ``None`` (logged) when the write failed.
+        """
+        if not path:
+            return None
+        directory = os.path.dirname(path)
         tmp_path = None
         try:
-            os.makedirs(thumb_dir, exist_ok=True)
+            os.makedirs(directory, exist_ok=True)
             # delete=False so we can os.replace it; same dir guarantees the
             # rename stays on one filesystem (a cross-device rename is not
             # atomic and would raise).
             with tempfile.NamedTemporaryFile(
-                dir=thumb_dir,
+                dir=directory,
                 prefix=".thumb-",
-                suffix=THUMBNAIL_EXTENSION,
+                suffix=os.path.splitext(path)[1],
                 delete=False,
             ) as handle:
                 tmp_path = handle.name
-                handle.write(thumbnail)
+                handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(tmp_path, thumb_path)
-            return thumb_path
+            os.replace(tmp_path, path)
+            return path
         except Exception as exc:
-            logger.warning("Failed to write thumbnail %s: %s", thumb_path, exc)
+            logger.warning("Failed to write %s: %s", path, exc)
             if tmp_path and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
                 except OSError as rm_err:
                     logger.warning(
-                        "Failed to remove temp thumbnail %s: %s", tmp_path, rm_err
+                        "Failed to remove temp file %s: %s", tmp_path, rm_err
                     )
             return None
 
@@ -405,16 +727,21 @@ class ImageUtils:
         if VideoUtils.is_video_file(file_path):
             return VideoUtils.read_first_video_frame_bgr(file_path)
 
-        img = cv2.imread(file_path)
-        if img is not None:
-            return img
         try:
+            # Opening reads only the header, where Pillow refuses a picture
+            # past its pixel limit. OpenCV's own limit is far higher.
             with Image.open(file_path) as pil_img:
-                pil_img = ImageOps.exif_transpose(pil_img)
+                img = cv2.imread(file_path)
+                if img is not None:
+                    return img
+                pil_img = exif_transposed(pil_img)
                 if pil_img.mode not in ("RGB", "L"):
                     pil_img = pil_img.convert("RGB")
                 rgb = np.array(pil_img)
                 return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Image.DecompressionBombError as exc:
+            logger.warning("Could not load image %s: %s", file_path, exc)
+            return None
         except Exception as exc:
             logger.debug(
                 "Could not load image %s via PIL fallback (%s); returning None.",
@@ -563,6 +890,7 @@ class ImageUtils:
         loading full pixel data.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 w, h = img.size
                 mode = img.mode
@@ -573,10 +901,13 @@ class ImageUtils:
                 else:
                     c = len(img.getbands())
                 return (h, w, c)
+        except Image.DecompressionBombError as exc:
+            logger.error("Failed to read metadata for %s: %s", file_path, exc)
+            return None
         except Exception as exc:
             logger.debug("PIL failed to read metadata for %s: %s", file_path, exc)
         try:
-            cap = cv2.VideoCapture(file_path)
+            cap = VideoUtils.open_capture(file_path)
             ret, frame = cap.read()
             cap.release()
             if ret and frame is not None:
@@ -592,10 +923,13 @@ class ImageUtils:
     def load_image_or_video(file_path):
         """Load an image or video (first frame) and return an RGB numpy array."""
         try:
+            require_regular_file(file_path)
             try:
                 with Image.open(file_path) as img:
-                    img = ImageOps.exif_transpose(img)
+                    img = exif_transposed(img)
                     return np.array(img.convert("RGB"))
+            except Image.DecompressionBombError:
+                raise
             except Exception as exc:
                 logger.debug(
                     "PIL failed to load image %s; trying video: %s", file_path, exc
@@ -622,13 +956,16 @@ class ImageUtils:
         The returned array has its longest side <= ``max_side``.
         """
         try:
+            require_regular_file(file_path)
             arr = None
             try:
                 with Image.open(file_path) as img:
                     # Must be called before load()/convert(); no-op for non-JPEG.
                     img.draft("RGB", (max_side, max_side))
-                    img = ImageOps.exif_transpose(img)
+                    img = exif_transposed(img)
                     arr = np.array(img.convert("RGB"))
+            except Image.DecompressionBombError:
+                raise
             except Exception as exc:
                 logger.debug(
                     "PIL failed to load image %s for reduced load; trying video: %s",
@@ -692,7 +1029,9 @@ class ImageUtils:
         sized by :meth:`thumbnail_bitmap_size`, plus the face-weighted square-crop
         rectangle *within* that bitmap for clients that render a square cell.
 
-        Accepts either a PIL Image or a numpy array (OpenCV BGR image).
+        Accepts either a PIL Image or a numpy array (OpenCV BGR image). A PIL
+        JPEG that is not loaded yet is drafted in place (decoded at reduced
+        scale), so its ``size`` afterwards is not the file's: read it first.
         ``face_bboxes`` are ``[x1, y1, x2, y2]`` boxes in the SOURCE image's pixel
         space (optional); when omitted the square crop is landscape-centred and
         portrait-top-anchored.
@@ -705,23 +1044,48 @@ class ImageUtils:
         from pixlstash.utils.image_processing.face_utils import FaceUtils
 
         try:
+            transpose = None
             if isinstance(img, Image.Image):
-                pil_img = img.copy()
-                pil_img = ImageOps.exif_transpose(pil_img)
+                pil_img = img
+                # The same tag ``ImageOps.exif_transpose`` reads; applied to the
+                # small bitmap at the end instead of to the full frame up front.
+                if not opens_upright(pil_img.format):
+                    transpose = _EXIF_TRANSPOSE.get(
+                        readable_exif(pil_img).get(ORIENTATION_TAG, 1)
+                    )
             else:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-            if pil_img.mode not in ("RGB", "L"):
-                pil_img = pil_img.convert("RGB")
 
-            src_w, src_h = pil_img.width, pil_img.height
+            # Size from the upright frame, shrink in the stored one: every
+            # full-resolution step left before the resize costs ~0.1-0.3 s on a
+            # phone photo, a transpose of the thumbnail almost nothing (#2843).
+            swap = transpose in _SWAPPING_TRANSPOSES
+            raw_w, raw_h = pil_img.size
+            src_w, src_h = (raw_h, raw_w) if swap else (raw_w, raw_h)
             dims = ImageUtils.thumbnail_bitmap_size(
                 src_w, src_h, short_edge, long_edge_cap
             )
             if dims is None:
                 return None
             bmp_w, bmp_h = dims
-            if (bmp_w, bmp_h) != (src_w, src_h):
-                pil_img = pil_img.resize((bmp_w, bmp_h), resample=Image.LANCZOS)
+            raw_target = (bmp_h, bmp_w) if swap else (bmp_w, bmp_h)
+            if raw_target != (raw_w, raw_h):
+                # An unloaded JPEG decodes at 1/2-1/8 scale, never below
+                # _THUMBNAIL_REDUCING_GAP x the target; a no-op for anything
+                # else. It changes the caller's ``img.size``, so read it first.
+                pil_img.draft(
+                    None, tuple(_THUMBNAIL_REDUCING_GAP * s for s in raw_target)
+                )
+            if pil_img.mode not in ("RGB", "L"):
+                pil_img = pil_img.convert("RGB")
+            if pil_img.size != raw_target:
+                pil_img = pil_img.resize(
+                    raw_target,
+                    resample=Image.LANCZOS,
+                    reducing_gap=_THUMBNAIL_REDUCING_GAP,
+                )
+            if transpose is not None:
+                pil_img = pil_img.transpose(transpose)
 
             thumbnail_bytes = ImageUtils._encode_thumbnail(pil_img)
             if thumbnail_bytes is None:
@@ -744,6 +1108,35 @@ class ImageUtils:
         except Exception as e:
             logger.error(f"Error rendering thumbnail: {e}")
             return None
+
+    @staticmethod
+    def render_storyboard(
+        frames: list, tile_height: int = STORYBOARD_TILE_HEIGHT
+    ) -> Optional[bytes]:
+        """Lay *frames* left to right, each scaled to *tile_height*, as WebP.
+
+        Every frame of a clip shares one size, so the tiles are equal and the
+        client can address tile ``i`` as ``i / (count - 1)`` of the sprite's
+        width. Returns ``None`` (logged) for no frames or a failed encode.
+        """
+        if not frames:
+            return None
+        first = frames[0]
+        # WebP holds at most 16383 px a side: a very wide clip gets lower tiles,
+        # and one so wide that even 1px tiles overflow gets narrower ones.
+        tile_height = max(
+            1, min(tile_height, (16383 * first.height) // (first.width * len(frames)))
+        )
+        tile_w = max(
+            1, min(16383 // len(frames), first.width * tile_height // first.height)
+        )
+        sheet = Image.new("RGB", (tile_w * len(frames), tile_height))
+        for i, frame in enumerate(frames):
+            tile = frame.convert("RGB").resize(
+                (tile_w, tile_height), resample=Image.LANCZOS
+            )
+            sheet.paste(tile, (i * tile_w, 0))
+        return ImageUtils._encode_thumbnail(sheet)
 
     @staticmethod
     def generate_thumbnail_bytes(
@@ -803,18 +1196,28 @@ class ImageUtils:
     @staticmethod
     def calculate_hash_from_file_path(file_path: str) -> str:
         """Compute a content hash for a file on disk."""
-        file_size = os.path.getsize(file_path)
+        require_regular_file(file_path)
         with open(file_path, "rb") as f:
+            return ImageUtils.calculate_hash_from_file(f, file_path)
 
-            def _read_chunk(offset, size):
-                f.seek(offset)
-                return f.read(size)
+    @staticmethod
+    def calculate_hash_from_file(handle: BinaryIO, source_label: str) -> str:
+        """Compute `calculate_hash_from_file_path`'s hash from an open file.
 
-            return ImageUtils._calculate_sha256_digest(
-                file_size=file_size,
-                read_chunk=_read_chunk,
-                source_label=file_path,
-            )
+        For a reader that has checked the handle rather than the path it was
+        opened by, so that what is hashed is what was checked.
+        """
+        file_size = os.fstat(handle.fileno()).st_size
+
+        def _read_chunk(offset, size):
+            handle.seek(offset)
+            return handle.read(size)
+
+        return ImageUtils._calculate_sha256_digest(
+            file_size=file_size,
+            read_chunk=_read_chunk,
+            source_label=source_label,
+        )
 
     @staticmethod
     def calculate_full_hash_from_file_path(file_path: str) -> str:
@@ -898,8 +1301,14 @@ class ImageUtils:
         return f"{version}-{digest}"
 
     @staticmethod
-    def calculate_hash_from_bytes(image_bytes: bytes) -> str:
-        """Compute a content hash for raw image bytes."""
+    def calculate_hash_from_bytes(
+        image_bytes: bytes, source_label: Optional[str] = None
+    ) -> str:
+        """Compute a content hash for raw image bytes.
+
+        *source_label* names the file in the debug log line, as
+        :meth:`calculate_hash_from_file` does.
+        """
         file_size = len(image_bytes)
 
         def _read_chunk(offset, size):
@@ -908,6 +1317,7 @@ class ImageUtils:
         return ImageUtils._calculate_sha256_digest(
             file_size=file_size,
             read_chunk=_read_chunk,
+            source_label=source_label,
         )
 
     @staticmethod
@@ -922,6 +1332,7 @@ class ImageUtils:
         picture_uuid: Optional[str] = None,
         pixel_sha: Optional[str] = None,
         subfolder: Optional[str] = None,
+        move_source: bool = False,
     ) -> Picture:
         """
         Create a Picture from a file path, using metadata for created_at if available.
@@ -930,6 +1341,8 @@ class ImageUtils:
             subfolder: Relative folder under ``image_root_path`` to write into,
                 for a library whose root has a v1.11 layout. See
                 :meth:`create_picture_from_bytes`.
+            move_source: Move the source file into the library instead of
+                copying it, for a source nothing reads afterwards.
         """
         if not os.path.exists(source_file_path):
             raise ValueError(f"Source file path does not exist: {source_file_path}")
@@ -946,6 +1359,7 @@ class ImageUtils:
             created_at=created_at,
             original_file_name=os.path.basename(source_file_path),
             subfolder=subfolder,
+            move_from=source_file_path if move_source else None,
         )
 
     @staticmethod
@@ -959,6 +1373,7 @@ class ImageUtils:
         output_dir: Optional[str] = None,
         reference_folder_id: Optional[int] = None,
         subfolder: Optional[str] = None,
+        move_from: Optional[str] = None,
     ) -> Picture:
         """Create a Picture from raw bytes, deriving metadata and saving the file.
 
@@ -967,6 +1382,7 @@ class ImageUtils:
                 thumbnail storage even when ``output_dir`` is set.
             image_bytes: Raw image data to save.
             picture_uuid: Optional filename (with extension) for the saved file.
+                ``FileExistsError`` is raised when the name is already taken.
             pixel_sha: Pre-computed pixel hash; computed from bytes if omitted.
             created_at: Optional creation timestamp.
             original_file_name: Original filename to store on the Picture record.
@@ -983,6 +1399,9 @@ class ImageUtils:
                 a library picture and its thumbnail is still a sibling file;
                 only ``output_dir`` makes a path absolute, and that means a
                 reference folder. Ignored when *output_dir* is given.
+            move_from: A file holding *image_bytes* to move into place instead
+                of writing them out again, when it is on the destination's
+                filesystem.
         """
         if not pixel_sha:
             pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
@@ -1013,7 +1432,7 @@ class ImageUtils:
                 # `None` as the prior state and its undo would have nothing to
                 # write back.
                 try:
-                    raw_orientation = int((img.getexif() or {}).get(ORIENTATION_TAG, 1))
+                    raw_orientation = int(readable_exif(img).get(ORIENTATION_TAG, 1))
                 except (TypeError, ValueError):
                     raw_orientation = 1
                 orientation = raw_orientation if 1 <= raw_orientation <= 8 else 1
@@ -1027,6 +1446,8 @@ class ImageUtils:
                         "square_crop_y": crop["y"],
                         "square_crop_side": crop["side"],
                     }
+        except Image.DecompressionBombError as exc:
+            raise ValueError(str(exc)) from exc
         except Exception:
             is_video = True
 
@@ -1036,44 +1457,6 @@ class ImageUtils:
             raise ValueError("Failed to generate thumbnail for image bytes")
 
         if is_video:
-            # Use the real extension as the temp-file suffix so that cv2 picks
-            # the correct demuxer/codec (e.g. QuickTime for .mov).
-            video_suffix = f".{inferred_ext}" if inferred_ext else ".mp4"
-            tmp_path = None
-            cap = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=video_suffix
-                ) as tmp:
-                    tmp.write(image_bytes)
-                    tmp_path = tmp.name
-                cap = cv2.VideoCapture(tmp_path)
-                ret, frame = cap.read()
-                if not ret:
-                    logger.error("Could not read first frame from video for thumbnail.")
-                    raise ValueError("Failed to read first frame from video")
-                height, width = frame.shape[:2]
-                rendered = ImageUtils.render_thumbnail(frame)
-                if rendered is None:
-                    raise ValueError("Failed to generate thumbnail for video")
-                thumbnail_bytes, bmp_w, bmp_h, crop = rendered
-                thumb_cols = {
-                    "thumbnail_width": bmp_w,
-                    "thumbnail_height": bmp_h,
-                    "square_crop_x": crop["x"],
-                    "square_crop_y": crop["y"],
-                    "square_crop_side": crop["side"],
-                }
-            finally:
-                if cap is not None:
-                    cap.release()
-                if tmp_path is not None and os.path.exists(tmp_path):
-                    try:
-                        os.remove(tmp_path)
-                    except OSError as rm_err:
-                        logger.warning(
-                            "Failed to remove video temp file %s: %s", tmp_path, rm_err
-                        )
             if inferred_ext:
                 img_format = inferred_ext.upper()
             else:
@@ -1099,13 +1482,76 @@ class ImageUtils:
         else:
             full_path = os.path.join(image_root_path, file_name)
             picture_file_path = file_name
-        if os.path.exists(full_path):
-            size_bytes = os.path.getsize(full_path)
-        else:
-            os.makedirs(os.path.dirname(full_path), exist_ok=True)
-            with open(full_path, "wb") as f:
-                f.write(image_bytes)
-            size_bytes = len(image_bytes)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        # A rename cannot cross filesystems, and a layout folder can be a mount
+        # inside the library root.
+        # A link would be moved in as a link: its bytes are written instead.
+        move = (
+            bool(move_from)
+            and not os.path.islink(move_from)
+            and model_mover.same_device(move_from, os.path.dirname(full_path))
+        )
+        # "x" claims the name: a file already there, even one written a moment
+        # ago by an import given the same name, is neither overwritten nor
+        # taken as this picture's. A moved file then replaces only the claim,
+        # with os.replace: shutil.move copies over an existing file on Windows.
+        claim = open(full_path, "xb")
+        try:
+            with claim as f:
+                if not move:
+                    f.write(image_bytes)
+            if move:
+                os.replace(move_from, full_path)
+        except BaseException:
+            # An empty or half-written claim would stay in the library as a
+            # picture with no row.
+            try:
+                os.remove(full_path)
+            except OSError as rm_err:
+                logger.warning(
+                    "Could not remove the claimed name %s after a failed import: %s",
+                    full_path,
+                    rm_err,
+                )
+            raise
+        if move:
+            # Fresh, like a written file: the library root scan leaves a
+            # file younger than its settle window to the import that put
+            # it there, until the import has saved the file's row.
+            os.utime(full_path)
+        size_bytes = len(image_bytes)
+
+        if is_video:
+            # The first frame comes from the library copy just written rather
+            # than from a second, temporary copy of the same bytes (#2844).
+            frame = VideoUtils.read_first_video_frame_bgr(full_path)
+            rendered = ImageUtils.render_thumbnail(frame) if frame is not None else None
+            if rendered is None:
+                logger.error(
+                    "Could not render a thumbnail from the first frame of %s "
+                    "(frame read: %s)",
+                    full_path,
+                    frame is not None,
+                )
+                # Leave the library as a rejected import always has: without it.
+                try:
+                    os.remove(full_path)
+                except OSError as rm_err:
+                    logger.warning(
+                        "Failed to remove unreadable video %s: %s",
+                        full_path,
+                        rm_err,
+                    )
+                raise ValueError("Failed to read first frame from video")
+            height, width = frame.shape[:2]
+            thumbnail_bytes, bmp_w, bmp_h, crop = rendered
+            thumb_cols = {
+                "thumbnail_width": bmp_w,
+                "thumbnail_height": bmp_h,
+                "square_crop_x": crop["x"],
+                "square_crop_y": crop["y"],
+                "square_crop_side": crop["side"],
+            }
 
         if thumbnail_bytes:
             saved_thumb = ImageUtils.write_thumbnail_bytes(
@@ -1208,24 +1654,17 @@ class ImageUtils:
         Returns ``(None, 1.0)`` on failure.
         """
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
-                # Read stored dimensions from the file header (lazy, no pixel decode).
-                stored_w, stored_h = img.size
-                # Determine the logical (exif-corrected) original dimensions cheaply.
-                # Orientations 5-8 rotate 90° or 270°, which swaps width and height.
-                try:
-                    orientation = (img.getexif() or {}).get(274, 1)
-                except Exception:
-                    orientation = 1
-                if orientation in (5, 6, 7, 8):
-                    orig_w, _ = stored_h, stored_w
-                else:
-                    orig_w, _ = stored_w, stored_h
+                # The full-size long edge, from the header (no pixel decode). A
+                # turn keeps the long edge, so this holds whether ``img.size``
+                # reads as stored or, for a TIFF, already turned on open.
+                orig_long = max(img.size)
 
                 # draft() tells the JPEG decoder to use DCT subsampling - a no-op
                 # for other formats.  Must be called before load()/convert().
                 img.draft("RGB", (max_side, max_side))
-                img = ImageOps.exif_transpose(img)
+                img = exif_transposed(img)
                 arr = np.array(img.convert("RGB"))
 
             h, w = arr.shape[:2]
@@ -1239,8 +1678,11 @@ class ImageUtils:
             bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
             # inv_scale: multiply loaded-space coords by this to recover original-space
             # coords.  Both axes have the same factor because the resize is proportional.
-            inv_scale = orig_w / w if w > 0 else 1.0
+            inv_scale = orig_long / max(h, w) if w > 0 else 1.0
             return bgr, inv_scale
+        except Image.DecompressionBombError as exc:
+            logger.warning("load_image_bgr_reduced failed for %s: %s", file_path, exc)
+            return None, 1.0
         except Exception as exc:
             logger.debug("load_image_bgr_reduced failed for %s: %s", file_path, exc)
             return None, 1.0

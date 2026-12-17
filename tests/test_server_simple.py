@@ -752,6 +752,9 @@ def test_missing_file_purge_upgrades_kept_flag_to_removed(server, tmp_path):
 
     folder_dir = str(tmp_path / "refs_upgrade")
     os.makedirs(folder_dir, exist_ok=True)
+    # The folder still lists something, so it is not an empty mount point.
+    with open(os.path.join(folder_dir, "notes.txt"), "w") as handle:
+        handle.write("kept")
     abs_path = os.path.join(folder_dir, "vanished.png")
 
     # First recorded as protected/kept (file_removed=False).

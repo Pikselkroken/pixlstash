@@ -1,7 +1,12 @@
+import asyncio
+import logging
 import os
 import sys
 import tempfile
+import threading
 import numpy as np
+import pytest
+from types import SimpleNamespace
 
 from datetime import datetime, timezone
 from io import BytesIO
@@ -10,9 +15,15 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, select
 
+from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
+from pixlstash.services import plugin_service
+from pixlstash.services.library_generation_coordinator import (
+    LibraryGenerationCoordinator,
+)
+from tests.utils import exif_that_does_not_write_back, quiesce_background_work
 
 API_PREFIX = "/api/v1"
 
@@ -214,7 +225,7 @@ def test_picture_plugins_list_and_run_colour_filter():
 
 def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch):
     class _FakeVideoCapture:
-        def __init__(self, _path):
+        def __init__(self, *_args):
             self._read = False
 
         def read(self):
@@ -223,6 +234,9 @@ def test_create_picture_from_bytes_preserves_video_extension_format(monkeypatch)
             self._read = True
             frame = np.zeros((32, 48, 3), dtype=np.uint8)
             return True, frame
+
+        def get(self, _prop):
+            return 0.0
 
         def release(self):
             return None
@@ -419,6 +433,149 @@ def test_plugin_output_drops_exif_orientation_so_it_is_not_rotated_twice():
         assert stored_size == (40, 20)
 
 
+def test_plugin_png_output_drops_the_orientation_its_text_chunks_carry():
+    """A PNG output gets the source's text chunks but no EXIF block.
+
+    Pillow then reads an orientation from a ``Raw profile type exif`` chunk,
+    or failing that from the XMP, and either would turn the upright output
+    a second time. The rest of either is kept.
+    """
+    from PIL import PngImagePlugin
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "sideways.png")
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        raw = exif.tobytes()
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+        info.add_itxt(
+            "XML:com.adobe.xmp",
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+            'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+            'tiff:Orientation="6" xmp:Rating="4"/>'
+            "</rdf:RDF></x:xmpmeta>",
+        )
+        Image.new("RGB", (40, 20), color=(200, 30, 30)).save(source, pnginfo=info)
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+            assert out.getexif().get(0x0110) == "PixlCam 9000"
+            assert 'xmp:Rating="4"' in out.text["XML:com.adobe.xmp"]
+            assert isinstance(out.text["XML:com.adobe.xmp"], PngImagePlugin.iTXt), (
+                "expected an iTXt chunk"
+            )
+
+
+def test_plugin_png_output_is_turned_once_when_its_exif_does_not_write_back():
+    """Pillow parses the source's EXIF but cannot write it back. The loader
+    turns the pixels all the same, so the text chunks must lose the
+    orientation too, or the output is turned a second time on display."""
+    from PIL import PngImagePlugin
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "sideways.png")
+        raw = exif_that_does_not_write_back(6)
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n")
+        Image.new("RGB", (40, 20), color=(200, 30, 30)).save(source, pnginfo=info)
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            # 40x20 stored + orientation 6 loads as 20x40; rotating 90° right => 40x20.
+            assert out.size == (40, 20)
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+
+
+def test_plugin_png_output_keeps_its_text_chunks_when_the_exif_is_unreadable(caplog):
+    """An EXIF chunk Pillow cannot parse must not cost the output the source's
+    other text chunks. The output is saved straight from the pixels, because
+    only some platforms' OpenCV loads such a file (Windows' does not)."""
+    from PIL import PngImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "bad-exif.png")
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Raw profile type exif", "\nexif\n       4\nzzzz\n")
+        info.add_text("workflow", '{"1": {"class_type": "KSampler", "inputs": {}}}')
+        pixels = Image.new("RGB", (24, 32), color=(10, 20, 30))
+        pixels.save(source, pnginfo=info)
+
+        with caplog.at_level(
+            logging.WARNING, logger="pixlstash.utils.image_processing.orientation"
+        ):
+            output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        with Image.open(BytesIO(output_bytes)) as out:
+            assert (
+                out.text.get("workflow")
+                == '{"1": {"class_type": "KSampler", "inputs": {}}}'
+            )
+        assert any(
+            record.levelno == logging.WARNING
+            and f"EXIF in {source} does not parse" in record.getMessage()
+            for record in caplog.records
+        ), "expected a warning that the EXIF does not parse"
+
+
+def test_plugin_png_output_keeps_the_exif_a_text_chunk_carries():
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    from PIL import PngImagePlugin
+
+    from pixlstash.image_plugins.service import _save_output_images
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "exif-text.png")
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        info = PngImagePlugin.PngInfo()
+        info.add_text("exif", exif.tobytes())
+        pixels = Image.new("RGB", (40, 20), color=(200, 30, 30))
+        pixels.save(source, pnginfo=info)
+
+        output_bytes, _ext = _save_output_images(pixels, "PNG", source)
+        with Image.open(BytesIO(output_bytes)) as out:
+            assert out.getexif().get(0x0110) == "PixlCam 9000"
+            assert out.getexif().get(0x0112, 1) == 1, (
+                "output carried the source's orientation and will be double-rotated"
+            )
+
+
+def test_plugin_png_output_keeps_a_text_chunk_written_after_an_animated_pngs_frames():
+    """Pillow lists such a chunk in ``text`` but not in ``info`` once the file
+    is back on its first frame."""
+    import struct
+    import zlib
+
+    workflow = b'{"1": {"class_type": "KSampler", "inputs": {}}}'
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "late-text.png")
+        buffer = BytesIO()
+        first, second = (Image.new("RGB", (24, 32), color=c) for c in ("red", "blue"))
+        first.save(buffer, "PNG", save_all=True, append_images=[second])
+        data = buffer.getvalue()
+        body = b"tEXt" + b"workflow\0" + workflow
+        chunk = (
+            struct.pack(">I", len(body) - 4)
+            + body
+            + struct.pack(">I", zlib.crc32(body))
+        )
+        iend = data.rindex(b"IEND") - 4
+        with open(source, "wb") as handle:
+            handle.write(data[:iend] + chunk + data[iend:])
+
+        with Image.open(BytesIO(_rotate_output_bytes(source, "PNG"))) as out:
+            assert out.text.get("workflow") == workflow.decode()
+
+
 def test_plugin_output_invents_no_metadata_when_the_source_has_none():
     with tempfile.TemporaryDirectory() as temp_dir:
         for name, fmt in (("plain.png", "PNG"), ("plain.jpg", "JPEG")):
@@ -427,6 +584,302 @@ def test_plugin_output_invents_no_metadata_when_the_source_has_none():
             with Image.open(BytesIO(_rotate_output_bytes(source, fmt))) as out:
                 assert not getattr(out, "text", None)
                 assert not out.getexif()
+
+
+def test_an_output_alike_only_in_the_sampled_hash_windows_is_kept():
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    # 196,662 bytes: the sampled hash reads 8 KiB at 0 and next at 26,924, so
+    # a byte at 8,292 is outside every window it reads.
+    pixels = np.random.default_rng(7).integers(0, 256, (256, 256, 3), np.uint8)
+    buf = BytesIO()
+    Image.fromarray(pixels).save(buf, format="BMP")
+    first = buf.getvalue()
+    changed = bytearray(first)
+    changed[8292] ^= 0xFF
+    second = bytes(changed)
+    assert ImageUtils.calculate_hash_from_bytes(
+        first
+    ) == ImageUtils.calculate_hash_from_bytes(second)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            first_ids, _, _ = import_derived_outputs(
+                server, [source], [(first, ".bmp")], stack=False
+            )
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(second, ".bmp"), (first, ".bmp")],
+                stack=False,
+            )
+
+            assert len(first_ids) == 1
+            assert len(new_ids) == 1
+            assert duplicate_ids == first_ids
+            assert output_ids == [new_ids[0], first_ids[0]]
+
+
+def test_identical_outputs_of_one_run_are_stored_once():
+    """Both sources link to the one picture, as they would to a match already
+    in the library, and no second copy is left unlinked."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((20, 120, 220))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            new_ids, duplicate_ids, output_ids = import_derived_outputs(
+                server,
+                [source, source],
+                [(output, ".png"), (output, ".png")],
+                stack=False,
+            )
+
+            assert len(new_ids) == 1
+            assert duplicate_ids == []
+            assert output_ids == [new_ids[0], new_ids[0]]
+            stored = server.vault.db.run_task(
+                lambda session: session.exec(select(Picture.id)).all()
+            )
+            assert sorted(stored) == sorted([source_id, new_ids[0]])
+
+
+def test_a_plugin_import_stores_the_full_hashes_it_knows():
+    """A new output stores its full hash, and a confirm that had to read a
+    library file stores the hash it read, so neither file is read again."""
+    from sqlalchemy import update
+
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    output = _make_png_bytes((200, 40, 90))
+    expected = ImageUtils.calculate_full_hash_from_bytes(output)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_source(session: Session) -> int:
+                pic = ImageUtils.create_picture_from_bytes(
+                    image_root_path=server.vault.image_root,
+                    image_bytes=_make_png_bytes((90, 60, 30)),
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            def stored_full_sha(picture_id: int):
+                return server.vault.db.run_task(
+                    lambda session: session.get(Picture, picture_id).full_sha
+                )
+
+            (output_id,), _, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert stored_full_sha(output_id) == expected
+
+            def forget(session: Session) -> None:
+                session.exec(update(Picture).values(full_sha=None, full_sha_stat=None))
+                session.commit()
+
+            server.vault.db.run_task(forget)
+            _, duplicate_ids, _ = import_derived_outputs(
+                server, [source], [(output, ".png")], stack=False
+            )
+            assert duplicate_ids == [output_id]
+            assert stored_full_sha(output_id) == expected
+
+
+def _plugin_edit(server, source, data: bytes) -> list[int]:
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    return import_derived_outputs(server, [source], [(data, ".png")], stack=False)[0]
+
+
+def _generation_edit(server, source, data: bytes) -> list[int]:
+    from pixlstash.services.comfyui_service import _import_comfyui_outputs
+
+    return _import_comfyui_outputs(
+        server,
+        [(data, ".png")],
+        output_dir=os.path.dirname(source.file_path),
+        reference_folder_id=source.reference_folder_id,
+        source_file_stem="photo",
+    )[0]
+
+
+@pytest.mark.parametrize("import_edit", [_plugin_edit, _generation_edit])
+def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_edit):
+    """An edit of a reference-folder picture is written beside it as
+    ``photo_edit<n>``. The second edit here picks its name in the moment
+    between the first finding ``photo_edit1`` free and writing it."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    first = _make_png_bytes((200, 0, 0))
+    second = _make_png_bytes((0, 0, 200))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            real_create = ImageUtils.create_picture_from_bytes
+            pending = [second]
+            second_ids = []
+
+            def second_edit_gets_in_first(*args, **kwargs):
+                if pending:
+                    second_ids.extend(import_edit(server, source, pending.pop()))
+                return real_create(*args, **kwargs)
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(second_edit_gets_in_first),
+            )
+            first_ids = import_edit(server, source, first)
+
+            paths = server.vault.db.run_task(
+                lambda session: [
+                    session.get(Picture, pid).file_path
+                    for pid in (*first_ids, *second_ids)
+                ]
+            )
+            for stored, data in zip(paths, (first, second)):
+                with open(stored, "rb") as f:
+                    assert f.read() == data
+            assert [os.path.basename(p) for p in paths] == [
+                "photo_edit2.png",
+                "photo_edit1.png",
+            ]
+
+
+def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
+    """With no captions in the request each picture's stored description is
+    its caption, and a description that is only pending holds PixlStash's
+    marker, which is not the picture's text. Nor is it when a caller supplies
+    the marker as a caption."""
+    from pixlstash.image_plugins.base import ImagePlugin
+    from pixlstash.image_plugins.service import apply_plugin_to_pictures
+
+    seen: list[list[str]] = []
+
+    class RecordsCaptions(ImagePlugin):
+        name = "test-records-captions"
+        display_name = "test-records-captions"
+
+        def parameter_schema(self):
+            return []
+
+        def run(
+            self,
+            images,
+            parameters=None,
+            progress_callback=None,
+            error_callback=None,
+            captions=None,
+        ):
+            seen.append(list(captions))
+            return [(_make_png_bytes((9, 9, n)), ".png") for n in range(len(images))]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            # The describer would replace the marker before the run reads it.
+            quiesce_background_work(server)
+
+            def add_sources(session: Session) -> list[int]:
+                pics = []
+                for color, description in (
+                    ((1, 2, 3), make_description_sentinel("test-describer")),
+                    ((4, 5, 6), "a red square"),
+                ):
+                    pic = ImageUtils.create_picture_from_bytes(
+                        image_root_path=server.vault.image_root,
+                        image_bytes=_make_png_bytes(color),
+                    )
+                    pic.description = description
+                    pics.append(pic)
+                session.add_all(pics)
+                session.commit()
+                return [pic.id for pic in pics]
+
+            source_ids = server.vault.db.run_task(add_sources)
+
+            apply_plugin_to_pictures(
+                server, RecordsCaptions(), source_ids, {}, stack=False
+            )
+            apply_plugin_to_pictures(
+                server,
+                RecordsCaptions(),
+                source_ids,
+                {},
+                [make_description_sentinel("test-describer"), "a blue square"],
+                stack=False,
+            )
+
+    assert seen == [["", "a red square"], ["", "a blue square"]]
 
 
 def test_encoded_plugin_output_is_returned_untouched():
@@ -448,6 +901,95 @@ def test_encoded_plugin_output_is_returned_untouched():
             b"jpegbytes",
             ".jpg",
         )
+
+
+# ----------------------------------------------------------------------
+# Extract frame: one frame of a video as a dated JPEG
+# ----------------------------------------------------------------------
+
+
+def _mean_grey(image: Image.Image) -> float:
+    return float(np.asarray(image.convert("L")).mean())
+
+
+def test_extract_frame_takes_the_frame_on_screen_at_the_time():
+    """Frame i of the test clip is grey i * 20 at 12 fps: the frame shown at t
+    is the one that started at or before t, and a time past the end is the
+    last frame rather than an error."""
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    plugin = get_image_plugin_manager().get_plugin("extract_frame")
+    assert plugin is not None
+    assert (plugin.supports_images, plugin.supports_videos) == (False, True)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "clip.mp4")
+        _write_test_video(source, 32, 24, 6)
+        for seconds, grey in ((0.0, 0), (3 / 12, 60), (0.24, 40), (99.0, 100)):
+            frame = plugin.run_video(source, {"time": seconds})
+            assert frame.size == (32, 24)
+            assert abs(_mean_grey(frame) - grey) < 8, (seconds, _mean_grey(frame))
+
+        # Refused, not guessed: a bad time and a still picture both fail.
+        for bad in ("soon", "nan", "inf", float("-inf")):
+            with pytest.raises(ValueError, match="number of seconds"):
+                plugin.run_video(source, {"time": bad})
+        with pytest.raises(ValueError, match="videos only"):
+            plugin.run([Image.new("RGB", (8, 8))])
+
+
+def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
+    """Through ``apply_plugin_to_pictures``: the still is a JPEG whose EXIF
+    date, read back the way import reads it, is the video's ``created_at``
+    (stored naive, meaning UTC)."""
+    from types import SimpleNamespace
+
+    from pixlstash.image_plugins import service
+    from pixlstash.image_plugins.registry import get_image_plugin_manager
+
+    video_date = datetime(2024, 5, 17, 18, 30, 5)
+    captured = {}
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        source = os.path.join(temp_dir, "clip.mp4")
+        _write_test_video(source, 32, 24, 6)
+        video = SimpleNamespace(id=7, created_at=video_date, description="")
+        first_frame = Image.new("RGB", (32, 24))
+        monkeypatch.setattr(
+            service,
+            "_load_input_images",
+            lambda _server, _ids: [(video, first_frame, "MP4", source)],
+        )
+
+        def fake_import(_server, sources, entries, *, stack=True, **_kwargs):
+            captured["entries"] = entries
+            captured["stack"] = stack
+            return [8], [], [8]
+
+        monkeypatch.setattr(service, "import_derived_outputs", fake_import)
+        plugin = get_image_plugin_manager().get_plugin("extract_frame")
+        result = service.apply_plugin_to_pictures(None, plugin, [7], {"time": 0.25})
+
+    assert result["created_picture_ids"] == [8]
+    assert captured["stack"] is True
+    [(data, ext)] = captured["entries"]
+    assert ext == ".jpg"
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == "JPEG"
+        assert abs(_mean_grey(out) - 60) < 8
+    assert ImageUtils.extract_created_at_from_metadata(data) == video_date.replace(
+        tzinfo=timezone.utc
+    )
+
+
+def test_video_still_without_a_date_invents_none():
+    from pixlstash.image_plugins.service import _save_output_images
+
+    data, ext = _save_output_images(Image.new("RGB", (8, 8)), "MP4", None)
+    assert ext == ".jpg"
+    with Image.open(BytesIO(data)) as out:
+        assert out.format == "JPEG"
+        assert not out.getexif()
 
 
 # ---------------------------------------------------------------------------
@@ -617,6 +1159,46 @@ class WellFormed(ImagePlugin):
         assert [schema["name"] for schema in manager.list_plugins()] == ["wellformed"]
 
 
+def test_a_user_plugin_calling_sys_exit_is_a_load_error_not_a_server_exit():
+    """A sys.exit() at import or in the schema costs only that one file."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        user_dir = os.path.join(temp_dir, "user")
+        on_import = _write(user_dir, "exits_on_import.py", "import sys\nsys.exit(3)\n")
+        in_schema = _write(
+            user_dir,
+            "exits_in_schema.py",
+            """
+import sys
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+
+class Quitter(ImagePlugin):
+    name = "quitter"
+
+    def parameter_schema(self):
+        sys.exit(3)
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+""",
+        )
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        errors = {error["file"]: error["message"] for error in manager.list_errors()}
+        assert errors == {
+            on_import: "Failed to import plugin module: SystemExit: 3",
+            in_schema: "Failed to initialize plugin: SystemExit: 3",
+        }
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
 def test_registry_ignores_a_plugin_class_the_file_only_imported():
     """A user file importing another plugin for reference must not ship it."""
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -693,3 +1275,333 @@ def test_two_user_plugins_with_one_name_keep_the_first_and_are_not_errors():
         # Sorted order: a_first.py claims the name, b_second.py is the duplicate.
         assert type(manager.get_plugin("twin")).__name__ == "A"
         assert manager.list_errors() == []
+
+
+def test_loading_image_plugins_does_not_wait_for_a_model_load():
+    """A model load holds MODEL_CONSTRUCTION_LOCK for the whole download; the
+    image plugins import no ML library, so loading them must not wait on it."""
+    from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _write(
+            os.path.join(temp_dir, "user"),
+            "grain.py",
+            _CONCRETE_PLUGIN.format(cls="Grain", name="grain"),
+        )
+        manager = _manager(temp_dir)
+        reloaded = threading.Event()
+
+        def _reload():
+            manager.reload()
+            reloaded.set()
+
+        reloader = threading.Thread(target=_reload, daemon=True)
+        with MODEL_CONSTRUCTION_LOCK:
+            reloader.start()
+            finished = reloaded.wait(10)
+        reloader.join()
+
+        assert finished, "loading the plugins waited for the model lock"
+        assert type(manager.get_plugin("grain")).__name__ == "Grain"
+
+
+def test_pixelate_debug_output_goes_to_a_folder_only_its_owner_can_read(
+    tmp_path, monkeypatch
+):
+    """The debug overlay is the picture itself, tinted: it must not land at a
+    fixed name in the shared temp folder."""
+    import cv2
+
+    from pixlstash.image_plugins.registry import ImagePluginManager
+
+    system_tmp = tmp_path / "systmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(system_tmp))
+    written = []
+    real_imwrite = cv2.imwrite
+
+    def recording_imwrite(path, image):
+        written.append(path)
+        return real_imwrite(path, image)
+
+    monkeypatch.setattr(cv2, "imwrite", recording_imwrite)
+    built_in = os.path.join(
+        os.path.dirname(plugin_service.__file__), "..", "image_plugins", "built-in"
+    )
+    manager = ImagePluginManager(built_in, str(tmp_path / "user"))
+    manager.reload()
+    picture = Image.new("RGB", (16, 16), (200, 120, 40))
+
+    manager.get_plugin("pixelate").run([picture], {"debug": True})
+
+    assert len(written) == 2
+    for path in written:
+        folder = os.path.dirname(path)
+        assert os.path.dirname(folder) == str(system_tmp)
+        if os.name != "nt":
+            # Windows synthesises st_mode (0o777 for any folder); its ACL is
+            # not visible here.
+            assert os.stat(folder).st_mode & 0o077 == 0
+
+
+def test_a_plugin_run_loads_its_plugin_off_the_event_loop(monkeypatch):
+    """A reload runs every plugin module and get_plugin waits for a reload in
+    another thread; on the loop either stalls every request."""
+    ran_on = {}
+
+    class _Manager:
+        def reload(self):
+            ran_on["reload"] = threading.current_thread()
+
+        def get_plugin(self, name):
+            ran_on["get_plugin"] = threading.current_thread()
+            return None
+
+    def get_manager():
+        ran_on["get_image_plugin_manager"] = threading.current_thread()
+        return _Manager()
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", get_manager)
+    loop_thread = threading.current_thread()
+
+    with pytest.raises(ValueError, match="Plugin not found"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(None, "example-plugin", [1], {})
+        )
+
+    assert sorted(ran_on) == ["get_image_plugin_manager", "get_plugin", "reload"]
+    assert [call for call, thread in ran_on.items() if thread is loop_thread] == []
+
+
+class _FoundPluginManager:
+    def reload(self):
+        pass
+
+    def get_plugin(self, name):
+        return object()
+
+
+def _library_runtime(name: str, notify):
+    """A library and an open vault that records what it is told."""
+    db = SimpleNamespace(is_open=True)
+    vault = SimpleNamespace(is_open=True, db=db, image_root=f"/{name}", notify=notify)
+    return SimpleNamespace(uuid=name, path=f"/{name}"), vault
+
+
+def _leased_server(notify):
+    """A server on one coherent library, with the real library coordinator."""
+    library, vault = _library_runtime("library-a", notify)
+    server = SimpleNamespace(
+        vault=vault,
+        auth=SimpleNamespace(vault_db=vault.db),
+        library_registry=SimpleNamespace(active_library=lambda: library),
+    )
+    server.library_coordinator = LibraryGenerationCoordinator(server)
+    return server
+
+
+def _switch_library(server, library, vault, timeout: float) -> bool:
+    """Switch the server to another library as the switch service does."""
+    try:
+        server.library_coordinator.begin_switch(timeout=timeout)
+    except RuntimeError:
+        return False
+    server.vault = vault
+    server.auth.vault_db = vault.db
+    server.library_registry.active_library = lambda: library
+    server.library_coordinator.publish_ready()
+    return True
+
+
+def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
+    """A cancel reaches the request awaiting a run but not the worker thread,
+    which goes on to import the outputs: the run's progress must still end, and
+    its pictures be announced, when the work does."""
+    from pixlstash.event_types import EventType
+
+    applying = threading.Event()
+    release = threading.Event()
+
+    def apply(*_args, **_kwargs):
+        applying.set()
+        release.wait(10)
+        return {"created_picture_ids": [7], "output_picture_ids": [7]}
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    async def scenario():
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        assert await asyncio.to_thread(applying.wait, 5)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        release.set()
+
+    try:
+        asyncio.run(scenario())  # returns once the worker thread has ended
+    finally:
+        release.set()
+
+    statuses = [
+        data["status"] for event, data in events if event == EventType.PLUGIN_PROGRESS
+    ]
+    assert statuses == ["started", "completed"]
+    assert [
+        data["ids"] for event, data in events if event == EventType.PICTURE_IMPORTED
+    ] == [[7]]
+
+
+def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
+    """A SystemExit leaving the worker thread stops the event loop."""
+    from pixlstash.event_types import EventType
+
+    def apply(*_args, **_kwargs):
+        sys.exit(3)
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    with pytest.raises(RuntimeError, match="^SystemExit: 3$"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
+    assert [data["status"] for data in progress] == ["started", "failed"]
+    assert progress[-1]["message"] == "SystemExit: 3"
+
+
+def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
+    monkeypatch,
+):
+    """A cancel ends the request, and with it the request's library lease,
+    while the worker goes on importing through ``server.vault``. A switch let
+    through in that gap sends the outputs into the incoming library."""
+    applying = threading.Event()
+    release = threading.Event()
+    written_to = []
+
+    def apply(server, *_args, **_kwargs):
+        applying.set()
+        release.wait(10)
+        written_to.append(server.vault)  # where the importer writes
+        return {"created_picture_ids": [7], "output_picture_ids": [7]}
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    server = _leased_server(lambda event, data: None)
+    first_vault = server.vault
+    library_b, vault_b = _library_runtime("library-b", lambda event, data: None)
+    switched = []
+
+    async def scenario():
+        request_lease = server.library_coordinator.acquire_read()
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        try:
+            assert await asyncio.to_thread(applying.wait, 5)
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+        finally:
+            server.library_coordinator.release_read(request_lease)
+        switched.append(
+            await asyncio.to_thread(_switch_library, server, library_b, vault_b, 0.2)
+        )
+        release.set()
+
+    try:
+        asyncio.run(scenario())  # returns once the worker thread has ended
+    finally:
+        release.set()
+
+    assert written_to == [first_vault], "the outputs went to the incoming library"
+    assert switched == [False]
+    # The worker's lease ends with it: the switch goes through now.
+    assert _switch_library(server, library_b, vault_b, 0.2)
+    assert server.vault is vault_b
+
+
+def test_a_plugin_run_cancelled_while_waiting_for_a_thread_never_starts(
+    monkeypatch,
+):
+    """A cancel cannot stop a worker thread that runs, but one still queued
+    behind busy threads has done nothing yet: it stops there, and its lease
+    ends with it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    applied = []
+    events = []
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(
+        plugin_service, "apply_plugin_to_pictures", lambda *a, **k: applied.append(a)
+    )
+    server = _leased_server(lambda event, data: events.append(data["status"]))
+    library_b, vault_b = _library_runtime("library-b", lambda event, data: None)
+    busy = threading.Event()
+    switched = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        acquire_read = server.library_coordinator.acquire_read
+        leased = asyncio.Event()
+
+        def acquire_and_fill_the_pool():
+            loop.run_in_executor(None, busy.wait, 10)
+            leased.set()
+            return acquire_read()
+
+        server.library_coordinator.acquire_read = acquire_and_fill_the_pool
+        run = asyncio.ensure_future(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+        await leased.wait()
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        busy.set()
+        # Queued behind the worker: it runs once the worker has ended.
+        switched.append(
+            await loop.run_in_executor(
+                None, _switch_library, server, library_b, vault_b, 5
+            )
+        )
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        busy.set()
+
+    assert applied == [], "the cancelled run went ahead"
+    assert events == []
+    assert switched == [True]
+
+
+def test_a_plugin_run_is_refused_while_the_library_switches(monkeypatch):
+    """No lease, no run: the run would otherwise read the outgoing library."""
+    from fastapi import HTTPException
+
+    applied = []
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(
+        plugin_service, "apply_plugin_to_pictures", lambda *a, **k: applied.append(a)
+    )
+    server = _leased_server(lambda event, data: None)
+    server.library_coordinator.begin_switch(timeout=0.2)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    assert refused.value.status_code == 503
+    assert applied == []

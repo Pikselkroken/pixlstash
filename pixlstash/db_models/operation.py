@@ -25,7 +25,8 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import sqlalchemy as sa
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 # Lifecycle of a recorded operation. ``APPLIED`` is live; ``UNDONE`` sits on the
 # redo stack; ``SUPERSEDED`` is an undone operation whose redo was invalidated by
@@ -45,7 +46,7 @@ TARGET_PICTURE = "picture"
 TARGET_TAG_GROUP = "tag_group"
 
 
-class Operation(SQLModel, table=True):
+class Operation(LibraryScoped, table=True):
     """One recorded, potentially reversible change to library metadata.
 
     Attributes:

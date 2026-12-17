@@ -1,9 +1,10 @@
 """A person's reference cluster: the pictures the owner chose as who they are."""
 
-from sqlmodel import Column, Field, ForeignKey, Integer, SQLModel
+from sqlmodel import Column, Field, ForeignKey, Integer
+from .library import LibraryScoped
 
 
-class CharacterReferenceMember(SQLModel, table=True):
+class CharacterReferenceMember(LibraryScoped, table=True):
     """One picture of a person's reference cluster.
 
     The cluster is the face cluster the owner picked in *Faces and reference

@@ -5,7 +5,7 @@
 // be changed afterwards. Switching the runtime restarts the local server, which
 // reloads this page - so a successful action ends with the app reloading.
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { login } from "../../utils/apiClient";
+import { API_BASE_URL, login } from "../../utils/apiClient";
 import { getAuthState } from "../../api/users";
 import { getComputeGpus, setComputeGpu } from "../../api/compute";
 import { getUserConfig, patchUserConfig } from "../../api/config";
@@ -19,16 +19,27 @@ import SettingsRow from "./SettingsRow.vue";
 import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
 import { errorDetail } from "../../utils/apiError";
+import { isImeKey } from "../../utils/keyboard";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
   // Two panes share this component: 'compute' (GPU & compute: the GPU,
   // sharing it, and acceleration) and 'backend' (Server: remote access and
-  // desktop). Each instance loads and renders only its own half.
+  // desktop, which need the desktop bridge, and the API reference link, which
+  // shows on every install). Each instance loads and renders only its own half.
   view: { type: String, default: "compute" },
 });
 
 const isBackend = computed(() => props.view === "backend");
+
+// The server's own Scalar page: the API base without its /api/v1 prefix. On
+// the desktop that origin is the loopback listener, which the main process
+// opens in an app window, so the port never leaves the app.
+const apiReferenceUrl = `${API_BASE_URL.replace(/\/api\/v1$/, "")}/scalar`;
+function openApiReference() {
+  window.open(apiReferenceUrl, "_blank", "noopener");
+}
 
 const desktop = typeof window !== "undefined" ? window.pixlstashDesktop : null;
 
@@ -424,6 +435,7 @@ const maxVramGbHydrating = ref(false);
 const maxVramGbAutoSaveReady = ref(false);
 let maxVramGbSaveTimer = null;
 let maxVramGbSavedTimer = null;
+let unmounted = false;
 
 function deriveMaxVramSliderMax(totalVramGb) {
   const total = Number(totalVramGb);
@@ -501,7 +513,10 @@ async function saveMaxVramGb() {
     maxVramGbValue.value = nextValue;
     maxVramGbSuccess.value = "Saved.";
   } catch (e) {
+    console.warn("Could not save the VRAM limit.", e);
     maxVramGbError.value = errorDetail(e) || "Failed to update VRAM budget.";
+    // A save that fails after Settings has closed has no pane left to show it.
+    if (unmounted) useNoticeStore().error("Could not save the VRAM limit.");
   } finally {
     maxVramGbLoading.value = false;
     if (maxVramGbSuccess.value) {
@@ -583,9 +598,16 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (stopProgress) stopProgress();
   if (portCheckTimer) clearTimeout(portCheckTimer);
-  if (maxVramGbSaveTimer) clearTimeout(maxVramGbSaveTimer);
+  // Closing Settings unmounts the pane: a VRAM limit still inside its
+  // debounce is saved now rather than dropped.
+  if (maxVramGbSaveTimer) {
+    clearTimeout(maxVramGbSaveTimer);
+    maxVramGbSaveTimer = null;
+    saveMaxVramGb();
+  }
   if (maxVramGbSavedTimer) clearTimeout(maxVramGbSavedTimer);
 });
 
@@ -601,6 +623,7 @@ watch(
   <!-- ── Server pane: remote access + desktop ───────────────────────────── -->
   <div v-if="isBackend" class="compute-backend">
     <SettingsSection
+      v-if="desktop"
       title="Remote access"
       desc="Let other devices on your network open this library in a browser. The app window always uses a private local connection. Changing this restarts the local server."
       first
@@ -698,7 +721,7 @@ watch(
               placeholder="Password (min 8 characters)"
               autocomplete="new-password"
               :disabled="busy"
-              @keydown.enter.prevent="applyServer"
+              @keydown.enter.prevent="!isImeKey($event) && applyServer()"
             />
             <button
               type="button"
@@ -750,7 +773,7 @@ watch(
     </SettingsSection>
 
     <!-- "Check for updates" is not here: it lives once, under Privacy. -->
-    <SettingsSection title="Desktop">
+    <SettingsSection v-if="desktop" title="Desktop">
       <SettingsRow
         label="Hide to tray on close"
         sub="Keeps PixlStash and any remote server running; reopen it from the tray icon."
@@ -783,8 +806,26 @@ watch(
       <div v-if="error" class="settings-error">{{ error }}</div>
     </SettingsSection>
 
+    <!-- The one Server section a browser session sees too. -->
+    <SettingsSection title="API" :first="!desktop">
+      <SettingsRow
+        label="API reference"
+        sub="Every endpoint, with examples. Call them with a token from Account & tokens."
+      >
+        <AppButton
+          variant="ghost"
+          size="sm"
+          icon-left="open-in-new"
+          data-guide="api.reference"
+          @click="openApiReference"
+        >
+          Open
+        </AppButton>
+      </SettingsRow>
+    </SettingsSection>
+
     <!-- Pinned to the bottom of the Server pane. -->
-    <div class="compute-links">
+    <div v-if="desktop" class="compute-links">
       <AppButton
         variant="ghost"
         size="sm"
@@ -873,7 +914,9 @@ watch(
           sub="Caps PixlStash's own tagging and search. ComfyUI and training are not limited."
         >
           <div class="vram-row">
-            <span class="vram-value">{{ maxVramGbValue }} GB</span>
+            <!-- Until the stored limit and the card's size are both read, the
+                 refs hold the 2 GB floor: show no number rather than that. -->
+            <span class="vram-value">{{ maxVramGbAutoSaveReady ? `${maxVramGbValue} GB` : "—" }}</span>
             <div class="vram-track">
               <v-slider
                 v-model="maxVramGbValue"
@@ -889,7 +932,8 @@ watch(
               />
             </div>
             <span class="vram-meta">
-              max {{ maxVramGbMax }} GB
+              <template v-if="maxVramGbAutoSaveReady">max {{ maxVramGbMax }} GB</template>
+              <template v-else-if="!sharingError">Loading…</template>
               <template v-if="maxVramGbError">
                 · <span class="vram-err">{{ maxVramGbError }}</span>
               </template>

@@ -30,65 +30,110 @@
       <DedupWhyPills :why="group.why" :limit="whyLimit" />
     </div>
 
-    <!-- Thumbnails at grid scale, edge to edge, carrying no metadata: only the
-         cover label and the index, and the index only while the row is focused
-         because that is the only row `1`-`9` can address.
-
-         ONE TILE PER UNIT, not per picture. A deck occupies one slot however
-         many of its members the group named, because a stack verdict moves the
-         whole stack: a strip that drew them apart was offering per-picture
-         gestures the backend folds back together.
-
-         The strip itself is `DedupPictureStrip`, shared with the Mixed stacks
-         row: the sizing math, the panorama ceiling, the placeholder estimate,
-         the roving tab stop, the corner columns and the chip recipes are one
-         implementation, so the two rows cannot drift apart. -->
-    <DedupPictureStrip
-      :tiles="tiles"
-      :thumb-height="thumbHeight"
-      :focused="focused"
-      :load-thumbnails="loadThumbnails"
-      @pick="onPick($event.unit)"
-      @toggle="onToggle($event.unit)"
-    >
-      <template #behind="{ tile }">
-        <StackEdgeTicks
-          v-if="tile.unit.kind === 'deck'"
-          :count="tile.unit.depth"
-        />
-      </template>
-      <template #top-right="{ tile }">
-        <!-- The badge is the EXPANSION trigger (D4). It used to repeat the
-             tile's own set-cover gesture, which made it a second control doing
-             the first one's job; the count is the natural handle for "show me
-             what is in there". -->
-        <StackBadge
-          v-if="tile.unit.kind === 'deck'"
-          :count="tile.unit.depth"
-          :tabindex="focused ? 0 : -1"
-          :expanded="isExpanded(tile.unit)"
-          :flagged="isFlagged(tile.unit)"
-          :dense="denseBadges"
-          :action-title="expandTitle(tile.unit)"
-          @activate="onExpand(tile.unit)"
-        />
-        <!-- Hover-only, DISPLAY-ONLY (pointer-events stays off, see the strip's
-             CSS): the tile keeps owning click=cover, right-click=exclude,
-             double-click=compare. aria-hidden, because the same facts live in
-             Compare's meta grid, the queue's readable surface for them. -->
-        <span
-          v-if="loadThumbnails && tile.unit.face"
-          class="gstars"
-          aria-hidden="true"
+    <!-- Two lanes on the open queue: the framed one is the stack, and a
+         left-out unit MOVES to the one beside it instead of fading in place,
+         so in or out is where a picture is rather than a mark on it. The
+         second lane exists only when it has something in it, except on the
+         focused row, where a placeholder says where X sends a picture. A
+         decided row is history, not a choice, and keeps the single strip. -->
+    <div :class="verdict ? 'glanes glanes--plain' : 'glanes'">
+      <div
+        v-for="lane in lanes"
+        :key="lane.key"
+        :class="['glane', `glane--${lane.key}`]"
+        :role="lane.label ? 'group' : undefined"
+        :aria-label="lane.ariaLabel || undefined"
+        :data-testid="lane.label ? `dedup-lane-${lane.key}` : undefined"
+      >
+        <div v-if="lane.label" class="glh section-label" aria-hidden="true">
+          <v-icon size="12">{{ lane.icon }}</v-icon>{{ lane.label }}
+        </div>
+        <div
+          v-if="lane.ghost"
+          class="gghost"
+          :style="{ height: `${thumbHeight}px` }"
         >
-          <StarRatingOverlay
-            :score="Number(tile.unit.face.score) || 0"
-            :icon-size="14"
-            :compact="true"
-          />
-        </span>
-      </template>
-    </DedupPictureStrip>
+          <span>Press <kbd>X</kbd> to move a picture here</span>
+        </div>
+        <!-- Thumbnails at grid scale, carrying no metadata: only the cover
+             label and the index, and the index only while the row is focused
+             because that is the only row `1`-`9` can address. The index is
+             the unit's own and survives a move between lanes, so the digit
+             keys never re-map under the user's fingers.
+
+             ONE TILE PER UNIT, not per picture. A deck occupies one slot
+             however many of its members the group named, because a stack
+             verdict moves the whole stack.
+
+             The strip itself is `DedupPictureStrip`, shared with the Mixed
+             stacks row, so the two rows cannot drift apart. -->
+        <DedupPictureStrip
+          v-else
+          :tiles="lane.tiles"
+          :thumb-height="thumbHeight"
+          :focused="focused"
+          :load-thumbnails="loadThumbnails"
+          :cursor-index="lane.cursorIndex"
+          @pick="onPick($event.unit)"
+          @toggle="onToggle($event.unit)"
+        >
+          <template #behind="{ tile }">
+            <StackEdgeTicks
+              v-if="tile.unit.kind === 'deck'"
+              :count="tile.unit.depth"
+            />
+          </template>
+          <template #top-right="{ tile }">
+            <!-- The badge is the EXPANSION trigger (D4). -->
+            <StackBadge
+              v-if="tile.unit.kind === 'deck'"
+              :count="tile.unit.depth"
+              :tabindex="focused ? 0 : -1"
+              :expanded="isExpanded(tile.unit)"
+              :flagged="isFlagged(tile.unit)"
+              :dense="denseBadges"
+              :action-title="expandTitle(tile.unit)"
+              @activate="onExpand(tile.unit)"
+            />
+            <!-- Hover-only, DISPLAY-ONLY (pointer-events stays off, see the
+                 strip's CSS). aria-hidden, because the same facts live in
+                 Compare's meta grid. -->
+            <span
+              v-if="loadThumbnails && tile.unit.face"
+              class="gstars"
+              aria-hidden="true"
+            >
+              <StarRatingOverlay
+                :score="Number(tile.unit.face.score) || 0"
+                :icon-size="14"
+                :compact="true"
+              />
+            </span>
+          </template>
+          <template #bottom-right="{ tile }">
+            <!-- The move, as a labelled button shown on hover and on the
+                 member cursor; right-click stays a synonym. The X chip is
+                 drawn only on the cursor tile, because that is the unit X
+                 acts on. -->
+            <AppButton
+              v-if="tile.move"
+              class="gmove"
+              size="sm"
+              variant="secondary"
+              on-dark
+              :icon-left="tile.move === 'out' ? 'arrow-right' : 'arrow-left'"
+              :key-hint="focused && tile.cursor ? 'x' : ''"
+              :tabindex="focused ? 0 : -1"
+              :aria-label="tile.moveLabel"
+              data-testid="dedup-move"
+              @click.stop="onToggle(tile.unit)"
+            >
+              {{ tile.move === "out" ? "Leave out" : "Put back" }}
+            </AppButton>
+          </template>
+        </DedupPictureStrip>
+      </div>
+    </div>
 
     <div v-if="verdict" class="gact">
       <!-- A decided row states its verdict and offers the one way back.
@@ -389,6 +434,9 @@ const props = defineProps({
   // than replacing the pictures the user decided on with one current deck.
   collapseStacks: { type: Boolean, default: true },
   coverId: { type: [Number, String], default: null },
+  // Any picture of the unit the member cursor is on: the one `X` moves. Drawn
+  // only on the focused row, the only row the keys reach.
+  cursorId: { type: [Number, String], default: null },
   excludedIds: { type: Array, default: () => [] },
   // False for a row outside the read-ahead window: the thumbnails are the
   // expensive half of a row, so an off-screen group holds a placeholder box of
@@ -435,6 +483,7 @@ const emit = defineEmits([
   "keep-separate",
   "compare",
   "set-cover",
+  "set-cursor",
   "toggle-excluded",
   "clear-decision",
   "toggle-expansion",
@@ -613,9 +662,19 @@ const tiles = computed(() =>
     const out = isOut(unit) && !locked;
     const cover = isCover(unit) && !out && !locked;
     const smart = smartTextOf(unit);
+    const noun = unit.kind === "deck" ? "stack" : "picture";
     return {
       key: unit.key,
       unit,
+      number: i + 1,
+      // Which lane the unit sits in. A locked unit cannot be stacked, so it
+      // stays separate too, still dimmed and chipped as the server's choice.
+      lane: out || locked ? "out" : "in",
+      cursor: unit === cursorUnit.value,
+      move: moveOf(unit, out, locked),
+      moveLabel: out
+        ? `Put ${noun} ${i + 1} back in the stack`
+        : `Leave ${noun} ${i + 1} out of the stack`,
       src: thumbUrl(unit),
       // A deck whose leader is not a group candidate has no dimensions to
       // estimate a placeholder from, and falls through to the strip's 4:3 box.
@@ -626,11 +685,11 @@ const tiles = computed(() =>
       title: thumbTitle(unit, i),
       pressed: isCover(unit),
       cover,
-      out,
+      // Left-out pictures keep full brightness: the lane already says out,
+      // and a fade would make the one picture to check the hardest to see.
       locked,
       lockFlash: isFlashing(unit),
       cornerLabel: cover ? "Cover" : "",
-      centreIcon: out ? "mdi-minus-circle-outline" : "",
       // The smart score is drawn from the unit's FACE, so a deck shows it only
       // when its leader is one of the group's candidates: the alternative is
       // labelling the leader's picture with a matched member's number, which is
@@ -639,6 +698,93 @@ const tiles = computed(() =>
     };
   }),
 );
+
+/** The unit the member cursor is on, or null. */
+const cursorUnit = computed(() =>
+  props.cursorId === null || props.cursorId === undefined
+    ? null
+    : (unitForPictureId(units.value, props.cursorId) ?? null),
+);
+
+/**
+ * Which way a tile's move button goes: "out", "in", or "" for none. None on a
+ * decided row, in a read-only session, on a locked unit (the server's choice,
+ * not the user's), and on an included unit at the stack floor, where leaving
+ * it out is refused.
+ * @param {Object} unit
+ * @param {boolean} out
+ * @param {boolean} locked
+ * @returns {string}
+ */
+function moveOf(unit, out, locked) {
+  if (props.verdict || props.readOnly || locked) return "";
+  if (out) return "in";
+  return atStackFloor.value ? "" : "out";
+}
+
+/**
+ * How many PICTURES a list of tiles stands for: a deck counts its whole
+ * stack, so a deck of 3 and two loose pictures read 5, the number that will
+ * actually exist.
+ * @param {Array<Object>} list
+ * @returns {number}
+ */
+function pictureTotal(list) {
+  return list.reduce(
+    (n, tile) => n + (tile.unit.kind === "deck" ? tile.unit.depth || 1 : 1),
+    0,
+  );
+}
+
+/**
+ * The strip's lanes. A decided row has one unlabelled lane; an open row has
+ * "Into one stack" and, when it holds something or the row is focused,
+ * "Stays separate".
+ */
+const lanes = computed(() => {
+  const cursorIn = (list) =>
+    props.focused && !props.verdict
+      ? list.findIndex((tile) => tile.cursor)
+      : -1;
+  if (props.verdict) {
+    return [{ key: "all", tiles: tiles.value, cursorIndex: -1 }];
+  }
+  const inTiles = tiles.value.filter((tile) => tile.lane === "in");
+  const outTiles = tiles.value.filter((tile) => tile.lane === "out");
+  const inCount = pictureTotal(inTiles);
+  const outCount = pictureTotal(outTiles);
+  const result = [
+    {
+      key: "in",
+      icon: "mdi-layers-outline",
+      label: `Into one stack · ${inCount} ${inCount === 1 ? "picture" : "pictures"}`,
+      ariaLabel: `Into one stack, ${inCount} ${inCount === 1 ? "picture" : "pictures"}`,
+      tiles: inTiles,
+      cursorIndex: cursorIn(inTiles),
+    },
+  ];
+  if (outTiles.length) {
+    result.push({
+      key: "out",
+      icon: "mdi-call-split",
+      label: `Stays separate · ${outCount}`,
+      ariaLabel: `Stays separate, ${outCount} ${outCount === 1 ? "picture" : "pictures"}`,
+      tiles: outTiles,
+      cursorIndex: cursorIn(outTiles),
+    });
+  } else if (props.focused && !props.readOnly && !atStackFloor.value) {
+    result.push({
+      key: "out",
+      icon: "mdi-call-split",
+      label: "Stays separate",
+      ariaLabel: "",
+      ghost: true,
+      tiles: [],
+      cursorIndex: -1,
+    });
+  }
+  return result;
+});
 
 /** How many why-pills the info column has room for at this size. */
 const whyLimit = computed(() =>
@@ -720,7 +866,7 @@ function thumbLabel(unit, i) {
         ? `frozen by the locked set ${names.join(", ")}, cannot be stacked`
         : "frozen by a locked set, cannot be stacked",
     );
-  } else if (isOut(unit)) parts.push("not in the stack");
+  } else if (isOut(unit)) parts.push("stays separate");
   else if (isCover(unit)) parts.push("cover");
   return parts.join(", ");
 }
@@ -752,8 +898,8 @@ function thumbTitle(unit, i) {
   }
   if (isOut(unit)) {
     return props.focused
-      ? `Right-click, or press X, to put this ${noun} back in the stack`
-      : `Right-click to put this ${noun} back in the stack`;
+      ? `This ${noun} stays separate. Click Put back, or press ${i + 1} then X, to move it into the stack.`
+      : `This ${noun} stays separate. Click Put back to move it into the stack.`;
   }
   const cover =
     unit.kind === "deck"
@@ -768,8 +914,8 @@ function thumbTitle(unit, i) {
       : `Click ${cover}. ${floor}`;
   }
   return props.focused
-    ? `Click, or press ${i + 1}, ${cover}. Right-click, or press X, to leave this ${noun} out.`
-    : `Click ${cover}, right-click to leave it out`;
+    ? `Pictures in the frame become one stack. Click, or press ${i + 1}, ${cover}. Click Leave out, or press ${i + 1} then X, to move it to Stays separate.`
+    : `Pictures in the frame become one stack. Click ${cover}. Click Leave out to move it to Stays separate.`;
 }
 
 // ── The expansion band ─────────────────────────────────────────────────────
@@ -904,9 +1050,12 @@ function smartTextOf(unit) {
 function onPick(unit) {
   emit("focus");
   if (props.verdict) return;
-  // A unit that is not in the stack cannot lead it. Focusing the row still
-  // happens, so the click is not a dead press.
+  // A locked unit cannot lead the stack, and X cannot move it, so it takes
+  // neither the cover nor the cursor. Focusing the row still happens.
   if (isLockedOut(unit)) return;
+  emit("set-cursor", unit.coverPictureId);
+  // A left-out unit takes the cursor (so X can put it back), not the cover.
+  if (isOut(unit)) return;
   emit("set-cover", unit.coverPictureId);
 }
 
@@ -922,6 +1071,10 @@ function onPick(unit) {
 function onToggle(unit) {
   emit("focus");
   if (props.verdict) return;
+  // The cursor follows the moved unit, so a following X undoes this move
+  // rather than acting on some other picture. Not onto a locked unit, which
+  // the queue refuses out loud and X could never move.
+  if (!isLockedOut(unit)) emit("set-cursor", unit.coverPictureId);
   emit("toggle-excluded", unit.coverPictureId);
 }
 
@@ -1139,6 +1292,108 @@ function onDblClick(event) {
 .gexp-flag .v-icon {
   flex-shrink: 0;
   color: rgb(var(--v-theme-surface-warning));
+}
+
+/* ── The two lanes ─────────────────────────────────────────────────────────
+   The frame IS the stack: a well cut into the row on the page ground,
+   outlined olive on the focused row and with the card border elsewhere.
+   "Stays separate" sits beside it with a transparent border and the same
+   vertical padding, so both lanes are one height and every row keeps the
+   uniform pitch the queue samples its scroll spacers from. Both lanes shrink
+   and their strips scroll inside them. */
+.glanes {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.glane {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+}
+
+.glane--in {
+  background: rgb(var(--v-theme-background));
+  border-color: rgb(var(--v-theme-border));
+}
+
+.grow--focus .glane--in {
+  border-color: var(--active-bar);
+}
+
+.glane--out {
+  padding-inline: 0;
+}
+
+/* A decided row: one unframed strip, as before the lanes. */
+.glanes--plain .glane {
+  padding: 0;
+}
+
+/* Every lane strip reserves the cursor rail's room, so the focused row (the
+   only one that draws the rail) is not taller than the rest. */
+.glane :deep(.gstrip) {
+  padding-bottom: var(--space-3);
+}
+
+.glh {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--badge-size);
+  white-space: nowrap;
+}
+
+/* Olive marks the mark, never the label (style.css). */
+.grow--focus .glane--in .glh {
+  color: var(--active-text);
+}
+
+.grow--focus .glane--in .glh .v-icon {
+  color: var(--selected-ink);
+}
+
+/* Where X sends a picture, on the focused row before anything is out. */
+.gghost {
+  flex: 0 0 auto;
+  width: 120px;
+  margin-top: var(--space-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  text-align: center;
+  border: 1px dashed rgb(var(--v-theme-border));
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+}
+
+/* The move control: on the photo scrim, shown on hover, on the member cursor
+   and on keyboard focus. Its column is pointer-inert; the button opts back
+   in. */
+.gmove {
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-standard);
+}
+
+.gbr .app-btn--on-dark.gmove {
+  background-color: var(--scrim-photo-strong);
+}
+
+.gunit:hover .gmove,
+.gunit--cursor .gmove,
+.gmove:focus-visible {
+  opacity: 1;
 }
 
 /* The verdict column: one action per line, never wrapping under the strip. */

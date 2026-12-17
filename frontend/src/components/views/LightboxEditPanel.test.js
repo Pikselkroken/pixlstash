@@ -14,11 +14,31 @@ vi.mock("../../api/workflows", () => ({
   preflightWorkflowRun: (...a) => preflightWorkflowRun(...a),
   runWorkflowCard: (...a) => runWorkflowCard(...a),
 }));
+// The Inpaint and Outpaint menus as the owner ticked them on their pages:
+// every inpaint and outpaint workflow these tests use, unless a test says.
+const TICKED = ["i2", "fill", "fill2", "out", "out2"];
+// The Image to Image menu likewise: every img2img workflow these tests use.
+const TICKED_I2I = ["i2i", "p", ...Array.from({ length: 12 }, (_, i) => `e${i}`)];
+const listOperationChoices = vi.fn();
+vi.mock("../../api/workflowOperations", () => ({
+  listOperationChoices: (...a) => listOperationChoices(...a),
+}));
+function tick(inpaint, outpaint = inpaint, img2img = TICKED_I2I) {
+  listOperationChoices.mockResolvedValue({
+    operations: {
+      img2img: { listed: img2img, off: [], default_id: null },
+      inpaint: { listed: inpaint, off: [], default_id: null },
+      outpaint: { listed: outpaint, off: [], default_id: null },
+    },
+  });
+}
 vi.mock("../../api/pictures", () => ({
   getPictureMetadata: vi.fn(async () => ({ stack_id: null })),
   pictureThumbnailUrl: (id) => `/thumb/${id}`,
 }));
-vi.mock("../../api/stacks", () => ({ listStackPictures: vi.fn(async () => []) }));
+vi.mock("../../api/stacks", () => ({
+  listStackPictures: vi.fn(async () => []),
+}));
 vi.mock("../../api/comfyui", () => ({
   getNodePack: vi.fn(),
   installNodePack: vi.fn(),
@@ -42,6 +62,14 @@ const CARDS = [
   { id: "out", name: "Widen", type: "outpaint", type_label: "Outpaint" },
   { id: "i2i", name: "Relight", type: "img2img", type_label: "Image to Image" },
 ];
+
+// Enough edit cards that the picker offers its find field.
+const MANY = Array.from({ length: 12 }, (_, i) => ({
+  id: `e${i}`,
+  name: i === 7 ? "Stormy sky" : `Edit ${i}`,
+  type: "img2img",
+  type_label: "Image to Image",
+}));
 
 const checkedRow = (wrapper) =>
   wrapper.find("[role=menuitemradio][aria-checked=true]").text();
@@ -90,6 +118,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   push.mockReset();
   listWorkflowCards.mockReset().mockResolvedValue({ cards: CARDS });
+  tick(TICKED);
   preflightWorkflowRun.mockReset().mockResolvedValue({ ok: true, groups: [] });
   runWorkflowCard
     .mockReset()
@@ -234,6 +263,50 @@ describe("the Edit tab", () => {
     // The grid's default list: stack covers, one-offs left out.
     expect(listWorkflowCards).toHaveBeenCalledWith();
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+  });
+
+  it("offers a find field only once the list is long enough to scroll", async () => {
+    expect((await mountPanel()).find("input[aria-label='Find a workflow']").exists())
+      .toBe(false);
+    listWorkflowCards.mockResolvedValue({ cards: MANY });
+    const wrapper = await mountPanel();
+    const find = wrapper.find("input[aria-label='Find a workflow']");
+    // Enter with nothing typed keeps the card in use, not the first row.
+    await wrapper.findAll("[role=menuitemradio]")[5].trigger("click");
+    await find.trigger("keydown", { key: "Enter" });
+    expect(checkedRow(wrapper)).toBe("Edit 5, Image to Image");
+    await find.setValue("STORMY");
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Stormy sky, Image to Image"]);
+    // Enter takes the one it found.
+    await find.trigger("keydown", { key: "Enter" });
+    expect(checkedRow(wrapper)).toBe("Stormy sky, Image to Image");
+    await find.setValue("nothing like it");
+    expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(0);
+    expect(wrapper.find("[role=menu]").text()).not.toContain("No workflow matches.");
+    expect(wrapper.find("[role=status]").text()).toBe("No workflow matches.");
+  });
+
+  it("leaves the keys of a composition to the input method", async () => {
+    listWorkflowCards.mockResolvedValue({ cards: MANY });
+    const wrapper = await mountPanel();
+    const find = wrapper.find("input[aria-label='Find a workflow']");
+    await find.setValue("STORMY");
+    // The Enter that commits a composition is the input method's.
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "Enter", ...init });
+    }
+    expect(
+      wrapper.find("[role=menuitemradio][aria-checked=true]").exists(),
+    ).toBe(false);
+    // So is the arrow that moves through its candidates.
+    const focus = vi.spyOn(wrapper.find(".ctx-item").element, "focus");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await find.trigger("keydown", { key: "ArrowDown", ...init });
+    }
+    expect(focus).not.toHaveBeenCalled();
+    await find.trigger("keydown", { key: "ArrowDown" });
+    expect(focus).toHaveBeenCalledOnce();
   });
 
   it("says why when there is nothing to run the picture through", async () => {
@@ -641,6 +714,35 @@ describe("the Edit tab", () => {
     }
   });
 
+  // Every edit's result leads its stack, so there is no cover to make.
+  it("says the result is the cover of its stack once it lands", async () => {
+    const pictures = await import("../../api/pictures");
+    const stacks = await import("../../api/stacks");
+    pictures.getPictureMetadata.mockResolvedValue({ stack_id: 3 });
+    stacks.listStackPictures.mockResolvedValue([{ id: 7, stack_id: 3 }]);
+    const wrapper = await mountPanel();
+    vi.useFakeTimers();
+    try {
+      await wrapper.find("button.run").trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      await wrapper.setProps({ comfyuiProgress: { status: "completed" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wrapper.text()).not.toContain("now the cover of its stack");
+      stacks.listStackPictures.mockResolvedValue([
+        { id: 99, stack_id: 3, created_at: "2026-01-01T00:00:00Z" },
+        { id: 7, stack_id: 3 },
+      ]);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(wrapper.text()).toContain("now the cover of its stack");
+      expect(wrapper.text()).not.toContain("Adding it to the stack");
+      expect(
+        wrapper.findAll("button").find((b) => b.text() === "Make cover"),
+      ).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tells the popup's result by the stack the popup read before queuing", async () => {
     const stacks = await import("../../api/stacks");
     const pictures = await import("../../api/pictures");
@@ -802,11 +904,52 @@ function fakePaint(steps = []) {
     stepBrushSize: vi.fn(),
     invert: vi.fn(),
     undo: vi.fn(),
+    extending: ref(false),
+    hasExtension: ref(false),
+    extension: reactive({ left: 0, top: 0, right: 0, bottom: 0, feather: 40 }),
+    extend: ref(null),
+    extendCap: ref({ width: 2000, height: 1000 }),
+    extendedSize: ref({ width: 2000, height: 1000 }),
+    setExtension: vi.fn(),
+    setExtendFeather: vi.fn(),
   });
 }
 
 const RECT = { tool: "rect", mode: "new", box: [0, 0, 0.5, 1] };
 const INPAINT = { id: "fill", name: "Fill", type: "inpaint", type_label: "Inpaint" };
+
+describe("the Edit tab's Inpaint and Outpaint workflows", () => {
+  it("lists only the ticked ones, and ends with a row that opens their page", async () => {
+    const other = { id: "fill2", name: "Patch", type: "inpaint", type_label: "Inpaint" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT, other] });
+    tick(["fill2"], []);
+    const wrapper = await mountPanel();
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Relight, Image to Image", "Patch, Inpaint"]);
+    // With no selection the row is about the Image to Image menu.
+    expect(wrapper.find(".edit-choose").text()).toContain(
+      "Choose Image to Image workflows",
+    );
+    await wrapper.find(".edit-choose").trigger("click");
+    expect(push).toHaveBeenCalledWith({
+      name: "workflows",
+      query: { operation: "img2img" },
+    });
+  });
+
+  it("neither lists nor pre-flights an Image to Image workflow left unticked", async () => {
+    // Pre-flighting every img2img workflow in the library is what made the
+    // tab take many seconds to appear.
+    const spare = { id: "spare", name: "Experiment", type: "img2img", type_label: "Image to Image" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, spare] });
+    tick([], [], ["i2i"]);
+    const wrapper = await mountPanel();
+    const rows = wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+    expect(rows).toEqual(["Relight, Image to Image"]);
+    const targets = preflightWorkflowRun.mock.calls.map(([body]) => body.target);
+    expect(targets).toEqual(["i2i"]);
+  });
+});
 
 describe("the Edit tab with the Paint tools", () => {
   it("wears Esc on Clear only while no tool is in hand", async () => {
@@ -846,25 +989,38 @@ describe("the Edit tab with the Paint tools", () => {
     );
   });
 
-  it("puts Inpaint first for a selection and goes back after", async () => {
+  it("lists only Inpaint cards for a selection and goes back after", async () => {
     listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT] });
     const paint = fakePaint();
     const wrapper = await mountPanel({ paint });
     const rows = () => wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
-    expect(wrapper.text()).toContain("What should change?");
+    // One label, "Prompt", in every mode; the placeholder and the tips say what to write.
+    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
+    expect(wrapper.find("textarea").attributes("placeholder")).toBe("Make the sky stormy");
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
-    expect(rows()[0]).toBe("Fill, Inpaint");
+    expect(rows()).toEqual(["Fill, Inpaint"]);
     // The prompt box asks for what goes in the selection, and says how.
-    expect(wrapper.text()).toContain("What goes there?");
+    expect(wrapper.find(".edit-sec label").text()).toBe("Prompt");
     expect(wrapper.find("textarea").attributes("placeholder")).toContain("scarf");
     paint.hasSelection.value = false;
     await flush();
     expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
     expect(rows()[0]).toBe("Widen, Outpaint");
+    expect(rows()).toHaveLength(3);
+  });
+
+  it("lists every edit card for a selection when none reads a mask", async () => {
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint });
+    paint.hasSelection.value = true;
+    await flush();
+    expect(wrapper.findAll("[role=menuitemradio]")).toHaveLength(2);
+    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(wrapper.text()).toContain("do not use a mask");
   });
 
   it("keeps a card chosen by hand when a selection is drawn", async () => {
@@ -878,6 +1034,11 @@ describe("the Edit tab with the Paint tools", () => {
     paint.hasSelection.value = true;
     await flush();
     expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
+    // Listed beside the Inpaint cards; the other kinds are not.
+    expect(wrapper.findAll("[role=menuitemradio]").map((row) => row.text())).toEqual([
+      "Widen, Outpaint",
+      "Fill, Inpaint",
+    ]);
     // It stays, and says the selection would not narrow it.
     expect(wrapper.text()).toContain("do not use a mask");
     paint.hasSelection.value = false;
@@ -932,16 +1093,17 @@ describe("the Edit tab with the Paint tools", () => {
   });
 
   it("keeps a card chosen with a selection up when the library list arrives late", async () => {
-    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT] });
+    const other = { id: "fill2", name: "Patch", type: "inpaint", type_label: "Inpaint" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT, other] });
     const wrapper = await mountPanel({ paint: fakePaint([RECT]) });
     expect(checkedRow(wrapper)).toBe("Fill, Inpaint");
-    const relight = wrapper
+    const patch = wrapper
       .findAll("[role=menuitemradio]")
-      .find((row) => row.text().includes("Relight"));
-    await relight.trigger("click");
+      .find((row) => row.text().includes("Patch"));
+    await patch.trigger("click");
     useLibrariesStore().libraries = [{ uuid: "lib-1", is_active: true }];
     await flush();
-    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(checkedRow(wrapper)).toBe("Patch, Inpaint");
   });
 
   it("shows how to write the prompt on request", async () => {
@@ -1069,14 +1231,152 @@ describe("the Edit tab with the Paint tools", () => {
   });
 });
 
+describe("the Edit tab with Extend", () => {
+  const rows = (wrapper) =>
+    wrapper.findAll("[role=menuitemradio]").map((row) => row.text());
+
+  function extendBy(paint, right) {
+    paint.extension.right = right;
+    paint.hasExtension.value = right > 0;
+    paint.extend.value = right > 0 ? { ...paint.extension } : null;
+    paint.extendedSize.value = { width: 2000 + right, height: 1000 };
+  }
+
+  it("moves onto an outpaint card, lists only those, and goes back", async () => {
+    listWorkflowCards.mockResolvedValue({ cards: [CARDS[3], CARDS[2]] });
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint });
+    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(rows(wrapper)[0]).toBe("Relight, Image to Image");
+    paint.tool.value = "extend";
+    paint.extending.value = true;
+    await flush();
+    expect(checkedRow(wrapper)).toBe("Widen, Outpaint");
+    expect(rows(wrapper)).toEqual(["Widen, Outpaint"]);
+    // The prompt asks for the new area, and says how for an edit model.
+    expect(wrapper.find("textarea").attributes("placeholder")).toBe(
+      "The rest of the room, same light",
+    );
+    expect(wrapper.find(".edit-help").text()).toContain("Describe what surrounds the picture");
+    paint.tool.value = null;
+    paint.extending.value = false;
+    await flush();
+    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(rows(wrapper)).toHaveLength(2);
+    expect(wrapper.find(".edit-extend").exists()).toBe(false);
+  });
+
+  it("holds Run on an outpaint card until an edge is dragged out", async () => {
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint });
+    paint.extending.value = true;
+    await flush();
+    const run = () => wrapper.find("button.run");
+    // aria-disabled, so a keyboard reader can reach Run and hear why.
+    expect(run().attributes("aria-disabled")).toBe("true");
+    expect(run().attributes("disabled")).toBeUndefined();
+    const why = run().attributes("aria-describedby");
+    expect(wrapper.find(`#${why}`).text()).toBe("Drag an edge out to say where.");
+    expect(wrapper.text()).toContain("Drag an edge of the picture out, or type a side.");
+    // Ctrl+Enter reaches `submit` past the button: held there too.
+    await wrapper.vm.submit();
+    expect(runWorkflowCard).not.toHaveBeenCalled();
+    extendBy(paint, 128);
+    await flush();
+    expect(run().attributes("aria-disabled")).toBeUndefined();
+    expect(wrapper.text()).not.toContain("Drag an edge out to say where.");
+    expect(wrapper.text()).toContain("Becomes 2128 × 1000.");
+  });
+
+  it("sends the extension with the run, and the next one starts on that card", async () => {
+    const other = { id: "out2", name: "Roomier", type: "outpaint", type_label: "Outpaint" };
+    listWorkflowCards.mockResolvedValue({ cards: [...CARDS, other] });
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint });
+    paint.extending.value = true;
+    extendBy(paint, 128);
+    await flush();
+    const roomier = wrapper
+      .findAll("[role=menuitemradio]")
+      .find((row) => row.text().includes("Roomier"));
+    await roomier.trigger("click");
+    await wrapper.find("button.run").trigger("click");
+    await flush();
+    const body = runWorkflowCard.mock.calls[0][0];
+    expect(body).toMatchObject({
+      picture_ids: [7],
+      target: "out2",
+      extend: { left: 0, top: 0, right: 128, bottom: 0, feather: 40 },
+    });
+    expect(body).not.toHaveProperty("selection");
+    expect(window.localStorage.getItem("pixlstash:editTabExtendWorkflow:")).toBe("out2");
+  });
+
+  it("warns on a card that does not extend, and sends no extension without one", async () => {
+    // No outpaint card: every edit card stays listed, and the note says why.
+    listWorkflowCards.mockResolvedValue({ cards: [CARDS[3]] });
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint });
+    await wrapper.find("button.run").trigger("click");
+    await flush();
+    expect(runWorkflowCard.mock.calls[0][0]).not.toHaveProperty("extend");
+    paint.extending.value = true;
+    extendBy(paint, 64);
+    await flush();
+    expect(rows(wrapper)).toEqual(["Relight, Image to Image"]);
+    expect(checkedRow(wrapper)).toBe("Relight, Image to Image");
+    expect(wrapper.text()).toContain("Image to Image workflows do not extend pictures");
+    expect(wrapper.text()).toContain("Convert to Outpainting");
+  });
+
+  it("holds Apply to on this picture while there is an extension", async () => {
+    const paint = fakePaint();
+    const wrapper = await mountPanel({ paint, applyToIds: [7, 8, 9] });
+    paint.extending.value = true;
+    extendBy(paint, 64);
+    await flush();
+    expect(wrapper.find("button.run").text()).toBe("Run edit");
+    expect(wrapper.text()).toContain("An extension stays on the picture");
+    await wrapper.find("button.run").trigger("click");
+    await flush();
+    expect(runWorkflowCard.mock.calls[0][0].picture_ids).toEqual([7]);
+  });
+
+  it("puts each side's field on its side, and a typed one shows what was kept", async () => {
+    const paint = fakePaint();
+    paint.setExtension.mockImplementation((side) => {
+      paint.extension[side] = 1000;
+    });
+    const wrapper = await mountPanel({ paint });
+    paint.extending.value = true;
+    await flush();
+    const sides = wrapper
+      .findAll(".edit-extend-side")
+      .map((el) => [el.classes().find((c) => c.startsWith("edit-extend-side--")), el.find(".edit-extend-cap").text()]);
+    expect(sides).toEqual([
+      ["edit-extend-side--top", "Top"],
+      ["edit-extend-side--left", "Left"],
+      ["edit-extend-side--right", "Right"],
+      ["edit-extend-side--bottom", "Bottom"],
+    ]);
+    const left = wrapper.find(".edit-extend-side--left input");
+    left.element.value = "5000";
+    await left.trigger("change");
+    expect(paint.setExtension).toHaveBeenCalledWith("left", "5000");
+    expect(left.element.value).toBe("1000");
+    await wrapper.find(".edit-slider input").setValue("12");
+    expect(paint.setExtendFeather).toHaveBeenCalledWith("12");
+  });
+});
+
 describe("the Edit tab holds the tools (lightbox design C)", () => {
-  it("heads the tab with the mark tools, seven across, crop left out", async () => {
+  it("heads the tab with the mark tools, eight across, crop left out", async () => {
     listWorkflowCards.mockResolvedValue({ cards: [...CARDS, INPAINT] });
     const wrapper = await mountPanel({ paint: fakePaint() });
     const keys = wrapper
       .findAll(".paint-toolbox-grid .paint-tool-key")
       .map((key) => key.text());
-    expect(keys).toEqual(["W", "R", "O", "L", "B", "E", "I"]);
+    expect(keys).toEqual(["W", "R", "O", "L", "B", "E", "X", "I"]);
   });
 
   it("offers a size only with a brush or eraser in hand, stepped by − and +", async () => {

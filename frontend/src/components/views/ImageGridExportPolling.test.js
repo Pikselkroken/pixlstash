@@ -1,0 +1,316 @@
+// An export is followed until the server says it ended. No count of polls
+// ends it, so a large export that is still running is never reported as
+// failed. Mounts the real grid the way ImageGridLibraryMoveChunks.test.js does
+// and drives the two export entry points the selection pill calls.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { ref } from "vue";
+import { useNoticeStore } from "../../stores/useNoticeStore";
+import { useOperationStore } from "../../stores/useOperationStore";
+import { useSearchStore } from "../../stores/useSearchStore";
+import { useSelectionStore } from "../../stores/useSelectionStore";
+import { useSortStore } from "../../stores/useSortStore";
+
+const apiGet = vi.fn();
+const apiPost = vi.fn();
+// What `GET /pictures/export/status` answers, per test.
+const exportStatus = vi.fn();
+// What `GET /pictures/search` answers, per test.
+const searchRows = vi.fn();
+
+vi.mock("../../utils/apiClient", async () => {
+  const { ref, computed } = await import("vue");
+  return {
+    apiClient: {
+      get: (...args) => apiGet(...args),
+      post: (...args) => apiPost(...args),
+      patch: vi.fn(), put: vi.fn(), delete: vi.fn(),
+    },
+    onSessionReset: () => () => {},
+    activateShareToken: vi.fn(),
+    appendShareToken: (url) => url,
+    checkLoginStatus: vi.fn(), checkSession: vi.fn(),
+    isAuthenticated: ref(true), isReadOnly: computed(() => false),
+    login: vi.fn(), logout: vi.fn(),
+    sessionContext: ref({ scope: "ALL" }),
+    setRequestClientId: vi.fn(),
+    newOperationBatchId: vi.fn(() => `cli-${crypto.randomUUID()}`),
+    operationBatchHeaders: (batchId) => ({ headers: { "X-Operation-Batch-Id": batchId } }),
+    API_BASE_URL: "/api/v1",
+  };
+});
+vi.mock("vuetify/components", async () => {
+  const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
+  return vuetifyComponentStubs();
+});
+vi.mock("vue-router", () => ({
+  useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), currentRoute: ref({ query: {} }) }),
+}));
+
+import ImageGrid from "./ImageGrid.vue";
+
+const TASK_ID = "test-task";
+const ZIP_URL = `/pictures/export/download/${TASK_ID}`;
+const DESTINATION = "/home/me/exports";
+const TOTAL = 5000;
+
+function running(processed) {
+  return { status: "in_progress", processed, total: TOTAL, progress: processed / TOTAL };
+}
+
+const kinds = [
+  {
+    name: "ZIP export",
+    start: (vm) => vm.exportCurrentViewToZip({}),
+    completed: (processed) => ({
+      status: "completed",
+      processed,
+      total: processed,
+      progress: 1,
+      download_url: ZIP_URL,
+    }),
+    requests: () =>
+      apiGet.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/pictures/export?")),
+    expectFinished: () => {
+      expect(apiGet).toHaveBeenCalledWith(ZIP_URL, { responseType: "blob" });
+      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "folder export",
+    start: (vm) => vm.exportCurrentViewToFolder({ destination: DESTINATION }),
+    completed: (processed) => ({
+      status: "completed",
+      processed,
+      total: processed,
+      progress: 1,
+      opened: true,
+    }),
+    requests: () =>
+      apiPost.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.startsWith("/pictures/export/folder?")),
+    expectFinished: (processed) => {
+      expect(posted).toEqual([
+        {
+          level: "success",
+          key: "export-folder",
+          text: `Exported ${processed} pictures to ${DESTINATION}.`,
+        },
+      ]);
+    },
+  },
+];
+
+let wrapper;
+let noticeStore;
+// Every notice an export posted, including ones whose countdown has run out.
+let posted;
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  useSelectionStore().selectedCharacter = "ALL";
+  useSortStore().selectedSort = "DATE";
+  noticeStore = useNoticeStore();
+  posted = [];
+  noticeStore.$onAction(({ name, args: [text, options] }) => {
+    if (["info", "success", "warning", "error"].includes(name)) {
+      posted.push({ level: name, key: options?.key ?? null, text });
+    }
+  });
+  exportStatus.mockReset();
+  searchRows.mockReset().mockResolvedValue([]);
+  apiGet.mockReset().mockImplementation(async (url, config) => {
+    const path = String(url);
+    if (path === "/pictures/export/status") {
+      return { data: await exportStatus(config?.params?.task_id) };
+    }
+    if (path === "/pictures/export" || path.startsWith("/pictures/export?")) {
+      return { data: { task_id: TASK_ID } };
+    }
+    if (path.startsWith("/pictures/search?")) {
+      return { data: await searchRows() };
+    }
+    if (path === ZIP_URL) {
+      return {
+        data: new Blob(["test-zip"]),
+        headers: { "content-disposition": 'attachment; filename="test-export.zip"' },
+      };
+    }
+    return { data: path.includes("/count") ? { count: 0 } : [] };
+  });
+  apiPost.mockReset().mockImplementation(async (url) => ({
+    data: String(url).startsWith("/pictures/export/folder?")
+      ? { task_id: TASK_ID }
+      : {},
+  }));
+  // jsdom has no object URLs and would try to navigate on an anchor click.
+  URL.createObjectURL = vi.fn(() => "blob:test-export");
+  URL.revokeObjectURL = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  wrapper?.unmount();
+  wrapper = null;
+  noticeStore.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+// The grid settles on real timers; only what the export does after this runs
+// on fake ones.
+async function mountGrid() {
+  wrapper = mount(ImageGrid, {
+    shallow: true,
+    props: { backendUrl: "/api/v1" },
+    global: {
+      stubs: { "v-icon": true, "v-snackbar": true },
+      config: { compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") } },
+    },
+  });
+  await flushPromises();
+  vi.useFakeTimers();
+}
+
+function card() {
+  return wrapper.vm.$.setupState.exportProgress;
+}
+
+function statusCalls() {
+  return exportStatus.mock.calls.length;
+}
+
+async function advanceSeconds(seconds) {
+  for (let i = 0; i < seconds; i++) await vi.advanceTimersByTimeAsync(1000);
+}
+
+describe.each(kinds)("$name", (kind) => {
+  // An export that names no picture is read by the server as the whole
+  // library.
+  it("starts nothing when a view narrowed to In text has no picture left", async () => {
+    searchRows.mockResolvedValue([
+      { id: 1, text_match: true },
+      { id: 2, text_match: false },
+    ]);
+    await mountGrid();
+    useSearchStore().searchQuery = "cat";
+    await vi.advanceTimersByTimeAsync(1000);
+    // A non-match selected before the switch stays selected.
+    wrapper.vm.selectedImageIds = [2];
+    wrapper.vm.$.setupState.handleTextMatchesOnly(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    // The only match is deleted and waits out its undo window as a ghost.
+    useOperationStore().ghostPictureIds = [1];
+    exportStatus.mockResolvedValue(kind.completed(0));
+
+    await kind.start(wrapper.vm);
+
+    expect(kind.requests()).toEqual([]);
+    expect(posted).toEqual([
+      {
+        level: "warning",
+        key: "export-empty",
+        text: "Nothing to export: no pictures in view.",
+      },
+    ]);
+  });
+
+  it("follows an export that runs past ten minutes, then finishes it", async () => {
+    await mountGrid();
+    const answers = 620;
+    exportStatus.mockImplementation(async () =>
+      statusCalls() <= answers ? running(statusCalls()) : kind.completed(answers),
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(610);
+
+    // Ten minutes in and still running on the server: nothing says it failed,
+    // and it is still asked about once a second.
+    expect(posted).toEqual([]);
+    expect(card().visible).toBe(true);
+    expect(card().status).toBe("in_progress");
+    expect(card().processed).toBe(611);
+    expect(statusCalls()).toBe(611);
+
+    await advanceSeconds(15);
+    await done;
+
+    expect(statusCalls()).toBe(answers + 1);
+    kind.expectFinished(answers);
+    expect(posted.filter((n) => n.level === "error")).toEqual([]);
+  });
+
+  it("keeps following an export through a dropped connection", async () => {
+    await mountGrid();
+    const lost = Object.assign(new Error("Network Error"), {
+      code: "ERR_NETWORK",
+    });
+    exportStatus
+      .mockResolvedValueOnce(running(1))
+      .mockRejectedValueOnce(lost)
+      .mockResolvedValue(kind.completed(2));
+
+    const done = kind.start(wrapper.vm);
+    // The first poll answers at once, the second, a second later, does not.
+    await advanceSeconds(1);
+    expect(card().message).toBe("Reconnecting to the server…");
+
+    await advanceSeconds(2);
+    await done;
+    kind.expectFinished(2);
+    expect(posted.filter((n) => n.level === "error")).toEqual([]);
+  });
+
+  it("stops asking a server that does not answer once the grid has closed", async () => {
+    await mountGrid();
+    exportStatus.mockRejectedValue(
+      Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }),
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(2);
+    // Leaving for another view unmounts the grid, and Abort with it.
+    wrapper.unmount();
+    wrapper = null;
+    await advanceSeconds(2);
+    const calls = statusCalls();
+    await advanceSeconds(5);
+
+    expect(statusCalls()).toBe(calls);
+    await done;
+  });
+});
+
+// The result pill's "In text" switch narrows a text search in the grid only.
+it("exports only the matches of a search narrowed to In text", async () => {
+  searchRows.mockResolvedValue([
+    { id: 1, text_match: true },
+    { id: 2, text_match: false },
+    { id: 3, text_match: true },
+  ]);
+  await mountGrid();
+  const searchStore = useSearchStore();
+  searchStore.searchQuery = "cat";
+  await vi.advanceTimersByTimeAsync(1000);
+  wrapper.vm.$.setupState.handleTextMatchesOnly(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  // Deleting a match takes it out of the grid, not out of the cached rows.
+  wrapper.vm.removeImagesById(["1"]);
+  exportStatus.mockResolvedValue(kinds[0].completed(1));
+
+  await wrapper.vm.exportCurrentViewToZip({});
+
+  const started = apiGet.mock.calls
+    .map(([url]) => String(url))
+    .find((url) => url.startsWith("/pictures/export?"));
+  const params = new URLSearchParams(started.split("?")[1]);
+  expect(params.getAll("id")).toEqual(["3"]);
+  expect(params.get("query")).toBeNull();
+});

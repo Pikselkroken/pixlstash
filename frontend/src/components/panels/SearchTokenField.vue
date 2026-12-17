@@ -79,6 +79,12 @@
           </button>
           <span v-else class="stf-token-body stf-token-body--static">
             <span class="stf-token-kind">{{ token.label }}</span>
+            <span
+              v-if="token.swatch"
+              class="colour-mark"
+              :style="{ '--swatch': token.swatch.fill }"
+              aria-hidden="true"
+            ></span>
             <span class="stf-token-tag">{{ token.value }}</span>
           </span>
           <button
@@ -185,6 +191,12 @@
             </div>
           </template>
         </div>
+        <!-- Here whenever the list is, typed words or not, so a colour is
+             one click from anywhere (#2151); Esc that dismisses the list takes
+             it too. Esc from a swatch or the slider goes back to the words. -->
+        <div class="stf-colour" @keydown.esc.stop.prevent="focusInput">
+          <ColourSwatchPicker :count-for="colourCount" />
+        </div>
         <div class="stf-foot">
           <span><KeyCap k="Enter" /> search words</span>
           <span><kbd>Tab</kbd> add filter</span>
@@ -197,26 +209,11 @@
   </div>
 </template>
 
-<script>
-// What the list searches, shared by every mount for ~30 s, as RailTags
-// shares its tag list: the tag vocabulary, the checkpoints and LoRAs pictures
-// record, and the owner's workflows.
-const catalogCache = {
-  tags: [],
-  models: [],
-  loras: [],
-  workflows: [],
-  fetchedAt: 0,
-};
-</script>
-
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 
-import { listTags } from "../../api/tags";
-import { listComfyuiLoras, listComfyuiModels } from "../../api/pictures";
-import { listWorkflowCards } from "../../api/workflows";
 import { isReadOnly } from "../../utils/apiClient";
+import { useFilterListsStore } from "../../stores/useFilterListsStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useImportFoldersStore } from "../../stores/useImportFoldersStore";
 import { useSearchStore } from "../../stores/useSearchStore";
@@ -236,19 +233,29 @@ import {
 import { isGroupToken } from "../../stores/useTagGroupsStore";
 import Tooltip from "../widgets/Tooltip.vue";
 import KeyCap from "../widgets/KeyCap.vue";
+import ColourSwatchPicker from "../widgets/ColourSwatchPicker.vue";
+import {
+  filterParams,
+  useFilterCounts,
+} from "../../composables/useFilterCounts";
+import { colourEntry } from "../../utils/colourSwatches";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   // "No character" and "In no set" only exist in All Pictures.
   allPicturesView: { type: Boolean, default: true },
+  // The grid's view with no filters, pre-encoded (buildFilterCountBaseQuery),
+  // for a swatch's "N at ≥10%"; null during a search, which has no count.
+  countBaseQuery: { type: String, default: null },
 });
 const emit = defineEmits(["update:open"]);
 
 // A short query can match a lot: each kind shows at most this many rows.
 const MAX_TAG_ROWS = 6;
 const MAX_KIND_ROWS = 4;
-const CATALOG_TTL_MS = 30_000;
 const COPIED_FLASH_MS = 1200;
 
+const filterLists = useFilterListsStore();
 const filters = useFilterStore();
 const importFoldersStore = useImportFoldersStore();
 const searchStore = useSearchStore();
@@ -263,31 +270,30 @@ const listDismissedFor = ref(null);
 const copiedKey = ref(null);
 let copiedTimer = null;
 
-const catalog = ref({ ...catalogCache });
+// What the list searches: the tag vocabulary, the checkpoints and LoRAs
+// pictures record, and the owner's workflows.
+const catalog = computed(() => filterLists.lists);
+
+// The pointed-at swatch's count over the view, as the Filters menu counts a
+// row: the view plus that one filter.
+const { count: viewCount } = useFilterCounts(() => props.countBaseQuery);
+function colourCount(id) {
+  return viewCount(
+    filterParams([["colour", colourEntry(id, filters.colourAmountFilter)]]),
+  );
+}
 
 async function loadCatalog() {
-  if (Date.now() - catalogCache.fetchedAt < CATALOG_TTL_MS) return;
   try {
-    const [tags, models, loras] = await Promise.all([
-      listTags(),
-      listComfyuiModels(),
-      listComfyuiLoras(),
-    ]);
-    catalogCache.tags = Array.isArray(tags) ? tags : [];
-    catalogCache.models = Array.isArray(models) ? models : [];
-    catalogCache.loras = Array.isArray(loras) ? loras : [];
-    // The Workflows grid is the owner's: a share token cannot read it.
-    // Hidden and one-off workflows too: their pictures are still here.
-    catalogCache.workflows = isReadOnly.value
-      ? []
-      : (await listWorkflowCards({ includeHidden: true, includeOneOffs: true }))
-          .cards;
-    catalogCache.fetchedAt = Date.now();
+    await Promise.all(
+      ["tags", "models", "loras", "workflows"].map((kind) =>
+        filterLists.load(kind),
+      ),
+    );
   } catch (e) {
     // The list keeps what it had; the words search still works.
     console.warn("Couldn't load the filter names for search suggestions", e);
   }
-  catalog.value = { ...catalogCache };
 }
 
 // ── Tokens: every active filter, as the strip shows it ──────────────────────
@@ -304,6 +310,7 @@ const tokens = computed(() =>
         // Only a tag token copies: the Clipboard holds tags, not a group's words.
         tag: tagLabel && !isGroupToken(chip.term) ? chip.term : null,
         style: tagLabel === "lacks" ? "lacks" : "has",
+        swatch: chip.swatch ?? null,
         remove: chip.remove,
       };
     },
@@ -710,6 +717,10 @@ function onPaste(event) {
 }
 
 function onKeydown(event) {
+  // Every key of a composition is the input method's. `searchInput` lags it,
+  // so the field can read empty while it is not, and Backspace would take a
+  // token.
+  if (isImeKey(event)) return;
   const field = event.target;
   if (event.key === "Enter") {
     // Enter searches the words, whichever row is highlighted.
@@ -1067,6 +1078,10 @@ defineExpose({ focus });
 .stf-row-label + .stf-row-keys,
 .stf-row-meta--count + .stf-row-keys {
   margin-left: auto;
+}
+.stf-colour {
+  padding: var(--space-3) var(--space-4) 0;
+  border-top: 1px solid rgb(var(--v-theme-divider));
 }
 .stf-foot {
   display: flex;

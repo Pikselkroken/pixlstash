@@ -146,6 +146,12 @@ def test_patch_user_config():
         assert cfg["grid_open_gesture"] == "double"
         assert cfg["viewer_wheel_action"] == "zoom"
 
+        # Set tabs on grid cards (#3320): on by default, and the off sticks.
+        assert cfg["show_set_tabs"] is True
+        resp = client.patch("/users/me/config", json={"show_set_tabs": False})
+        assert resp.status_code == 200
+        assert client.get("/users/me/config").json()["show_set_tabs"] is False
+
         # What's changed (#2145): defaults, a round trip, refusals, and a reset.
         cfg = client.get("/users/me/config").json()
         assert cfg["last_seen_version"] is None
@@ -185,6 +191,21 @@ def test_patch_user_config():
         cfg = client.get("/users/me/config").json()
         assert cfg["last_seen_version"] is None
         assert cfg["whats_changed"] is None
+
+        # The Guide's welcome (#2825): unset, a round trip, a refusal, a reset.
+        assert cfg["guide_welcome_seen"] is None
+        resp = client.patch(
+            "/users/me/config", json={"guide_welcome_seen": " smart-sets "}
+        )
+        assert resp.status_code == 200
+        assert client.get("/users/me/config").json()["guide_welcome_seen"] == (
+            "smart-sets"
+        )
+        for bad in ({"guide_welcome_seen": "g" * 65}, {"guide_welcome_seen": 3}):
+            assert client.patch("/users/me/config", json=bad).status_code == 400, bad
+        resp = client.patch("/users/me/config", json={"guide_welcome_seen": ""})
+        assert resp.status_code == 200
+        assert client.get("/users/me/config").json()["guide_welcome_seen"] is None
     finally:
         server.close()
         temp_dir.cleanup()
@@ -366,6 +387,8 @@ def _fake_vault_for_smart_score_completion(remaining_after_batch: int):
     emitted_events = []
 
     class _DB:
+        unprocessable_images = SimpleNamespace(active_suppressed_ids=lambda: set())
+
         @staticmethod
         def run_immediate_read_task(fn, *args, **kwargs):
             assert fn.__name__ == "count_remaining"
@@ -587,6 +610,20 @@ def test_get_all_tags_with_counts():
         matching = [t for t in tags if t.get("tag") == "countabletag"]
         assert matching, "Expected tag not found in /tags response"
         assert matching[0]["count"] >= 1
+
+        # A picture in the Scrapheap is not counted, and a tag only it
+        # carries is not offered.
+        binned_id = _upload_picture(client, "Bad2.png")
+        for tag in ("countabletag", "binnedonlytag"):
+            resp = client.post(f"/pictures/{binned_id}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+        resp = client.delete(f"/pictures/{binned_id}")
+        assert resp.status_code == 200, resp.text
+        resp = client.get("/tags")
+        assert resp.status_code == 200, resp.text
+        counts = {t["tag"]: t["count"] for t in resp.json()}
+        assert counts["countabletag"] == 1
+        assert "binnedonlytag" not in counts
     finally:
         server.close()
         temp_dir.cleanup()

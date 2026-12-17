@@ -1,6 +1,5 @@
 """Model downloads: where they land, what is refused, and how they end."""
 
-import contextlib
 import gzip
 import hashlib
 import importlib.util
@@ -11,7 +10,6 @@ import sqlite3
 import threading
 import time
 import urllib.error
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -42,66 +40,9 @@ from pixlstash.services.workflow_run_service import (
     judge,
     missing_digest_models,
 )
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.path_utils import real_path, resolve_path_within
-from tests.test_downloads_intake import _register, write_adapter
-
-
-@contextlib.contextmanager
-def serve_bytes(
-    body,
-    content_type="application/octet-stream",
-    gate=None,
-    length=None,
-    encoding=None,
-    asked=None,
-    status=200,
-    headers=None,
-):
-    """Serve *body* at a loopback URL; *gate*, when set, holds the second half.
-
-    *length* is the Content-Length claimed, the body's own unless given;
-    ``-1`` sends none. *encoding* is a Content-Encoding to claim, and *asked*,
-    a list, collects each request's headers. *status* and *headers* are the
-    answer's status and any further headers.
-    """
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if asked is not None:
-                asked.append(dict(self.headers))
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            for name, value in (headers or {}).items():
-                self.send_header(name, value)
-            if encoding:
-                self.send_header("Content-Encoding", encoding)
-            if length != -1:
-                self.send_header(
-                    "Content-Length", str(len(body) if length is None else length)
-                )
-            self.end_headers()
-            half = len(body) // 2
-            self.wfile.write(body[:half])
-            self.wfile.flush()
-            if gate is not None:
-                gate.wait(10)
-            try:
-                self.wfile.write(body[half:])
-            except OSError as exc:
-                # The client hung up on a cancel: expected here.
-                print(f"serve_bytes: client went away ({exc})")
-
-        def log_message(self, *args):
-            return
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_port}/model.safetensors"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+from tests.utils import insert_model_folder, serve_bytes, write_complete_adapter
 
 
 @pytest.fixture(autouse=True)
@@ -140,8 +81,8 @@ def target(hub, tmp_path):
     chosen = tmp_path / "chosen"
     for path in (default, chosen, chosen / "loras"):
         path.mkdir()
-    _register(hub, default, "user", is_default=1)
-    chosen_id = _register(hub, chosen, "user")
+    insert_model_folder(hub, default, "user", is_default=1)
+    chosen_id = insert_model_folder(hub, chosen, "user")
     with hub.transaction() as conn:
         conn.execute(
             "UPDATE model_folder SET is_download_target = 1 WHERE id = ?",
@@ -153,7 +94,7 @@ def target(hub, tmp_path):
 @pytest.fixture
 def adapter_bytes(tmp_path):
     source = tmp_path / "src.safetensors"
-    write_adapter(source)
+    write_complete_adapter(source)
     return source.read_bytes()
 
 
@@ -233,6 +174,35 @@ def test_a_symlink_planted_at_the_partial_name_is_not_written_through(
     assert (chosen / "loras" / "Planted.safetensors").read_bytes() == adapter_bytes
 
 
+def test_a_subfolder_swapped_for_a_link_after_the_check_is_not_written_through(
+    hub, target, adapter_bytes, linked, tmp_path, monkeypatch
+):
+    """Wrong if anything lands outside: the subfolder became a link between
+    the containment check and the create, which O_NOFOLLOW does not cover."""
+    chosen, _ = target
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        os.symlink(outside, tmp_path / "probe", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    subfolder = chosen / "loras" / "SDXL"
+    original_require_space = model_downloads.require_space
+
+    def swap_then_check(path, total):
+        os.rmdir(subfolder)
+        os.symlink(outside, subfolder, target_is_directory=True)
+        return original_require_space(path, total)
+
+    monkeypatch.setattr(model_downloads, "require_space", swap_then_check)
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        done = _wait(start_download(hub, "SDXL\\Swapped.safetensors")["id"])
+    assert done["status"] == STATUS_FAILED, done
+    assert "changed after the download was checked" in done["error"]
+    assert list(outside.iterdir()) == []
+
+
 def test_a_partial_file_left_by_a_killed_download_does_not_block_the_next(
     hub, target, adapter_bytes, linked
 ):
@@ -308,7 +278,7 @@ def test_with_no_marked_folder_the_default_folder_takes_it(
 ):
     default = tmp_path / "default"
     default.mkdir()
-    _register(hub, default, "user", is_default=1)
+    insert_model_folder(hub, default, "user", is_default=1)
     with serve_bytes(adapter_bytes) as url:
         linked(url)
         done = _wait(start_download(hub, "a.safetensors")["id"])
@@ -339,6 +309,33 @@ def test_refused_before_a_byte_is_fetched(hub, target, linked, file, status):
         start_download(hub, file)
     assert caught.value.status_code == status
     assert not any(d["file"] == os.path.basename(file) for d in live_downloads())
+
+
+def test_a_download_folder_the_path_rules_now_refuse_is_not_written_to(
+    hub, target, adapter_bytes, linked, monkeypatch
+):
+    """Its path was checked when it was saved, so a rule added since, or a link
+    swapped in, would otherwise be written through; once the rules allow it
+    the download goes ahead."""
+    chosen, _ = target
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(chosen)}),
+    )
+    with serve_bytes(adapter_bytes) as url:
+        linked(url)
+        with pytest.raises(DownloadRefused) as caught:
+            start_download(hub, "Style.safetensors")
+        assert caught.value.status_code == 409
+        assert live_downloads() == []
+
+        monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+        done = _wait(start_download(hub, "Style.safetensors")["id"])
+    assert done["status"] == STATUS_DONE, done
+    assert (chosen / "loras" / "Style.safetensors").read_bytes() == adapter_bytes
 
 
 def test_the_same_file_twice_at_once_is_refused(hub, target, adapter_bytes, linked):

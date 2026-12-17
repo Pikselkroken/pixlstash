@@ -1,0 +1,148 @@
+{
+  "id": "minimax-h3-image-model",
+  "version": 1,
+  "label": "MiniMax H3 Image",
+  "requires_arch": "minimax_h3",
+  "min_ai_toolkit": "0.13.42",
+  "template": "zimage-turbo-lora",
+  "divisibility": 32,
+  "captions": "description",
+  "locked": {
+    "model.arch": "minimax_h3_image",
+    "model.name_or_path": "Comfy-Org/MiniMax-H3-Image",
+    "model.assistant_lora_path": "ostris/minimax_h3_training_adapter/minimax_h3_image_training_adapter_v1.safetensors",
+    "train.bypass_guidance_embedding": false,
+    "network.network_kwargs.ignore_if_contains": [
+      "adaln_proj"
+    ],
+    "datasets[*].cache_latents_to_disk": true,
+    "train.noise_scheduler": "flowmatch",
+    "sample.sampler": "flowmatch"
+  },
+  "defaults": {
+    "datasets[*].resolution": [
+      1024
+    ],
+    "train.timestep_type": "shift",
+    "train.optimizer": "adamw8bit",
+    "train.batch_size": 1,
+    "save.save_every": 250,
+    "sample.sample_every": 250
+  },
+  "inference_target": "base",
+  "preview": {
+    "base": {
+      "sample.sample_steps": 6,
+      "sample.guidance_scale": 1,
+      "sample.width": 1024,
+      "sample.height": 1024
+    }
+  },
+  "subject": {
+    "person": {
+      "datasets[*].caption_dropout_rate": 0.05,
+      "train.content_or_style": "balanced"
+    },
+    "style": {
+      "datasets[*].caption_dropout_rate": 0.05,
+      "train.content_or_style": "style"
+    },
+    "thing": {
+      "datasets[*].caption_dropout_rate": 0.05,
+      "train.content_or_style": "balanced"
+    }
+  },
+  "effort": {
+    "gentle": {
+      "steps_per_picture": 60,
+      "min_steps": 800,
+      "max_steps": 1500,
+      "train.lr": 8e-05,
+      "network.linear": 16
+    },
+    "standard": {
+      "steps_per_picture": 100,
+      "min_steps": 1000,
+      "max_steps": 2500,
+      "train.lr": 0.0001,
+      "network.linear": 16
+    },
+    "strong": {
+      "steps_per_picture": 150,
+      "min_steps": 1500,
+      "max_steps": 3000,
+      "train.lr": 0.0001,
+      "network.linear": 32
+    }
+  },
+  "fit": {
+    "auto": [
+      "q8_low_vram",
+      "q8_offload_60"
+    ],
+    "save_memory": [
+      "q8_offload_60"
+    ],
+    "best_quality": [
+      "q8_low_vram"
+    ]
+  },
+  "hardware_profiles": {
+    "q8_low_vram": {
+      "label": "8-bit model · loaded one part at a time",
+      "vram_mb": 36000,
+      "ram_mb": 56000,
+      "max_bucket": 1024,
+      "max_rank": 32,
+      "max_batch": 1,
+      "evidence": "derived",
+      "settings": {
+        "model.quantize": true,
+        "model.quantize_te": true,
+        "model.low_vram": true,
+        "model.layer_offloading": false,
+        "model.layer_offloading_transformer_percent": 1.0,
+        "model.layer_offloading_text_encoder_percent": 1.0,
+        "train.cache_text_embeddings": true,
+        "model.qtype": "convrot8",
+        "model.qtype_te": "nvfp4"
+      }
+    },
+    "q8_offload_60": {
+      "label": "8-bit model · 60% of layers in RAM",
+      "vram_mb": 18900,
+      "ram_mb": 56000,
+      "max_bucket": 1024,
+      "max_rank": 32,
+      "max_batch": 1,
+      "evidence": "derived",
+      "settings": {
+        "model.quantize": true,
+        "model.quantize_te": true,
+        "model.low_vram": true,
+        "model.layer_offloading": true,
+        "model.layer_offloading_transformer_percent": 0.6,
+        "model.layer_offloading_text_encoder_percent": 0.6,
+        "train.cache_text_embeddings": true,
+        "model.qtype": "convrot8",
+        "model.qtype_te": "nvfp4"
+      }
+    }
+  },
+  "sources": {
+    "locked": "ai-toolkit extensions_built_in/diffusion_models/minimax_h3/minimax_h3_image.py (commit 5b1670a) and its ui.tsx entry: model.arch minimax_h3_image, the Comfy-Org/MiniMax-H3-Image repack, the minimax_h3_image_training_adapter_v1 assistant LoRA (the image UI's default; the video recipe's v3 adapter is for the video model), ignore_if_contains adaln_proj, cache_latents_to_disk, flowmatch scheduler and sampler (the UI's values). train.bypass_guidance_embedding is kept false as in the video recipe: the image UI sets no value for it, and the model is guidance-distilled at scale 1 (not verified against a run)",
+    "requires_arch": "pixlstash/training_plugins/ai_toolkit/install.py counts a checkout's architectures as the folders under extensions_built_in/diffusion_models/, and the image class ships inside the minimax_h3 folder, so the folder is the code check. min_ai_toolkit 0.13.42: the first version.py in ai-toolkit history whose tree contains 5b1670a (0.13.41 at 883d676 lacks it, 0.13.42 at 4a7f285 has it)",
+    "divisibility": "minimax_h3_image.py inherits get_bucket_divisibility from minimax_h3.py: 16x VAE compression times the 2x2 patch",
+    "defaults": "ai-toolkit's MiniMax-H3 defaults for the image model (timestep shift, the UI's timestep default). The ai-toolkit UI notes that Timestep Type has no effect here, since training draws only the six sampling sigmas, so it is kept only to match the UI. adamw8bit, batch 1 and the save and sample intervals are the video recipe's, which share the model code path",
+    "defaults.datasets[*].resolution": "one 1024 bucket. The model card (the ui.tsx notes) says it is trained for 4 MP to 20 MP output and that lower resolutions show more artifacts. 2048 (4 MP) is the floor it was trained at, but its target is 4096 image tokens against 1024 at 1024 (32 px per token), about four times the activations, with more attention cost, and no measured or derived profile seats that inside the owner's 32 GB card. A 2048 bucket would be refused on that card rather than shrunk, so the default stays at the measured envelope of the video recipe's stills at 1024. The owner should compare a LoRA trained at 2048 on a card that fits it once a profile is measured; the artifact risk at 1024 is real",
+    "preview.base": "the ui.tsx image entry: 6 sample steps (one output head per sampling step) and guidance 1. The width and height are 1024, not the UI's 2048 default: the preview's memory is not measured at 2048, and a preview is a likeness check, not the output the model is judged on",
+    "subject": "heuristic, as for the video recipe: ai-toolkit's caption dropout default is 0.0 and content_or_style is per jobs/process/BaseSDTrainProcess.py. No image-mode subject measurement exists",
+    "effort": "carried from the video recipe's stills settings: the same ai-toolkit H3 defaults (lr 1e-4, rank 16, 3000 steps as the cap) and the same 60 / 100 / 150 steps per picture, with floors and caps. No image-mode run has been measured for this model, so these are the video recipe's measured-then-chosen figures, not an image-specific fit. Strong's rank 32 stays inside the profiles' max_rank",
+    "hardware_profiles": "derived, not measured: the image checkpoint has no audio stream and decodes stills with its own single-frame VAE, but neither reduction is quantified, so the video recipe's stills figures are kept as an upper bound. Those were measured on an RTX 5090 (32 GB) at 1024, rank 16, batch 1 (training 17.0 GB peak with 60% of layers in RAM, 16.4 GB previewing). Not measured for this model: the first run's real peak is the figure to check, and the probe (§25.20) replaces these seeds with the owner's own measurement",
+    "hardware_profiles.q8_offload_60": "derived: the video recipe's measured stills peak (17.0 GB training, 17.2 GB encoding captions at 1024) under its 18.9 GB seed, kept as the upper bound for the image checkpoint",
+    "hardware_profiles.q8_low_vram.vram_mb": "derived, as the video recipe: the no-offload tier ran out of memory on the 32 GB card with the video transformer (about 29.5 GB in use moving the 21 GB transformer onto the GPU), so it is seeded at 36 GB (a 40 GB card less its margin). The pruned image checkpoint is no larger than the video one, so the seed does not rise",
+    "hardware_profiles.*.max_rank, max_batch": "rank 32 is derived from the rank 16 measurement of the video recipe (rank 16 LoRA state is about 0.2 GB); batch 1 as measured",
+    "hardware_profiles.*.ram_mb": "derived from the video recipe's measured resident memory (50.9 GB after the weights were in, x1.1), since the image checkpoint is no larger",
+    "captions": "the ui.tsx image entry: the prompt is used as written, so the captions are descriptive sentences describing the whole image in detail, never tags (the same as the video recipe's prose form). Text-to-image is the default; control images are not part of this recipe"
+  }
+}

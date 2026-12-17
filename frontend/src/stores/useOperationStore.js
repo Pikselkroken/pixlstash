@@ -26,6 +26,7 @@ import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 
 import { isReadOnly, onSessionReset } from "../utils/apiClient";
+import { formatUserClock } from "../utils/utils";
 import {
   getUndoState,
   listOperations,
@@ -100,8 +101,10 @@ const MAX_QUEUED_STEPS = 5;
  */
 const OP_ICONS = {
   "pictures.tags.add": "mdi-tag-plus-outline",
+  "pictures.tags.bulk_add": "mdi-tag-plus-outline",
   "pictures.tags.remove": "mdi-tag-minus-outline",
   "pictures.tags.remove_all": "mdi-tag-off-outline",
+  "pictures.tags.bulk_remove": "mdi-tag-off-outline",
   "pictures.tags.clear": "mdi-tag-off-outline",
   "pictures.tags.replace": "mdi-tag-multiple-outline",
   "pictures.score": "mdi-star-outline",
@@ -217,17 +220,17 @@ function humanizeOpType(opType) {
 /**
  * Local time-of-day label for a history row, matching the design's `14:02`.
  * @param {string} createdAt - ISO timestamp from the API (UTC, naive).
+ * @param {string} format - the user's `dateFormat` preference; it picks the
+ *   12- or 24-hour clock.
  * @returns {string} `HH:MM`, or `""` when unparseable.
  */
-export function formatOperationTime(createdAt) {
+export function formatOperationTime(createdAt, format) {
   if (!createdAt) return "";
   // The API serialises naive UTC datetimes; without the marker the browser
   // reads them as local and every row is off by the UTC offset.
   const text = String(createdAt);
   const iso = /(Z|[+-]\d{2}:?\d{2})$/.test(text) ? text : `${text}Z`;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatUserClock(new Date(iso), format);
 }
 
 export const useOperationStore = defineStore("operation", () => {
@@ -908,7 +911,7 @@ export const useOperationStore = defineStore("operation", () => {
    *   423 - a locked picture set froze one of the targets. A state, not a
    *         failure: the user has to unlock the set, and the server's detail
    *         names it.
-   *   else - a real error, which stays until dismissed.
+   *   else - a real error, on the error level's longest window.
    */
   function reportFailure(action, error) {
     const detail = error?.response?.data?.detail;
@@ -1089,7 +1092,6 @@ export const useOperationStore = defineStore("operation", () => {
         useNoticeStore().push({
           level: "info",
           text: `Undoing ${steps} steps…`,
-          timeout: 0,
           key: progressKey,
         });
       } catch (e) {

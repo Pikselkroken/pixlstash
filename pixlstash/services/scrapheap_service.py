@@ -99,6 +99,7 @@ Retention policy (settled with the maintainer, do not redesign):
   ``auto_purge_exempt_reason`` names which exemption applies.
 """
 
+import errno
 import math
 import os
 import secrets
@@ -122,6 +123,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.layout_move_service import pictures_at_renders
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.services.workflow_ghost_service import (
@@ -198,7 +200,9 @@ class ScrapheapPurgePlan:
     picture_ids: list[int] = field(default_factory=list)
     # ``(picture_id, relative_file_path, was_reference_protected)`` for files to
     # remove from disk.
-    removal_targets: list[tuple[Optional[int], str, bool]] = field(default_factory=list)
+    removal_targets: list[tuple[Optional[int], str, bool, Optional[str]]] = field(
+        default_factory=list
+    )
     # ``deleted_file_log`` rows to write in the same transaction as the delete.
     log_records: list[dict] = field(default_factory=list)
     # Protected originals left completely intact (row + file kept, no ledger row).
@@ -562,7 +566,11 @@ def restore_pictures(
     def restore(session: Session, ids: Optional[list[int]]):
         query = select(Picture).where(Picture.deleted.is_(True))
         if ids is not None:
-            query = query.where(Picture.id.in_(ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(session, ids, name="_pixlstash_restore_ids")
+                )
+            )
         pics = session.exec(query).all()
         affected_stack_ids: set[int] = set()
         for pic in pics:
@@ -589,7 +597,13 @@ def restore_pictures(
         # session so the snapshot covers exactly what the write touches.
         query = select(Picture.id).where(Picture.deleted.is_(True))
         if picture_ids is not None:
-            query = query.where(Picture.id.in_(picture_ids))
+            query = query.where(
+                Picture.id.in_(
+                    scope_id_subquery(
+                        session, picture_ids, name="_pixlstash_restore_target_ids"
+                    )
+                )
+            )
         return list(session.exec(query).all())
 
     restored_ids, _operation = operation_log_service.run_recorded_metadata_task(
@@ -1124,7 +1138,7 @@ def build_purge_plan(
                 }
             )
             plan.removal_targets.append(
-                (row.id, row.file_path, was_reference_protected)
+                (row.id, row.file_path, was_reference_protected, row.pixel_sha)
             )
     return plan
 
@@ -1323,11 +1337,14 @@ class DeleteConfirmation:
         fingerprint: The selection the preview was computed over.
         total_count: What the preview reported, for the audit log.
         expires_at: ``time.monotonic()`` deadline.
+        picture_ids: The pictures the preview read; the delete it confirms
+            destroys none outside them.
     """
 
     fingerprint: str
     total_count: int
     expires_at: float
+    picture_ids: tuple[int, ...]
     library_uuid: Optional[str] = None
     generation: Optional[int] = None
 
@@ -1364,6 +1381,7 @@ class ScrapheapDeleteConfirmations:
         ids: Optional[list[int]],
         total_count: int,
         *,
+        picture_ids: list[int],
         library_uuid: Optional[str] = None,
         generation: Optional[int] = None,
     ) -> str:
@@ -1373,6 +1391,7 @@ class ScrapheapDeleteConfirmations:
             fingerprint=selection_fingerprint(ids),
             total_count=int(total_count),
             expires_at=time.monotonic() + self._ttl_seconds,
+            picture_ids=tuple(picture_ids),
             library_uuid=library_uuid,
             generation=generation,
         )
@@ -1400,12 +1419,12 @@ class ScrapheapDeleteConfirmations:
         *,
         library_uuid: Optional[str] = None,
         generation: Optional[int] = None,
-    ) -> tuple[bool, str]:
+    ) -> tuple[Optional[DeleteConfirmation], str]:
         """Spend ``token`` for the selection ``ids``.
 
         Returns:
-            ``(True, "")`` when the confirmation was valid and is now spent, or
-            ``(False, reason)`` - one of :data:`CONFIRM_MISSING`,
+            ``(record, "")`` when the confirmation was valid and is now spent,
+            or ``(None, reason)`` - one of :data:`CONFIRM_MISSING`,
             :data:`CONFIRM_UNKNOWN` (absent, already spent, or expired) or
             :data:`CONFIRM_MISMATCH` (minted for a different selection). The
             token is consumed on a fingerprint mismatch too: a confirmation the
@@ -1417,7 +1436,7 @@ class ScrapheapDeleteConfirmations:
                 "permanently destroys pictures and their files, so it requires "
                 "a confirmation minted by POST /pictures/scrapheap/delete-preview."
             )
-            return False, CONFIRM_MISSING
+            return None, CONFIRM_MISSING
         wanted = selection_fingerprint(ids)
         with self._lock:
             self._prune_locked()
@@ -1429,7 +1448,7 @@ class ScrapheapDeleteConfirmations:
                 "delete preview.",
                 self._ttl_seconds,
             )
-            return False, CONFIRM_UNKNOWN
+            return None, CONFIRM_UNKNOWN
         if (
             record.fingerprint != wanted
             or record.library_uuid != library_uuid
@@ -1442,13 +1461,13 @@ class ScrapheapDeleteConfirmations:
                 "confirmation has been discarded.",
                 record.total_count,
             )
-            return False, CONFIRM_MISMATCH
+            return None, CONFIRM_MISMATCH
         logger.info(
             "Delete-forever: confirmation accepted for a selection previewed as "
             "%d picture(s)",
             record.total_count,
         )
-        return True, ""
+        return record, ""
 
     def _prune_locked(self) -> None:
         """Drop expired confirmations. Caller must hold ``self._lock``."""
@@ -1466,24 +1485,125 @@ class ScrapheapDeleteConfirmations:
             )
 
 
-def file_location_is_unreachable(file_path: str) -> bool:
+def file_location_is_unreachable(
+    file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
+) -> bool:
     """Whether a path's absence is unexplained rather than genuine.
 
     ``os.path.isfile`` is False both when a file was really deleted and when the
     volume holding it is not currently mounted (an unplugged reference folder, a
     dropped network share). Treating the second case as "genuinely gone" is what
     lets the ledger assert ``file_removed=True`` for a file that still exists.
-    The parent directory tells them apart: if the directory is missing too, the
+    The library folder holding the file tells them apart: if it is missing, or
+    lists nothing, as the mount point an unplugged drive leaves behind does, the
     location is unreachable and we must not claim anything about the file.
+    Below a library folder that is there, a missing file or folder was deleted.
+    A file whose own path cannot be read, in a folder it cannot enter or after
+    an I/O error, is unreachable too. A path through a link loop, or with a
+    name too long for the file system, names no file and is judged as a
+    missing one.
+    A path outside every library folder is judged by its own folder. A link is
+    judged by where it points, so a link into a drive that is not mounted is
+    unreachable and a link to a deleted file is not.
+
+    A drive mounted at or below a reference folder looks like an ordinary
+    folder once it is unplugged, and a guard file left in a mount point makes
+    it look non-empty, so neither is told apart by listing. A file under a
+    mount point the reference-folder scan recorded, and that is not mounted
+    now, is therefore unreachable too. Mounts below the image root are not
+    recorded.
+
+    Args:
+        file_path: Absolute path the file should be at.
+        roots: The library folders: the image root and
+            :meth:`Vault.reference_folder_roots`.
+        mount_points: :meth:`Vault.reference_folder_mount_points`.
     """
-    parent = os.path.dirname(file_path) or os.curdir
-    return not os.path.isdir(parent)
+    target = os.path.realpath(file_path)
+    away = next(
+        (
+            mount
+            for mount in mount_points
+            if path_is_within(target, mount)
+            and not os.path.ismount(os.path.realpath(mount))
+        ),
+        None,
+    )
+    if away is not None:
+        logger.debug(
+            "%s is under %s, which was a mount point and is not mounted now; "
+            "treating the file as unreachable, not deleted",
+            file_path,
+            away,
+        )
+        return True
+    try:
+        os.stat(target)
+    except OSError as exc:
+        if exc.errno not in (
+            errno.ENOENT,
+            errno.ENOTDIR,
+            errno.ELOOP,
+            errno.ENAMETOOLONG,
+        ):
+            logger.warning("%s; the file counts as unreachable, not deleted", exc)
+            return True
+    location = next(
+        (root for root in roots if path_is_within(target, root)),
+        os.path.dirname(target),
+    )
+    try:
+        with os.scandir(location) as entries:
+            return next(entries, None) is None
+    except FileNotFoundError:
+        # A missing folder is the usual unplugged drive, not an error.
+        return True
+    except OSError as exc:
+        logger.warning("%s; its files count as unreachable, not deleted", exc)
+        return True
+
+
+def picture_file_is_gone(
+    file_path: str, roots: tuple[str, ...], mount_points: tuple[str, ...] = ()
+) -> bool:
+    """Whether a picture's file was really deleted: it is not there, and its
+    location is reachable (see :func:`file_location_is_unreachable`).
+    """
+    return not os.path.isfile(file_path) and not file_location_is_unreachable(
+        file_path, roots, mount_points
+    )
+
+
+def _reference_original_is_the_row_file(
+    file_path: str, pixel_sha: Optional[str]
+) -> bool:
+    """Whether the file at *file_path* has the content its picture row recorded.
+
+    A reference-folder original is the owner's file in a folder PixlStash only
+    indexes, so a row can name a file that is not the picture it stands for. The
+    row's ``pixel_sha`` is :meth:`ImageUtils.calculate_hash_from_file_path`, the
+    same cheap sampled digest the scan wrote, so checking it reads only a few
+    chunks of a large file. A row with no hash proves nothing and answers False.
+    """
+    if not pixel_sha:
+        return False
+    try:
+        return ImageUtils.calculate_hash_from_file_path(file_path) == pixel_sha
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Delete-forever: could not hash %s to check it against its picture row: %s",
+            file_path,
+            exc,
+        )
+        return False
 
 
 def remove_picture_files(
     image_root: str,
-    targets: list[tuple[Optional[int], str, bool]],
+    targets: list[tuple[Optional[int], str, bool, Optional[str]]],
     reference_roots: tuple[str, ...] = (),
+    mount_points: tuple[str, ...] = (),
+    keep: Optional[Callable[[str], bool]] = None,
 ) -> list[str]:
     """Delete the on-disk originals (and thumbnails) for a purged selection.
 
@@ -1497,11 +1617,17 @@ def remove_picture_files(
 
     Args:
         image_root: The vault's image root. Relative paths resolve under it.
-        targets: ``(picture id, stored path, was_reference_protected)``.
+        targets: ``(picture id, stored path, was_reference_protected,
+            pixel_sha)``. The hash is the row's own; a reference-folder file is
+            deleted only when its content still matches it.
         reference_roots: Configured reference-folder roots, which pictures may
             legitimately live under even though they are outside *image_root*.
             Pass :meth:`Vault.reference_folder_roots`. Defaulting to empty
             means only *image_root* is honoured.
+        mount_points: :meth:`Vault.reference_folder_mount_points`, so a file
+            under an unplugged drive is not reported as removed.
+        keep: Passed to :meth:`ImageUtils.remove_thumbnail`: a cached render
+            it answers ``True`` for is a picture and stays.
 
     Returns:
         ``path_sha`` of every target whose file is NOT confirmed gone - the
@@ -1515,8 +1641,13 @@ def remove_picture_files(
     def _unconfirmed(rel_path: str) -> None:
         unconfirmed.append(DeletedFileLog.hash_path(rel_path))
 
-    for pic_id, rel_path, was_reference_protected in targets:
+    for pic_id, rel_path, was_reference_protected, pixel_sha in targets:
         file_path = ImageUtils.resolve_picture_path(image_root, rel_path)
+        if file_path:
+            # Normalised once, so the path checked below is the path removed: a
+            # `..` after a symlinked component means one file to the lexical
+            # check and another to the kernel.
+            file_path = os.path.normpath(file_path)
         if file_path and not any(
             path_is_within(file_path, root) for root in allowed_roots if root
         ):
@@ -1530,6 +1661,24 @@ def remove_picture_files(
                 rel_path,
                 file_path,
                 allowed_roots,
+            )
+            _unconfirmed(rel_path)
+            continue
+        if (
+            file_path
+            and os.path.isfile(file_path)
+            and not path_is_within(file_path, image_root)
+            and not _reference_original_is_the_row_file(file_path, pixel_sha)
+        ):
+            logger.error(
+                "Delete-forever: keeping the file for picture id=%s at %s. It is a "
+                "reference-folder original whose content does not match the hash "
+                "its row stores (%s), so it may not be the file the row names. The "
+                "row is purged and the file is left in place; the ledger records it "
+                "as kept.",
+                pic_id,
+                file_path,
+                "no hash stored" if not pixel_sha else "hash differs",
             )
             _unconfirmed(rel_path)
             continue
@@ -1563,12 +1712,16 @@ def remove_picture_files(
                     exc_info=True,
                 )
                 _unconfirmed(rel_path)
-        elif file_path and file_location_is_unreachable(file_path):
+        elif file_path and file_location_is_unreachable(
+            file_path, allowed_roots, mount_points
+        ):
             # Absent because the location is gone, not because the file is.
             logger.error(
                 "Delete-forever: cannot reach the location of picture id=%s "
-                "path=%s (parent directory missing - unmounted reference "
-                "folder or network vault?) reference_protected=%s; the file may "
+                "path=%s (its library folder, or a link target's folder, is "
+                "missing or empty, or a folder on its path cannot be read - "
+                "unplugged drive, network share or permissions?) "
+                "reference_protected=%s; the file may "
                 "still exist, so the ledger will be corrected to "
                 "file_removed=False rather than claiming it is gone",
                 pic_id,
@@ -1585,7 +1738,10 @@ def remove_picture_files(
                 file_path,
                 was_reference_protected,
             )
-        ImageUtils.remove_thumbnail(image_root, rel_path)
+        ImageUtils.remove_thumbnail(image_root, rel_path, keep)
+        if pic_id is not None:
+            # Its row went with the picture's (ON DELETE CASCADE).
+            ImageUtils.remove_video_copy(image_root, pic_id)
     return unconfirmed
 
 
@@ -1673,6 +1829,7 @@ def remove_picture_files_and_reconcile_ledger(
     """
     try:
         reference_roots = vault.reference_folder_roots()
+        mount_points = vault.reference_folder_mount_points()
     except LibraryRootsUnavailable as exc:
         # Empty is the safe answer *here*, and only here: the roots are an
         # allowlist of places this unattended os.remove may follow a stored
@@ -1689,8 +1846,32 @@ def remove_picture_files_and_reconcile_ledger(
             vault.image_root,
             exc,
         )
-        reference_roots = ()
-    unconfirmed = remove_picture_files(vault.image_root, targets, reference_roots)
+        reference_roots = mount_points = ()
+    # A file at a render's name may be a picture the owner renamed there, and
+    # stays.
+    try:
+        pictures = vault.db.run_immediate_read_task(
+            pictures_at_renders, vault.image_root, [target[1] for target in targets]
+        )
+    except Exception as exc:
+        # The rows are already purged, so the removal and the ledger correction
+        # below must still run; a render that cannot be told from a picture
+        # stays.
+        logger.warning(
+            "Purge could not tell the cached renders of %d picture(s) in %s from "
+            "pictures renamed to their names; every render is kept: %s",
+            len(targets),
+            vault.image_root,
+            exc,
+        )
+        pictures = None
+    unconfirmed = remove_picture_files(
+        vault.image_root,
+        targets,
+        reference_roots,
+        mount_points,
+        lambda stored: pictures is None or stored.casefold() in pictures,
+    )
     if unconfirmed:
         vault.db.run_task(
             mark_files_kept_in_session,
@@ -1813,6 +1994,8 @@ def purge_scrapheap_pictures(
         removal_targets.append(target)
     purged_ids = [pid for pid in plan.picture_ids if pid not in skipped_restored]
     vault.revoke_share_links("picture", purged_ids)
+    for picture_id in purged_ids:
+        vault.db.unprocessable_images.discard(picture_id)
     # The hub reach (§B4). It runs HERE — after the rows are gone and before the
     # files are removed — because a retained ghost copies the thumbnail off disk,
     # and because a `deleted_file_log` entry in the vault says nothing about a

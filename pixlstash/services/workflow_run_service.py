@@ -88,6 +88,7 @@ from pixlstash.utils.comfyui_utilities import (
     collect_seed_inputs,
     iter_model_fields_api,
     lcm_sampler_nodes,
+    lightning_switches,
     prompt_assist_tail,
     rewritten_prompt_input,
     split_prompt_assist,
@@ -123,6 +124,7 @@ NO_RUNNABLE_SOURCE = "no_runnable_source"
 LORA_NOT_SKIPPABLE = "lora_not_skippable"
 STAGE_NOT_SKIPPABLE = "stage_not_skippable"
 MASK_NOT_READ = "mask_not_read"
+EXTEND_NOT_READ = "extend_not_read"
 MISSING_CHOICES = "missing_choices"
 # A node input ComfyUI requires a link on, with nothing connected: ComfyUI
 # refuses the whole prompt for it, naming a node number and nothing else.
@@ -169,6 +171,11 @@ _FOLDER_BY_FIELD = {
 SEED_NODE_CLASSES = frozenset(
     {"Seed (rgthree)", "Seed", "SeedGenerator", "Seed Generator", "CR Seed"}
 )
+
+# A built-in whose encoder reads a built prompt names the input that holds
+# the typed words: `{"node": "<id>", "input": "<input>"}`. Every other wired
+# text has its link replaced by the run's prompt.
+PROMPT_INPUT_KEY = "pixlstash_prompt_input"
 
 # Text nodes that only hand their own string on, by class_type, to the input
 # holding that string. Same allow-list terms as the seed nodes: WAS's
@@ -225,8 +232,9 @@ def _literal_prompt_target(
     """Where a prompt node's text is a literal string, as ``(node, field)``.
 
     The encoder's own *field*, or the text field of the one unshared,
-    unoverridden :data:`TEXT_NODE_CLASSES` node wired into it. Behind a prompt
-    enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
+    unoverridden :data:`TEXT_NODE_CLASSES` node wired into it, or the input a
+    shipped graph names in :data:`PROMPT_INPUT_KEY` on the node wired into it.
+    Behind a prompt enhancer, the words it rewrites (:func:`rewritten_prompt_input`): writing
     the encoder's field would cut the enhancer out of the run.
 
     *shared* reads the words wherever they are: a text node several encoders
@@ -256,6 +264,17 @@ def _literal_prompt_target(
             and not overriding_text_inputs(source["class_type"], source_inputs)
         ):
             return str(text[0]), field
+        # A shipped graph that builds its prompt says where the typed words
+        # go: the face detailer joins them to the expression its describer
+        # reads off the crop, which replacing the link would drop.
+        declared = graph.get(PROMPT_INPUT_KEY)
+        if (
+            isinstance(declared, dict)
+            and str(declared.get("node")) == str(text[0])
+            and (readers == 1 or shared)
+            and isinstance(source_inputs.get(declared.get("input")), str)
+        ):
+            return str(text[0]), declared["input"]
     return None
 
 
@@ -334,6 +353,7 @@ def apply_prompts(
     assist: Optional[dict] = None,
     blank_picture: Optional[bool] = None,
     sampler: Optional[str] = None,
+    lightning: Optional[bool] = None,
 ) -> dict:
     """Put this run's prompts into the detected prompt nodes, and report on it.
 
@@ -356,7 +376,9 @@ def apply_prompts(
     (:func:`blank_picture_inputs`); ``None`` and ``True`` leave it. With
     *sampler* ``"euler"`` a graph that samples with LCM and takes a picture
     input samples with Euler instead (:func:`_sample_with_euler`); ``"lcm"``,
-    ``None`` and a graph without that pair leave it.
+    ``None`` and a graph without that pair leave it. With *lightning* a
+    bool, every speed LoRA switch (:func:`lightning_switches`) is set to it;
+    ``None`` leaves each as saved.
 
     Returns:
         ``positive_settable`` / ``negative_settable``: whether the graph has
@@ -372,7 +394,8 @@ def apply_prompts(
         the graph feeds a blank picture to a conditioning encoder, cut or not.
         ``sampler_choice``: whether the sampler choice applies to this graph;
         ``sampler``: the sampler the run's copy samples with, ``None`` where
-        the choice does not apply.
+        the choice does not apply. ``lightning``: whether the graph has a
+        speed LoRA switch; ``lightning_on``: whether the run's copy has it on.
     """
     report = {
         "positive_settable": False,
@@ -386,6 +409,8 @@ def apply_prompts(
         "blank_picture": False,
         "sampler_choice": False,
         "sampler": None,
+        "lightning": False,
+        "lightning_on": False,
     }
     tail = prompt_assist_tail(assist) if prompt and prompt.strip() else None
     enhanced: list[tuple[str, str, str]] = []
@@ -508,6 +533,15 @@ def apply_prompts(
         if sampler == "euler":
             _sample_with_euler(graph, lcm)
             report["sampler"] = "euler"
+    switches = lightning_switches(graph)
+    report["lightning"] = bool(switches)
+    for node_id in switches:
+        if lightning is not None:
+            graph[node_id]["inputs"]["value"] = lightning
+    # ComfyUI reads a saved 1 as on, so the report does too.
+    report["lightning_on"] = bool(switches) and all(
+        graph[node_id]["inputs"].get("value") in (True, 1) for node_id in switches
+    )
     return report
 
 

@@ -1,0 +1,285 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "example.png"
+    },
+    "_meta": {
+      "title": "Load Image"
+    }
+  },
+  "2": {
+    "class_type": "ImagePadForOutpaint",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "feathering": 40
+    },
+    "_meta": {
+      "title": "Pad for outpainting"
+    }
+  },
+  "3": {
+    "class_type": "ThresholdMask",
+    "inputs": {
+      "mask": [
+        "2",
+        1
+      ],
+      "value": 0.99
+    },
+    "_meta": {
+      "title": "New area"
+    }
+  },
+  "4": {
+    "class_type": "MaskToImage",
+    "inputs": {
+      "mask": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "White"
+    }
+  },
+  "5": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "2",
+        0
+      ],
+      "source": [
+        "4",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "3",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "White pad"
+    }
+  },
+  "6": {
+    "class_type": "ImageScaleToTotalPixels",
+    "inputs": {
+      "image": [
+        "5",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "megapixels": 2.0,
+      "resolution_steps": 32
+    },
+    "_meta": {
+      "title": "Canvas to the model's size"
+    }
+  },
+  "7": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load model"
+    }
+  },
+  "8": {
+    "class_type": "PixlStashCLIPLoader",
+    "inputs": {
+      "clip_sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f",
+      "type": "qwen_image"
+    },
+    "_meta": {
+      "title": "Load CLIP"
+    }
+  },
+  "9": {
+    "class_type": "PixlStashVAELoader",
+    "inputs": {
+      "vae_sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"
+    },
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "10": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+      "model": [
+        "7",
+        0
+      ],
+      "device": "auto",
+      "dtype": "default"
+    },
+    "_meta": {
+      "title": "Qwen Image 2.1 Cache"
+    }
+  },
+  "11": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+      "clip": [
+        "8",
+        0
+      ],
+      "prompt": "Outpaint the image. Remove the white rectangles. Same picture style.",
+      "negative_prompt": "",
+      "vae": [
+        "9",
+        0
+      ],
+      "resolution": 0,
+      "images.image_1": [
+        "6",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Prompt"
+    }
+  },
+  "12": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "10",
+        0
+      ],
+      "positive": [
+        "11",
+        0
+      ],
+      "negative": [
+        "11",
+        1
+      ],
+      "latent_image": [
+        "11",
+        2
+      ],
+      "seed": 0,
+      "steps": 25,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "13": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "12",
+        0
+      ],
+      "vae": [
+        "9",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "14": {
+    "class_type": "SplitImageWithAlpha",
+    "inputs": {
+      "image": [
+        "13",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Drop alpha"
+    }
+  },
+  "15": {
+    "class_type": "GetImageSize",
+    "inputs": {
+      "image": [
+        "2",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Padded size"
+    }
+  },
+  "16": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": [
+        "14",
+        0
+      ],
+      "upscale_method": "lanczos",
+      "width": [
+        "15",
+        0
+      ],
+      "height": [
+        "15",
+        1
+      ],
+      "crop": "disabled"
+    },
+    "_meta": {
+      "title": "Back to the padded size"
+    }
+  },
+  "17": {
+    "class_type": "ImageCompositeMasked",
+    "inputs": {
+      "destination": [
+        "2",
+        0
+      ],
+      "source": [
+        "16",
+        0
+      ],
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "mask": [
+        "2",
+        1
+      ]
+    },
+    "_meta": {
+      "title": "Keep the original"
+    }
+  },
+  "18": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "17",
+        0
+      ],
+      "filename_prefix": "Outpaint-"
+    },
+    "_meta": {
+      "title": "Save Image"
+    }
+  }
+}

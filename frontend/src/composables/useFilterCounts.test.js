@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 
 import { getPictureCount } from "../api/pictures";
+import { notifySessionReset } from "../utils/apiClient";
 import { resetFilterCounts, useFilterCounts } from "./useFilterCounts";
 
 vi.mock("../api/pictures", () => ({ getPictureCount: vi.fn() }));
@@ -51,6 +52,22 @@ describe("useFilterCounts", () => {
     base = "set_id=1";
     expect(count("")).toBeUndefined();
     await flushPromises();
+  });
+
+  it("forgets the counts on a change of session", async () => {
+    getPictureCount
+      .mockResolvedValueOnce({ count: 3 })
+      .mockResolvedValueOnce({ count: 40 });
+    const { count } = useFilterCounts(() => "set_id=1");
+    count("");
+    await flushPromises();
+    expect(count("")).toBe(3);
+
+    notifySessionReset("test");
+
+    expect(count("")).toBeUndefined();
+    await flushPromises();
+    expect(count("")).toBe(40);
   });
 
   it("asks again after a failure instead of staying blank", async () => {

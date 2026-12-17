@@ -29,6 +29,7 @@ from pixlstash.utils.accelerator import (
     normalise_device,
     supports_fp16,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.caption_utils import merge_video_frame_tags
 
@@ -38,6 +39,28 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
+
+
+def tagger_items(
+    path: str, preloaded: Image.Image | None = None
+) -> list[tuple[str, Image.Image]]:
+    """The ``(key, image)`` items the PixlStash tagger scores for *path*.
+
+    A video or animated GIF gives its representative frame, keyed
+    ``<path>#frame<n>``, or nothing when no frame can be extracted. A still
+    gives the picture itself, keyed by *path*, and raises when it does not
+    decode. *preloaded* is used in place of reading the file.
+    """
+    if os.path.splitext(path)[1].lower() in _VIDEO_EXTS or VideoUtils.is_animated_gif(
+        path
+    ):
+        if preloaded is not None:
+            return [(f"{path}#frame0", preloaded)]
+        frames = VideoUtils.extract_representative_video_frames(path, count=1)
+        return [(f"{path}#frame{idx}", frame) for idx, frame in enumerate(frames)]
+    if preloaded is None:
+        preloaded = exif_transposed(Image.open(path)).convert("RGB")
+    return [(path, preloaded)]
 
 
 class TaggingWorkflow:
@@ -368,7 +391,7 @@ class TaggingWorkflow:
             try:
                 img = preloaded_map.get(path)
                 if img is None:
-                    img = Image.open(path).convert("RGB")
+                    img = exif_transposed(Image.open(path)).convert("RGB")
                 items.append((path, img))
             except Exception as exc:
                 logger.error("Could not load %s for scoring: %s", path, exc)
@@ -425,6 +448,9 @@ class TaggingWorkflow:
         Args:
             engine_override: If given, pre-load this specific plugin instead
                 of the configured ``active_tag_plugin``.
+
+        Raises:
+            RuntimeError: The PixlStash tagger could not be loaded.
         """
         active = self.active_plugin_name(engine_override)
         if not active:
@@ -438,12 +464,13 @@ class TaggingWorkflow:
                 False,
             )
         elif active == "pixlstash_tagger":
-            self._engine.lifecycle.ensure_tagging_ready(
+            if not self._engine.lifecycle.ensure_tagging_ready(
                 self._engine.wd14_service,
                 self._engine.pixlstash_tagger_service,
                 False,
                 True,
-            )
+            ):
+                raise RuntimeError("The PixlStash tagger could not be loaded")
         else:
             from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
 
@@ -469,6 +496,45 @@ class TaggingWorkflow:
     # Any other plugin in the registry that supports_tags will go through
     # _tag_images_single_plugin().
     _BUILTIN_TAG_PLUGIN_NAMES = frozenset({"wd14", "pixlstash_tagger"})
+
+    def _active_extra_plugin_vram_mb(self, image_count: int) -> int:
+        """VRAM in MiB the active third-party tag plugin says a batch costs.
+
+        ``0`` when the active tagger is built in, when the plugin declares
+        nothing (the base class returns ``0``), or when it raises: the
+        caller's own floor then stands, as it did before plugins were asked.
+
+        Args:
+            image_count: Pictures in the task, capped here at the plugin's
+                own batch size since only one batch is resident at once.
+
+        Returns:
+            The plugin's estimate in MiB, or ``0``.
+        """
+        from pixlstash.tagger_plugins.registry import get_tagger_plugin_manager
+
+        active = self.active_plugin_name()
+        if not active or active in self._BUILTIN_TAG_PLUGIN_NAMES:
+            return 0
+        try:
+            plugin = get_tagger_plugin_manager().get_plugin(active)
+            if plugin is None:
+                return 0
+            cfg = self._tagger_settings.get("plugins", {}).get(active, {})
+            params = {**plugin.default_params(), **cfg.get("params", {})}
+            batch = min(
+                max(1, int(image_count or 1)),
+                max(1, int(plugin.effective_batch_size(params))),
+            )
+            return max(0, int(plugin.estimated_vram_mb(batch, params)))
+        except Exception:
+            logger.exception(
+                "Tag plugin %r could not estimate its VRAM for %s picture(s); "
+                "charging the default estimate instead.",
+                active,
+                image_count,
+            )
+            return 0
 
     def _tag_images_single_plugin(
         self,
@@ -532,7 +598,9 @@ class TaggingWorkflow:
                 len(image_paths),
             )
             return {str(p): [] for p in image_paths}
-        except Exception:
+        # SystemExit too: a sys.exit() in plugin code would otherwise end the
+        # tagging run, as the plugin loaders already guard against.
+        except (Exception, SystemExit):
             logger.exception(
                 "[TaggingWorkflow] Plugin %r failed during tag_images; returning empty results.",
                 plugin_name,
@@ -580,8 +648,6 @@ class TaggingWorkflow:
         out_raw_scores: dict | None = None,
     ) -> dict[str, list[str]]:
         """Run the custom tagger on full images and return per-image tag lists."""
-        from PIL import Image
-
         if not self._engine.pixlstash_tagger_service.is_loaded():
             logger.warning(
                 "PixlStash tagger not available; skipping PixlStash tagger tags."
@@ -595,26 +661,15 @@ class TaggingWorkflow:
                 logger.info("Tagging interrupted by stop event.")
                 break
             path = str(image_path)
-            ext = os.path.splitext(path)[1].lower()
-            if ext in _VIDEO_EXTS or VideoUtils.is_animated_gif(path):
-                if path in preloaded_map:
-                    items.append((f"{path}#frame0", preloaded_map[path]))
-                    continue
-                frames = VideoUtils.extract_representative_video_frames(path, count=1)
-                if not frames:
-                    logger.error("No frames extracted from video: %s", path)
-                    continue
-                for idx, frame in enumerate(frames):
-                    items.append((f"{path}#frame{idx}", frame))
-                continue
             try:
-                img = preloaded_map.get(path)
-                if img is None:
-                    img = Image.open(path).convert("RGB")
+                path_items = tagger_items(path, preloaded_map.get(path))
             except Exception as exc:
                 logger.error("Could not load image %s: %s", path, exc)
                 continue
-            items.append((path, img))
+            if not path_items:
+                logger.error("No frames extracted from video: %s", path)
+                continue
+            items.extend(path_items)
 
         if not items:
             return {}
@@ -753,8 +808,19 @@ class TaggingWorkflow:
                 cfg = plugins_cfg.get(plugin.name, {})
                 if not cfg.get("enabled", False):
                     continue
-                params = {**plugin.default_params(), **cfg.get("params", {})}
-                plugin_batch = plugin.effective_batch_size(params)
+                try:
+                    params = {**plugin.default_params(), **cfg.get("params", {})}
+                    plugin_batch = plugin.effective_batch_size(params)
+                except (Exception, SystemExit):
+                    # SystemExit too: the tagging finders call this on the
+                    # WorkPlanner thread. Caught here, a plugin's sys.exit()
+                    # costs only its batch size, not the finder's turn.
+                    logger.exception(
+                        "Tag plugin %r could not give its batch size; sizing "
+                        "tag batches without it.",
+                        plugin.name,
+                    )
+                    continue
                 if plugin_batch > 1:
                     max_concurrent = min(max_concurrent, plugin_batch)
         except Exception:
@@ -775,6 +841,7 @@ class TaggingWorkflow:
                 self.effective_pixlstash_tagger_batch_size(), image_count
             )
             candidates.append(700 + 90 * custom_batch)
+        candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))
 
     def estimated_incremental_vram_mb(self, image_count: int) -> int:
@@ -792,4 +859,7 @@ class TaggingWorkflow:
                 max(1, int(image_count or 1)),
             )
             candidates.append(90 * custom_batch)
+        # A plugin's figure is its whole cost, weights included, so while its
+        # model is resident this over-charges - the safe direction.
+        candidates.append(self._active_extra_plugin_vram_mb(image_count))
         return int(max(candidates))

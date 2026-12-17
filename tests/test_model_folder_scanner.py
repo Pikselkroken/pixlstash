@@ -17,7 +17,9 @@ about the claims the rest of the feature is built on:
 4. **A scan re-derives facts and never overwrites choices.**
 """
 
+import hashlib
 import json
+import logging
 import os
 import struct
 import time
@@ -31,10 +33,19 @@ from pixlstash.services.model_folder_scanner import (
     STATE_REMOVED,
     STATE_UNREACHABLE,
     ModelFolderScanner,
-    sha256_file,
 )
 from pixlstash.hub.schema import _backfill_base_model_canonical
+from pixlstash.services.managed_model_store import ensure_managed_folder
 from pixlstash.services.model_shelf_service import update_models
+from pixlstash.tasks import model_folder_scan_finder as finder_module
+from pixlstash.utils import reference_folder_validator
+from tests.utils import (
+    named_pipe,
+    tensor_entry,
+    write_adapter,
+    write_checkpoint,
+    write_safetensors,
+)
 
 SKIP_AS_ROOT = pytest.mark.skipif(
     hasattr(os, "getuid") and os.getuid() == 0,
@@ -42,42 +53,10 @@ SKIP_AS_ROOT = pytest.mark.skipif(
 )
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
-def _write_safetensors(path, tensors, metadata=None):
-    """Write a header-only safetensors file. The payload is never read."""
-    header = dict(tensors)
-    if metadata is not None:
-        header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob)
-    return str(path)
-
-
-def write_adapter(path, *, name=None, base_model=None, triggers=None, pad=0):
-    """A file with LoRA tensor markers, so it is *proven* to be an adapter."""
-    tensors = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2 + pad)}
-    tensors["blocks.0.lora_B.weight"] = _tensor([16, 8])
-    metadata = {"format": "pt"}
-    if name:
-        metadata["ss_output_name"] = name
-    if base_model:
-        metadata["ss_base_model_version"] = base_model
-    if triggers:
-        metadata["ss_tag_frequency"] = json.dumps({"1_set": {t: 1 for t in triggers}})
-    return _write_safetensors(path, tensors, metadata)
-
-
-def write_checkpoint(path):
-    """Marker-free and far over the checkpoint parameter threshold."""
-    return _write_safetensors(path, {"model.weight": _tensor([40000, 40000])})
-
-
 def write_unknown(path):
-    """Marker-free and far under it: the band the shelf must show as unknown."""
-    return _write_safetensors(path, {"vae.weight": _tensor([64, 64])})
+    """Marker-free and far under the checkpoint parameter threshold: the band
+    the shelf must show as unknown."""
+    return write_safetensors(path, {"vae.weight": tensor_entry([64, 64])})
 
 
 def _not_empty(folder):
@@ -138,6 +117,11 @@ def digest_at(hub, relpath):
     return row["sha256"]
 
 
+def on_disk_digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 class TestAdapters:
     def test_an_adapter_is_keyed_by_its_full_file_sha256(self, hub, scanner, tmp_path):
         folder = tmp_path / "loras"
@@ -147,7 +131,7 @@ class TestAdapters:
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        expected = sha256_file(path)
+        expected = on_disk_digest(path)
         rows = adapters(hub)
         assert set(rows) == {expected}
         assert rows[expected]["file_kind"] == "adapter"
@@ -356,8 +340,9 @@ class TestCheckpointsAndUnknowns:
         with hub.transaction() as conn:
             conn.execute("UPDATE model SET sha256 = 'deadbeef', hashed_at = 'then'")
 
-        _write_safetensors(
-            path, {"model.weight": _tensor([40000, 40000]), "extra": _tensor([2])}
+        write_safetensors(
+            path,
+            {"model.weight": tensor_entry([40000, 40000]), "extra": tensor_entry([2])},
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -744,7 +729,7 @@ class TestScanCost:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda path: (calls.append(path), real(path))[1],
+            lambda path, *stamp: (calls.append(path), real(path, *stamp))[1],
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -784,7 +769,7 @@ class TestScanCost:
         monkeypatch.setattr(
             scanner_module,
             "sha256_file",
-            lambda p: (calls.append(p), real(p))[1],
+            lambda p, *stamp: (calls.append(p), real(p, *stamp))[1],
         )
         scanner.scan_folder(folder_id, str(folder), "user")
 
@@ -809,7 +794,7 @@ class TestScanCost:
         assert os.path.getsize(path) == next(iter(models(hub).values()))["file_size"]
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = sha256_file(str(path))
+        on_disk = on_disk_digest(path)
         assert on_disk != stale
         assert digest_at(hub, "a.safetensors") == on_disk
 
@@ -843,10 +828,43 @@ class TestScanCost:
 
         scanner.scan_folder(folder_id, str(folder), "user")
 
-        on_disk = sha256_file(str(path))
+        on_disk = on_disk_digest(path)
         assert on_disk != stale
         assert digest_at(hub, "a.safetensors") == on_disk
         assert located(hub)["a.safetensors"]["state"] == STATE_PRESENT
+
+    def test_a_file_rewritten_while_it_is_described_is_registered_by_its_new_bytes(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        # The rewrite lands in the header read, after the stat that recorded the
+        # size and before the read that hashes.
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        path = folder / "a.safetensors"
+        write_adapter(path)
+        size_of = {on_disk_digest(path): os.path.getsize(path)}
+        folder_id = register_folder(hub, folder)
+        real = scanner_module.describe_adapter
+        rewritten = []
+
+        def rewritten_after_the_stat(abs_path):
+            info = real(abs_path)
+            if not rewritten:
+                rewritten.append(write_adapter(path, pad=3))
+            return info
+
+        monkeypatch.setattr(
+            scanner_module, "describe_adapter", rewritten_after_the_stat
+        )
+        scanner.scan_folder(folder_id, str(folder), "user")
+        size_of[on_disk_digest(path)] = os.path.getsize(path)
+
+        recorded = [(row["sha256"], row["file_size"]) for row in models(hub).values()]
+        assert all(size_of[digest] == size for digest, size in recorded), (
+            "a digest was recorded beside the size of other bytes"
+        )
+        scanner.scan_folder(folder_id, str(folder), "user")
+        assert digest_at(hub, "a.safetensors") == on_disk_digest(path)
 
 
 class TestFolderKinds:
@@ -881,6 +899,100 @@ class TestFolderKinds:
         assert set(located(hub)) == {"a.safetensors", "b.safetensors"}
 
 
+class TestLinkedFiles:
+    def test_a_file_linked_into_a_restricted_system_directory_is_not_listed(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``system`` stands in for ``/etc``: a file link into it is skipped,
+        and a file link to an ordinary drive is still listed."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        os.symlink(drive / "there.safetensors", folder / "external.safetensors")
+        monkeypatch.setattr(
+            scanner_module, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+        )
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"external.safetensors"}
+
+    def test_a_file_linked_onto_a_user_mount_under_run_is_listed(
+        self, hub, scanner, tmp_path, monkeypatch
+    ):
+        """``run`` stands in for ``/run``: a drive udisks mounted under
+        ``media`` and a GVFS network share under ``user/<uid>/gvfs`` are
+        listed, and the rest of ``user/<uid>`` is not."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        run = tmp_path / "run"
+        for name, directory in (
+            ("drive.safetensors", run / "media" / "me" / "ssd"),
+            ("share.safetensors", run / "user" / "1000" / "gvfs" / "smb-share"),
+            ("keyring.safetensors", run / "user" / "1000" / "keyring"),
+        ):
+            directory.mkdir(parents=True)
+            write_adapter(directory / name, name=name)
+            os.symlink(directory / name, folder / name)
+        monkeypatch.setattr(scanner_module, "_RUN_DIR", os.path.realpath(run))
+        folder_id = register_folder(hub, folder)
+
+        scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert set(located(hub)) == {"drive.safetensors", "share.safetensors"}
+
+    @pytest.mark.skipif(not os.path.isfile("/etc/hosts"), reason="no /etc/hosts")
+    def test_a_link_repointed_into_a_restricted_system_directory_is_unreachable(
+        self, hub, scanner, tmp_path
+    ):
+        """A listed link later pointed at ``/etc/hosts`` turns unreachable, as
+        an unlistable directory does, rather than being read."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        drive = tmp_path / "drive"
+        drive.mkdir()
+        write_adapter(drive / "there.safetensors", name="There")
+        link = folder / "linked.safetensors"
+        os.symlink(drive / "there.safetensors", link)
+        folder_id = register_folder(hub, folder)
+        scanner.scan_folder(folder_id, str(folder), "user")
+        link.unlink()
+        os.symlink("/etc/hosts", link)
+
+        result = scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert located(hub)["linked.safetensors"]["state"] == STATE_UNREACHABLE
+        assert (result.missing, result.unreachable) == (0, 1)
+
+    def test_a_skipped_link_is_logged_once_not_on_every_scan(
+        self, hub, scanner, tmp_path, monkeypatch, caplog
+    ):
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        system = tmp_path / "system"
+        system.mkdir()
+        write_adapter(system / "inside.safetensors", name="Inside")
+        os.symlink(system / "inside.safetensors", folder / "linked.safetensors")
+        monkeypatch.setattr(
+            scanner_module, "_LINK_BLOCKLIST", (os.path.realpath(system),)
+        )
+        folder_id = register_folder(hub, folder)
+
+        with caplog.at_level(logging.WARNING, logger=scanner_module.__name__):
+            scanner.scan_folder(folder_id, str(folder), "user")
+            scanner.scan_folder(folder_id, str(folder), "user")
+
+        skips = [r for r in caplog.records if "linked.safetensors" in r.getMessage()]
+        assert len(skips) == 1, [r.getMessage() for r in skips]
+
+
 class TestUnreadableFiles:
     def test_a_file_with_no_readable_header_is_left_unregistered(
         self, hub, scanner, tmp_path
@@ -895,6 +1007,27 @@ class TestUnreadableFiles:
         assert result.unreadable == 1
         assert models(hub) == {}
         assert located(hub) == {}
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_with_a_model_name_is_not_opened(self, hub, scanner, tmp_path):
+        """Opening a named pipe to read waits for a writer, which would hold
+        the scan for good: the header read takes a ``.safetensors`` name and
+        the hash a ``.gguf`` one."""
+        folder = tmp_path / "loras"
+        folder.mkdir()
+        write_adapter(folder / "real.safetensors")
+        folder_id = register_folder(hub, folder)
+
+        with (
+            named_pipe(str(folder / "pipe.safetensors")) as freed_header,
+            named_pipe(str(folder / "pipe.gguf")) as freed_hash,
+        ):
+            _settled(folder / "pipe.gguf")
+            result = scanner.scan_folder(folder_id, str(folder), "user")
+
+        assert freed_header == [] and freed_hash == [], "the scan opened a pipe"
+        assert result.unreadable == 2
+        assert set(located(hub)) == {"real.safetensors"}
 
 
 class TestProgressReporting:
@@ -1004,7 +1137,7 @@ class TestHeaderFacts:
 
     @staticmethod
     def _vae(path, dtype="BF16"):
-        return _write_safetensors(
+        return write_safetensors(
             path,
             {"decoder.conv_in.weight": {"dtype": dtype, "shape": [512, 16, 3, 3]}},
         )
@@ -1053,7 +1186,7 @@ class TestHeaderFacts:
                 "UPDATE model SET family = NULL, quant = NULL, weights_id = NULL"
             )
 
-        def no_hash(path):
+        def no_hash(path, *_):
             raise AssertionError(f"an unchanged file was re-hashed: {path}")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1181,7 +1314,7 @@ class TestFilesWithNoReadableHeader:
         folder_id = register_folder(hub, folder)
         monkeypatch.setattr(scanner_module, "_DEFER_HASH_BYTES", 1)
 
-        def no_hash(path):
+        def no_hash(path, *_):
             raise AssertionError(f"a large file was hashed inline: {path}")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1226,7 +1359,7 @@ class TestFilesWithNoReadableHeader:
         path = self._gguf(folder / "flux1-dev-Q4_K_M.gguf")
         folder_id = register_folder(hub, folder)
 
-        def no_hash(_path):
+        def no_hash(*_):
             raise AssertionError("re-read a file the caller had already hashed")
 
         monkeypatch.setattr(scanner_module, "sha256_file", no_hash)
@@ -1302,9 +1435,9 @@ class TestBaseModelIdentification:
         folder.mkdir()
         write_adapter(folder / "MyFlux2LoRA.safetensors")
         write_adapter(folder / "example.safetensors", base_model="SDXL_Base_V1-0")
-        _write_safetensors(
+        write_safetensors(
             folder / "Style_v2.safetensors",
-            {"blocks.0.lora_A.weight": _tensor([8, 16])},
+            {"blocks.0.lora_A.weight": tensor_entry([8, 16])},
             {"modelspec.architecture": "stable-diffusion-xl-v1-base/lora"},
         )
         folder_id = register_folder(hub, folder)
@@ -1473,9 +1606,9 @@ class TestCuratedBaseModel:
         # for the scan, which reads the header of the unchanged file once.
         folder = tmp_path / "loras"
         folder.mkdir()
-        _write_safetensors(
+        write_safetensors(
             folder / "myqwenlora.safetensors",
-            {"blocks.0.lora_A.weight": _tensor([8, 16])},
+            {"blocks.0.lora_A.weight": tensor_entry([8, 16])},
             {"modelspec.architecture": "stable-diffusion-xl-v1-base/lora"},
         )
         folder_id = register_folder(hub, folder)
@@ -1523,7 +1656,12 @@ class TestScansThatRunByThemselves:
         (folder / "fresh.safetensors.part").write_bytes(b"")
         truncated = folder / "short.safetensors"
         blob = json.dumps(
-            {"blocks.0.lora_A.weight": {**_tensor([8, 16]), "data_offsets": [0, 4096]}}
+            {
+                "blocks.0.lora_A.weight": {
+                    **tensor_entry([8, 16]),
+                    "data_offsets": [0, 4096],
+                }
+            }
         ).encode("utf-8")
         truncated.write_bytes(struct.pack("<Q", len(blob)) + blob)
         write_adapter(folder / "whole.safetensors")
@@ -1545,7 +1683,7 @@ class TestScansThatRunByThemselves:
             "fresh.safetensors",
             "short.safetensors",
         }
-        assert digest_at(hub, "fresh.safetensors") == sha256_file(sibling)
+        assert digest_at(hub, "fresh.safetensors") == on_disk_digest(sibling)
 
     def test_a_listed_file_with_a_sibling_is_not_swept_to_missing(
         self, hub, scanner, tmp_path
@@ -1846,6 +1984,66 @@ class TestModelFolderScanFinder:
             )
         finder.find_task()
         assert watcher.watched == {own: str(renamed)}
+
+    def test_a_folder_the_path_rules_now_refuse_is_neither_scanned_nor_watched(
+        self, hub, tmp_path, monkeypatch, caplog
+    ):
+        """A row saved before a path rule existed, or whose link has come to lead
+        where the rules refuse, is left alone; one warning names it, not one per
+        check, and the folder beside it is still scanned and watched."""
+        refused_dir = tmp_path / "refused"
+        allowed_dir = tmp_path / "allowed"
+        refused_dir.mkdir()
+        allowed_dir.mkdir()
+        register_folder(hub, refused_dir)
+        allowed = register_folder(hub, allowed_dir)
+        # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(refused_dir)}),
+        )
+        watcher = _FakeWatcher()
+        finder = self._finder(hub, watcher)
+
+        with caplog.at_level(logging.WARNING, logger=finder_module.logger.name):
+            task = finder.find_task()
+            assert task.folder_id == allowed
+            self._finish(task)
+            assert finder.find_task() is None
+
+        assert watcher.watched == {allowed: str(allowed_dir)}
+        warned = [
+            record
+            for record in caplog.records
+            if str(refused_dir) in record.getMessage()
+        ]
+        assert len(warned) == 1
+
+    def test_the_managed_store_is_scanned_where_the_path_rules_refuse(
+        self, hub, tmp_path, monkeypatch
+    ):
+        """It sits beside the server config, which the operator may keep under a
+        refused prefix such as ``/etc``; PixlStash chose that path, not a
+        request."""
+        store = ensure_managed_folder(hub, str(tmp_path))
+        monkeypatch.setattr(
+            reference_folder_validator, "_RESOLVED_ALIASES", frozenset()
+        )
+        monkeypatch.setattr(
+            reference_folder_validator,
+            "_get_blocklist",
+            lambda: frozenset({os.path.realpath(tmp_path)}),
+        )
+        watcher = _FakeWatcher()
+
+        task = self._finder(hub, watcher).find_task()
+
+        assert task.folder_id == store["id"]
+        assert watcher.watched == {store["id"]: str(tmp_path / "models")}
 
     def test_the_managed_store_is_walked_not_redeclared(self, hub, tmp_path):
         """It shares PixlStash's owner with the declared roots but holds plain

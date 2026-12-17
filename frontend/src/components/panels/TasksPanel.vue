@@ -672,7 +672,7 @@
                   :readonly="Boolean(busy)"
                   :class="{ 'tm-offer-refused': Boolean(busy) }"
                   @enter="saveAsNew(run.offer)"
-                  @keydown.esc="backFromName(run.offer)"
+                  @keydown.esc="!isImeKey($event) && backFromName(run.offer)"
                   @keydown.stop
                 />
                 <div class="tm-offer-acts">
@@ -822,6 +822,7 @@ import AppInput from "../widgets/AppInput.vue";
 import ComfyuiIcon from "../widgets/ComfyuiIcon.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import RunAnywayDialog from "./RunAnywayDialog.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const root = ref(null);
 
@@ -1509,10 +1510,9 @@ async function landed(offer, note, saved, savedAs = "") {
   await nextTick();
   doneLine.value?.focus?.();
   // No line to say it on: the tab was closed while the save was out. What was
-  // not kept is said this once and shows nowhere else, so a notice carries
-  // it, and stays until it is dismissed.
+  // not kept is said this once and shows nowhere else, so a notice carries it.
   if (!doneLine.value && doneLost.value) {
-    useNoticeStore().warning(`${note} ${doneLost.value}`, { timeout: 0 });
+    useNoticeStore().warning(`${note} ${doneLost.value}`);
   }
 }
 
@@ -1720,6 +1720,7 @@ const tmLabelMap = {
   workflows_carded: "Workflow cards",
   training_previews_scored: "Training preview faces",
   text_score: "Text score",
+  smart_scored: "Smart score",
   text_read: "Text in pictures",
   object_detection: "Object detection",
 };
@@ -1762,7 +1763,7 @@ function barWidth(run) {
 function tmFormatProgress(snapshot) {
   const current = Number(snapshot?.current || 0);
   const total = Number(snapshot?.total || 0);
-  if (!total) return `${current}`;
+  if (!total) return current ? `${current}` : "";
   return `${current} / ${total}`;
 }
 

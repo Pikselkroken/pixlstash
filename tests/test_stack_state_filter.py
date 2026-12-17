@@ -306,6 +306,9 @@ def test_stack_state_counts_match_the_stream():
             params = f"&stack_state={state}"
             assert _count(client, params) == len(_stream_ids(client, params)), state
         assert _count(client) == len(_stream_ids(client))
+        # The No character view counts in a branch of its own.
+        params = "&character_id=UNASSIGNED"
+        assert _count(client, params) == len(_stream_ids(client, params)) == 4
     finally:
         server.close()
         tmp.cleanup()

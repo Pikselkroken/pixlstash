@@ -9,16 +9,33 @@ import time
 import unicodedata
 import zipfile
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
+from pixlstash.db_models import Face, Picture
 from pixlstash.server import Server
+from pixlstash.services import share_service
+from pixlstash.utils.image_processing.image_utils import (
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
+from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
-    _safe_archive_stem,
+    ExportUtils,
+    safe_archive_stem,
     _unique_export_stem,
 )
-from tests.utils import upload_pictures_and_wait
+from tests.utils import (
+    API_PREFIX,
+    bearer_client,
+    mint_read_token,
+    quiesce_background_work,
+    upload_pictures_and_wait,
+)
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -94,6 +111,43 @@ def test_pictures_export_produces_valid_zip():
         gc.collect()
 
 
+def test_an_export_nobody_downloads_is_dropped_with_its_zip_by_a_later_export():
+    """A ZIP export that ended long ago and was never downloaded is forgotten,
+    and its file removed, when the next export starts. One that has just ended
+    can still be downloaded."""
+    from tests.utils import API_PREFIX
+
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client)
+        task_ids = []
+        for _ in range(2):
+            resp = client.get("/pictures/export")
+            assert resp.status_code == 200, resp.text
+            task_ids.append(resp.json()["task_id"])
+            _wait_for_export(client, task_ids[-1])
+        abandoned, recent = task_ids
+        abandoned_dir = server.export_tasks[abandoned]["private_dir"]
+        assert os.path.isdir(abandoned_dir)
+        server.export_tasks[abandoned]["ended_epoch_ms"] -= 2 * 3600 * 1000
+
+        resp = client.get("/pictures/export")
+        assert resp.status_code == 200, resp.text
+        _wait_for_export(client, resp.json()["task_id"])
+
+        resp = client.get(
+            f"{API_PREFIX}/pictures/export/status", params={"task_id": abandoned}
+        )
+        assert resp.status_code == 404, resp.text
+        assert not os.path.lexists(abandoned_dir)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{recent}")
+        assert resp.status_code == 200, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 def test_project_export_produces_valid_zip():
     temp_dir, client, server = _setup()
     try:
@@ -113,6 +167,391 @@ def test_project_export_produces_valid_zip():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+def _exported_pictures(client, project_id):
+    """The picture members of a ZIP export and of a project export, by export."""
+    from tests.utils import API_PREFIX
+
+    resp = client.get(
+        f"{API_PREFIX}/pictures/export",
+        params={"keep_generation_data": "true", "caption_mode": "none"},
+    )
+    assert resp.status_code == 200, resp.text
+    task_id = resp.json()["task_id"]
+    _wait_for_export(client, task_id)
+    resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        (zip_member,) = [zf.read(n) for n in zf.namelist()]
+    resp = client.get(f"{API_PREFIX}/projects/{project_id}/export")
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+        (project_member,) = [zf.read(n) for n in zf.namelist() if "/pictures/" in n]
+    return {"zip": zip_member, "project": project_member}
+
+
+def _project_holding(client, pid) -> int:
+    """A project whose one set holds picture *pid*."""
+    from tests.utils import API_PREFIX
+
+    resp = client.post(f"{API_PREFIX}/picture_sets", json={"name": "S"})
+    set_id = resp.json()["picture_set"]["id"]
+    resp = client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{pid}")
+    assert resp.status_code == 200, resp.text
+    project_id = client.post(f"{API_PREFIX}/projects", json={"name": "P"}).json()["id"]
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_id": project_id}
+    )
+    assert resp.status_code == 200, resp.text
+    return project_id
+
+
+def _pixels(data: bytes) -> bytes:
+    with Image.open(BytesIO(data)) as img:
+        return img.convert("RGBA").tobytes()
+
+
+def _upload_cut_out(client) -> int:
+    """A picture whose bottom-right corner, where the watermark goes, is transparent."""
+    img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    img.paste((200, 40, 40, 255), (0, 0, 256, 256))
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    result = upload_pictures_and_wait(
+        client, [("file", ("cut-out.png", buf, "image/png"))]
+    )
+    assert result["status"] == "completed"
+    return result["results"][0]["picture_id"]
+
+
+@pytest.mark.parametrize("picture", ["photo", "cut-out"])
+def test_a_watermark_token_exports_its_pictures_watermarked(picture):
+    """A token marked "watermark" exports what the picture route serves it,
+    and a transparent corner does not hide the watermark; without the mark,
+    and for the owner, an export carries the original."""
+    from tests.utils import API_PREFIX
+
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client) if picture == "photo" else _upload_cut_out(client)
+        project_id = _project_holding(client, pid)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        plain = bearer_client(
+            server,
+            mint_read_token(client, "plain", watermark=False, strip_metadata=False),
+        )
+
+        served = _pixels(marked.get(f"{API_PREFIX}/pictures/{pid}.png").content)
+        assert served != _pixels(original)
+        exported = _exported_pictures(marked, project_id)
+        assert {k: _pixels(v) == served for k, v in exported.items()} == {
+            "zip": True,
+            "project": True,
+        }
+
+        for who in (client, plain):
+            exported = _exported_pictures(who, project_id)
+            assert {k: v == original for k, v in exported.items()} == {
+                "zip": True,
+                "project": True,
+            }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_watermark_token_is_refused_both_exports_when_no_watermark_is_available(
+    monkeypatch,
+):
+    """With no custom watermark and no bundled Watermark.png, a token marked
+    "watermark" gets neither export rather than the originals; the owner still
+    exports them."""
+    from tests.utils import API_PREFIX
+
+    monkeypatch.setattr(share_service, "get_default_watermark_bytes", lambda: None)
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        project_id = _project_holding(client, pid)
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+
+        resp = marked.get(
+            f"{API_PREFIX}/pictures/export",
+            params={"keep_generation_data": "true", "caption_mode": "none"},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        deadline = time.time() + 30
+        while (
+            status := marked.get(
+                f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
+            ).json()["status"]
+        ) == "in_progress" and time.time() < deadline:
+            time.sleep(0.2)
+        refused = {
+            "zip": status,
+            "project": marked.get(
+                f"{API_PREFIX}/projects/{project_id}/export"
+            ).status_code,
+        }
+        assert refused == {"zip": "failed", "project": 503}
+
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        exported = _exported_pictures(client, project_id)
+        assert {k: v == original for k, v in exported.items()} == {
+            "zip": True,
+            "project": True,
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_watermarked_picture_or_share_link_is_refused_when_no_watermark_is_available(
+    monkeypatch,
+):
+    """The exports' siblings: with no watermark available at all, the picture
+    route and the share link answer a watermark token or link with a 503
+    rather than the original; without the watermark both serve the original."""
+    from tests.utils import API_PREFIX
+
+    monkeypatch.setattr(watermark_utils, "get_default_watermark_bytes", lambda: None)
+    monkeypatch.setattr(share_service, "get_default_watermark_bytes", lambda: None)
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        served = {}
+        for wm in (True, False):
+            token = mint_read_token(
+                client, f"token {wm}", watermark=wm, strip_metadata=False
+            )
+            link = mint_read_token(
+                client,
+                f"link {wm}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=wm,
+                strip_metadata=False,
+            )
+            responses = {
+                "picture": bearer_client(server, token).get(
+                    f"{API_PREFIX}/pictures/{pid}.png"
+                ),
+                # Absolute, so the conftest leaves the path unprefixed.
+                "share link": TestClient(server.api).get(
+                    f"http://testserver/share/{link}.png"
+                ),
+            }
+            served[wm] = {
+                k: r.status_code if r.status_code != 200 else r.content == original
+                for k, r in responses.items()
+            }
+        assert served == {
+            True: {"picture": 503, "share link": 503},
+            False: {"picture": True, "share link": True},
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_share_link_sends_a_photo_stored_on_its_side_upright():
+    """A rotate writes only the EXIF orientation, which a browser applies to a
+    JPEG and to no other format, so a link to a rotated PNG is sent turned,
+    with or without a watermark, and keeps its text chunks."""
+    temp_dir, client, server = _setup()
+    try:
+        text = PngInfo()
+        text.add_text("Description", "kept")
+        buf = BytesIO()
+        Image.new("RGB", (40, 20), (255, 0, 0)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("wide.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        r = client.post(
+            f"{API_PREFIX}/pictures/rotate",
+            json={"picture_ids": [pid], "direction": "cw"},
+        )
+        assert r.json()["rotated_picture_ids"] == [pid], r.text
+
+        served = {}
+        for wm in (False, True):
+            link = mint_read_token(
+                client,
+                f"link {wm}",
+                resource_type="picture",
+                resource_id=pid,
+                watermark=wm,
+                strip_metadata=False,
+            )
+            r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+            assert r.status_code == 200, r.text
+            with Image.open(BytesIO(r.content)) as shown:
+                served[wm] = (shown.size, shown.text.get("Description"))
+        assert served == {False: ((20, 40), "kept"), True: ((20, 40), "kept")}
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_share_link_keeps_the_text_exif_chunk_of_a_png_it_turns():
+    """Pillow hands a tEXt chunk keyed ``exif`` over as bytes, not text."""
+    temp_dir, client, server = _setup()
+    try:
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif[0x0110] = "PixlCam 9000"  # Model
+        text = PngInfo()
+        text.add_text("exif", exif.tobytes())
+        buf = BytesIO()
+        Image.new("RGB", (40, 20)).save(buf, format="PNG", pnginfo=text)
+        result = upload_pictures_and_wait(
+            client, [("file", ("exif-text.png", buf.getvalue(), "image/png"))]
+        )
+        assert result["status"] == "completed"
+        pid = result["results"][0]["picture_id"]
+        link = mint_read_token(
+            client,
+            "link",
+            resource_type="picture",
+            resource_id=pid,
+            strip_metadata=False,
+        )
+
+        r = TestClient(server.api).get(f"http://testserver/share/{link}.png")
+        assert r.status_code == 200, r.text
+        with Image.open(BytesIO(r.content)) as shown:
+            assert (shown.size, shown.getexif().get(0x0110)) == (
+                (20, 40),
+                "PixlCam 9000",
+            )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+@pytest.mark.parametrize("watermark", ["missing", "available"])
+def test_an_unmarked_cached_render_is_never_served_to_a_watermark_token(
+    monkeypatch, watermark
+):
+    """A server once missing its watermark wrote the original's pixels into the
+    watermark cache. A watermark token is refused while the watermark is still
+    missing, and gets a freshly marked render once it is back - never the
+    unmarked file. The owner still gets the original."""
+    from tests.utils import API_PREFIX
+
+    if watermark == "missing":
+        monkeypatch.setattr(
+            watermark_utils, "get_default_watermark_bytes", lambda: None
+        )
+    temp_dir, client, server = _setup()
+    try:
+        pid = _upload_picture(client)
+        original = client.get(f"{API_PREFIX}/pictures/{pid}.png").content
+        pic = server.vault.db.run_immediate_read_task(
+            lambda session: Picture.find(session, id=pid)
+        )[0]
+        stem, ext = os.path.splitext(
+            ImageUtils.resolve_picture_path(server.vault.image_root, pic.file_path)
+        )
+        # The suffix used before the fix, and with no watermark even today's.
+        suffixes = ["_watermarked"]
+        if watermark == "missing":
+            suffixes.append(WATERMARK_CACHE_SUFFIX)
+        for suffix in suffixes:
+            planted = f"{stem}{suffix}{ext}"
+            with open(planted, "wb") as f:
+                f.write(original)
+            future = time.time() + 60
+            os.utime(planted, (future, future))
+
+        marked = bearer_client(server, mint_read_token(client, "wm", watermark=True))
+        resp = marked.get(f"{API_PREFIX}/pictures/{pid}.png")
+        if watermark == "missing":
+            assert resp.status_code == 503
+        else:
+            assert resp.status_code == 200
+            assert _pixels(resp.content) != _pixels(original)
+        assert client.get(f"{API_PREFIX}/pictures/{pid}.png").content == original
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
+    """Face boxes are on the picture as shown, so a photo stored on its side
+    is turned upright before its faces are cut out of it."""
+    # As shown: a red top-left quarter on blue. Stored a quarter turn back,
+    # with EXIF 6 to turn it upright again.
+    shown = Image.new("RGB", (80, 80), "blue")
+    shown.paste("red", (0, 0, 40, 40))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    shown.transpose(Image.Transpose.ROTATE_90).save(tmp_path / "side.png", exif=exif)
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FACE,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 1.0,
+    }
+    face = SimpleNamespace(id=1, face_index=0, frame_index=0, bbox=[0, 0, 40, 40])
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            library_picture_path=lambda stored: str(tmp_path / stored)
+        )
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path="side.png")],
+        params,
+        {7: [face]},
+        {},
+        {},
+    )
+
+    with Image.open(BytesIO(members["image_00001_face_001.png"])) as crop:
+        assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
+
+
+def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
+    """Detection boxes are on the picture as shown, so the sidecars give the
+    shown size and normalise the boxes by it."""
+    # Stored 2000x1000 with EXIF 6: shown 1000 wide and 2000 tall.
+    pic = SimpleNamespace(width=2000, height=1000, orientation=6, format="JPEG")
+    dets = [SimpleNamespace(bbox=[0, 0, 250, 1000], label="dog", score=None)]
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        ExportUtils._write_detection_sidecar(zf, "coco", "coco.jpg", pic, dets, 1.0)
+        ExportUtils._write_ideogram_sidecar(zf, "ideogram", pic, dets, None)
+
+    with zipfile.ZipFile(buf) as zf:
+        coco = json.loads(zf.read("coco.json"))
+        ideogram = json.loads(zf.read("ideogram.json"))
+    elements = ideogram["compositional_deconstruction"]["elements"]
+    assert (coco["width"], coco["height"]) == (1000, 2000)
+    # [ymin, xmin, ymax, xmax] on a 0-1000 grid of the shown picture.
+    assert elements[0]["bbox"] == [0, 0, 500, 250]
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +580,7 @@ def test_safe_archive_stem_cannot_escape(hostile):
     as a zip member name when exporting with original names. A member name is a
     relative path to the extracting tool, so traversal in it writes outside the
     recipient's extraction directory."""
-    out = _safe_archive_stem(hostile, "fallback")
+    out = safe_archive_stem(hostile, "fallback")
     assert "/" not in out and "\\" not in out
     assert not out.startswith(".")
     assert out not in ("", ".", "..")
@@ -152,10 +591,10 @@ def test_safe_archive_stem_cannot_escape(hostile):
 
 def test_safe_archive_stem_preserves_legitimate_names():
     """Over-sanitising is its own regression: non-ASCII names must survive."""
-    assert _safe_archive_stem("holiday_photo", "fb") == "holiday_photo"
-    assert _safe_archive_stem("café shot", "fb") == "café shot"
-    assert _safe_archive_stem("日本語", "fb") == "日本語"
-    assert _safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
+    assert safe_archive_stem("holiday_photo", "fb") == "holiday_photo"
+    assert safe_archive_stem("café shot", "fb") == "café shot"
+    assert safe_archive_stem("日本語", "fb") == "日本語"
+    assert safe_archive_stem("a-b_c.1", "fb") == "a-b_c.1"
 
 
 # The MS-DOS device names Win32 resolves ahead of the filesystem. Only the
@@ -176,18 +615,18 @@ def test_safe_archive_stem_rewrites_windows_device_names(device):
     what the Windows shards then prove is sufficient.
     """
     for spelling in (device, device.lower(), device.title()):
-        assert _safe_archive_stem(spelling, "fallback") == f"{spelling}_"
+        assert safe_archive_stem(spelling, "fallback") == f"{spelling}_"
         # An extension does not rescue the name - Win32 compares up to the
         # first dot - so the rewrite has to land on that first segment.
-        assert _safe_archive_stem(f"{spelling}.tar", "fallback") == f"{spelling}_.tar"
+        assert safe_archive_stem(f"{spelling}.tar", "fallback") == f"{spelling}_.tar"
         # Trailing dots and spaces are stripped before the comparison.
-        assert _safe_archive_stem(f"{spelling}. ", "fallback") == f"{spelling}_"
-        assert _safe_archive_stem(f"{spelling} .tar", "fallback") == f"{spelling}_.tar"
+        assert safe_archive_stem(f"{spelling}. ", "fallback") == f"{spelling}_"
+        assert safe_archive_stem(f"{spelling} .tar", "fallback") == f"{spelling}_.tar"
     # Not a device, and must not be mangled: the name only matches whole.
-    assert _safe_archive_stem(f"{device}sole", "fb") == f"{device}sole"
-    assert _safe_archive_stem(f"my {device}", "fb") == f"my {device}"
+    assert safe_archive_stem(f"{device}sole", "fb") == f"{device}sole"
+    assert safe_archive_stem(f"my {device}", "fb") == f"my {device}"
     # An extension is never the reserved part: `report.aux` is an ordinary file.
-    assert _safe_archive_stem(device, "fb", is_extension=True) == device
+    assert safe_archive_stem(device, "fb", is_extension=True) == device
 
 
 @pytest.mark.skipif(
@@ -216,7 +655,7 @@ def test_windows_really_loses_a_device_named_member_and_keeps_the_rewrite(
         "reserved device name here and does not belong in WINDOWS_DEVICE_NAMES."
     )
 
-    rewritten = _safe_archive_stem(device, "fallback")
+    rewritten = safe_archive_stem(device, "fallback")
     (tmp_path / f"{rewritten}.jpg").write_bytes(b"picture")
     assert f"{rewritten}.jpg" in os.listdir(tmp_path)
 
@@ -290,9 +729,8 @@ def test_export_status_unknown_task_returns_404():
         temp_dir.cleanup()
 
 
-def _exported_stems(client, params):
-    from tests.utils import API_PREFIX
-
+def _archive_names(client, params):
+    """The export's file names, in the archive's order."""
     resp = client.get(
         "/pictures/export",
         params=params + [("caption_mode", "none"), ("use_original_file_names", "true")],
@@ -303,7 +741,171 @@ def _exported_stems(client, params):
     resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
     assert resp.status_code == 200
     with zipfile.ZipFile(BytesIO(resp.content)) as zf:
-        return sorted(os.path.splitext(n)[0] for n in zf.namelist())
+        return zf.namelist()
+
+
+def _exported_stems(client, params):
+    return sorted(os.path.splitext(n)[0] for n in _archive_names(client, params))
+
+
+def test_a_search_view_exports_the_pictures_the_search_returns(monkeypatch):
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        lighthouse = _upload_picture(client, "Bad1.png")
+        whale = _upload_picture(client, "Bad2.png")
+        stems = {lighthouse: "Bad1", whale: "Bad2"}
+        tags = {
+            lighthouse: ["lighthouse", "cliff", "fog", "outdoors", "no_humans"],
+            # A weak tag match for "lighthouse", under the tag floor.
+            whale: ["whale", "ocean", "water", "splash", "outdoors", "no_humans"],
+        }
+        for picture_id, picture_tags in tags.items():
+            for tag in picture_tags:
+                resp = client.post(f"/pictures/{picture_id}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+
+        resp = client.get("/pictures/search", params={"query": "lighthouse"})
+        assert resp.status_code == 200, resp.text
+        searched = [row["id"] for row in resp.json()]
+        assert searched == [lighthouse]
+        assert _exported_stems(client, [("query", "lighthouse")]) == sorted(
+            stems[picture_id] for picture_id in searched
+        )
+
+        # An export by ``id=`` does not list, so the view's filter, sort and
+        # flags it carries are not read and not refused. A search export reads
+        # them through the search (#3048), so a malformed one is refused.
+        unread = [
+            ("favourite", "maybe"),
+            ("set_mode", "maybe"),
+            ("sort", "maybe"),
+            ("descending", "maybe"),
+            ("min_score", "abc"),
+        ]
+        assert _exported_stems(client, [("id", lighthouse)] + unread) == ["Bad1"]
+        for malformed in unread:
+            resp = client.get(
+                "/pictures/export", params=[("query", "lighthouse"), malformed]
+            )
+            assert resp.status_code in (400, 422), (malformed, resp.text)
+        # The search answers a likeness sort with no reference, unsorted, so a
+        # search export takes it too rather than refusing what the grid shows.
+        likeness = [("query", "lighthouse"), ("sort", "CHARACTER_LIKENESS")]
+        resp = client.get("/pictures/search", params=likeness)
+        assert [row["id"] for row in resp.json()] == [lighthouse], resp.text
+        assert _exported_stems(client, likeness) == ["Bad1"]
+        # Every export reads only_deleted, so a malformed one is still refused.
+        for scope in ([("id", lighthouse)], [("query", "lighthouse")]):
+            resp = client.get(
+                "/pictures/export", params=scope + [("only_deleted", "maybe")]
+            )
+            assert (resp.status_code, resp.json().get("detail")) == (
+                422,
+                "Invalid boolean 'maybe'",
+            ), scope
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_search_view_in_a_set_person_project_or_filter_exports_what_search_returns(
+    monkeypatch,
+):
+    temp_dir, client, server = _setup()
+    try:
+        # No query embeddings: the tags alone decide what answers.
+        monkeypatch.setattr(server.vault, "generate_text_embedding", lambda q: None)
+        monkeypatch.setattr(
+            server.vault, "generate_clip_text_embedding", lambda q: None
+        )
+        files = ["Bad1.png", "Bad2.png", "Reference1.png", "Reference2.png"]
+        ids = [_upload_picture(client, name) for name in files]
+        # The background smart scorer would fill in the smart scores the
+        # "smart score" view relies on being unset.
+        quiesce_background_work(server)
+        stems = {pid: os.path.splitext(name)[0] for pid, name in zip(ids, files)}
+        scored, in_person, in_library, unmatched = ids
+        for pid in (scored, in_person, in_library):
+            for tag in ["lighthouse", "cliff", "fog", "outdoors"]:
+                resp = client.post(f"/pictures/{pid}/tags", json={"tag": tag})
+                assert resp.status_code == 200, resp.text
+        for tag in ["whale", "ocean", "water", "splash"]:
+            resp = client.post(f"/pictures/{unmatched}/tags", json={"tag": tag})
+            assert resp.status_code == 200, resp.text
+
+        # A set of two matches and the picture that does not match.
+        set_id = client.post("/picture_sets", json={"name": "Coast"}).json()[
+            "picture_set"
+        ]["id"]
+        for pid in (scored, in_person, unmatched):
+            resp = client.post(f"/picture_sets/{set_id}/members/{pid}")
+            assert resp.status_code == 200, resp.text
+        project_id = _project_holding(client, scored)
+        resp = client.patch(f"/pictures/{scored}", json={"score": 5})
+        assert resp.status_code == 200, resp.text
+        resp = client.patch(f"/pictures/{in_person}", json={"score": 2})
+        assert resp.status_code == 200, resp.text
+        char_id = client.post("/characters", json={"name": "Keeper"}).json()[
+            "character"
+        ]["id"]
+
+        def link_face(session):
+            # face_index away from 0, clear of an asynchronously detected face.
+            session.add(
+                Face(
+                    picture_id=in_person,
+                    frame_index=0,
+                    face_index=5,
+                    character_id=char_id,
+                    bbox=[0, 0, 64, 64],
+                )
+            )
+            session.commit()
+
+        server.vault.db.run_task(link_face)
+
+        def score_smartly(session):
+            session.get(Picture, in_library).smart_score = 4.5
+            session.commit()
+
+        server.vault.db.run_task(score_smartly)
+
+        # Each view, and what its search answers. Before #3048 the set view
+        # exported the whole set and the rest exported all three matches.
+        views = {
+            "set": ([("set_id", set_id)], [scored, in_person]),
+            "person": ([("character_id", char_id)], [in_person]),
+            "project": ([("project_id", project_id)], [scored]),
+            "min score": ([("min_score", 3)], [scored]),
+            "max score": ([("max_score", 4)], [in_person]),
+            # With a range, unscored adds the unrated to it, also once sorted.
+            "max score or unscored, sorted": (
+                [("max_score", 4), ("unscored", 1), ("sort", "DATE")],
+                [in_person, in_library],
+            ),
+            "smart score": ([("smart_score_bucket", "4-5")], [in_library]),
+            # Bad2.png is 1792x2304, the only one of 4 megapixels or more.
+            "resolution": ([("resolution_bucket", "4-8mp")], [in_person]),
+        }
+        for name, (view, expected) in views.items():
+            params = [("query", "lighthouse")] + view
+            resp = client.get("/pictures/search", params=params)
+            assert resp.status_code == 200, (name, resp.text)
+            searched = sorted(row["id"] for row in resp.json())
+            assert searched == sorted(expected), name
+            assert _exported_stems(client, params) == sorted(
+                stems[pid] for pid in searched
+            ), name
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
 
 
 def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
@@ -313,6 +915,12 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         member = _upload_picture(client, "Bad2.png")
         loose = _upload_picture(client, "Reference1.png")
         resp = client.post("/stacks", json={"picture_ids": [cover, member]})
+        assert resp.status_code == 200, resp.text
+        # A new stack sorts by the default cover order (#3318), which picks
+        # either of these by size and date; Make cover pins the one this test
+        # names, as a person choosing the cover would.
+        stack_id = resp.json()["id"]
+        resp = client.patch(f"/stacks/{stack_id}/members/{cover}", json={"position": 0})
         assert resp.status_code == 200, resp.text
         # The grid sends a collapsed stack as its cover's id alone.
         selection = [("id", cover)]
@@ -327,6 +935,16 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         assert _exported_stems(client, selection) == ["Bad1"]
         assert _exported_stems(client, whole) == ["Bad1", "Bad2", "Reference1"]
         assert _exported_stems(client, selection + whole) == ["Bad1", "Bad2"]
+        # The archive keeps the order the selection names, a cover in its
+        # stack's place; ``Picture.find`` answers in database order.
+        assert _archive_names(client, [("id", loose), ("id", cover)]) == [
+            "Reference1.png",
+            "Bad1.png",
+        ]
+        assert _archive_names(client, [("id", cover), ("id", loose)]) == [
+            "Bad1.png",
+            "Reference1.png",
+        ]
 
         # A whole set view exports what the grid shows: its filters apply.
         resp = client.patch(f"/pictures/{cover}", json={"score": 4})
@@ -344,6 +962,95 @@ def test_pictures_export_takes_stack_covers_unless_asked_for_whole_stacks():
         assert _exported_stems(client, in_set) == ["Bad1", "Reference1"]
         assert _exported_stems(client, in_set + rated) == ["Bad1"]
         assert _exported_stems(client, in_set + rated + whole) == ["Bad1", "Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_selection_in_the_scrapheap_exports_the_selected_pictures():
+    """A selection names its pictures with ``id=`` alone, without the
+    Scrapheap view's ``character_id``; the named pictures are exported whether
+    or not they are in the Scrapheap, and a token still gets only its grant."""
+    temp_dir, client, server = _setup()
+    try:
+        live = _upload_picture(client, "Bad1.png")
+        binned = _upload_picture(client, "Bad2.png")
+        assert client.delete(f"/pictures/{binned}").status_code == 200
+        selection = [("id", live), ("id", binned)]
+
+        assert _exported_stems(client, selection) == ["Bad1", "Bad2"]
+
+        resp = client.post("/picture_sets", json={"name": "Shared"})
+        assert resp.status_code == 200, resp.text
+        set_id = resp.json()["picture_set"]["id"]
+        resp = client.post(
+            f"/picture_sets/{set_id}/members", json={"picture_ids": [live]}
+        )
+        assert resp.status_code == 200, resp.text
+        token = mint_read_token(
+            client, "set link", resource_type="picture_set", resource_id=set_id
+        )
+
+        assert _exported_stems(bearer_client(server, token), selection) == ["Bad1"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_whole_stack_export_stays_on_its_pictures_side_of_the_scrapheap():
+    """With ``include_stack_members`` a binned picture brings its binned stack
+    members and a live one its live members, never the other side's."""
+    temp_dir, client, server = _setup()
+    try:
+        live = _upload_picture(client, "Bad1.png")
+        binned = _upload_picture(client, "Bad2.png")
+        resp = client.post("/stacks", json={"picture_ids": [live, binned]})
+        assert resp.status_code == 200, resp.text
+        assert client.delete(f"/pictures/{binned}").status_code == 200
+        whole = [("include_stack_members", "true")]
+
+        assert _exported_stems(client, [("id", binned)] + whole) == ["Bad2"]
+        assert _exported_stems(client, [("id", live)] + whole) == ["Bad1"]
+        assert _exported_stems(client, [("only_deleted", "true")] + whole) == ["Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_the_whole_scrapheap_view_exports_its_pictures():
+    """With nothing selected the grid exports its view, which the Scrapheap
+    names with ``only_deleted=true``."""
+    temp_dir, client, server = _setup()
+    try:
+        _upload_picture(client, "Bad1.png")
+        binned = _upload_picture(client, "Bad2.png")
+        assert client.delete(f"/pictures/{binned}").status_code == 200
+
+        assert _exported_stems(client, [("only_deleted", "true")]) == ["Bad2"]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_binned_stack_exports_each_binned_picture():
+    """The Scrapheap lists every binned picture on its own, never a stack's
+    cover alone, so an export without whole stacks takes each one."""
+    temp_dir, client, server = _setup()
+    try:
+        first = _upload_picture(client, "Bad1.png")
+        second = _upload_picture(client, "Bad2.png")
+        resp = client.post("/stacks", json={"picture_ids": [first, second]})
+        assert resp.status_code == 200, resp.text
+        for picture_id in (first, second):
+            assert client.delete(f"/pictures/{picture_id}").status_code == 200
+        selection = [("id", first), ("id", second)]
+
+        assert _exported_stems(client, selection) == ["Bad1", "Bad2"]
+        assert _exported_stems(client, [("only_deleted", "true")]) == ["Bad1", "Bad2"]
     finally:
         server.close()
         temp_dir.cleanup()

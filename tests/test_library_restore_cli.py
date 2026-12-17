@@ -18,6 +18,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import tarfile
@@ -35,8 +36,11 @@ from pixlstash.db_models.user_token import UserToken
 from pixlstash.hub.engine import HubEngine
 from pixlstash.hub.db import HubDatabase
 from pixlstash.hub.registry import VAULT_FILENAME, LibraryRegistry
-from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
-from pixlstash.services.library_restore_service import SERVER_CONFIG_FILENAME
+from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
+from pixlstash.services.library_restore_service import (
+    SERVER_CONFIG_FILENAME,
+    plan_restore,
+)
 
 _VAULT_SCHEMA = (
     "CREATE TABLE picture (id INTEGER PRIMARY KEY, file_path TEXT)",
@@ -250,6 +254,7 @@ def test_a_restored_hub_runs_the_set_and_person_link_reset_again(temp_root, caps
     with open(config_path) as handle:
         config = json.load(handle)
     config[SHARE_LINK_RESET_KEY] = [library_uuid]
+    config[RETIRED_RENDER_SWEEP_KEY] = [library_uuid]
     with open(config_path, "w") as handle:
         json.dump(config, handle)
     archive = os.path.join(temp_root, "reset-marker.tar.zst")
@@ -260,6 +265,7 @@ def test_a_restored_hub_runs_the_set_and_person_link_reset_again(temp_root, caps
     with open(config_path) as handle:
         restored_config = json.load(handle)
     assert SHARE_LINK_RESET_KEY not in restored_config
+    assert RETIRED_RENDER_SWEEP_KEY not in restored_config
     assert restored_config["port"] == 9999, "the machine's settings are kept"
 
     restored_uuid = _active_library(source["hub_path"]).uuid
@@ -514,6 +520,76 @@ def test_declining_the_prompt_changes_nothing(temp_root, capsys, monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    "damage", ["bad-header", "cut-short", "zeroed-header", "zeroed-tail"]
+)
+def test_a_damaged_archive_is_refused_rather_than_partly_restored(
+    temp_root, capsys, damage
+):
+    """Past the first member, tarfile ends the member list quietly at a damaged
+    header, where a file cut short between members ends, or at an all-zero
+    block, which it reads as the end-of-archive marker. Taken for the end of
+    the archive, that restored the pictures before it and exited 0."""
+    source = _install(temp_root, f"damaged-{damage}")
+    archive = os.path.join(temp_root, f"damaged-{damage}.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, archive, "--no-compress"]) == 0
+    with tarfile.open(archive) as tar:
+        pictures = [m for m in tar.getmembers() if m.name.startswith("images/")]
+    offset = pictures[-1].offset  # where the last picture's header starts
+    with open(archive, "r+b") as handle:
+        if damage == "bad-header":
+            handle.seek(offset + 148)  # the header's checksum field
+            digit = handle.read(1)[0]
+            handle.seek(offset + 148)
+            handle.write(bytes([digit ^ 1]))
+        elif damage == "cut-short":
+            handle.truncate(offset)
+        elif damage == "zeroed-header":
+            handle.seek(offset)
+            handle.write(bytes(tarfile.BLOCKSIZE))
+        else:
+            # Longer than any end-of-archive padding, as when a file was
+            # allocated in full and the end of it never written.
+            handle.seek(offset)
+            handle.write(bytes(2 * tarfile.RECORDSIZE))
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, f"damaged-{damage}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
+def test_a_compressed_archive_with_a_changed_byte_is_refused(temp_root, capsys):
+    """Tar keeps no checksum of a file's contents, so a byte changed inside a
+    picture restored that picture wrong and exited 0."""
+    source = _install(temp_root, "corrupted")
+    picture = os.urandom(64 * 1024)
+    with open(os.path.join(source["library_dir"], "picture-1.jpg"), "wb") as fh:
+        fh.write(picture)
+    archive = os.path.join(temp_root, "corrupted.tar.zst")
+    assert _backup(source, archive) == 0
+    with open(archive, "rb") as fh:
+        data = bytearray(fh.read())
+    # Random bytes do not compress, so zstd stores them as they are.
+    at = data.find(picture[32768:32832])
+    assert at > 0, "zstd no longer stores incompressible bytes as they are"
+    data[at] ^= 1
+    with open(archive, "wb") as fh:
+        fh.write(data)
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, "corrupted-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
 def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
     """A foreign tar is refused whole rather than partially unpacked."""
     source = _install(temp_root, "foreign")
@@ -527,6 +603,205 @@ def test_restore_refuses_an_archive_it_did_not_write(temp_root, capsys):
     destination = os.path.join(temp_root, "foreign-restored")
     assert _restore(source, archive, destination) == 1
     assert "not a PixlStash backup" in capsys.readouterr().err
+    assert not os.path.exists(destination)
+
+
+@pytest.mark.parametrize(
+    ("case", "manifest", "reason"),
+    [
+        ("no-uuid", b"{}", "without a library uuid"),
+        # Nested past the interpreter's recursion limit: json.load raises
+        # RecursionError, not a ValueError.
+        ("nested", b"[" * 100_000, "unreadable manifest.json"),
+        ("count", b'{"library_uuid": "u", "picture_count": "x"}', "malformed"),
+        ("huge", b'{"library_uuid": "u", "picture_count": 1e400}', "malformed"),
+        ("folders", b'{"library_uuid": "u", "reference_folders": 5}', "malformed"),
+        # A value of the wrong type is refused, not converted.
+        (
+            "text-count",
+            b'{"library_uuid": "u", "picture_count": "12"}',
+            "picture_count",
+        ),
+        (
+            "true-count",
+            b'{"library_uuid": "u", "picture_count": true}',
+            "picture_count",
+        ),
+        ("fraction", b'{"library_uuid": "u", "picture_count": 3.9}', "picture_count"),
+        ("negative", b'{"library_uuid": "u", "picture_count": -1}', "picture_count"),
+        (
+            "text-folders",
+            b'{"library_uuid": "u", "reference_folders": "abc"}',
+            "reference_folders",
+        ),
+        (
+            "folder-entry",
+            b'{"library_uuid": "u", "reference_folders": [5]}',
+            "reference_folders",
+        ),
+        (
+            "text-flag",
+            b'{"library_uuid": "u", "metadata_only": "false"}',
+            "metadata_only",
+        ),
+    ],
+)
+def test_a_refused_manifest_leaves_no_copy_of_the_hub_behind(
+    temp_root, capsys, monkeypatch, case, manifest, reason
+):
+    """The manifest is checked after the archive's hub.db, with its users and
+    tokens, is copied to a temporary directory; a refusal removes that copy."""
+    source = _install(temp_root, case)
+    system_tmp = os.path.join(temp_root, f"{case}-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    archive = os.path.join(temp_root, f"{case}.tar")
+    with tarfile.open(archive, "w") as tar:
+        for name, data in (("manifest.json", manifest), ("hub.db", b"hub")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    destination = os.path.join(temp_root, f"{case}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert reason in capsys.readouterr().err
+    assert [
+        entry
+        for entry in os.listdir(system_tmp)
+        if entry.startswith("pixlstash-restore-peek-")
+    ] == []
+
+
+def test_a_manifest_without_the_optional_fields_reads_their_defaults(temp_root):
+    """An absent picture count, folder list or metadata-only flag reads as 0,
+    [] and false rather than being refused."""
+    source = _install(temp_root, "defaults")
+    archive = os.path.join(temp_root, "defaults.tar")
+    manifest = b'{"library_uuid": "u"}'
+    with tarfile.open(archive, "w") as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+        tar.add(source["hub_path"], arcname="hub.db")
+
+    plan = plan_restore(
+        archive, os.path.join(temp_root, "defaults-restored"), source["hub_path"]
+    )
+    assert (plan.picture_count, plan.reference_folders, plan.metadata_only) == (
+        0,
+        [],
+        False,
+    )
+
+
+def test_an_interrupted_peek_leaves_no_copy_of_the_hub_behind(
+    temp_root, capsys, monkeypatch
+):
+    """Ctrl-C just after the peek copies the archive's hub.db raises
+    KeyboardInterrupt, which no refusal names; the copy goes all the same."""
+    source = _install(temp_root, "interrupted")
+    archive = os.path.join(temp_root, "interrupted.tar.zst")
+    assert _backup(source, archive) == 0
+    system_tmp = os.path.join(temp_root, "interrupted-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    copy = shutil.copyfileobj
+
+    def copy_then_interrupt_after_the_hub(src, dst, *args):
+        copy(src, dst, *args)
+        if dst.name.endswith("hub.db"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_then_interrupt_after_the_hub)
+    capsys.readouterr()
+    destination = os.path.join(temp_root, "interrupted-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Stopped." in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
+
+
+@pytest.mark.parametrize("case", ["peek", "unpack"])
+def test_an_archive_with_a_malformed_header_is_refused(
+    temp_root, capsys, monkeypatch, case
+):
+    """tarfile raises ValueError, not a TarError, on a malformed pax sparse
+    header, which escaped as a traceback whether met while peeking or while
+    unpacking."""
+    source = _install(temp_root, f"sparse-{case}")
+    system_tmp = os.path.join(temp_root, f"sparse-{case}-tmp")
+    os.makedirs(system_tmp)
+    monkeypatch.setattr(tempfile, "tempdir", system_tmp)
+    backup = os.path.join(temp_root, f"sparse-{case}-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+
+    bad = tarfile.TarInfo("images/bad.png")
+    bad.pax_headers = {"GNU.sparse.size": "x"}
+    archive = os.path.join(temp_root, f"sparse-{case}.tar")
+    with (
+        tarfile.open(backup) as good,
+        tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar,
+    ):
+        members = good.getmembers()
+        if case == "peek":
+            members.sort(key=lambda member: member.name != "hub.db")
+            members.insert(1, bad)
+        else:
+            members.append(bad)
+        for member in members:
+            tar.addfile(member, None if member is bad else good.extractfile(member))
+    capsys.readouterr()
+    scratch_before = _scratch_dirs(temp_root)
+
+    destination = os.path.join(temp_root, f"sparse-{case}-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "Could not read the archive" in capsys.readouterr().err
+    assert os.listdir(system_tmp) == []
+    assert _scratch_dirs(temp_root) == scratch_before
+    assert not os.path.exists(destination)
+
+
+def test_an_archive_with_a_damaged_hub_is_refused(temp_root, capsys):
+    """sqlite3 raises UnicodeDecodeError, not a DatabaseError, when its message
+    quotes schema text that is not UTF-8, so such a hub escaped as a traceback."""
+    source = _install(temp_root, "damaged-hub")
+    backup = os.path.join(temp_root, "damaged-hub-good.tar")
+    argv = ["--hub", source["hub_path"], "libraries", "backup", source["name"]]
+    assert main([*argv, backup, "--no-compress"]) == 0
+    hub_copy = os.path.join(temp_root, "damaged-hub.db")
+    with (
+        tarfile.open(backup) as good,
+        good.extractfile("hub.db") as src,
+        open(hub_copy, "wb") as dst,
+    ):
+        shutil.copyfileobj(src, dst)
+    conn = sqlite3.connect(hub_copy)
+    try:
+        conn.execute("PRAGMA writable_schema=ON")
+        conn.execute(
+            "UPDATE sqlite_master SET sql = sql || ' ' || CAST(x'd4' AS TEXT) "
+            "WHERE name = 'library'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    archive = os.path.join(temp_root, "damaged-hub.tar")
+    with (
+        tarfile.open(backup) as good,
+        tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar,
+        open(hub_copy, "rb") as damaged,
+    ):
+        for member in good.getmembers():
+            if member.name == "hub.db":
+                member.size = os.path.getsize(hub_copy)
+                tar.addfile(member, damaged)
+            else:
+                tar.addfile(member, good.extractfile(member))
+    capsys.readouterr()
+
+    destination = os.path.join(temp_root, "damaged-hub-restored")
+    assert _restore(source, archive, destination) == 1
+    assert "The archived hub is not readable" in capsys.readouterr().err
     assert not os.path.exists(destination)
 
 

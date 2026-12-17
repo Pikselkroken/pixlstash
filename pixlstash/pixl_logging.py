@@ -1,13 +1,21 @@
 import logging as logging_
+import os
 import re
+import sys
 import threading
+from collections.abc import Mapping
 from contextlib import contextmanager
+from logging.handlers import RotatingFileHandler
 from urllib.parse import unquote_plus
 
 from uvicorn.logging import ColourizedFormatter as ColourisedFormatter
 
 LOG_FORMAT = "%(asctime)s %(levelprefix)s %(name)s: %(message)s"
 LOG_LEVEL = logging_.INFO
+# The log file rolls over at this size, keeping this many older files beside it
+# (server.log.1 the newest), so it takes at most (1 + count) times the size.
+LOG_FILE_MAX_BYTES = 10 * 1024 * 1024
+LOG_FILE_BACKUP_COUNT = 3
 
 _UVICORN_NOISE_PREFIXES = (
     "Started server process",
@@ -26,8 +34,10 @@ class _SuppressFilter(logging_.Filter):
         return not any(msg.startswith(p) for p in _UVICORN_NOISE_PREFIXES)
 
 
-# /share/<token>.<ext> carries the raw token as the file name.
-_SHARE_PATH = re.compile(r"(/share/)[^/?#\s\"]+")
+# /share/<token>.<ext> carries the raw token as the file name. Tokens are
+# secrets.token_urlsafe(32), 43 URL-safe characters; matching only that shape
+# keeps a folder named share in a file path, such as ~/.local/share.
+_SHARE_PATH = re.compile(r"(/share/)[A-Za-z0-9_-]{43}")
 _QUERY_PAIR = re.compile(r"([?&])([^=&#\s\"]+)=([^&#\s\"]*)")
 
 
@@ -38,23 +48,60 @@ def _redact_query_token(match: re.Match) -> str:
     return f"{match[1]}{match[2]}=<redacted>"
 
 
+def _redact(text: str) -> str:
+    return _QUERY_PAIR.sub(_redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", text))
+
+
+def _redact_value(value):
+    """*value*, or its text with tokens blanked if that text carries one."""
+    try:
+        text = str(value)
+    except Exception:
+        # A value that cannot be printed may be why its record did not
+        # format; the handler meets that error again and reports it.
+        text = ""
+    redacted = _redact(text)
+    return value if redacted == text else redacted
+
+
 class RedactTokenFilter(logging_.Filter):
-    """Blank share tokens in uvicorn's request log lines.
+    """Blank share tokens in log lines and tracebacks.
 
     Share tokens travel in the URL (``?token=``, because image URLs and
     WebSockets cannot set a header, and ``/share/<token>.<ext>`` links), and
     uvicorn's access and WebSocket lines print the full path with its query
-    string, so without this every share token lands in the log.
+    string, so without this every share token lands in the log. Any other
+    line, and a logged exception's text, can quote a URL too, so the root
+    handlers carry this filter as well, and tracebacks are redacted.
     """
 
     def filter(self, record: logging_.LogRecord) -> bool:
-        msg = record.getMessage()
-        redacted = _QUERY_PAIR.sub(
-            _redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", msg)
-        )
-        if redacted != msg:
-            record.msg = redacted
-            record.args = ()
+        try:
+            msg = record.getMessage()
+        except Exception:
+            # Arguments that do not fit the format: the handler's emit meets
+            # the same error and reports it, as it does without this filter.
+            # Raising here would hand it to the code that logged instead. The
+            # report quotes record.msg and record.args, so their tokens are
+            # blanked; values without one are kept, so the error stays the same.
+            record.msg = _redact_value(record.msg)
+            if isinstance(record.args, Mapping):
+                record.args = {
+                    key: _redact_value(value) for key, value in record.args.items()
+                }
+            else:
+                record.args = tuple(_redact_value(arg) for arg in record.args)
+        else:
+            redacted = _redact(msg)
+            if redacted != msg:
+                record.msg = redacted
+                record.args = ()
+        if record.exc_info:
+            # Formatter.format writes a non-empty exc_text as it is instead of
+            # formatting exc_info, so every handler writes this redacted copy.
+            record.exc_text = _redact(
+                logging_.Formatter().formatException(record.exc_info)
+            )
         return True
 
 
@@ -65,34 +112,91 @@ class PixlStashColourisedHandler(logging_.StreamHandler):
         self.setFormatter(formatter)
 
 
+def _log_thread_exception(args: threading.ExceptHookArgs) -> None:
+    """Log an exception that escaped a thread, naming the thread.
+
+    The default hook prints to stderr only, which never reaches ``server.log``.
+    The root logger's console handler still writes this record to the console,
+    so the default hook is not called as well.
+    """
+    if issubclass(args.exc_type, SystemExit):
+        return  # the default hook ignores it too
+    thread_name = args.thread.name if args.thread is not None else "<unknown>"
+    logging_.getLogger(__name__).error(
+        "Unhandled exception in thread %s",
+        thread_name,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+
+
 def setup_logging(log_file=None, log_level=LOG_LEVEL):
     """Configure root logging handlers and level.
 
-    If *log_file* is provided, logs are written there with a standard formatter.
-    Otherwise logs are emitted to stdout with Uvicorn's colourised formatter.
+    Logs always go to the console with Uvicorn's colourised formatter: Docker's
+    ``docker logs`` and the desktop app's server log (and its crash tail) read
+    the process's stdout. If *log_file* is provided, the same records are also
+    written there with a plain formatter.
     *log_level* accepts either an int or name understood by logging_._checkLevel.
     """
     root = logging_.getLogger()
-    root.handlers = []  # Remove any default handlers
+    handlers = [PixlStashColourisedHandler(sys.stdout)]
+    file_error = None
     if log_file:
-        # Force UTF-8: on Windows FileHandler would otherwise open with the
-        # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
-        # non-ASCII glyphs we log (arrows, box drawing, etc.).
-        handler = logging_.FileHandler(log_file, encoding="utf-8")
-        # Use standard format for file logging
-        formatter = logging_.Formatter(
-            fmt="%(asctime)s %(levelname)s %(name)s: %(message)s"
-        )
-        handler.setFormatter(formatter)
-    else:
-        handler = PixlStashColourisedHandler()
-    root.addHandler(handler)
+        try:
+            log_dir = os.path.dirname(log_file)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+            # Force UTF-8: on Windows FileHandler would otherwise open with the
+            # legacy ANSI codepage (cp1252) and raise UnicodeEncodeError on the
+            # non-ASCII glyphs we log (arrows, box drawing, etc.).
+            file_handler = RotatingFileHandler(
+                log_file,
+                maxBytes=LOG_FILE_MAX_BYTES,
+                backupCount=LOG_FILE_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            # An unwritable path, or one naming a directory, must not stop the
+            # server: the console still has the log (#2932).
+            file_error = exc
+        else:
+            file_handler.setFormatter(
+                logging_.Formatter(
+                    fmt="%(asctime)s %(levelname)s %(name)s: %(message)s"
+                )
+            )
+            handlers.append(file_handler)
+    # On the handlers rather than the root logger: a logger's filter does not
+    # see the records its children propagate to it.
+    redact = RedactTokenFilter()
+    for handler in handlers:
+        handler.addFilter(redact)
+    root.handlers = handlers  # Replaces any default handlers
     root.setLevel(log_level)
+    # Here rather than in Server.run: the vault's worker threads start in
+    # Server.__init__, and a thread that dies during boot must reach the file.
+    threading.excepthook = _log_thread_exception
     # Suppress noisy alembic plugin/migration INFO messages
     logging_.getLogger("alembic.runtime.plugins").setLevel(logging_.WARNING)
     logging_.getLogger("alembic.runtime.migration").setLevel(logging_.WARNING)
     # Suppress repetitive uvicorn lifecycle/connection messages
     logging_.getLogger("uvicorn.error").addFilter(_SuppressFilter())
+    if file_error is not None:
+        # ``handle`` rather than ``warning``: a configured level above WARNING
+        # must not drop the one line saying why there is no log file.
+        root.handle(
+            root.makeRecord(
+                root.name,
+                logging_.WARNING,
+                __file__,
+                0,
+                "Could not open the log file %s (%s); logging to the console "
+                "only. Set log_file in the server config to a writable file to "
+                "keep a log on disk.",
+                (log_file, file_error),
+                None,
+            )
+        )
 
 
 class _HoldingHandler(logging_.Handler):
@@ -169,12 +273,15 @@ uvicorn_log_config = {
         },
     },
     "loggers": {
-        "uvicorn": {"handlers": ["default"], "level": "INFO", "propagate": False},
+        # No handler of its own: uvicorn.error's server messages and "Exception
+        # in ASGI application" tracebacks reach the root handlers, the log
+        # file's included. The access log keeps its console-only handler: a
+        # line per request would fill the size-bounded log file.
+        "uvicorn": {"level": "INFO", "propagate": True},
         # uvicorn.error carries the "WebSocket <path>" lines, query string included.
         "uvicorn.error": {
-            "handlers": ["default"],
             "level": "INFO",
-            "propagate": False,
+            "propagate": True,
             "filters": ["redact_token"],
         },
         "uvicorn.access": {
@@ -186,5 +293,8 @@ uvicorn_log_config = {
         "alembic.runtime.plugins": {"level": "WARNING", "propagate": True},
         "alembic.runtime.migration": {"level": "WARNING", "propagate": True},
     },
-    "root": {"handlers": ["default"], "level": "INFO"},
+    # No "root" entry: dictConfig would replace the root handlers and level
+    # that setup_logging installed, and the log file with them. It still
+    # closes every existing handler; the console's stream stays open, and the
+    # file, opened for append, reopens on its next record.
 }

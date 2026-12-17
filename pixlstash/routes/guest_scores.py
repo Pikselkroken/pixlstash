@@ -22,6 +22,7 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models.guest_score import GuestScore
 from pixlstash.db_models.guest_session import GuestSession
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import read_json_object
 from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
 
 logger = get_logger(__name__)
@@ -141,6 +142,7 @@ def create_router(server) -> APIRouter:
 
         Raises:
             400: Validation error (bad session_id, bad score value, too many entries).
+            422: The body is not a JSON object.
             503: Too many concurrent active guest sessions (new session refused).
         """
         token_scope = getattr(request.state, "token_scope", None)
@@ -153,7 +155,7 @@ def create_router(server) -> APIRouter:
                 status_code=403, detail="No token_public_id on request state"
             )
 
-        body: dict[str, Any] = await request.json()
+        body = await read_json_object(request)
 
         # Validate session_id - rebind from the match group so the value used
         # downstream is the regex-validated string, not raw user input.
@@ -226,7 +228,7 @@ def create_router(server) -> APIRouter:
 
             if existing is None:
                 # Brand-new session - check active concurrent limit first
-                active_count = server.auth.count_active_guest_sessions()
+                active_count = server.auth.count_active_guest_sessions(token_public_id)
                 if active_count >= max_concurrent:
                     raise HTTPException(
                         status_code=503,
@@ -236,13 +238,19 @@ def create_router(server) -> APIRouter:
                         ),
                     )
 
-                # FIFO eviction: delete oldest session if stored cap is reached
+                # FIFO eviction: the stored cap and the victim are both scoped to
+                # this token, so one share link cannot evict another's sessions.
                 total_count = session.exec(
-                    select(func.count()).select_from(GuestSession)
+                    select(func.count())
+                    .select_from(GuestSession)
+                    .where(GuestSession.token_public_id == token_public_id)
                 ).one()
                 if total_count >= max_stored:
                     oldest = session.exec(
-                        select(GuestSession).order_by(GuestSession.created_at)
+                        select(GuestSession)
+                        .where(GuestSession.token_public_id == token_public_id)
+                        .order_by(GuestSession.created_at)
+                        .limit(1)
                     ).first()
                     if oldest is not None:
                         session.delete(oldest)
@@ -295,7 +303,7 @@ def create_router(server) -> APIRouter:
         server.vault.db.run_task(_run, priority=DBPriority.IMMEDIATE)
 
         # Update in-memory active-session tracker
-        server.auth.record_guest_activity(session_id)
+        server.auth.record_guest_activity(session_id, token_public_id)
 
         logger.info(
             "[guest-scores] POST session=%r set_cookie=%r scores=%r",

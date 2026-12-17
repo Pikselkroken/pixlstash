@@ -97,15 +97,13 @@ def server():
         temp_dir.cleanup()
 
 
-def _make_picture(server, name, score=3.5, orientation=None):
+def _make_picture(server, name, score=3.5, **fields):
     def insert(session):
         pic = Picture(
             file_path=name,
-            width=1920,
-            height=1280,
-            orientation=orientation,
             image_embedding=np.random.rand(512).astype(np.float32).tobytes(),
             smart_score=score,
+            **{"width": 1920, "height": 1280, **fields},
         )
         session.add(pic)
         session.commit()
@@ -144,20 +142,32 @@ def test_main_face_is_the_largest_box_shrunk_back(server):
     assert faces[pic_id] == pytest.approx(500 * 400 / 1.25**2 / 1e6)
 
 
-def test_a_box_clamped_at_an_edge_is_taken_as_stored(server):
+@pytest.mark.parametrize("orientation", [5, 6, 7, 8])
+def test_a_box_clamped_at_an_edge_is_taken_as_stored(server, orientation):
     """Extraction clamps a box at the edge instead of growing it there."""
     left = _make_picture(server, "edge-left.png")
     _add_face(server, left, [0, 100, 300, 400])
-    # 1280 wide as shown once a quarter turn (EXIF 6) swaps the 1920x1280 file.
-    turned = _make_picture(server, "edge-turned.png", orientation=6)
+    # 1280 wide as shown once a quarter turn (EXIF 5-8) swaps the 1920x1280 file.
+    turned = _make_picture(server, "edge-turned.png", orientation=orientation)
     _add_face(server, turned, [980, 100, 1280, 400])
     upright = _make_picture(server, "inside.png")
     _add_face(server, upright, [980, 100, 1280, 400])
+    # A TIFF's stored size is already as shown: Pillow turns it on open.
+    tiff = _make_picture(
+        server,
+        "edge-turned.tif",
+        width=1280,
+        height=1920,
+        orientation=6,
+        format="TIFF",
+    )
+    _add_face(server, tiff, [980, 100, 1280, 400])
     faces = server.vault.db.run_task(
-        lambda s: fetch_main_face_mpx(s, [left, turned, upright])
+        lambda s: fetch_main_face_mpx(s, [left, turned, upright, tiff])
     )
     assert faces[left] == pytest.approx(0.09)
     assert faces[turned] == pytest.approx(0.09)
+    assert faces[tiff] == pytest.approx(0.09)
     assert faces[upright] == pytest.approx(0.09 / 1.25**2)
 
 

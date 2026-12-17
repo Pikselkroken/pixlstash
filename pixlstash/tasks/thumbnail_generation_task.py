@@ -41,7 +41,7 @@ class ThumbnailGenerationTask(BaseTask):
 
     BATCH_SIZE = 64
 
-    def __init__(self, database, pictures: list, notifier=None):
+    def __init__(self, database, pictures: list, resolve_source, notifier=None):
         picture_ids = [pic.id for pic in (pictures or []) if getattr(pic, "id", None)]
         super().__init__(
             task_type="ThumbnailGenerationTask",
@@ -52,6 +52,10 @@ class ThumbnailGenerationTask(BaseTask):
         )
         self._db = database
         self._pictures = pictures or []
+        # `Vault.library_picture_path`: the bitmap is served to anyone with
+        # scope on the picture, so it is rendered only from a file the library
+        # holds, never from wherever a stored row points.
+        self._resolve_source = resolve_source
         self._notifier = notifier
 
     # ── helpers ───────────────────────────────────────────────────────────────
@@ -74,12 +78,18 @@ class ThumbnailGenerationTask(BaseTask):
 
         Writes the thumbnail file as a side effect. Returns ``None`` when the
         source is missing/unreadable (the missing-file purge finder owns cleanup).
+        A source whose folder is gone or empty is held until the folder is back.
         """
         file_path = getattr(pic, "file_path", None)
         if not file_path:
             return None
-        resolved = ImageUtils.resolve_picture_path(self._db.image_root, file_path)
-        if not resolved or not os.path.exists(resolved):
+        resolved = self._resolve_source(file_path)
+        if not resolved:
+            return None
+        if not os.path.exists(resolved):
+            registry = getattr(self._db, "unprocessable_images", None)
+            if registry is not None:
+                registry.mark_unreachable(getattr(pic, "id", None), str(resolved))
             return None
 
         img = ImageUtils.load_image_or_video(resolved)
@@ -103,6 +113,7 @@ class ThumbnailGenerationTask(BaseTask):
                     resolved,
                 )
             return None
+        self._db.unprocessable_images.read_succeeded(pic.id)
         if not isinstance(img, Image.Image):
             img = Image.fromarray(img)
 

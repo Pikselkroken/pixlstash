@@ -1,3 +1,5 @@
+import hashlib
+import io
 import logging
 import os
 import threading
@@ -19,8 +21,10 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.service.scope_table import without_ids
 
 
 logger = get_logger(__name__)
@@ -43,20 +47,29 @@ class ImageEmbeddingTask(BaseTask):
     # asked for at use time instead - see `_aesthetic_config`.
     AESTHETIC_MODELS = {
         "ViT-L-14": {
-            "url": "https://github.com/christophschuhmann/improved-aesthetic-predictor/raw/main/sac%2Blogos%2Bava1-l14-linearMSE.pth",
+            "url": "https://github.com/christophschuhmann/improved-aesthetic-predictor/raw/61f2f07a2b16be5ffb40a10ba5adae4a74c9d0d9/sac%2Blogos%2Bava1-l14-linearMSE.pth",
             "filename": "sac+logos+ava1-l14-linearMSE.pth",
             "dim": 768,
+            "sha256": "21dd590f3ccdc646f0d53120778b296013b096a035a2718c9cb0d511bff0f1e0",
         },
         "ViT-B-32": {
-            "url": "https://raw.githubusercontent.com/LAION-AI/aesthetic-predictor/main/sa_0_4_vit_b_32_linear.pth",
+            "url": "https://raw.githubusercontent.com/LAION-AI/aesthetic-predictor/814214009feff106add4bb983807704ccdd5a0db/sa_0_4_vit_b_32_linear.pth",
             "filename": "sa_0_4_vit_b_32_linear.pth",
             "dim": 512,
+            "sha256": "c7b14cead230694acc7b9447974d3cad78003c72da032e402a303b6c2429e85f",
         },
     }
     AESTHETIC_SUPPORTED_CLIP = set(AESTHETIC_MODELS.keys())
+    # A scorer download longer than this many bytes is refused. The larger of
+    # the two scorer files is about 4 MB.
+    AESTHETIC_MAX_BYTES = 16 * 1024 * 1024
+    # How long a scorer that failed to load is left before it is tried again.
+    AESTHETIC_RETRY_AFTER_FAILURE_S = 300.0
 
     _aesthetic_model = None
     _aesthetic_disabled: Optional[bool] = None
+    # time.monotonic() before which a failed scorer load is not tried again.
+    _aesthetic_retry_at = 0.0
 
     def __init__(self, database, clip_workflow, batch: list):
         """
@@ -137,11 +150,26 @@ class ImageEmbeddingTask(BaseTask):
                             full_path, count=3
                         )
                     ]
+                    if not images:
+                        # OpenCV answers a video it cannot open with no frames,
+                        # not an error. Raised here, it is judged below like a
+                        # load that raises, by the read error if there is one.
+                        ImageUtils.require_readable(full_path)
+                        raise ValueError("no frames could be read")
                 else:
+                    require_regular_file(full_path)
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
+                # A file the machine cannot read just now, MemoryError
+                # included, is left out of the batch, so nothing is written or
+                # marked and it is read again later, a few times at most.
+                # Anything else is held as undecodable.
+                registry = self._db.unprocessable_images
+                if registry.retry_after_read_error(pid, file_path, exc):
+                    return []
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
                 return [(pid, file_path, None, None, None)]
+            self._db.unprocessable_images.read_succeeded(pid)
             # Hashed from the full frame, then dropped (#2748): the original
             # held to the end of the batch, beside its tensor, is what kept
             # 6.6 GB per batch of 64 24 MP photos.
@@ -242,9 +270,13 @@ class ImageEmbeddingTask(BaseTask):
 
     @classmethod
     def _is_aesthetic_disabled(cls):
+        """Whether pictures are embedded without a score now: the CLIP model
+        has no scorer, or a failed scorer load is waiting to be tried again."""
         if cls._aesthetic_disabled is None:
             cls._aesthetic_disabled = cls._aesthetic_config() is None
-        return bool(cls._aesthetic_disabled)
+        return (
+            bool(cls._aesthetic_disabled) or time.monotonic() < cls._aesthetic_retry_at
+        )
 
     @classmethod
     def count_remaining(
@@ -273,8 +305,7 @@ class ImageEmbeddingTask(BaseTask):
                 Picture.aesthetic_score.is_(None),
             )
         stmt = select(func.count()).select_from(Picture).where(condition)
-        if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, tuple):
             return result[0]
@@ -313,8 +344,7 @@ class ImageEmbeddingTask(BaseTask):
         stmt = select(
             Picture.id, Picture.file_path, Picture.width, Picture.height
         ).where(condition)
-        if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         stmt = stmt.limit(int(limit or cls.BATCH_SIZE))
         return session.exec(stmt).all()
 
@@ -335,6 +365,8 @@ class ImageEmbeddingTask(BaseTask):
         transient inference failure (CLIP/GPU OOM), which must keep retrying. A
         failed picture keeps a NULL embedding, which ``fetch_work`` treats as
         still-missing, so without this a corrupt image is re-selected every sweep.
+        A file whose folder is gone cannot be stat'd to pin that mark to, so it
+        is held as unreachable instead.
         """
         registry = getattr(self._db, "unprocessable_images", None)
         if registry is None or not pids:
@@ -344,11 +376,11 @@ class ImageEmbeddingTask(BaseTask):
             file_path = batch_files.get(pid)
             if not file_path:
                 continue
-            registry.mark_unprocessable(
-                pid,
-                ImageUtils.resolve_picture_path(image_root, str(file_path)),
-                reason="image could not be decoded",
-            )
+            path = ImageUtils.resolve_picture_path(image_root, str(file_path))
+            if not registry.mark_unreachable(pid, str(path)):
+                registry.mark_unprocessable(
+                    pid, path, reason="image could not be decoded"
+                )
 
     @staticmethod
     def _compute_dhash(image: Image.Image, hash_size: int = 8) -> Optional[str]:
@@ -429,12 +461,46 @@ class ImageEmbeddingTask(BaseTask):
             if not os.path.exists(model_path):
                 logger.info("Downloading aesthetic model from %s...", model_url)
                 os.makedirs(os.path.dirname(model_path), exist_ok=True)
-                response = requests.get(model_url, timeout=30)
-                response.raise_for_status()
-                with open(model_path, "wb") as file_handle:
-                    file_handle.write(response.content)
+                cap = self.AESTHETIC_MAX_BYTES
+                with requests.get(model_url, timeout=30, stream=True) as response:
+                    response.raise_for_status()
+                    # One byte past the cap tells a larger body from one at it.
+                    body = response.raw.read(cap + 1, decode_content=True)
+                if len(body) > cap:
+                    raise ValueError(f"{model_url} sent more than {cap} bytes.")
+                # Renamed into place, so a cut-off write never leaves a short
+                # file under the scorer's name.
+                partial = f"{model_path}.partial"
+                try:
+                    with open(partial, "wb") as file_handle:
+                        file_handle.write(body)
+                    os.replace(partial, model_path)
+                except OSError:
+                    # A full disk would otherwise keep the cut-off file.
+                    try:
+                        os.remove(partial)
+                    except OSError as rm_exc:
+                        logger.warning(
+                            "ImageEmbeddingTask: could not remove %s after a "
+                            "failed write: %s",
+                            partial,
+                            rm_exc,
+                        )
+                    raise
 
-            state_dict = torch.load(model_path, map_location="cpu")
+            with open(model_path, "rb") as file_handle:
+                weights = file_handle.read()
+            actual = hashlib.sha256(weights).hexdigest()
+            if actual != config["sha256"]:
+                os.remove(model_path)
+                raise ValueError(
+                    f"{model_path} has SHA-256 {actual}, not the pinned "
+                    f"{config['sha256']}; it is deleted and downloaded again."
+                )
+            # Loaded from the bytes that were checked, not from the path again.
+            state_dict = torch.load(
+                io.BytesIO(weights), map_location="cpu", weights_only=True
+            )
             model = nn.Linear(model_dim, 1)
             model.load_state_dict(state_dict)
             model.eval()
@@ -446,9 +512,17 @@ class ImageEmbeddingTask(BaseTask):
             logger.info("ImageEmbeddingTask: Aesthetic model loaded.")
 
         except Exception as exc:
-            logger.error("ImageEmbeddingTask: Failed to load aesthetic model: %s", exc)
+            wait = self.AESTHETIC_RETRY_AFTER_FAILURE_S
+            logger.error(
+                "ImageEmbeddingTask: Failed to load aesthetic model from %s: %s; "
+                "pictures are embedded without a score, and it is loaded again "
+                "in %.0f s.",
+                config["path"],
+                exc,
+                wait,
+            )
             ImageEmbeddingTask._aesthetic_model = None
-            ImageEmbeddingTask._aesthetic_disabled = True
+            ImageEmbeddingTask._aesthetic_retry_at = time.monotonic() + wait
 
     def _ensure_embedding_backend(self) -> bool:
         if self._clip_workflow is not None and not self._clip_workflow.is_ready():
@@ -498,6 +572,34 @@ class ImageEmbeddingTask(BaseTask):
         started_at = time.perf_counter()
         preloaded = self._wait_for_preload()
         preload_wait_s = time.perf_counter() - started_at
+        if (
+            ImageEmbeddingTask._aesthetic_model is None
+            and not ImageEmbeddingTask._aesthetic_disabled
+        ):
+            # A picture picked for its score alone cannot get one now, and
+            # embedding it again would clear its prompt match and queue it for
+            # likeness on every retry of a scorer that keeps failing to load.
+            pids = [pid for pid, _ in self._batch]
+            embedded = set(
+                self._db.run_immediate_read_task(
+                    lambda session: session.exec(
+                        select(Picture.id).where(
+                            Picture.id.in_(pids),
+                            Picture.image_embedding.is_not(None),
+                        )
+                    ).all()
+                )
+            )
+            if embedded:
+                logger.debug(
+                    "ImageEmbeddingTask: skipping %d of %d pictures that already "
+                    "have an embedding until the aesthetic scorer loads.",
+                    len(embedded),
+                    len(pids),
+                )
+                preloaded = [entry for entry in preloaded if entry[0] not in embedded]
+                if not preloaded:
+                    return {"changed_count": 0, "changed": []}
         changed = self._process_preloaded(
             preloaded, started_at=started_at, preload_wait_s=preload_wait_s
         )

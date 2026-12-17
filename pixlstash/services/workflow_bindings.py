@@ -34,6 +34,7 @@ from pixlstash.services.workflow_io import (
     detect_workflow_io,
     prompt_field,
 )
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.utils.workflow_ids import untagged
 
 logger = get_logger(__name__)
@@ -248,6 +249,7 @@ _REWRITTEN, _SKIPPED, _RETRY = "rewritten", "skipped", "retry"
 
 def _migrate_file(path: str) -> str:
     try:
+        require_regular_file(path)
         with open(path, "r", encoding="utf-8") as handle:
             raw = handle.read()
     except FileNotFoundError:

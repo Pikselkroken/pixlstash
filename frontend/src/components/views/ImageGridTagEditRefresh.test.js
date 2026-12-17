@@ -1,0 +1,156 @@
+// A tag added or removed in the rail (or pasted with Ctrl+V) no longer reloads
+// the whole grid (#3332). The grid hears of it through the backend's
+// origin-stamped tags_changed event, and refetches only when a tag filter can
+// change what it shows: the filter strip's tags, or the hidden-tag filter.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mount } from "@vue/test-utils";
+import { setActivePinia, createPinia } from "pinia";
+import { ref } from "vue";
+
+import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore.js";
+import { useWsStore } from "../../stores/useWsStore.js";
+
+const { dedupStoreMock } = vi.hoisted(() => ({
+  dedupStoreMock: { scan: { status: "idle" } },
+}));
+vi.mock("../../stores/useDedupStore.js", () => ({
+  useDedupStore: () => dedupStoreMock,
+}));
+
+// One seam for every network call: all `src/api/*` modules go through this
+// axios instance, so reading its GETs reads the grid's actual queries.
+const apiGet = vi.fn();
+const apiPost = vi.fn();
+const apiPatch = vi.fn();
+const apiPut = vi.fn();
+const apiDelete = vi.fn();
+
+vi.mock("../../utils/apiClient", async () => {
+  const { ref: makeRef, computed: makeComputed } = await import("vue");
+  const isAuthenticated = makeRef(true);
+  const sessionContext = makeRef({ scope: "ALL" });
+  return {
+    apiClient: {
+      get: (...args) => apiGet(...args),
+      post: (...args) => apiPost(...args),
+      patch: (...args) => apiPatch(...args),
+      put: (...args) => apiPut(...args),
+      delete: (...args) => apiDelete(...args),
+    },
+    activateShareToken: vi.fn(),
+    onSessionReset: () => () => {},
+    appendShareToken: (url) => url,
+    checkLoginStatus: vi.fn(),
+    checkSession: vi.fn(),
+    isAuthenticated,
+    isReadOnly: makeComputed(() => false),
+    login: vi.fn(),
+    logout: vi.fn(),
+    sessionContext,
+    setRequestClientId: vi.fn(),
+    API_BASE_URL: "/api/v1",
+  };
+});
+
+vi.mock("vuetify/components", async () => {
+  const { vuetifyComponentStubs } = await import("../../testing/vuetifyStubs");
+  return vuetifyComponentStubs();
+});
+
+vi.mock("vue-router", () => ({
+  useRoute: () => ({ query: {}, params: {}, path: "/", name: "grid" }),
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    currentRoute: ref({ query: {} }),
+  }),
+}));
+
+import ImageGrid from "./ImageGrid.vue";
+
+function mountGrid() {
+  return mount(ImageGrid, {
+    shallow: true,
+    global: {
+      config: {
+        compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+      },
+    },
+    props: {
+      backendUrl: "/api/v1",
+      allPicturesId: "ALL",
+      unassignedPicturesId: "UNASSIGNED",
+      scrapheapPicturesId: "SCRAPHEAP",
+      selectedCharacter: "ALL",
+      selectedSet: null,
+      selectedSetIds: [],
+      projectViewMode: "global",
+      selectedProjectId: null,
+      selectedSort: "DATE",
+      selectedDescending: true,
+    },
+  });
+}
+
+const gridQueries = () =>
+  apiGet.mock.calls.filter(([url]) => {
+    const value = String(url ?? "");
+    return (
+      value.includes("/pictures/count") || value.includes("/pictures/stream")
+    );
+  }).length;
+
+// Mount, let the first load finish, then land one tag edit from this tab and
+// run out the grid's debounce. Fake timers throughout, so no timer of one
+// test fires inside the next.
+async function gridQueriesAfterOwnTagEdit() {
+  const wrapper = mountGrid();
+  await vi.advanceTimersByTimeAsync(3000);
+  apiGet.mockClear();
+  useWsStore().wsTagUpdate = { key: 1, pictureIds: [7], external: false };
+  await vi.advanceTimersByTimeAsync(1500);
+  const count = gridQueries();
+  wrapper.unmount();
+  return count;
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  for (const mock of [apiGet, apiPost, apiPatch, apiPut, apiDelete]) {
+    mock.mockReset();
+  }
+  apiGet.mockResolvedValue({ data: { pictures: [], count: 0, total: 0 } });
+  apiPost.mockResolvedValue({ data: [] });
+  apiPatch.mockResolvedValue({ data: {} });
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.clearAllTimers();
+  vi.useRealTimers();
+});
+
+describe("a tag edit from this tab", () => {
+  it("does not reload an unfiltered grid", async () => {
+    expect(await gridQueriesAfterOwnTagEdit()).toBe(0);
+  });
+
+  it("reloads the grid while the hidden-tag filter is on", async () => {
+    const prefs = useUserPrefsStore();
+    prefs.hiddenTags = ["nsfw"];
+    prefs.applyTagFilter = true;
+    expect(await gridQueriesAfterOwnTagEdit()).toBeGreaterThan(0);
+  });
+
+  it("does not reload when hidden tags are listed but the filter is off", async () => {
+    useUserPrefsStore().hiddenTags = ["nsfw"];
+    expect(await gridQueriesAfterOwnTagEdit()).toBe(0);
+  });
+
+  it("reloads the grid under a filter-strip tag", async () => {
+    useFilterStore().tagFilter = ["beach"];
+    expect(await gridQueriesAfterOwnTagEdit()).toBeGreaterThan(0);
+  });
+});

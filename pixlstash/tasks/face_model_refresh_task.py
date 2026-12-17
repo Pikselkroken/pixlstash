@@ -50,6 +50,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE, FaceExtractionTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 
 logger = get_logger(__name__)
@@ -211,16 +212,8 @@ class FaceModelRefreshTask(BaseTask):
                 return []
             units.append((0, img, inv_scale))
         elif is_multiframe:
-            cap = cv2.VideoCapture(file_path)
+            cap = VideoUtils.open_capture(file_path)
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning(
-                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
-                    file_path,
-                    pic.id,
-                )
-                cap.release()
-                return []
             sampled = [0] + list(
                 range(max(1, frame_count // 3), frame_count, max(1, frame_count // 3))
             )
@@ -233,6 +226,14 @@ class FaceModelRefreshTask(BaseTask):
                 # bboxes are already in original-pixel space: inv_scale == 1.0.
                 units.append((frame_index, frame, 1.0))
             cap.release()
+            # Checked after reading frame 0: a clip saved without its length
+            # reports no frame count but still has that frame.
+            if frame_count < 1 and not units:
+                logger.warning(
+                    "FaceModelRefreshTask: no frames in video %s (picture %s).",
+                    file_path,
+                    pic.id,
+                )
         else:
             logger.warning(
                 "FaceModelRefreshTask: unsupported extension for %s (picture %s).",
@@ -257,8 +258,12 @@ class FaceModelRefreshTask(BaseTask):
             expanded = Face.expand_face_bbox(
                 det.bbox, image.shape[1], image.shape[0], face_expand_fraction
             )
+            detail = Face.widen_face_bbox(
+                det.bbox, image.shape[1], image.shape[0], face_expand_fraction
+            )
             if inv_scale != 1.0 and expanded:
                 expanded = [v * inv_scale for v in expanded]
+                detail = [v * inv_scale for v in detail]
             features_bytes = None
             if getattr(det, "embedding", None) is not None:
                 features_bytes = det.embedding.astype("float32").tobytes()
@@ -267,6 +272,7 @@ class FaceModelRefreshTask(BaseTask):
                     picture_id=pic.id,
                     face_index=-1,
                     bbox=expanded,
+                    detail_bbox=detail,
                     character_id=None,
                     frame_index=frame_index,
                     features=features_bytes,
@@ -307,12 +313,17 @@ class FaceModelRefreshTask(BaseTask):
 
         Returns ``{picture_id: list[Face]}``. A picture maps to an empty list
         when it produced no usable detections - including an unsupported type or
-        an unreadable file (``_load_detection_units`` returns ``[]`` and logs);
-        the refresh writer turns that into a sentinel row stamped with the new
-        pack, so it is not re-selected forever. A picture is OMITTED from the
-        dict only on a transient failure (an exception while loading frames, or a
-        batched-detection error for its chunk) so the caller leaves its rows
-        stale for the finder to retry rather than wiping faces on a blip.
+        a file that reads but will not decode (``_load_detection_units`` returns
+        ``[]`` and logs); the refresh writer turns that into a sentinel row
+        stamped with the new pack, so it is not re-selected forever. A picture
+        is OMITTED from the dict when its file cannot be read at all, or on a
+        transient failure (an exception while loading frames, or a
+        batched-detection error for its chunk), so the caller leaves its rows
+        stale for the finder to retry rather than wiping faces on a blip. A file
+        that cannot be read is held out of the finders until its folder is back
+        or the file changes, after a few tries when the read can succeed later
+        as it is (a network drive failing for a moment); one missing from a
+        folder that is there is left to the missing-file purge.
         """
         # Flat work list: one entry per frame, tagged with its picture so results
         # can be regrouped after the batched detect.
@@ -334,6 +345,30 @@ class FaceModelRefreshTask(BaseTask):
                     exc,
                 )
                 continue
+            if not pic_units:
+                file_path = str(
+                    ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+                )
+                try:
+                    ImageUtils.require_readable(file_path)
+                except OSError as exc:
+                    logger.warning(
+                        "FaceModelRefreshTask: cannot read %s (picture %s): %s; "
+                        "its faces are kept for a later refresh.",
+                        file_path,
+                        pic.id,
+                        exc,
+                    )
+                    registry = self._db.unprocessable_images
+                    if not registry.mark_unreachable(pic.id, file_path):
+                        registry.mark_unprocessable(
+                            pic.id,
+                            file_path,
+                            reason="the file cannot be read",
+                            error=exc,
+                        )
+                    continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
             loaded_picture_ids.add(pic.id)
             for frame_index, img, inv_scale in pic_units:
                 units.append((pic, frame_index, img, inv_scale))
@@ -703,6 +738,7 @@ class FaceModelRefreshTask(BaseTask):
             ef.features = nf.features
             ef.model_pack = model_pack
             ef.bbox = nf.bbox
+            ef.detail_bbox = nf.detail_bbox
             ef.frame_index = nf.frame_index
             ef.face_index = nf.face_index
             session.add(ef)

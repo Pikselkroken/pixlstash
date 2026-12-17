@@ -39,6 +39,77 @@ export function pictureThumbnailUrl(id, { version } = {}) {
 }
 
 /**
+ * The URL a browser loads a video's storyboard from: its frames, first to
+ * last, laid left to right in one WebP. An `<img src>` or a CSS background,
+ * so the share token is appended by hand as for the thumbnail.
+ *
+ * @param {number|string} id
+ * @param {Object} [options]
+ * @param {number|string} [options.version] - the thumbnail's cache-buster,
+ *   so a rewritten file is fetched again.
+ * @returns {string}
+ */
+export function pictureStoryboardUrl(id, { version } = {}) {
+  const query =
+    version === undefined || version === null
+      ? ""
+      : `?v=${encodeURIComponent(version)}`;
+  return appendShareToken(
+    `${API_BASE_URL}/pictures/storyboards/${id}.webp${query}`,
+  );
+}
+
+/**
+ * The URL a `<video>` plays a clip's playable copy from (#2807): an H.264 MP4
+ * the server makes for a file this browser refuses. 404 until one is ready.
+ *
+ * @param {number|string} id
+ * @returns {string}
+ */
+export function pictureVideoCopyUrl(id) {
+  return appendShareToken(`${API_BASE_URL}/pictures/video-copies/${id}.mp4`);
+}
+
+/**
+ * Read a video's audio waveform (#2807).
+ *
+ * @param {number|string} id
+ * @returns {Promise<{duration: number|null, peaks: number[]|null}>} 512 peaks
+ *   in [0, 1] over the AUDIO track's `duration` seconds; both null for a clip
+ *   with no audio. 404 for a non-video, 503 with no ffmpeg.
+ */
+export async function fetchWaveform(id) {
+  return unwrap(apiClient.get(`/pictures/waveforms/${id}.json`));
+}
+
+/**
+ * Where a clip's playable copy stands. Never starts one.
+ *
+ * @param {number|string} id
+ * @returns {Promise<Object>} `{ state, format, estimate_seconds,
+ *   remaining_seconds, duration_seconds, detail }`; `state` is one of
+ *   none | offered | preparing | ready | failed | unavailable.
+ */
+export async function fetchVideoCopyStatus(id) {
+  return unwrap(apiClient.get(`/pictures/video-copies/${id}/status`));
+}
+
+/**
+ * Ask for a clip's playable copy. Unconfirmed, the server starts it only when
+ * it is quick (and otherwise answers `offered`); confirmed, it starts anyway.
+ *
+ * @param {number|string} id
+ * @param {Object} options
+ * @param {boolean} options.confirm
+ * @returns {Promise<Object>} the status, as {@link fetchVideoCopyStatus}.
+ */
+export async function requestVideoCopy(id, { confirm }) {
+  return unwrap(
+    apiClient.post(`/pictures/video-copies/${id}`, { confirm: Boolean(confirm) }),
+  );
+}
+
+/**
  * The URL a browser loads a picture's own file from, by its format ("png",
  * "mp4"). Like the thumbnail URL, an `<img src>` or `<video src>`.
  *
@@ -283,22 +354,19 @@ export async function likenessSearch(
 }
 
 /**
- * Text-search the library.
+ * Text-search the library. The server decides which pictures answer the
+ * text, so no score floor is sent.
  *
  * @param {string} text
  * @param {Object} [options]
- * @param {number} [options.threshold=0.1]
  * @param {number} [options.topN=10000]
  * @param {string} [options.query=""] - pre-encoded filter query string to
  *   narrow the search to the current scope.
  * @returns {Promise<Array<Object>>} the matching pictures (the response body).
  */
-export async function searchPictures(
-  text,
-  { threshold = 0.1, topN = 10000, query = "" } = {},
-) {
+export async function searchPictures(text, { topN = 10000, query = "" } = {}) {
   return unwrap(apiClient.get(
-    `/pictures/search?query=${encodeURIComponent(text)}&threshold=${threshold}&top_n=${topN}${query ? `&${query}` : ""}`,
+    `/pictures/search?query=${encodeURIComponent(text)}&top_n=${topN}${query ? `&${query}` : ""}`,
   ));
 }
 
@@ -310,32 +378,35 @@ export async function searchPictures(
  *   which is markedly more expensive than the plain read.
  * @param {string|number} [options.cacheBuster] - forces a fresh read past any
  *   HTTP cache; pass a changing value only when a stale answer is unacceptable.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} the metadata (the response body).
  */
 export async function getPictureMetadata(
   id,
-  { smartScore = false, cacheBuster } = {},
+  { smartScore = false, cacheBuster, signal } = {},
 ) {
   const params = new URLSearchParams();
   if (smartScore) params.set("smart_score", "true");
   if (cacheBuster != null) params.set("cb", String(cacheBuster));
   const query = params.toString();
-  return unwrap(apiClient.get(
-    query
-      ? `/pictures/${id}/metadata?${query}`
-      : `/pictures/${id}/metadata`,
-  ));
+  const url = query
+    ? `/pictures/${id}/metadata?${query}`
+    : `/pictures/${id}/metadata`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
  * List the faces detected in a picture.
  * @param {number|string} id
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Array<Object>|Object>} the response body: either a bare
  *   array of faces or an object nesting them under `faces`, depending on
  *   server version.
  */
-export async function listPictureFaces(id) {
-  return unwrap(apiClient.get(`/pictures/${id}/faces`));
+export async function listPictureFaces(id, { signal } = {}) {
+  const url = `/pictures/${id}/faces`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**
@@ -426,11 +497,13 @@ export async function getThumbnails(ids) {
  * whole request applied.
  *
  * @param {Array<number|string>} pictureIds
+ * @param {string} [batchId] - one gesture id shared across request chunks.
  * @returns {Promise<Object>} the response body, including `skipped_locked`.
  */
-export async function deletePictures(pictureIds) {
+export async function deletePictures(pictureIds, batchId) {
   return unwrap(apiClient.delete(`/pictures`, {
     data: { picture_ids: pictureIds },
+    ...operationBatchHeaders(batchId),
   }));
 }
 
@@ -543,6 +616,9 @@ export async function previewScrapheapDelete(
  * with the destruction preview and refuses this call without it (400 when it is
  * missing, 409 when it is spent, expired, or for a different selection).
  *
+ * The route answers only when every picture is gone, which for a large heap
+ * takes longer than the client's default timeout, so the request has none.
+ *
  * @param {Object} [options]
  * @param {Array<number|string>} [options.pictureIds]
  * @param {boolean} [options.includeProtected=false]
@@ -559,11 +635,13 @@ export async function purgeScrapheap({
     confirm_token: confirmToken,
   };
   if (pictureIds) data.picture_ids = pictureIds;
-  return unwrap(apiClient.delete(`/pictures/scrapheap`, { data }));
+  return unwrap(apiClient.delete(`/pictures/scrapheap`, { data, timeout: 0 }));
 }
 
 /**
  * Restore pictures from the scrapheap; omit the ids to restore all of them.
+ * Like the purge, the route answers only when it has finished, so the request
+ * has no client timeout.
  * @param {Array<number|string>} [pictureIds]
  * @returns {Promise<Object>} the response body.
  */
@@ -571,6 +649,7 @@ export async function restoreScrapheap(pictureIds) {
   return unwrap(apiClient.post(
     `/pictures/scrapheap/restore`,
     pictureIds ? { picture_ids: pictureIds } : undefined,
+    { timeout: 0 },
   ));
 }
 
@@ -911,8 +990,12 @@ export async function downloadExport(downloadUrl) {
   let filename = "pixlstash_export.zip";
   const disposition = res.headers["content-disposition"];
   if (disposition) {
-    const match = disposition.match(/filename="?([^";]+)"?/);
-    if (match) filename = match[1];
+    // A name that URL quoting changes (a space, an accent) comes only as
+    // filename*=utf-8''<percent-encoded>.
+    const encoded = disposition.match(/filename\*=utf-8''([^;]+)/i);
+    const plain = disposition.match(/filename="?([^";]+)"?/);
+    if (encoded) filename = decodeURIComponent(encoded[1]);
+    else if (plain) filename = plain[1];
   }
   return { blob: res.data, filename };
 }
@@ -983,12 +1066,19 @@ export async function clearGuestScoreSession() {
  * @param {Object} [options]
  * @param {string} [options.fields] - projection, e.g. `"grid"`; omitted for
  *   the full record.
+ * @param {boolean} [options.onlyDeleted] - read them from the Scrapheap.
+ * @param {string} [options.viewQuery] - a listing query string to narrow the
+ *   ids by (the grid's own view): only ids the view would list come back.
  * @returns {Promise<Array<Object>>} the pictures (the response body).
  */
-export async function listPicturesByIds(ids, { fields } = {}) {
-  const params = new URLSearchParams();
+export async function listPicturesByIds(
+  ids,
+  { fields, onlyDeleted, viewQuery } = {},
+) {
+  const params = new URLSearchParams(viewQuery);
   ids.forEach((id) => params.append("id", String(id)));
-  if (fields) params.append("fields", fields);
+  if (fields) params.set("fields", fields);
+  if (onlyDeleted) params.set("only_deleted", "true");
   return unwrap(apiClient.get(`/pictures?${params.toString()}`));
 }
 

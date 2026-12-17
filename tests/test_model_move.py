@@ -24,8 +24,11 @@ standing up a server would cost 1.35 s and prove nothing extra. The route half
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import logging
 import os
+import sqlite3
 
 import pytest
 
@@ -42,9 +45,11 @@ from pixlstash.services.model_mover import (
     STATUS_FAILED,
     STATUS_MOVED,
     STATUS_SKIPPED,
+    STATUS_SOURCE_KEPT,
     ModelMover,
     MoveRefused,
 )
+from tests.utils import named_pipe
 
 
 class Crash(BaseException):
@@ -252,9 +257,9 @@ def test_the_steps_happen_in_the_only_safe_order(
         events.append("commit")
         return original_repoint(self, *args, **kwargs)
 
-    def traced_unlink(path):
+    def traced_unlink(path, copied):
         events.append("unlink")
-        return original_unlink(path)
+        return original_unlink(path, copied)
 
     monkeypatch.setattr(mover_module, "copy_and_digest", traced_copy)
     monkeypatch.setattr(mover_module, "file_digest", traced_digest)
@@ -268,6 +273,261 @@ def test_the_steps_happen_in_the_only_safe_order(
     mover.execute(plan)
 
     assert events == ["copy", "verify", "commit", "unlink"], events
+
+
+def test_a_file_put_at_the_source_name_after_the_copy_is_not_unlinked(
+    two_folders, cross_device, monkeypatch
+):
+    """ComfyUI or the owner can put another file at the name mid-move. Only the
+    file that was copied is removed, even when the new one matches its size and
+    mtime."""
+    copy = mover_module.copy_and_digest
+
+    def replaced_after_the_copy(source, destination, **kwargs):
+        digest = copy(source, destination, **kwargs)
+        before = os.stat(source)
+        replacement = source + ".new"
+        with open(replacement, "wb") as handle:
+            handle.write(b"x" * before.st_size)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, source)
+        return digest
+
+    monkeypatch.setattr(mover_module, "copy_and_digest", replaced_after_the_copy)
+    mover = ModelMover(two_folders["hub"])
+    plan = mover.plan(
+        [(two_folders["source_id"], "alice.safetensors")], two_folders["destination_id"]
+    )
+    report = mover.execute(plan)
+
+    with open(two_folders["source_path"], "rb") as handle:
+        assert set(handle.read()) == {ord("x")}
+    assert os.path.exists(two_folders["destination_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert not _taken_aside(two_folders["source_path"])
+
+
+def _taken_aside(source_path: str) -> list[str]:
+    folder = os.path.dirname(source_path)
+    return [name for name in os.listdir(folder) if name.endswith(".pixlstash-removing")]
+
+
+def test_a_file_written_at_the_source_name_after_the_check_is_not_unlinked(
+    tmp_path, monkeypatch
+):
+    """The identity check and the removal are one step (#2932): a file that
+    lands at the name once the copied file has been checked is not removed."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+
+    def written_again_after_the_check(path):
+        signature = real_signature(path)
+        if path != str(source):  # the check that decides the removal
+            source.write_bytes(b"new")  # a new file at the name, after it
+        return signature
+
+    monkeypatch.setattr(mover_module, "file_signature", written_again_after_the_check)
+
+    assert mover_module.unlink_source(str(source), copied) is True
+    assert source.read_bytes() == b"new"
+    assert not _taken_aside(str(source))
+
+
+def test_a_source_with_a_long_name_is_unlinked(tmp_path):
+    """A name near the 255-byte limit still has room to be taken aside."""
+    source = tmp_path / ("a" * 228 + ".safetensors")
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+
+    assert mover_module.unlink_source(str(source), copied) is True
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_source_that_cannot_be_removed_is_reported_as_kept(
+    two_folders, cross_device, monkeypatch
+):
+    """Windows refuses to rename a model ComfyUI holds open. The copy is already
+    registered, so the move is not a failure, and not a clean move either."""
+
+    def held_open(source, destination):
+        raise PermissionError(13, "in use", source)
+
+    monkeypatch.setattr(mover_module.os, "rename", held_open)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert os.path.exists(two_folders["source_path"])
+    assert os.path.exists(two_folders["destination_path"])
+    rows = locations(two_folders["hub"])
+    assert set(rows) == {(two_folders["destination_id"], "alice.safetensors")}
+
+
+def test_a_source_swapped_for_a_link_at_its_copy_is_not_read(
+    two_folders, cross_device, hub, tmp_path, monkeypatch
+):
+    """The move is planned in the POST and copied later on the worker: a link
+    put at the source name by the open must not bring its target onto the
+    shelf. An unhashed checkpoint has no recorded hash that would refuse it."""
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET sha256 = NULL, file_kind = 'checkpoint'")
+    secret = tmp_path / "private.safetensors"
+    secret.write_bytes(b"secret" * 512)
+    source = two_folders["source_path"]
+
+    def swapped_at_the_open(path, *args, **kwargs):
+        if path == source and not os.path.islink(source):
+            os.unlink(source)
+            os.symlink(secret, source)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "open", swapped_at_the_open, raising=False)
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.islink(source)
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert not os.path.exists(two_folders["destination_path"])
+    assert not os.path.exists(two_folders["destination_path"] + PARTIAL_SUFFIX)
+
+
+def test_a_copy_takes_its_times_and_mode_from_the_file_it_read(tmp_path):
+    """Another file can take the source name while the copy runs. The copy
+    carries the mtime and mode of the bytes it holds, not of that file."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 4096)
+    os.chmod(source, 0o644)
+    os.utime(source, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    stranger = tmp_path / "stranger.safetensors"
+    stranger.write_bytes(b"b" * 4096)
+    os.chmod(stranger, 0o600)
+    os.utime(stranger, ns=(2_000_000_000_000_000_000, 2_000_000_000_000_000_000))
+    destination = tmp_path / "copy.safetensors"
+
+    def renamed_over_mid_copy(_length):
+        if stranger.exists():
+            os.replace(stranger, source)
+
+    mover_module.copy_and_digest(
+        str(source), str(destination), on_bytes=renamed_over_mid_copy
+    )
+
+    copied = os.stat(destination)
+    assert copied.st_mtime_ns == 1_000_000_000_000_000_000
+    assert copied.st_mode & 0o777 == 0o644
+
+
+def test_a_source_that_could_not_be_identified_is_not_unlinked(tmp_path):
+    """With no signature from before the copy there is nothing to prove the
+    file at the name is the one copied, so it stays."""
+    link = tmp_path / "alice.safetensors"
+    os.symlink(tmp_path / "missing.safetensors", link)
+
+    assert mover_module.unlink_source(str(link), None) is False
+    assert os.path.islink(link)
+
+
+def _swap_for_a_link(folder, outside):
+    """Put a link to *outside* where *folder* was, keeping the real one aside."""
+    os.rename(folder, f"{folder}.real")
+    os.symlink(outside, folder, target_is_directory=True)
+
+
+@pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
+def test_a_folder_swapped_for_a_link_after_the_plan_is_not_moved_through(
+    two_folders, hub, tmp_path, monkeypatch, force_copy
+):
+    """The plan holds the resolved source and the worker acts on it after the
+    files before it. A folder on that path replaced by a link since then must
+    not bring the file of that name behind the link onto the shelf, nor remove
+    it from there. An unhashed checkpoint has no recorded hash to refuse it."""
+    if force_copy:
+        monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
+    relpath = os.path.join("sub", "bob.safetensors")
+    register_file(hub, two_folders["source_id"], two_folders["source_dir"], relpath)
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET sha256 = NULL, file_kind = 'checkpoint'")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "bob.safetensors").write_bytes(b"outside" * 512)
+    mover = ModelMover(hub)
+    plan = mover.plan(
+        [(two_folders["source_id"], relpath)], two_folders["destination_id"]
+    )
+    _swap_for_a_link(two_folders["source_dir"] / "sub", outside)
+
+    report = mover.execute(plan)
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert (outside / "bob.safetensors").read_bytes() == b"outside" * 512
+    assert not os.path.lexists(two_folders["destination_dir"] / "bob.safetensors")
+
+
+def test_samples_behind_a_folder_swapped_during_the_copy_are_not_carried(
+    two_folders, cross_device, hub, tmp_path, monkeypatch
+):
+    """The samples go after the model's copy, long after the check at its start:
+    a folder on the path swapped for a link meanwhile must not bring the samples
+    directory of that name behind the link onto the shelf."""
+    relpath = os.path.join("sub", "bob.safetensors")
+    register_file(hub, two_folders["source_id"], two_folders["source_dir"], relpath)
+    (two_folders["source_dir"] / "sub" / "bob_samples").mkdir()
+    outside = tmp_path / "outside"
+    (outside / "bob_samples").mkdir(parents=True)
+    (outside / "bob_samples" / "1712345678901__000000500_0.png").write_bytes(b"outside")
+    copy = mover_module.copy_and_digest
+
+    def swapped_during_the_copy(*args, **kwargs):
+        written = copy(*args, **kwargs)
+        _swap_for_a_link(two_folders["source_dir"] / "sub", outside)
+        return written
+
+    monkeypatch.setattr(mover_module, "copy_and_digest", swapped_during_the_copy)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan([(two_folders["source_id"], relpath)], two_folders["destination_id"])
+    )
+
+    assert "not carried" in report.outcomes[0].detail
+    assert not os.path.lexists(two_folders["destination_dir"] / "bob_samples")
+    assert (outside / "bob_samples" / "1712345678901__000000500_0.png").exists()
+
+
+def test_a_model_in_a_folder_reached_through_a_link_still_moves(hub, tmp_path):
+    """A registered folder that is itself a link (models kept on another drive)
+    was resolved when planned, so the move and its samples still go."""
+    real = tmp_path / "big-drive" / "loras"
+    real.mkdir(parents=True)
+    linked = tmp_path / "loras"
+    os.symlink(real, linked, target_is_directory=True)
+    destination = tmp_path / "archive"
+    destination.mkdir()
+    source_id = register_folder(hub, linked)
+    destination_id = register_folder(hub, destination)
+    relpath = os.path.join("sub", "bob.safetensors")
+    register_file(hub, source_id, linked, relpath)
+    (real / "sub" / "bob_samples").mkdir()
+    (real / "sub" / "bob_samples" / "1712345678901__000000500_0.png").write_bytes(
+        b"png"
+    )
+
+    mover = ModelMover(hub)
+    report = mover.execute(mover.plan([(source_id, relpath)], destination_id))
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert (destination / "bob_samples" / "1712345678901__000000500_0.png").exists()
 
 
 # ===========================================================================
@@ -775,31 +1035,35 @@ def test_a_destination_created_at_publication_time_is_refused_not_clobbered(
 def test_a_publication_that_cannot_drop_its_source_leaves_the_name_free(
     two_folders, monkeypatch, force_copy
 ):
-    """The half-state the old single ``os.rename`` could not produce.
+    """The half-state a single ``os.rename`` could not produce.
 
-    Publication is a claim and then a drop, and on Windows the drop is what
-    fails: a file another process holds open cannot be unlinked, and that is
-    exactly what ComfyUI does with a loaded model. Leaving the claim behind would
-    put an unregistered copy at the destination *and* make that name refuse every
-    later move of the same model - a move that fails and then cannot be retried.
-    So the claim is removed and the failure reported.
+    On POSIX, publication is a claim and then a drop, and the drop can fail: a
+    folder refuses the deletion, as a read-only folder does. Leaving the claim
+    behind would put an unregistered copy at the destination *and* make that name
+    refuse every later move of the same model - a move that fails and then cannot
+    be retried. So the claim is removed and the failure reported. Windows
+    publishes with one ``os.rename``, which fails on a file another process holds
+    open, as ComfyUI holds a loaded model; there nothing is claimed, and the name
+    has to be free all the same.
     """
     if force_copy:
         monkeypatch.setattr(mover_module, "same_device", lambda *_: False)
 
-    # Only the *drop* fails - the first unlink of the run. The rollback's own
-    # unlink has to work, which is the whole thing under test, and patching
-    # ``os.unlink`` wholesale would break it and pass for the wrong reason.
-    real_unlink = os.unlink
-    dropped = []
+    # Only the publication fails: the first rename of the run on Windows, the
+    # first unlink (the drop) elsewhere. The rollback's own unlink has to work,
+    # which is the whole thing under test, and patching ``os.unlink`` wholesale
+    # would break it and pass for the wrong reason.
+    refused = "rename" if os.name == "nt" else "unlink"
+    real_call = getattr(os, refused)
+    calls = []
 
-    def refuse_the_first_unlink(path):
-        dropped.append(path)
-        if len(dropped) == 1:
+    def refuse_the_first_call(path, *rest):
+        calls.append(path)
+        if len(calls) == 1:
             raise PermissionError(f"{path} is held open by another process")
-        real_unlink(path)
+        real_call(path, *rest)
 
-    monkeypatch.setattr(mover_module.os, "unlink", refuse_the_first_unlink)
+    monkeypatch.setattr(mover_module.os, refused, refuse_the_first_call)
     with open(two_folders["source_path"], "rb") as handle:
         source_bytes = handle.read()
 
@@ -886,6 +1150,118 @@ def test_the_reservation_refuses_a_taken_name_too(two_folders, monkeypatch):
     with open(two_folders["destination_path"], "rb") as handle:
         assert handle.read() == arrived
     assert os.path.exists(partial), "the caller still owns its own copy"
+
+
+def test_a_symlink_is_published_as_the_link(tmp_path):
+    """A symlink moves as itself, as a rename moves it, and not as a second
+    name for the file it points at."""
+    real = tmp_path / "real.safetensors"
+    real.write_bytes(b"weights")
+    link = tmp_path / "link.safetensors"
+    os.symlink(real, link)
+    published = str(tmp_path / "moved.safetensors")
+
+    mover_module.publish_no_clobber(str(link), published)
+
+    assert os.readlink(published) == str(real)
+    assert not os.path.lexists(link)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes with one rename")
+def test_a_file_saved_at_the_old_name_after_the_link_is_kept(tmp_path, monkeypatch):
+    """Between the link and the drop, another program saves over the old name,
+    as an editor saving in place does: that file is not the one that moved."""
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"the moved file")
+    real_claim = mover_module._claim_destination
+
+    def claim_then_save_over_the_old_name(temporary_path, destination_path):
+        linked = real_claim(temporary_path, destination_path)
+        saved = tmp_path / "saved.tmp"
+        saved.write_bytes(b"another file")
+        os.replace(saved, temporary_path)
+        return linked
+
+    monkeypatch.setattr(
+        mover_module, "_claim_destination", claim_then_save_over_the_old_name
+    )
+
+    mover_module.publish_no_clobber(str(source), str(tmp_path / "moved.png"))
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {
+        "cat.png": b"another file",
+        "moved.png": b"the moved file",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes with one rename")
+def test_a_file_saved_at_the_new_name_before_the_rollback_is_kept(
+    tmp_path, monkeypatch
+):
+    """The drop fails, and before the claim is given back another program has
+    saved over the new name: the rollback must not remove that file."""
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"the moved file")
+    destination = tmp_path / "moved.png"
+    real_unlink = os.unlink
+    calls = []
+
+    def save_over_the_new_name_and_refuse_the_drop(path, *rest, **kwargs):
+        calls.append(path)
+        if len(calls) > 1:
+            return real_unlink(path, *rest, **kwargs)
+        saved = tmp_path / "saved.tmp"
+        saved.write_bytes(b"another file")
+        os.replace(saved, destination)
+        raise PermissionError(f"{path} is in a read-only folder")
+
+    monkeypatch.setattr(
+        mover_module.os, "unlink", save_over_the_new_name_and_refuse_the_drop
+    )
+
+    with pytest.raises(PermissionError):
+        mover_module.publish_no_clobber(str(source), str(destination))
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {
+        "cat.png": b"the moved file",
+        "moved.png": b"another file",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows publishes with one rename")
+def test_a_file_saved_over_the_reservation_is_kept_when_the_rename_fails(
+    tmp_path, monkeypatch
+):
+    """Without hard links the name is reserved with an empty file, and a move
+    to another drive then fails its rename with EXDEV: a file another program
+    saved over the reservation meanwhile is not the reservation."""
+    source = tmp_path / "cat.png"
+    source.write_bytes(b"the moved file")
+    destination = tmp_path / "moved.png"
+    real_replace = os.replace
+
+    def no_hard_links(*args, **kwargs):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    def save_over_the_reservation_and_refuse(temporary_path, destination_path):
+        saved = tmp_path / "saved.tmp"
+        saved.write_bytes(b"another file")
+        real_replace(saved, destination_path)
+        raise OSError(errno.EXDEV, "Invalid cross-device link", temporary_path)
+
+    monkeypatch.setattr(mover_module.os, "link", no_hard_links)
+    monkeypatch.setattr(
+        mover_module.os, "replace", save_over_the_reservation_and_refuse
+    )
+
+    with pytest.raises(OSError) as raised:
+        mover_module.publish_no_clobber(str(source), str(destination))
+
+    assert raised.value.errno == errno.EXDEV
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {
+        "cat.png": b"the moved file",
+        "moved.png": b"another file",
+    }
 
 
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
@@ -1005,6 +1381,79 @@ def test_forgetting_the_source_folder_mid_move_never_unlinks_the_source(
     assert not os.path.exists(two_folders["destination_path"] + PARTIAL_SUFFIX)
     assert locations(hub) == {}, "the forget's own deletion did not stand"
     assert_no_dangling_rows(hub)
+
+
+@pytest.mark.parametrize(
+    "failure", [mover_module.RepointLost, sqlite3.IntegrityError], ids=["lost", "taken"]
+)
+def test_a_failed_repoint_does_not_discard_the_file_through_a_swapped_folder(
+    two_folders, cross_device, hub, monkeypatch, failure
+):
+    """Both undos remove the published copy by name. A folder on the way to it
+    swapped for a link to the source's folder by then would have the source
+    removed in its place."""
+
+    def swap_then_fail(self, move, plan, **kwargs):
+        _swap_for_a_link(two_folders["destination_dir"], two_folders["source_dir"])
+        raise failure("simulated: the repoint failed")
+
+    monkeypatch.setattr(ModelMover, "_repoint", swap_then_fail)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.exists(two_folders["source_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_FAILED]
+    assert "leads elsewhere" in report.outcomes[0].detail
+
+
+def test_the_source_is_kept_when_the_copys_folder_is_swapped_after_the_repoint(
+    two_folders, cross_device, hub, monkeypatch
+):
+    """The source goes after the row names the copy. A folder on the way to the
+    copy swapped for a link to the source's folder by then leaves the row naming
+    the source, so removing it would leave the row naming nothing."""
+    repoint = ModelMover._repoint
+
+    def repoint_then_a_swap(self, *args, **kwargs):
+        repoint(self, *args, **kwargs)
+        _swap_for_a_link(two_folders["destination_dir"], two_folders["source_dir"])
+
+    monkeypatch.setattr(ModelMover, "_repoint", repoint_then_a_swap)
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert os.path.exists(two_folders["source_path"])
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_SOURCE_KEPT]
+    assert_no_dangling_rows(hub)
+
+
+def test_a_destination_reached_through_a_link_still_has_the_source_removed(
+    two_folders, cross_device, hub
+):
+    """A registered folder that is itself a link was resolved when planned, so
+    the copy's folder still leads where the plan found it."""
+    destination_dir = two_folders["destination_dir"]
+    _swap_for_a_link(destination_dir, f"{destination_dir}.real")
+    mover = ModelMover(hub)
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert not os.path.exists(two_folders["source_path"])
 
 
 @pytest.mark.parametrize("force_copy", [False, True], ids=["rename", "copy"])
@@ -1809,6 +2258,149 @@ def test_a_cross_drive_directory_move_copies_verifies_and_removes(
     )
 
 
+def test_a_folder_swapped_for_a_link_during_a_directory_copy_is_left_alone(
+    dir_tree, dir_cross_device, tmp_path, monkeypatch
+):
+    """The copy and its verify can take minutes, and the source is removed by
+    name after them. A folder on the way swapped for a link to identical files
+    meanwhile passes every size and time comparison, so only the resolved path
+    tells them apart. The swap comes during the verify, the last of the wait."""
+    outside = tmp_path / "outside"
+    dir_mover_module.shutil.copytree(dir_tree["source_dir"], outside)
+    digest = dir_mover_module.file_digest
+
+    def swapped_during_the_verify(*args, **kwargs):
+        if not os.path.islink(dir_tree["source_dir"]):
+            _swap_for_a_link(dir_tree["source_dir"], outside)
+        return digest(*args, **kwargs)
+
+    monkeypatch.setattr(dir_mover_module, "file_digest", swapped_during_the_verify)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_FAILED, outcome.detail
+    assert (outside / "sdxl" / "alice.safetensors").is_file()
+    assert (outside / "sdxl" / "notes.txt").read_text() == "trained on 40 pictures"
+    assert not os.path.lexists(dir_tree["destination_dir"] / "sdxl")
+    assert not list(dir_tree["destination_dir"].glob("*" + PARTIAL_SUFFIX))
+
+
+def test_a_folder_swapped_for_a_link_to_the_copy_is_not_removed_through(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The source is removed by name after the rows are repointed. A folder on
+    the way swapped for a link to the copy by then passes the size and time
+    comparison, and removing the source through it would remove the copy."""
+    repoint = dir_mover_module._repoint
+
+    def repoint_then_a_swap(hub, plan):
+        moved = repoint(hub, plan)
+        _swap_for_a_link(dir_tree["source_dir"], dir_tree["destination_dir"])
+        return moved
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", repoint_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    copy = dir_tree["destination_dir"] / "sdxl"
+    assert (copy / "alice.safetensors").is_file()
+    assert (copy / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_MOVED
+    assert "could not be removed" in outcome.detail
+
+
+def test_a_subfolder_swapped_for_a_link_to_the_copy_is_not_removed_through(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The same one level down. The source is removed file by file from a list
+    made before, and a subfolder swapped for a link to its copy since then would
+    have the copy's samples removed through it."""
+    listing = dir_mover_module._tree_listing
+    samples = dir_tree["source_dir"] / "sdxl" / "alice_samples"
+    copy = dir_tree["destination_dir"] / "sdxl"
+
+    def list_then_a_swap(path):
+        found = listing(path)
+        if path.endswith(os.path.join("loras", "sdxl")):
+            _swap_for_a_link(samples, copy / "alice_samples")
+        return found
+
+    monkeypatch.setattr(dir_mover_module, "_tree_listing", list_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert (copy / "alice_samples" / "step_100.png").read_bytes() == b"png"
+    assert outcome.status == STATUS_MOVED
+    assert "could not be removed" in outcome.detail
+
+
+def test_a_subfolder_swapped_during_the_sweep_is_not_emptied_through(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The empty folders left after the files go are removed by name, deepest
+    first. A folder swapped for a link to its copy after the walk reached it
+    would have the copy's empty folder removed through it."""
+    empty = dir_tree["source_dir"] / "sdxl" / "portraits"
+    (empty / "unsorted").mkdir(parents=True)
+    copy = dir_tree["destination_dir"] / "sdxl"
+    walk = os.walk
+
+    def walk_then_a_swap(top, *args, **kwargs):
+        for root, dirs, names in walk(top, *args, **kwargs):
+            # Only the sweep walks bottom-up, so the listing and copy are untouched.
+            if kwargs.get("topdown") is False and root == str(empty / "unsorted"):
+                _swap_for_a_link(empty, copy / "portraits")
+            yield root, dirs, names
+
+    monkeypatch.setattr(dir_mover_module.os, "walk", walk_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert (copy / "portraits" / "unsorted").is_dir()
+    assert outcome.status == STATUS_MOVED
+    assert "leads elsewhere" in outcome.detail
+    assert "emptied folders were left" in outcome.detail
+
+
+def test_a_destination_swapped_for_a_link_to_the_source_is_not_compared_with_it(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """The copy is compared with the source by name before the source is
+    removed. A folder on the way to the copy swapped for a link to the source's
+    folder by then compares the source with itself."""
+    repoint = dir_mover_module._repoint
+
+    def repoint_then_a_swap(hub, plan):
+        moved = repoint(hub, plan)
+        _swap_for_a_link(dir_tree["destination_dir"], dir_tree["source_dir"])
+        return moved
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", repoint_then_a_swap)
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    source = dir_tree["source_dir"] / "sdxl"
+    assert (source / "alice.safetensors").is_file()
+    assert (source / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_MOVED
+    assert "leads elsewhere" in outcome.detail
+
+
+def test_a_destination_folder_reached_through_a_link_still_moves_across_drives(
+    dir_tree, dir_cross_device, tmp_path
+):
+    """A registered folder that is itself a link was resolved when planned, so
+    the copy's path still leads where the plan found it."""
+    real = tmp_path / "big-drive" / "archive"
+    real.mkdir(parents=True)
+    linked = tmp_path / "linked-archive"
+    os.symlink(real, linked, target_is_directory=True)
+    linked_id = register_folder(dir_tree["hub"], linked)
+    plan = plan_directory_move(
+        dir_tree["hub"], dir_tree["source_id"], "sdxl", linked_id, ""
+    )
+
+    outcome = execute_directory_move(dir_tree["hub"], plan)
+
+    assert outcome.status == STATUS_MOVED, outcome.detail
+    _assert_moved_to(dir_tree, real, linked_id, "sdxl")
+
+
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
     plan = plan_directory_move(
         dir_tree["hub"],
@@ -1907,6 +2499,23 @@ def test_a_copy_that_does_not_verify_is_discarded_and_the_source_kept(
     assert locations(dir_tree["hub"]).keys() == before.keys()
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_the_directory_fails_the_copy_and_keeps_the_source(
+    dir_tree, dir_cross_device
+):
+    """Opening a named pipe to read waits for a writer, which would hold the
+    copy, and its cancel, for good."""
+    pipe = dir_tree["source_dir"] / "sdxl" / "pipe.safetensors"
+    with named_pipe(str(pipe)) as freed:
+        _, outcome = _move_sdxl(dir_tree)
+        # Inside the block: a move that went through takes the pipe with it.
+        assert outcome.status == STATUS_FAILED, outcome.detail
+    assert freed == [], "the copy opened the named pipe"
+    assert "not a regular file" in outcome.detail
+    assert not list(dir_tree["destination_dir"].iterdir())
+    assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
+
+
 def test_a_failed_repoint_renames_the_directory_back(dir_tree, monkeypatch):
     def lost(hub, plan):
         raise mover_module.RepointLost("simulated: the rows went away")
@@ -1917,6 +2526,41 @@ def test_a_failed_repoint_renames_the_directory_back(dir_tree, monkeypatch):
     assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
     assert not (dir_tree["destination_dir"] / "sdxl").exists()
     assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_failed_repoint_after_a_cross_drive_copy_discards_the_copy(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    def lost(hub, plan):
+        raise mover_module.RepointLost("simulated: the rows went away")
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", lost)
+    _, outcome = _move_sdxl(dir_tree)
+    assert outcome.status == STATUS_FAILED
+    assert (dir_tree["source_dir"] / "sdxl" / "alice.safetensors").is_file()
+    assert not list(dir_tree["destination_dir"].iterdir())
+    assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_failed_repoint_does_not_discard_the_folder_through_a_swapped_one(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """A failed repoint removes the published copy by name. A folder on the way
+    to it swapped for a link to the source's folder by then would have the
+    source removed in its place."""
+
+    def swap_then_lost(hub, plan):
+        _swap_for_a_link(dir_tree["destination_dir"], dir_tree["source_dir"])
+        raise mover_module.RepointLost("simulated: the rows went away")
+
+    monkeypatch.setattr(dir_mover_module, "_repoint", swap_then_lost)
+    _, outcome = _move_sdxl(dir_tree)
+
+    source = dir_tree["source_dir"] / "sdxl"
+    assert (source / "alice.safetensors").is_file()
+    assert (source / "notes.txt").read_text() == "trained on 40 pictures"
+    assert outcome.status == STATUS_FAILED
+    assert "leads elsewhere" in outcome.detail
 
 
 def test_a_row_added_after_the_plan_is_repointed_too(dir_tree):
@@ -2060,3 +2704,78 @@ def test_an_empty_folder_made_after_the_final_check_is_left_not_swept(
     assert made.is_dir()
     assert (dir_tree["destination_dir"] / "sdxl" / "alice.safetensors").is_file()
     assert_no_dangling_rows(dir_tree["hub"])
+
+
+def test_a_kept_source_goes_back_by_rename_where_there_are_no_hard_links(
+    tmp_path, monkeypatch
+):
+    """FAT, exFAT and some network mounts have no hard links: a file that fails
+    the check after it was taken aside is renamed back rather than stranded."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+
+    def changed_once_aside(path):
+        found = real_signature(path)
+        return found if path == str(source) else (0, 0, 0, 0)
+
+    def no_hard_links(*args, **kwargs):
+        raise PermissionError(1, "no hard links", args[0])
+
+    monkeypatch.setattr(mover_module, "file_signature", changed_once_aside)
+    monkeypatch.setattr(mover_module.os, "link", no_hard_links)
+
+    assert mover_module.unlink_source(str(source), copied) is False
+    assert source.read_bytes() == b"a" * 1024
+    assert not _taken_aside(str(source))
+
+
+def test_relocating_the_download_folder_never_overwrites_a_registered_copy(
+    tmp_path,
+):
+    """A kept original has the name of its registered copy at the destination:
+    carrying the folder's leftovers across must not move it on top (#2932)."""
+    from pixlstash.routes.model_moves import _move_leftovers
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / "alice.safetensors").write_bytes(b"kept original")
+    (new / "alice.safetensors").write_bytes(b"registered copy")
+    (old / "selected_tags.csv").write_text("companion")
+
+    _move_leftovers(str(old), str(new))
+
+    assert (new / "alice.safetensors").read_bytes() == b"registered copy"
+    assert (old / "alice.safetensors").read_bytes() == b"kept original"
+    assert (new / "selected_tags.csv").read_text() == "companion"
+
+
+def test_a_kept_source_linked_back_is_not_reported_stranded(
+    tmp_path, monkeypatch, caplog
+):
+    """Once the link has put the file back, failing to drop the private name
+    is a leftover, not a file stranded away from its name."""
+    source = tmp_path / "alice.safetensors"
+    source.write_bytes(b"a" * 1024)
+    copied = mover_module.file_signature(str(source))
+    real_signature = mover_module.file_signature
+    real_unlink = os.unlink
+
+    def changed_once_aside(path):
+        found = real_signature(path)
+        return found if path == str(source) else (0, 0, 0, 0)
+
+    def aside_held_open(path, *args, **kwargs):
+        if str(path).endswith(".pixlstash-removing"):
+            raise PermissionError(13, "in use", path)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "file_signature", changed_once_aside)
+    monkeypatch.setattr(mover_module.os, "unlink", aside_held_open)
+
+    with caplog.at_level(logging.WARNING, logger=mover_module.logger.name):
+        assert mover_module.unlink_source(str(source), copied) is False
+    assert source.read_bytes() == b"a" * 1024
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

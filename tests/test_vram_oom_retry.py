@@ -14,7 +14,12 @@ import os
 import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from onnxruntime.capi.onnxruntime_pybind11_state import (
+    RuntimeException as OrtRuntimeException,
+)
+from PIL import Image
 
 from pixlstash.event_types import EventType
 from pixlstash import task_runner as task_runner_module
@@ -22,6 +27,7 @@ from pixlstash.resources import ledger as ledger_module
 from pixlstash.resources.ledger import Ledger
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskStatus
+from pixlstash.tagger_plugins.wd14 import WD14Service
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.utils.vram_utils import is_vram_oom
 from pixlstash.ws.broadcaster import WsBroadcasterMixin
@@ -79,6 +85,19 @@ def test_is_vram_oom_recognises_onnx_runtimes_full_arena():
             "void* onnxruntime::BFCArena::AllocateRawInternal(size_t, bool, "
             "onnxruntime::Stream*) Failed to allocate memory for requested "
             "buffer of size 90063104"
+        )
+    )
+
+
+def test_is_vram_oom_recognises_onnx_runtimes_arena_limit():
+    """The session's own ``gpu_mem_limit`` refusing a batch (#3272)."""
+    assert is_vram_oom(
+        RuntimeError(
+            "[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Non-zero status code "
+            "returned while running MatMul node. Status Message: bfc_arena.cc:359 "
+            "void* onnxruntime::BFCArena::AllocateRawInternal(size_t, bool, "
+            "onnxruntime::Stream*) Available memory of 2132754688 is smaller "
+            "than requested bytes of 4303360000"
         )
     )
 
@@ -368,6 +387,62 @@ def test_an_oom_leaves_existing_descriptions_alone():
         "a dog in a hat",
     ]
     assert task.status == TaskStatus.FAILED
+
+
+#: What ONNX Runtime raised for the WD14 batch in #3272.
+_ARENA_LIMIT = (
+    "Non-zero status code returned while running MatMul node. Status Message: "
+    "Available memory of 2132754688 is smaller than requested bytes of 4303360000"
+)
+
+
+def test_a_wd14_picture_that_runs_out_of_gpu_memory_on_its_own_is_raised():
+    """Raised, for the task runner to retry: as no tags it would complete the task."""
+
+    def run(_outputs, _feed):
+        raise OrtRuntimeException(_ARENA_LIMIT)
+
+    service = WD14Service(
+        device="cuda", model_dir="/nonexistent", batch_size_fn=lambda: 2
+    )
+    service._ort_sess = SimpleNamespace(run=run)
+    service._input_name = "input"
+    images = {name: Image.new("RGB", (8, 8)) for name in ("a.png", "b.png")}
+
+    with pytest.raises(OrtRuntimeException) as raised:
+        service.tag_images(list(images), preloaded_map=images)
+    assert is_vram_oom(raised.value)
+
+
+def test_a_wd14_batch_too_large_for_gpu_memory_is_run_in_halves():
+    """#3272: a model heavier than the one the batch size was measured on."""
+    sizes = []
+
+    def run(_outputs, feed):
+        batch = len(feed["input"])
+        sizes.append(batch)
+        if batch > 2:
+            raise OrtRuntimeException(_ARENA_LIMIT)
+        return [np.full((batch, 5), 0.9, dtype=np.float32)]
+
+    service = WD14Service(
+        device="cuda", model_dir="/nonexistent", batch_size_fn=lambda: 4
+    )
+    service._ort_sess = SimpleNamespace(run=run)
+    service._input_name = "input"
+    service._general_tags = ["cat"]
+    images = {f"{i}.png": Image.new("RGB", (8, 8)) for i in range(9)}
+
+    tags = service.tag_images(list(images), preloaded_map=images)
+
+    assert tags == {path: ["cat"] for path in images}
+    # The second batch of 4 was gathered before the first one split.
+    assert sizes == [4, 2, 2, 2, 2, 1]
+
+    # The next call starts from the size that fit.
+    sizes.clear()
+    service.tag_images(list(images), preloaded_map=images)
+    assert sizes == [2, 2, 2, 2, 1]
 
 
 class _FakeNvml:

@@ -40,7 +40,9 @@ still naming the source. That is a ``missing`` row and an unregistered file, or
 a plain duplicate, and the next scan of either folder repairs both by content,
 because ``model`` is keyed by sha256 and the row keeps its curation. An *error*
 in that gap is not a residue at all: the publication removes the name it claimed
-and the move fails with both files where they were. The window is the
+and the move fails with both files where they were. A source name that another
+program removed in that gap counts as dropped, and the file stays at the
+destination. The window is the
 microseconds between a few syscalls rather than the minutes a 24 GB copy takes,
 which is the trade the ruling makes.
 
@@ -104,7 +106,9 @@ import os
 import posixpath
 import shutil
 import sqlite3
+import stat
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -112,7 +116,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -125,12 +129,21 @@ _COPY_CHUNK_BYTES = 1024 * 1024
 # ``.safetensors``), rather than a truncated model at the real name.
 PARTIAL_SUFFIX = ".pixlstash-partial"
 
+# What a source is renamed to for the instant :func:`unlink_source` checks it.
+# Inert for the same reason as ``PARTIAL_SUFFIX``: not a model extension, so a
+# crash in that instant leaves a file the scanner ignores, not a model.
+_REMOVING_SUFFIX = ".pixlstash-removing"
+
 # The same 10 % headroom the picture import uses. A destination filled to the
 # last byte is a destination that cannot be written to again.
 _SPACE_HEADROOM = 1.1
 
 STATUS_MOVED = "moved"
 STATUS_COPIED = "copied"
+# Copied and registered at the destination, but the source is still on disk:
+# it changed during the move, or could not be removed (#2932). Unregistered,
+# like any file left in a folder whose rows were forgotten.
+STATUS_SOURCE_KEPT = "source_kept"
 STATUS_SKIPPED = "skipped"
 STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
@@ -369,15 +382,29 @@ def copy_and_digest(
     *on_bytes*, when given, is called with each chunk's length as it is written,
     so a caller can show a single large file filling rather than sitting at
     ``0 / 1`` for the minute it takes.
+
+    *source_path* is the resolved file, not a link to it. It is read only if
+    the opened handle is the file ``os.lstat`` found at that name: a link put
+    there after the caller's check would otherwise be read through, bringing a
+    file from anywhere onto the shelf.
     """
+    checked = os.lstat(source_path)
     digest = hashlib.sha256()
-    with open(source_path, "rb") as source, open(destination_path, "wb") as destination:
-        while chunk := source.read(_COPY_CHUNK_BYTES):
-            digest.update(chunk)
-            destination.write(chunk)
-            if on_bytes is not None:
-                on_bytes(len(chunk))
-    shutil.copystat(source_path, destination_path)
+    with open(source_path, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if not os.path.samestat(opened, checked):
+            raise OSError(
+                f"{source_path} changed after it was checked, so it was not copied."
+            )
+        with open(destination_path, "wb") as destination:
+            while chunk := source.read(_COPY_CHUNK_BYTES):
+                digest.update(chunk)
+                destination.write(chunk)
+                if on_bytes is not None:
+                    on_bytes(len(chunk))
+    # From the handle that was read: by now the name may hold another file.
+    os.utime(destination_path, ns=(opened.st_atime_ns, opened.st_mtime_ns))
+    os.chmod(destination_path, stat.S_IMODE(opened.st_mode))
     return digest.hexdigest()
 
 
@@ -392,14 +419,137 @@ def file_digest(path: str, on_bytes: Optional[Callable[[int], None]] = None) -> 
     return digest.hexdigest()
 
 
-def unlink_source(source_path: str) -> None:
+def file_signature(path: str) -> Optional[tuple[int, int, int, int]]:
+    """Which file stands at *path*: device, inode, size and mtime, or None."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+# Not on Windows, where ``os.link`` cannot take the argument at all.
+_NO_FOLLOW_LINK = (
+    {"follow_symlinks": False} if os.link in os.supports_follow_symlinks else {}
+)
+
+
+def _same_file(
+    found: Optional[tuple[int, int, int, int]], copied: tuple[int, int, int, int]
+) -> bool:
+    """Whether the file taken aside is the one that was copied.
+
+    On Windows a FAT or exFAT volume numbers a file by its directory entry, so
+    the rename itself changes ``st_ino``; there the device, size and mtime
+    decide. Everywhere else the inode has to match too.
+    """
+    if found is None:
+        return False
+    if os.name == "nt":
+        return (found[0], found[2], found[3]) == (copied[0], copied[2], copied[3])
+    return found == copied
+
+
+def unlink_source(
+    source_path: str, copied: Optional[tuple[int, int, int, int]]
+) -> bool:
     """The last step of a move or an import, and only ever the last step.
+
+    Removes *source_path* only while it is still the file that was copied:
+    *copied* is its :func:`file_signature` from before the copy, and None
+    (the name could not be read then) proves nothing, so the file stays. A
+    trainer, ComfyUI or the owner can write or rename another file to that
+    name under no lock of ours, and those bytes are not on the shelf. Answers
+    whether it removed the file, and never raises: the copy is already
+    registered, so a source that could not be removed is a kept file, not a
+    failed move.
+
+    **The name is taken away before the identity is checked** (#2932). A check
+    followed by ``os.unlink(source_path)`` removes whatever stands at the name by
+    then, and a file written there in between is exactly the one that must not
+    go. Renaming the source to a private name in the same directory is atomic,
+    so what is checked and removed afterwards is what stood at the source name
+    at that instant; anything written to the name after it is left alone. A
+    file that does not match goes back under its own name if that is still
+    free, and otherwise stays at the private name with an error naming it. The
+    identity is checked by name first as well, so on Windows, where the check
+    after the rename cannot use the inode (:func:`_same_file`), a replacement
+    made before the rename is still caught.
+    What this cannot see is a writer that already holds the file open and
+    writes after the check: the name is the only handle we have on it.
 
     Its own function so the crash-window test has a seam to interrupt exactly
     here - between a durable commit and the removal that commit authorises -
     without patching ``os.unlink`` for the whole process.
     """
-    os.unlink(source_path)
+    if copied is None or file_signature(source_path) != copied:
+        return False
+    # Not named after the source: a name near the length limit leaves no room.
+    aside = os.path.join(
+        os.path.dirname(source_path), f".pixlstash-{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
+    )
+    try:
+        os.rename(source_path, aside)
+    except OSError:
+        # Gone already, or held open where Windows refuses a rename. Either way
+        # nothing was removed, and nothing of ours is in the way.
+        logger.warning(
+            "Could not take %s aside to remove it; it is kept.",
+            source_path,
+            exc_info=True,
+        )
+        return False
+    if _same_file(file_signature(aside), copied):
+        try:
+            os.unlink(aside)
+            return True
+        except OSError:
+            logger.warning(
+                "Could not remove %s after taking it aside; putting it back.",
+                aside,
+                exc_info=True,
+            )
+    try:
+        # ``os.link`` never replaces a name, so a file written to the source
+        # name since the rename keeps it.
+        os.link(aside, source_path, **_NO_FOLLOW_LINK)
+    except OSError:
+        logger.debug(
+            "Could not link %s back to %s; renaming it back instead.",
+            aside,
+            source_path,
+            exc_info=True,
+        )
+    else:
+        try:
+            os.unlink(aside)
+        except OSError:
+            # Back under its own name already; only the private name lingers,
+            # and the scanner ignores it.
+            logger.warning(
+                "Put %s back by hard link, but could not remove %s.",
+                source_path,
+                aside,
+                exc_info=True,
+            )
+        return False
+    try:
+        # No hard links here (FAT, exFAT, some network mounts). Windows' rename
+        # refuses a taken name; POSIX's would replace one, so look first.
+        # ponytail: on a POSIX mount without hard links, a file landing at the
+        # name between the look and the rename is replaced. Rare; left.
+        if os.path.lexists(source_path):
+            raise FileExistsError(errno.EEXIST, "taken again", source_path)
+        os.rename(aside, source_path)
+    except OSError:
+        logger.error(
+            "Kept %s, but could not put it back under its own name, which may "
+            "have been written again in the meantime; it is now at %s.",
+            source_path,
+            aside,
+            exc_info=True,
+        )
+    return False
 
 
 def discard_partial(partial: str) -> None:
@@ -462,19 +612,29 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
 
     **A failure never replaces anything, and tries to leave the name free.** A
     claim that fails has written nothing at all. A claim that succeeded and could
-    not then drop the temporary name - Windows refuses to unlink a file another
-    process holds open, which is exactly what ComfyUI does with a loaded model -
-    gives the claim back before re-raising, because leaving it would be an
-    unregistered copy at the destination *and* a name that refuses every later
-    move of that model. That rollback is what ``os.rename`` got for free by being
-    a single syscall, and the reason the backup writer has one too.
+    not then drop the temporary name - its folder refuses the deletion, as a
+    read-only folder does - gives the claim back before re-raising, because
+    leaving it would be an unregistered copy at the destination *and* a name
+    that refuses every later move of that model. That rollback is what ``os.rename`` got for free by being
+    a single syscall, and the reason the backup writer has one too. A temporary
+    name that another program has already removed, or has saved another file
+    at, is not such a failure: the destination holds the file, so it stays, the
+    other file stays too, and the call returns as a publish.
 
-    **The rollback itself is best effort**, because it runs through
-    :func:`discard_partial` while an error is already on its way to the caller
-    and must not replace it. A destination whose unlink *also* fails keeps the
-    claimed name, and the warning ``discard_partial`` logs is the only trace: the
-    move is reported failed either way, and the next attempt at the same
-    destination is refused until somebody removes it.
+    **Neither name is removed once it holds another file.** The ``os.lstat``
+    taken before the claim gives the device and inode a hard link shares, and
+    the drop and the rollback each compare the name with them first, so a file
+    another program saved at either name meanwhile stays, with a warning.
+    ``lstat`` reads the name itself, so a symlink is compared as the link, which
+    is what the claim links. The name can still change in the microseconds
+    between that check and the ``unlink``.
+
+    **The rollback itself is best effort**, because it runs while an error is
+    already on its way to the caller and must not replace it. A destination
+    whose unlink *also* fails keeps the claimed name, and one that another file
+    has taken stays as it is; a warning is the only trace: the move is reported
+    failed either way, and the next attempt at the same destination is refused
+    until somebody removes it.
 
     Raises:
         OSError: The name was taken (``FileExistsError``), or the file could not
@@ -482,10 +642,25 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
             and *temporary_path* is still the caller's unless the drop is what
             failed.
     """
+    linked = os.lstat(temporary_path)
     if not _claim_destination(temporary_path, destination_path):
         return
     try:
-        os.unlink(temporary_path)
+        if os.path.samestat(os.lstat(temporary_path), linked):
+            os.unlink(temporary_path)
+        else:
+            logger.warning(
+                "Published %s, but another file is now at %s, so it stays; the "
+                "moved file is at its new name.",
+                destination_path,
+                temporary_path,
+            )
+    except FileNotFoundError:
+        logger.warning(
+            "Published %s, but %s was already gone; the file stays at its new name.",
+            destination_path,
+            temporary_path,
+        )
     except OSError:
         # The claim is not ours to keep if the move it belongs to cannot finish.
         logger.error(
@@ -496,8 +671,30 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
             temporary_path,
             exc_info=True,
         )
-        discard_partial(destination_path)
+        _give_claim_back(destination_path, linked)
         raise
+
+
+def _give_claim_back(destination_path: str, claimed: os.stat_result) -> None:
+    """Remove *destination_path* only while it is still the file *claimed*
+    describes; another file at the name stays. Never raises, as
+    :func:`discard_partial`, which it calls."""
+    try:
+        found = os.lstat(destination_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not read %s to give the name back, so it is left as it is: %s",
+            destination_path,
+            exc,
+        )
+        return
+    if os.path.samestat(found, claimed):
+        discard_partial(destination_path)
+    else:
+        logger.warning(
+            "Left %s in place: another file took the name after PixlStash claimed it.",
+            destination_path,
+        )
 
 
 def _destination_taken(destination_path: str) -> FileExistsError:
@@ -522,7 +719,9 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
 
     ``os.link`` is the no-clobber primitive: it never replaces an existing name,
     a symlink standing at that name included, and it leaves the content
-    reachable under both names so the caller decides when the old one goes.
+    reachable under both names so the caller decides when the old one goes. A
+    symlink at *temporary_path* is linked as the link, as a rename moves it:
+    ``os.link`` follows it by default on some systems (Linux from Python 3.14).
 
     Hard links are not universal, and a move that used to work must not start
     failing because of the fix: a destination on exFAT/FAT or an SMB share has
@@ -536,14 +735,26 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
     between, which leaves an empty file at the final name - narrow enough to
     trade for the alternative, which is refusing to move at all.
 
+    Windows claims with ``os.rename`` instead, which there refuses a taken name
+    and moves a symlink as the link. Windows will not unlink a read-only file,
+    so the link branch could not drop the temporary name of one; a rename
+    moves it.
+
     Returns:
         True when *temporary_path* is still a second name for the content and
         the caller has to drop it - the hard-link branch. False when the claim
-        consumed it, which the reservation branch does by replacing itself with
-        it, so there is nothing left for the caller to unlink.
+        consumed it, which the Windows rename does, and the reservation branch
+        does by replacing itself with it, so there is nothing left for the
+        caller to unlink.
     """
+    if os.name == "nt":
+        try:
+            os.rename(temporary_path, destination_path)
+        except FileExistsError as exc:
+            raise _destination_taken(destination_path) from exc
+        return False
     try:
-        os.link(temporary_path, destination_path)
+        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
@@ -558,15 +769,29 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
         handle = os.open(destination_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
-    os.close(handle)
+    try:
+        reserved = os.fstat(handle)
+    finally:
+        os.close(handle)
     try:
         os.replace(temporary_path, destination_path)
     except OSError:
-        # Only ever the empty file this function just created: nothing else can
-        # have that name, because O_EXCL is what put it there.
-        discard_partial(destination_path)
+        # O_EXCL made the name ours, but a program that saves without checking
+        # can have renamed its own file over the empty reservation since.
+        _give_claim_back(destination_path, reserved)
         raise
     return False
+
+
+def require_as_planned(path: str) -> None:
+    """Raise ``OSError`` when *path*, which a plan stored resolved, leads elsewhere.
+
+    A plan resolves its paths once and the worker acts on them by name, possibly
+    minutes later. A folder on the way swapped for a link meanwhile would hand
+    the worker whatever is behind that link to move, read or remove.
+    """
+    if real_path(path) != path:
+        raise OSError(f"{path} leads elsewhere than when the move was planned.")
 
 
 def move_directory(source_path: str, destination_path: str) -> None:
@@ -594,8 +819,9 @@ def move_directory(source_path: str, destination_path: str) -> None:
         destination_path: Where it goes. Must not exist; its parent must.
 
     Raises:
-        OSError: The copy or the removal failed. Nothing is left under
-            *destination_path* itself when it does.
+        OSError: The copy or the removal failed, or *source_path* led elsewhere
+            once copied. Nothing is left under *destination_path* itself when
+            it does.
     """
     if same_device(source_path, os.path.dirname(destination_path)):
         # A rename, exactly as the file path does it: atomic, nothing copied,
@@ -604,8 +830,14 @@ def move_directory(source_path: str, destination_path: str) -> None:
         return
 
     partial = destination_path + PARTIAL_SUFFIX
+    resolved = real_path(source_path)
     try:
         shutil.copytree(source_path, partial)
+        # The copy reads by name and can take minutes: a folder on the way
+        # swapped for a link meanwhile fed it files from behind that link, and
+        # the removal below would follow the same link.
+        if real_path(source_path) != resolved:
+            raise OSError(f"{source_path} leads elsewhere than when its copy began.")
         os.rename(partial, destination_path)
     except BaseException:
         discard_partial_tree(partial)
@@ -671,8 +903,9 @@ def carry_samples(
     unlinked - so ``delete_after_import`` can never outrun the copy.
 
     Args:
-        source_path: The model file at its old location. Its samples directory
-            is derived from it and may not exist, which is the common case.
+        source_path: The model file at its old location, resolved as the plan
+            stored it. Its samples directory is derived from it and may not
+            exist, which is the common case.
         destination_path: The model file at its new location, already contained
             against the destination folder. The samples directory is derived
             from it and must not exist.
@@ -710,6 +943,8 @@ def carry_samples(
             "already exists at the destination."
         )
     try:
+        # The model's own copy, when it is one, can take minutes.
+        require_as_planned(os.path.dirname(source_path))
         if delete_source:
             move_directory(source_dir, destination_dir)
         else:
@@ -1260,6 +1495,7 @@ class ModelMover:
                 move.source_folder_id, move.source_relpath, STATUS_FAILED, str(exc)
             )
         try:
+            require_as_planned(move.source_path)
             # ``flatten=False`` moves a tree, so the destination subdirectory
             # may not exist yet. A flattened move never makes one: a subfolder
             # removed since the plan fails the file (the write finds no
@@ -1359,6 +1595,7 @@ class ModelMover:
     ) -> MoveOutcome:
         """The invariant, in the only order that has no dangling-row window."""
         partial = move.destination_path + PARTIAL_SUFFIX
+        copied = file_signature(move.source_path)
         try:
             written = copy_and_digest(move.source_path, partial, on_bytes=on_bytes)
             # Read the destination back. The source digest above proves what left;
@@ -1392,7 +1629,10 @@ class ModelMover:
             # Nothing has been unlinked yet - that is the whole point of the
             # ordering - so the undo is to drop the copy. The source file is
             # still where it was, unregistered, exactly as forgetting its folder
-            # left every other file in it.
+            # left every other file in it. The copy is dropped by name, so a
+            # folder on the way to it swapped for a link to the source's folder
+            # since the publication would drop the source.
+            require_as_planned(os.path.dirname(move.destination_path))
             logger.error(
                 "The location row for (folder %s, %r) vanished between the plan "
                 "and the commit; discarding the copy at %s and failing this "
@@ -1407,6 +1647,7 @@ class ModelMover:
         except sqlite3.IntegrityError:
             # See ``_rename``. Here the undo is simply to drop the copy we just
             # made: the source has not been touched and its row still names it.
+            require_as_planned(os.path.dirname(move.destination_path))
             logger.error(
                 "The destination key (folder %s, %r) was registered between the "
                 "check and the commit; discarding the copy at %s and failing "
@@ -1429,7 +1670,34 @@ class ModelMover:
             return MoveOutcome(
                 move.source_folder_id, move.source_relpath, STATUS_COPIED, detail
             )
-        unlink_source(move.source_path)
+        try:
+            # The row names the copy by path: a folder on the way to it swapped
+            # for a link to the source's folder since the publication has the
+            # row naming the source itself.
+            require_as_planned(os.path.dirname(move.destination_path))
+        except OSError as exc:
+            logger.error(
+                "Moved %s to %s, but kept the original: %s",
+                move.source_path,
+                move.destination_path,
+                exc,
+            )
+            return MoveOutcome(
+                move.source_folder_id, move.source_relpath, STATUS_SOURCE_KEPT, detail
+            )
+        if not unlink_source(move.source_path, copied):
+            logger.warning(
+                "%s changed while it was being moved to %s, or could not be "
+                "removed; it is kept, and the copy is the one registered.",
+                move.source_path,
+                move.destination_path,
+            )
+            return MoveOutcome(
+                move.source_folder_id,
+                move.source_relpath,
+                STATUS_SOURCE_KEPT,
+                detail,
+            )
         return MoveOutcome(
             move.source_folder_id, move.source_relpath, STATUS_MOVED, detail
         )

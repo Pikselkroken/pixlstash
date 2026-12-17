@@ -27,10 +27,12 @@ import gc
 import json
 import os
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
+from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, delete
 
@@ -39,11 +41,16 @@ import pixlstash.routes.characters_faces as characters_faces_module
 import pixlstash.routes.comfyui as comfyui_module
 import pixlstash.routes.pictures._crud as crud_module
 import pixlstash.routes.pictures._misc as misc_module
-from pixlstash.db_models import Picture, UserToken
+from pixlstash.db_models import Picture, Tag, UserToken
 from pixlstash.routes.pictures import _helpers as helpers_module
 from pixlstash.server import Server
+from pixlstash.utils.image_processing.orientation import ORIENTATION_TAG
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
-from tests.utils import quiesce_background_work, upload_pictures_and_wait
+from tests.utils import (
+    ensure_share_target,
+    quiesce_background_work,
+    upload_pictures_and_wait,
+)
 
 API = "/api/v1"
 
@@ -270,6 +277,7 @@ def fresh_state(_shared_env):
     assert r.status_code == 200, r.text
     character_id = r.json()["character"]["id"]
 
+    ensure_share_target(shared.server, "picture_set", 1)
     r = shared.client.post(
         f"{API}/users/me/token",
         json={
@@ -417,6 +425,151 @@ def test_remove_tag_everywhere_scoped_token_blocked(env, scoped):
     assert r.status_code == 403, r.text
 
 
+def test_bulk_remove_tag_scoped_token_blocked_owner_succeeds(env, scoped):
+    server, client, picture_ids, _ = env
+    anon, tok = scoped
+    target = picture_ids[1]
+    assert (
+        client.post(f"{API}/pictures/{target}/tags", json={"tag": "bulkx"}).status_code
+        == 200
+    )
+    # The READ-token write block runs before routing; prove the route is real.
+    assert_real_route(server.api, "POST", f"{API}/pictures/tags/bulk_remove")
+    body = {"picture_ids": [target], "tag": "bulkx"}
+    r = anon.post(f"{API}/pictures/tags/bulk_remove", json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    r = client.post(f"{API}/pictures/tags/bulk_remove", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["picture_ids"] == [target]
+
+
+def test_bulk_add_tag_scoped_token_blocked_owner_succeeds(env, scoped):
+    server, client, picture_ids, _ = env
+    anon, tok = scoped
+    target = picture_ids[1]
+    # The READ-token write block runs before routing; prove the route is real.
+    assert_real_route(server.api, "POST", f"{API}/pictures/tags/bulk_add")
+    body = {"picture_ids": [target], "tag": "bulkx"}
+    r = anon.post(f"{API}/pictures/tags/bulk_add", json=body, headers=_bearer(tok))
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == "Token is read-only"
+    r = client.post(f"{API}/pictures/tags/bulk_add", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["picture_ids"] == [target]
+
+
+def _write_grant(server, client, resource_type: str, member: int) -> str:
+    """A write-enabled token for a new set or project that holds only *member*.
+
+    The API mints only READ for a scoped token, and the middleware refuses a
+    READ token's POST before the gate runs; rescoping the row to ``WRITE`` lets
+    the request reach the gate, which alone decides membership.
+    """
+    if resource_type == "picture_set":
+        created = client.post(f"{API}/picture_sets", json={"name": "bulk add"})
+        resource_id = created.json()["picture_set"]["id"]
+        joined = client.post(f"{API}/picture_sets/{resource_id}/members/{member}")
+    else:
+        created = client.post(f"{API}/projects", json={"name": "bulk add"})
+        resource_id = created.json()["id"]
+        joined = client.patch(
+            f"{API}/pictures/project",
+            json={"picture_ids": [member], "project_id": resource_id, "mode": "set"},
+        )
+    assert joined.status_code in (200, 201), joined.text
+    minted = client.post(
+        f"{API}/users/me/token",
+        json={
+            "description": "bulk add grant",
+            "scope": "READ",
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    token = minted.json()["token"]
+
+    def rescope(session):
+        session.exec(
+            sa.update(UserToken)
+            .where(UserToken.token_prefix == token[:8])
+            .values(scope="WRITE")
+        )
+        session.commit()
+
+    server.hub_engine.run_task(rescope)
+    server.auth._flush_token_cache()
+    return token
+
+
+def _tag_values(server, picture_id: int) -> set[str]:
+    return server.vault.db.run_immediate_read_task(
+        lambda session: set(
+            session.exec(
+                sa.select(Tag.tag).where(Tag.picture_id == picture_id)
+            ).scalars()
+        )
+    )
+
+
+@pytest.mark.parametrize("resource_type", ["picture_set", "project"])
+def test_bulk_add_tag_write_grant_reaches_only_its_own_pictures(env, resource_type):
+    server, client, picture_ids, _ = env
+    inside, outside = picture_ids[0], picture_ids[1]
+    grant = TestClient(server.api)
+    grant.headers.update(_bearer(_write_grant(server, client, resource_type, inside)))
+    url = f"{API}/pictures/tags/bulk_add"
+
+    allowed = grant.post(url, json={"picture_ids": [inside], "tag": "granted"})
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["picture_ids"] == [inside]
+
+    # A batch with one picture outside the grant is refused whole.
+    for ids in ([outside], [inside, outside]):
+        refused = grant.post(url, json={"picture_ids": ids, "tag": "outside"})
+        assert refused.status_code == 403, refused.text
+    assert "outside" not in _tag_values(server, inside)
+    assert "outside" not in _tag_values(server, outside)
+
+
+def test_bulk_add_tag_refuses_a_grant_while_another_library_is_active(env, monkeypatch):
+    server, client, picture_ids, _ = env
+    inside = picture_ids[0]
+    grant = TestClient(server.api)
+    grant.headers.update(_bearer(_write_grant(server, client, "picture_set", inside)))
+    url = f"{API}/pictures/tags/bulk_add"
+    allowed = grant.post(url, json={"picture_ids": [inside], "tag": "here"})
+    assert allowed.status_code == 200, allowed.text
+
+    # The hub's foreign key refuses a token stamped for an unregistered
+    # library, so the active library moves instead and the stamp stays.
+    monkeypatch.setattr(
+        server.auth, "library_uuid_provider", lambda: "example-elsewhere"
+    )
+    refused = grant.post(url, json={"picture_ids": [inside], "tag": "elsewhere"})
+    assert refused.status_code == 404, refused.text
+    assert "elsewhere" not in _tag_values(server, inside)
+
+
+def test_tag_summary_counts_only_in_scope_pictures(env, monkeypatch):
+    server, client, picture_ids, _ = env
+    in_scope, out_of_scope = picture_ids[0], picture_ids[1]
+    for pid in (in_scope, out_of_scope):
+        assert (
+            client.post(f"{API}/pictures/{pid}/tags", json={"tag": "summ"}).status_code
+            == 200
+        )
+    body = {"picture_ids": [in_scope, out_of_scope]}
+    _scope_to(monkeypatch, [tags_module], {in_scope})
+    r = client.post(f"{API}/pictures/tags/summary", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == 1
+    assert {t["tag"]: t["count"] for t in r.json()["tags"]}["summ"] == 1
+    _scope_to(monkeypatch, [tags_module], None)
+    r = client.post(f"{API}/pictures/tags/summary", json=body)
+    assert {t["tag"]: t["count"] for t in r.json()["tags"]}["summ"] == 2
+
+
 def test_create_face_scoped_token_blocked(env, scoped):
     server, client, picture_ids, _ = env
     anon, tok = scoped
@@ -425,6 +578,143 @@ def test_create_face_scoped_token_blocked(env, scoped):
     r = anon.post(f"{API}/pictures/{target}/face", json=body, headers=_bearer(tok))
     assert r.status_code == 403, r.text
     r = client.post(f"{API}/pictures/{target}/face", json=body)
+    assert r.status_code == 200, r.text
+
+
+def test_a_face_value_past_float_range_is_not_a_server_error(env):
+    """JSON reads ``1e999`` as infinity, which ``int()`` cannot convert, so a
+    value that large is refused with a 400, as a coordinate or a frame index."""
+    _, client, picture_ids, _ = env
+    url = f"{API}/pictures/{picture_ids[1]}/face"
+    headers = {"Content-Type": "application/json"}
+    r = client.post(url, content=b'{"bbox": [0, 0, 1e999, 10]}', headers=headers)
+    assert r.status_code == 400, r.text
+
+    r = client.post(
+        url, content=b'{"bbox": [0, 0, 1, 1], "frame_index": 1e999}', headers=headers
+    )
+    assert r.status_code == 400, r.text
+
+
+@pytest.mark.parametrize("frame_index", [1e300, -1])
+def test_a_frame_index_out_of_range_is_refused(env, frame_index):
+    """Outside ``0 <= frame_index < 2**31`` a frame index is refused rather
+    than the face being stored on another frame."""
+    _, client, picture_ids, _ = env
+    r = client.post(
+        f"{API}/pictures/{picture_ids[1]}/face",
+        json={"bbox": [0, 0, 1, 1], "frame_index": frame_index},
+    )
+    assert r.status_code == 400, r.text
+
+
+def test_a_face_box_past_the_picture_back_to_front_or_flat_is_refused(env):
+    """A box is in the picture as shown, so it must lie within those pixels,
+    top-left corner first, with a width and a height.
+
+    The row is 40x30 with a quarter turn (EXIF 6). A stored size may already be
+    turned, so either side may be the shown width: the box must lie in 40x40.
+    """
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+
+    def turn(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height, pic.orientation = 40, 30, 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(turn)
+    url = f"{API}/pictures/{target}/face"
+
+    for bbox in (
+        [0, 0, 1e300, 10],
+        [0, 0, 41, 30],
+        [0, 0, 30, 41],
+        [20, 0, 10, 10],
+        [0, 20, 10, 10],
+        [10, 0, 10, 10],
+        [0, 10, 10, 10.4],
+    ):
+        r = client.post(url, json={"bbox": bbox})
+        assert r.status_code == 400, (bbox, r.text)
+
+    r = client.post(url, json={"bbox": [0, 0, 30, 40]})
+    assert r.status_code == 200, r.text
+    assert r.json()["bbox"] == [0, 0, 30, 40]
+
+
+def test_a_face_box_value_past_32_bits_is_refused_without_a_size(env):
+    """With no recorded size there are no bounds to check, so a coordinate is
+    held below ``2**31`` rather than stored as a 301-digit number."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+
+    def unsized(session):
+        pic = session.get(Picture, target)
+        pic.width = pic.height = None
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(unsized)
+    r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [0, 0, 1e300, 10]})
+    assert r.status_code == 400, r.text
+
+
+def test_a_face_box_is_bounded_as_shown_before_the_orientation_is_recorded(
+    env, tmp_path
+):
+    """A reference folder's pictures are stored before their orientation is,
+    so the route reads it from the file. This one is 40x30 with a quarter turn
+    (EXIF 6), so it shows as 30x40."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+    # In the library: a stored path outside it and its reference folders is
+    # refused before the file is read.
+    path = Path(server.vault.image_root) / tmp_path.name / "turned.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (40, 30)).save(path, exif=exif)
+
+    def unread(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height, pic.orientation = 40, 30, None
+        pic.file_path = str(path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(unread)
+    url = f"{API}/pictures/{target}/face"
+
+    r = client.post(url, json={"bbox": [0, 0, 30, 40]})
+    assert r.status_code == 200, r.text
+
+
+def test_a_face_box_on_a_turned_tiff_is_bounded_by_its_long_side(env, tmp_path):
+    """Pillow opens a TIFF with a quarter turn (EXIF 6) already turned, so the
+    size import stores for this 80x60 file is the 60x80 it shows. A face in
+    the lower part of the picture lies inside it."""
+    server, client, picture_ids, _ = env
+    target = picture_ids[1]
+    path = tmp_path / "turned.tif"
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6
+    Image.new("RGB", (80, 60)).save(path, exif=exif)
+    with Image.open(path) as img:
+        stored = img.size
+    assert stored == (60, 80)
+
+    def imported(session):
+        pic = session.get(Picture, target)
+        pic.width, pic.height = stored
+        pic.orientation = 6
+        pic.file_path = str(path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(imported)
+    r = client.post(f"{API}/pictures/{target}/face", json={"bbox": [10, 65, 50, 78]})
     assert r.status_code == 200, r.text
 
 

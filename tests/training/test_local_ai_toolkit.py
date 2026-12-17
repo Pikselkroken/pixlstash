@@ -1,4 +1,4 @@
-"""Integration tests for the LocalAiToolkit adapter, driven by fake_run.py.
+"""Integration tests for the AiToolkitPlugin adapter, driven by fake_run.py.
 
 These exercise the full prepare → submit → poll → (cancel) lifecycle against a
 faithful CPU-only stub of ai-toolkit's ``run.py`` (``fake_run.py`` in this
@@ -10,102 +10,36 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
-import time
 from types import SimpleNamespace
 
 import psutil
 import pytest
 
-from pixlstash.training import local_ai_toolkit as local_ai_toolkit_module
-from pixlstash.training.backend import TrainingHandle, TrainingSpec
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit, safe_job_stem
+from pixlstash.training_plugins.ai_toolkit import adapter as local_ai_toolkit_module
+from pixlstash.training.backend import TrainingHandle
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin, safe_job_stem
+
+from tests.training.ai_toolkit_harness import (
+    job_status,
+    make_backend,
+    make_spec,
+    poll_until,
+)
+from tests.training.fake_run import _init_loss_db, _log_step
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-# A trimmed, fast template (12 steps, save_every 4) used to drive the stub.
-# We adjust steps/save_every per test by writing a derived template, rather
-# than via config_overrides: deep_merge replaces a list (process[]) wholesale,
-# so patching process[0] would drop the placeholders it carries, and that
-# wholesale-replacement contract is covered in test_config_render.py instead.
-_FAST_TEMPLATE_PATH = os.path.join(_THIS_DIR, "fast_template.json")
-
-
-def _make_backend() -> LocalAiToolkit:
-    """Construct a LocalAiToolkit pointed at the in-tree fake run script."""
-    return LocalAiToolkit(
-        ai_toolkit_repo_path=_THIS_DIR,
-        ai_toolkit_python=sys.executable,
-        run_script="fake_run.py",
-    )
-
-
-def _write_template(tmp_path, *, steps: int, save_every: int) -> str:
-    """Write a per-test copy of the fast template with the given step config.
-
-    Args:
-        tmp_path: Pytest tmp dir to write the derived template into.
-        steps: Value for ``train.steps``.
-        save_every: Value for ``save.save_every``.
-
-    Returns:
-        Path to the written template JSON.
-    """
-    with open(_FAST_TEMPLATE_PATH, encoding="utf-8") as fh:
-        template = json.load(fh)
-    process = template["config"]["process"][0]
-    process["train"]["steps"] = steps
-    process["save"]["save_every"] = save_every
-    path = os.path.join(str(tmp_path), "template.json")
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(template, fh)
-    return path
-
-
-def _make_spec(tmp_path, *, steps: int = 12, save_every: int = 4, **kwargs):
-    """Build a TrainingSpec with sensible defaults for the fast stub run."""
-    dataset_dir = os.path.join(str(tmp_path), "dataset")
-    os.makedirs(dataset_dir, exist_ok=True)
-    defaults = dict(
-        job_id="job-uuid-1234",
-        job_name="testjob",
-        template_path=_write_template(tmp_path, steps=steps, save_every=save_every),
-        dataset_dir=dataset_dir,
-        trigger_word="ohwx_person",
-        work_dir=os.path.join(str(tmp_path), "work"),
-        gpu_ids="0",
-        config_overrides=None,
-    )
-    defaults.update(kwargs)
-    return TrainingSpec(**defaults)
-
-
-def _poll_until(predicate, *, timeout=15.0, interval=0.02):
-    """Poll *predicate* until it returns truthy or *timeout* elapses.
-
-    Args:
-        predicate: Zero-arg callable; its truthy return ends the wait.
-        timeout: Max seconds to wait.
-        interval: Sleep between polls.
-
-    Returns:
-        The truthy value, or the final (falsy) value on timeout.
-    """
-    deadline = time.monotonic() + timeout
-    value = predicate()
-    while not value and time.monotonic() < deadline:
-        time.sleep(interval)
-        value = predicate()
-    return value
 
 
 def test_prepare_creates_db_row_and_config(tmp_path):
     """prepare() lays out paths, creates the Job table + queued row, writes config."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
 
     handle = backend.prepare(spec)
 
@@ -151,8 +85,8 @@ def test_prepare_creates_db_row_and_config(tmp_path):
 def test_prepare_adds_sample_now_to_a_job_db_made_before_it(tmp_path):
     """A pass re-prepares in the same work dir: an older Job table gains the
     column the trainer polls, and keeps its row."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     db_path = backend.handle_for(
         spec.work_dir, spec.job_id, spec.job_name
     ).sqlite_db_path
@@ -183,8 +117,8 @@ def test_prepare_adds_sample_now_to_a_job_db_made_before_it(tmp_path):
 
 def test_config_written_ascii_only(tmp_path):
     """A non-ASCII trigger word is escaped to \\uXXXX in the written config."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path, trigger_word="naïve_café")
+    backend = make_backend()
+    spec = make_spec(tmp_path, trigger_word="naïve_café")
 
     handle = backend.prepare(spec)
 
@@ -197,8 +131,8 @@ def test_config_written_ascii_only(tmp_path):
 
 def test_submit_spawns_and_records_pid(tmp_path):
     """submit() launches the process, records a pid, and sets status running."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
@@ -207,7 +141,7 @@ def test_submit_spawns_and_records_pid(tmp_path):
         assert handle.pid > 0
         # pid.txt recorded.
         pid_file = os.path.join(handle.work_dir, "pid.txt")
-        assert _poll_until(lambda: os.path.exists(pid_file))
+        assert poll_until(lambda: os.path.exists(pid_file))
         with open(pid_file, encoding="utf-8") as fh:
             assert int(fh.read().strip()) == handle.pid
     finally:
@@ -217,14 +151,14 @@ def test_submit_spawns_and_records_pid(tmp_path):
 
 def test_full_run_progresses_to_completed(tmp_path):
     """Polling shows running→completed, advancing step, loss curve, artifacts."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
 
     # Observe at least one running snapshot with a real step before completion.
-    saw_running = _poll_until(
+    saw_running = poll_until(
         lambda: (
             backend.progress(handle).status == "running"
             and backend.progress(handle).step >= 1
@@ -232,7 +166,7 @@ def test_full_run_progresses_to_completed(tmp_path):
     )
     assert saw_running, "never observed a running snapshot with step >= 1"
 
-    assert _poll_until(lambda: backend.progress(handle).status == "completed")
+    assert poll_until(lambda: backend.progress(handle).status == "completed")
     progress = backend.progress(handle)
     assert progress.status == "completed", f"status was {progress.status!r}"
     assert progress.step == 12
@@ -255,7 +189,7 @@ def test_full_run_progresses_to_completed(tmp_path):
     assert len(progress.samples) >= 1
 
     # Process should have exited on its own.
-    assert _poll_until(lambda: not backend.is_alive(handle))
+    assert poll_until(lambda: not backend.is_alive(handle))
 
 
 # Launches a run from a backend whose stdout/stderr are pipes, prints the handle
@@ -263,8 +197,8 @@ def test_full_run_progresses_to_completed(tmp_path):
 _LAUNCH_AND_EXIT = """
 import dataclasses, json, sys
 from pixlstash.training.backend import TrainingHandle, TrainingSpec
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit
-backend = LocalAiToolkit(*sys.argv[1:4])
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
+backend = AiToolkitPlugin(*sys.argv[1:4])
 spec = TrainingSpec(**json.loads(sys.argv[4]))
 handle = backend.prepare(spec)
 backend.submit(handle, spec)
@@ -279,7 +213,7 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
     BrokenPipeError and the run dies mid-way.
     """
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.05")
-    spec = _make_spec(tmp_path, steps=20, save_every=0)
+    spec = make_spec(tmp_path, steps=20, save_every=0)
     launcher = subprocess.Popen(
         [
             sys.executable,
@@ -300,10 +234,10 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
     launcher.wait(timeout=30)
     assert line, "the launcher printed no handle"
     handle = TrainingHandle(**json.loads(line))
-    backend = _make_backend()
+    backend = make_backend()
     try:
-        assert _poll_until(lambda: not backend.is_alive(handle), timeout=30)
-        assert _job_status(handle) == "completed"
+        assert poll_until(lambda: not backend.is_alive(handle), timeout=30)
+        assert job_status(handle) == "completed"
         with open(os.path.join(handle.work_dir, "trainer_output.log")) as fh:
             output = fh.read()
         assert "step 20/20" in output
@@ -314,17 +248,17 @@ def test_a_run_outlives_the_backend_and_its_closed_streams(tmp_path, monkeypatch
 
 def test_cancel_midrun_stops_job_and_kills_process(tmp_path, monkeypatch):
     """cancel() mid-run leaves Job status 'stopped' and the process dead."""
-    backend = _make_backend()
+    backend = make_backend()
     # Slow each step down and use plenty of steps so cancel reliably lands
     # mid-run (the stub inherits this env from the parent at submit time).
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.02")
-    spec = _make_spec(tmp_path, steps=500, save_every=50)
+    spec = make_spec(tmp_path, steps=500, save_every=50)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
 
     # Wait until it is genuinely running and has advanced at least one step.
-    assert _poll_until(
+    assert poll_until(
         lambda: (
             backend.progress(handle).status == "running"
             and backend.progress(handle).step >= 1
@@ -334,27 +268,16 @@ def test_cancel_midrun_stops_job_and_kills_process(tmp_path, monkeypatch):
     backend.cancel(handle)
 
     # The process must be dead.
-    assert _poll_until(lambda: not backend.is_alive(handle)), "process still alive"
+    assert poll_until(lambda: not backend.is_alive(handle)), "process still alive"
 
     # Status must be 'stopped' (cooperative), not 'completed'.
-    assert _poll_until(lambda: backend.progress(handle).status in {"stopped", "error"})
+    assert poll_until(lambda: backend.progress(handle).status in {"stopped", "error"})
     progress = backend.progress(handle)
     assert progress.status == "stopped", (
         f"expected cooperative stop, got {progress.status!r}"
     )
     # It stopped before reaching the full step count.
     assert progress.step < 500
-
-
-def _job_status(handle) -> str:
-    """The Job row's status, read from the job's own database."""
-    conn = sqlite3.connect(handle.sqlite_db_path)
-    try:
-        return conn.execute(
-            "SELECT status FROM Job WHERE id=?", (handle.job_id,)
-        ).fetchone()[0]
-    finally:
-        conn.close()
 
 
 def test_cancel_never_signals_a_pid_that_is_not_the_trainer(tmp_path):
@@ -365,10 +288,10 @@ def test_cancel_never_signals_a_pid_that_is_not_the_trainer(tmp_path):
     process: its cmdline names neither the run script nor the job's config. It
     must survive, and the job is marked stopped.
     """
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
-    LocalAiToolkit._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
+    AiToolkitPlugin._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
     sleeper = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
     )
@@ -376,7 +299,7 @@ def test_cancel_never_signals_a_pid_that_is_not_the_trainer(tmp_path):
         handle.pid = sleeper.pid
         backend.cancel(handle)
         assert sleeper.poll() is None, "cancel signalled a process that is not ours"
-        assert _job_status(handle) == "stopped"
+        assert job_status(handle) == "stopped"
         assert not backend.is_alive(handle)
     finally:
         sleeper.kill()
@@ -389,11 +312,11 @@ def test_an_unverifiable_inherited_pid_stays_alive_but_is_never_signalled(
     """Where the cmdline cannot be read (macOS has no /proc), liveness falls back
     to the pid existing - calling a running trainer dead would finalise it
     mid-run - while cancel still refuses to signal what it cannot verify."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
-    LocalAiToolkit._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
-    monkeypatch.setattr(LocalAiToolkit, "_is_our_trainer", lambda self, h: None)
+    AiToolkitPlugin._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
+    monkeypatch.setattr(AiToolkitPlugin, "_is_our_trainer", lambda self, h: None)
     sleeper = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
     )
@@ -415,8 +338,8 @@ def test_trainer_identity_is_read_through_psutil_not_proc(tmp_path, monkeypatch)
     cmdline. A process that names another run, or that cannot be read, is not
     verified.
     """
-    backend = _make_backend()
-    handle = backend.prepare(_make_spec(tmp_path))
+    backend = make_backend()
+    handle = backend.prepare(make_spec(tmp_path))
     handle.pid = 987_654_321  # no such pid on any platform
     argv_for = {}
 
@@ -446,12 +369,12 @@ def test_cancel_still_signals_an_inherited_trainer_it_can_verify(tmp_path, monke
     cmdline names this backend's run script and the job's config is our trainer,
     so cancel escalates to SIGTERM and stops it."""
     monkeypatch.setattr(
-        "pixlstash.training.local_ai_toolkit._CANCEL_GRACE_SECONDS", 0.2
+        "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
-    LocalAiToolkit._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
+    AiToolkitPlugin._set_job_status(handle.sqlite_db_path, handle.job_id, "running")
     trainer = subprocess.Popen(
         [
             sys.executable,
@@ -476,14 +399,14 @@ def test_cancel_still_signals_an_inherited_trainer_it_can_verify(tmp_path, monke
 def _submit_loading(tmp_path, monkeypatch):
     """A trainer spending a while loading its model, deaf to ``stop`` meanwhile."""
     monkeypatch.setattr(
-        "pixlstash.training.local_ai_toolkit._CANCEL_GRACE_SECONDS", 0.2
+        "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
     monkeypatch.setenv("FAKE_RUN_LOAD_SECONDS", "15")
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
     backend.submit(handle, spec)
-    assert _poll_until(lambda: backend.progress(handle).info == "Loading model")
+    assert poll_until(lambda: backend.progress(handle).info == "Loading model")
     return backend, handle
 
 
@@ -533,10 +456,10 @@ def test_ending_the_trainer_tree_ends_the_processes_it_started():
     trainer = psutil.Process(parent.pid)
     workers = []
     try:
-        workers = _poll_until(lambda: trainer.children(recursive=True))
+        workers = poll_until(lambda: trainer.children(recursive=True))
         assert workers, "the trainer never started its worker"
 
-        LocalAiToolkit._end_process_tree(parent.pid, force=False)
+        AiToolkitPlugin._end_process_tree(parent.pid, force=False)
 
         parent.wait(timeout=10)
         _, alive = psutil.wait_procs(workers, timeout=10)
@@ -580,8 +503,8 @@ def test_the_trainer_gets_expandable_segments_unless_the_owner_chose(
         return _Process()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     backend.submit(backend.prepare(spec), spec)
 
     got = {
@@ -659,6 +582,224 @@ def test_the_trainer_writes_the_allocator_peak_a_poll_would_miss(tmp_path):
     assert not list(peaks.iterdir())
 
 
+# Stand-ins for the ai-toolkit modules the preview-LoRA patch reaches, enough
+# to show what it loads and that the previews are drawn either way.
+_FAKE_AI_TOOLKIT = {
+    "torch.py": "class nn:\n    class Parameter:\n        pass\n",
+    "toolkit/__init__.py": "",
+    "toolkit/models/__init__.py": "",
+    "toolkit/models/base_model.py": """
+class BaseModel:
+    def generate_images(self, configs):
+        # As ai-toolkit: the preview LoRA is on only while previews are drawn.
+        if self.model_config.inference_lora_path is not None:
+            self.assistant_lora.is_active = True
+        drawn = "turbo" if getattr(self.assistant_lora, "is_active", False) else "raw"
+        if self.model_config.inference_lora_path is not None:
+            self.assistant_lora.is_active = False
+        return drawn
+""",
+    "toolkit/config_modules.py": (
+        "class NetworkConfig:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        self.__dict__.update(kwargs)\n"
+    ),
+    "toolkit/lora_special.py": """
+from types import SimpleNamespace
+
+
+class LoRASpecialNetwork:
+    made = []
+
+    def __init__(self, unet, lora_dim, transformer_only, **kwargs):
+        self.root, self.rank, self.transformer_only = unet, lora_dim, transformer_only
+        self.is_active = True
+        LoRASpecialNetwork.made.append(self)
+
+    def apply_to(self, *args, **kwargs):
+        self.root.hooked = True
+
+    def get_all_modules(self):
+        # What undoing apply_to reaches, as on ai-toolkit's LoRA layers.
+        unhook = SimpleNamespace(forward=None)
+        self.root.unhooked = unhook
+        return [SimpleNamespace(org_module=[unhook], org_forward="original")]
+
+    def force_to(self, *args, **kwargs):
+        if getattr(self.root, "card_full", False):
+            raise RuntimeError("CUDA out of memory")
+
+    def _update_torch_multiplier(self):
+        pass
+
+    def eval(self):
+        pass
+
+    def load_weights(self, state):
+        self.loaded = sorted(state)
+        layers = vars(self.root)
+        return {k: v for k, v in state.items() if k.split(".")[1] not in layers} or None
+""",
+    "safetensors/__init__.py": "",
+    "safetensors/torch.py": """
+import json
+
+
+class _Tensor:
+    def __init__(self, shape):
+        self.shape = shape
+
+
+def load_file(path):
+    with open(path) as handle:
+        return {k: _Tensor(v) for k, v in json.load(handle).items()}
+""",
+    "huggingface_hub.py": """
+import os
+
+asked = []
+
+
+def hf_hub_download(repo, filename):
+    asked.append([repo, filename])
+    return os.path.join(os.environ["FAKE_HUB"], filename)
+""",
+}
+
+_PREVIEW_LORA_PROBE = """
+import json, sys, types
+import huggingface_hub, torch
+from toolkit.lora_special import LoRASpecialNetwork
+from toolkit.models.base_model import BaseModel
+
+
+class Layer:
+    pass
+
+
+class Transformer:
+    def __init__(self):
+        self.early = Layer()
+        self.first = Layer()
+        self.last = Layer()
+        self.last.modulation = torch.nn.Parameter()
+
+    def get_submodule(self, name):
+        found = self
+        for part in filter(None, name.split(".")):
+            found = getattr(found, part)
+        return found
+
+
+def model(path):
+    made = BaseModel()
+    made.model_config = types.SimpleNamespace(inference_lora_path=path)
+    made.model, made.assistant_lora = Transformer(), None
+    made.is_transformer, made.device_torch, made.torch_dtype = True, "cpu", None
+    return made
+
+
+turbo = model("someone/turbo-lora/sub/turbo.safetensors")
+drawn = [turbo.generate_images([]), turbo.generate_images([])]
+network = turbo.assistant_lora
+broken = model(sys.argv[1])
+full = model("someone/turbo-lora/sub/turbo.safetensors")
+full.model.card_full = True
+already = model("someone/turbo-lora/sub/turbo.safetensors")
+already.assistant_lora = types.SimpleNamespace(is_active=False)
+print(json.dumps({
+    "drawn": drawn,
+    "asked": huggingface_hub.asked,
+    "loaded": network.loaded,
+    "rank": network.rank,
+    "transformer_only": network.transformer_only,
+    "kept_hooked": not hasattr(turbo.model, "unhooked"),
+    "broken": broken.generate_images([]),
+    "broken_path": broken.model_config.inference_lora_path,
+    "broken_unhooked": broken.model.unhooked.forward,
+    "full": full.generate_images([]),
+    "full_unhooked": full.model.unhooked.forward,
+    "already": already.generate_images([]),
+    "plain": model(None).generate_images([]),
+    "networks": len(LoRASpecialNetwork.made),
+}))
+"""
+
+
+def test_the_trainer_hook_loads_a_preview_lora_the_model_class_does_not(tmp_path):
+    """Krea 2's ai-toolkit class never loads ``inference_lora_path``, so the
+    first preview would raise on None. The hook loads it before the first
+    preview, once, with every layer the file holds but
+    a bare parameter's. A LoRA that cannot be loaded leaves raw previews."""
+    fake = tmp_path / "fake"
+    for name, text in _FAKE_AI_TOOLKIT.items():
+        (fake / name).parent.mkdir(parents=True, exist_ok=True)
+        (fake / name).write_text(text)
+    (fake / "sitecustomize.py").write_text("")
+    hub = tmp_path / "hub"
+    (hub / "sub").mkdir(parents=True)
+    weights = {
+        # A smaller rank first: the network takes the largest.
+        "diffusion_model.early.lora_A.weight": [8, 64],
+        "diffusion_model.early.lora_B.weight": [64, 8],
+        "diffusion_model.first.lora_A.weight": [16, 64],
+        "diffusion_model.first.lora_B.weight": [64, 16],
+        "diffusion_model.last.modulation.lora_A.weight": [2, 64],
+        "diffusion_model.last.modulation.lora_B.weight": [2, 2],
+    }
+    (hub / "sub" / "turbo.safetensors").write_text(json.dumps(weights))
+    broken = tmp_path / "broken.safetensors"
+    broken.write_text(
+        json.dumps({**weights, "diffusion_model.gone.lora_A.weight": [16, 8]})
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            [local_ai_toolkit_module._TRAINER_HOOK_DIR, str(fake)]
+        ),
+        "FAKE_HUB": str(hub),
+    }
+    env.pop("TRAINER_PEAKS_DIR", None)
+    done = subprocess.run(
+        [sys.executable, "-c", _PREVIEW_LORA_PROBE, str(broken)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    got = json.loads(done.stdout)
+    assert got["drawn"] == ["turbo", "turbo"]
+    assert {tuple(asked) for asked in got["asked"]} == {
+        ("someone/turbo-lora", "sub/turbo.safetensors")
+    }
+    assert got["loaded"] == [
+        "transformer.early.lora_A.weight",
+        "transformer.early.lora_B.weight",
+        "transformer.first.lora_A.weight",
+        "transformer.first.lora_B.weight",
+    ]
+    assert got["rank"] == 16
+    assert got["transformer_only"] is False
+    assert got["kept_hooked"] is True
+    assert "without transformer.last.modulation" in done.stderr
+    # Drawn raw rather than failing the run, and the output says why.
+    assert got["broken"] == "raw"
+    assert got["broken_path"] is None
+    assert got["broken_unhooked"] == "original"
+    assert "previews without the preview LoRA" in done.stderr
+    assert "1 of its weights match no layer" in done.stderr
+    # Out of GPU memory moving it, after its layers were hooked: unhooked too.
+    assert got["full"] == "raw"
+    assert got["full_unhooked"] == "original"
+    assert "CUDA out of memory" in done.stderr
+    assert done.stderr.count("previews without the preview LoRA") == 2
+    # A LoRA the model class loaded itself, and a recipe with none, are left alone.
+    assert got["already"] == "turbo"
+    assert got["plain"] == "raw"
+    assert got["networks"] == 3
+
+
 def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
     tmp_path, monkeypatch
 ):
@@ -677,8 +818,8 @@ def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
         return _Process()
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     backend.submit(backend.prepare(spec), spec)
 
     # Only the folder of the hook that writes its memory peaks, which holds no
@@ -694,15 +835,15 @@ def test_the_trainer_does_not_inherit_the_backends_python_path_or_secrets(
 
 def test_hf_token_never_written_to_log(tmp_path):
     """The HF token value must never appear in the trainer log file."""
-    backend = _make_backend()
+    backend = make_backend()
     secret = "fake-hf-token-value-123"
-    spec = _make_spec(tmp_path, hf_token=secret)
+    spec = make_spec(tmp_path, hf_token=secret)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
     try:
         # Let the run finish so the full log is written.
-        assert _poll_until(lambda: not backend.is_alive(handle))
+        assert poll_until(lambda: not backend.is_alive(handle))
         assert os.path.exists(handle.log_path)
         with open(handle.log_path, encoding="utf-8") as fh:
             log_contents = fh.read()
@@ -715,8 +856,8 @@ def test_hf_token_never_written_to_log(tmp_path):
 
 def test_reconcile_marks_interrupted_when_dead_and_nonterminal(tmp_path):
     """reconcile() flags a dead, non-terminal job as error (interrupted)."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path)
+    backend = make_backend()
+    spec = make_spec(tmp_path)
     handle = backend.prepare(spec)
 
     # Simulate a server that launched a job, recorded a (now-dead) pid, and left
@@ -783,7 +924,7 @@ def test_a_windows_device_name_never_becomes_the_run_folder(
     """Windows cannot make a folder named for a device, so the uuid stands in."""
     folder = training_folder and str(tmp_path / training_folder)
     job_id = "0123456789abcdef"
-    handle = LocalAiToolkit.handle_for(
+    handle = AiToolkitPlugin.handle_for(
         str(tmp_path / "work"), job_id, name, None, folder
     )
     stem = os.path.basename(handle.save_root)
@@ -799,10 +940,10 @@ def test_a_run_already_in_a_device_named_folder_keeps_it(tmp_path):
     """Made where the name is allowed; renaming it would lose the run."""
     work = str(tmp_path / "work")
     os.makedirs(os.path.join(work, "output", "aux.v2"))
-    handle = LocalAiToolkit.handle_for(work, "0123456789abcdef", "aux.v2")
+    handle = AiToolkitPlugin.handle_for(work, "0123456789abcdef", "aux.v2")
     assert os.path.basename(handle.save_root) == "aux.v2"
     # A name that only starts like a device is not one.
-    handle = LocalAiToolkit.handle_for(work, "0123456789abcdef", "console")
+    handle = AiToolkitPlugin.handle_for(work, "0123456789abcdef", "console")
     assert os.path.basename(handle.save_root) == "console"
 
 
@@ -815,8 +956,8 @@ def test_safe_job_stem_caps_length():
 
 def test_prepare_confines_malicious_name_under_work_dir(tmp_path):
     """A traversal-style name lands under work_dir, not outside it."""
-    backend = _make_backend()
-    spec = _make_spec(tmp_path, job_name="../../etc/passwd")
+    backend = make_backend()
+    spec = make_spec(tmp_path, job_name="../../etc/passwd")
 
     handle = backend.prepare(spec)
 
@@ -842,14 +983,14 @@ def test_malicious_name_run_completes_and_handle_round_trips(tmp_path):
     checkpoint scan, and (c) a handle reconstructed from the stored display name
     via handle_for (the cancel/reattach/reconcile path).
     """
-    backend = _make_backend()
+    backend = make_backend()
     display_name = "a/b/c"
-    spec = _make_spec(tmp_path, job_name=display_name)
+    spec = make_spec(tmp_path, job_name=display_name)
     handle = backend.prepare(spec)
 
     backend.submit(handle, spec)
 
-    assert _poll_until(lambda: backend.progress(handle).status == "completed")
+    assert poll_until(lambda: backend.progress(handle).status == "completed")
     progress = backend.progress(handle)
     assert progress.status == "completed", f"status was {progress.status!r}"
     # Final checkpoint stem is the sanitised stem, under save_root.
@@ -861,7 +1002,7 @@ def test_malicious_name_run_completes_and_handle_round_trips(tmp_path):
 
     # Reconstruct the handle from the stored DISPLAY name (as cancel/reattach do
     # via TrainingService._handle_for_job); it must resolve the identical paths.
-    rebuilt = LocalAiToolkit.handle_for(
+    rebuilt = AiToolkitPlugin.handle_for(
         handle.work_dir, spec.job_id, display_name, handle.pid
     )
     assert rebuilt.save_root == handle.save_root
@@ -884,14 +1025,14 @@ def test_pid_alive_never_signals_the_probed_process(monkeypatch):
         raise AssertionError(f"liveness probe sent signal {sig} to {pid}")
 
     monkeypatch.setattr(os, "kill", no_signals)
-    assert LocalAiToolkit._pid_alive(os.getpid()) is True
+    assert AiToolkitPlugin._pid_alive(os.getpid()) is True
 
 
 def test_pid_alive_reports_a_reaped_child_as_dead():
     """A child that has exited and been reaped is not alive."""
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
-    assert LocalAiToolkit._pid_alive(child.pid) is False
+    assert AiToolkitPlugin._pid_alive(child.pid) is False
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="waitid is POSIX-only")
@@ -901,7 +1042,7 @@ def test_pid_alive_reports_an_unreaped_zombie_as_dead():
     try:
         # WNOWAIT leaves the child a zombie: it has exited but is not reaped.
         os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
-        assert LocalAiToolkit._pid_alive(child.pid) is False
+        assert AiToolkitPlugin._pid_alive(child.pid) is False
     finally:
         child.wait()
 
@@ -927,7 +1068,31 @@ def test_scan_checkpoints_survives_a_checkpoint_pruned_mid_scan(tmp_path, monkey
     monkeypatch.setattr(os.path, "getmtime", pruned_getmtime)
     handle = SimpleNamespace(save_root=str(save_root))
 
-    intermediate, final = _make_backend()._scan_checkpoints(handle)
+    intermediate, final = make_backend()._scan_checkpoints(handle)
 
     assert intermediate == [str(save_root / "run_000000200.safetensors")]
     assert final is None
+
+
+def test_a_loss_that_is_not_finite_is_flagged_in_the_curve(tmp_path):
+    """A diverged step logs ``inf`` or NaN (stored as NULL): it keeps its place, flagged."""
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "fake-loss-run", "loss")
+    writer = _init_loss_db(handle.loss_db_path)
+    try:
+        for step, loss in [
+            (1, 0.9),
+            (2, math.inf),
+            (3, -math.inf),
+            (4, math.nan),
+            (5, 0.6),
+        ]:
+            _log_step(writer, step, loss)
+    finally:
+        writer.close()
+
+    curve, max_step = make_backend()._read_loss_db(handle)
+
+    flagged = [{"step": s, "loss": None, "non_finite": True} for s in (2, 3, 4)]
+    assert curve == [{"step": 1, "loss": 0.9}, *flagged, {"step": 5, "loss": 0.6}]
+    assert max_step == 5
+    json.dumps(curve, allow_nan=False)

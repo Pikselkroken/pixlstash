@@ -130,8 +130,12 @@ class BulkResultResponse(BaseModel):
     skipped_locked: list[int] = []
 
 
-def _notify_changed(server, picture_ids, origin_client_id: str | None = None) -> None:
+def _notify_changed(
+    server, picture_ids, origin_client_id: str | None, edited_tags: list[str]
+) -> None:
     """Emit a SINGLE CHANGED_TAGS for all distinct ids + sync each sidecar.
+
+    *edited_tags* are the tags the change added or removed on these pictures.
 
     Collapses the previous one-event-per-picture loop into one batched event so a
     bulk accept/reopen does not flood the grid with N refresh frames (issue #500).
@@ -161,7 +165,7 @@ def _notify_changed(server, picture_ids, origin_client_id: str | None = None) ->
         },
     )
     for pid in distinct_ids:
-        sync_picture_sidecar(server, pid)
+        sync_picture_sidecar(server, pid, edited_tags=edited_tags)
 
 
 def _serialize(s: TagSuggestion) -> dict:
@@ -367,7 +371,7 @@ def create_router(server) -> APIRouter:
         origin_client_id = getattr(request.state, "origin_client_id", None)
         try:
             result = tag_suggestion_service.accept_suggestion(
-                server.vault, suggestion_id
+                server.vault, suggestion_id, origin_client_id
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="Suggestion not found")
@@ -385,7 +389,7 @@ def create_router(server) -> APIRouter:
                 "change_kind": "updated",
             },
         )
-        sync_picture_sidecar(server, pic_id)
+        sync_picture_sidecar(server, pic_id, edited_tags=[result["tag"]])
         return {"status": "accepted", **result}
 
     @router.post(
@@ -401,7 +405,7 @@ def create_router(server) -> APIRouter:
         origin_client_id = getattr(request.state, "origin_client_id", None)
         try:
             result = tag_suggestion_service.reopen_suggestion(
-                server.vault, suggestion_id
+                server.vault, suggestion_id, origin_client_id
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="Suggestion not found")
@@ -410,6 +414,7 @@ def create_router(server) -> APIRouter:
             server,
             [result["picture_id"], result.get("twin_picture_id")],
             origin_client_id,
+            [result["tag"]],
         )
         return {"status": "reopened", **result}
 
@@ -428,13 +433,15 @@ def create_router(server) -> APIRouter:
         origin_client_id = getattr(request.state, "origin_client_id", None)
         try:
             result = tag_suggestion_service.fix_twin_suggestion(
-                server.vault, suggestion_id
+                server.vault, suggestion_id, origin_client_id
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="Suggestion not found")
         except ValueError:
             raise HTTPException(status_code=400, detail="Suggestion has no twin")
-        _notify_changed(server, [result.get("twin_picture_id")], origin_client_id)
+        _notify_changed(
+            server, [result.get("twin_picture_id")], origin_client_id, [result["tag"]]
+        )
         return {"status": "twin_fixed", **result}
 
     @router.post(
@@ -450,7 +457,9 @@ def create_router(server) -> APIRouter:
     def swap_tag_suggestion(suggestion_id: int, request: Request):
         origin_client_id = getattr(request.state, "origin_client_id", None)
         try:
-            result = tag_suggestion_service.swap_suggestion(server.vault, suggestion_id)
+            result = tag_suggestion_service.swap_suggestion(
+                server.vault, suggestion_id, origin_client_id
+            )
         except KeyError:
             raise HTTPException(status_code=404, detail="Suggestion not found")
         except ValueError:
@@ -459,6 +468,7 @@ def create_router(server) -> APIRouter:
             server,
             [result["picture_id"], result.get("twin_picture_id")],
             origin_client_id,
+            [result["tag"]],
         )
         return {"status": "swapped", **result}
 
@@ -498,6 +508,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="direction must be 'add' or 'remove'"
             )
+        origin_client_id = getattr(request.state, "origin_client_id", None)
         min_combined = max(0.0, min(payload.min_combined, 1.0))
         picture_ids = _resolve_review_picture_ids(
             server,
@@ -514,6 +525,7 @@ def create_router(server) -> APIRouter:
             payload.dry_run,
             picture_ids=picture_ids,
             review_id=payload.review_id,
+            origin_client_id=origin_client_id,
         )
         if payload.dry_run and result.get("sample"):
             ids: list[int | None] = []
@@ -532,8 +544,9 @@ def create_router(server) -> APIRouter:
                 s["twin_ext"] = exts.get(s.get("twin_picture_id"), "")
                 _redact_out_of_scope_twin(s, token_scope_ids)
         if not payload.dry_run:
-            origin_client_id = getattr(request.state, "origin_client_id", None)
-            _notify_changed(server, result["picture_ids"], origin_client_id)
+            _notify_changed(
+                server, result["picture_ids"], origin_client_id, [payload.tag]
+            )
         return result
 
     @router.post(
@@ -545,9 +558,13 @@ def create_router(server) -> APIRouter:
     def bulk_reopen_tag_suggestions(payload: BulkReopenRequest, request: Request):
         origin_client_id = getattr(request.state, "origin_client_id", None)
         result = tag_suggestion_service.bulk_reopen(
-            server.vault, payload.ids, review_id=payload.review_id
+            server.vault,
+            payload.ids,
+            review_id=payload.review_id,
+            origin_client_id=origin_client_id,
         )
-        _notify_changed(server, result["picture_ids"], origin_client_id)
+        reopened_tags = result.pop("tags")
+        _notify_changed(server, result["picture_ids"], origin_client_id, reopened_tags)
         return result
 
     @router.post(
@@ -574,10 +591,11 @@ def create_router(server) -> APIRouter:
         description="Marks the suggestion DISMISSED. Does not modify the Tag table.",
         response_model=ReviewSuggestionResponse,
     )
-    def dismiss_tag_suggestion(suggestion_id: int):
+    def dismiss_tag_suggestion(suggestion_id: int, request: Request):
+        origin_client_id = getattr(request.state, "origin_client_id", None)
         try:
             result = tag_suggestion_service.dismiss_suggestion(
-                server.vault, suggestion_id
+                server.vault, suggestion_id, origin_client_id
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="Suggestion not found")

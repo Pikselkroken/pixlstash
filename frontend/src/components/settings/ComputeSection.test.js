@@ -10,6 +10,8 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { createPinia, setActivePinia } from "pinia";
+import { nextTick } from "vue";
 
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
@@ -45,6 +47,8 @@ vi.mock("../../api/config", () => ({
   patchUserConfig: (...args) => compute.patchUserConfig(...args),
 }));
 
+import { apiClient } from "../../utils/apiClient";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import ComputeSection from "./ComputeSection.vue";
 
 function installDesktop(accelState) {
@@ -451,11 +455,41 @@ describe("Which GPU PixlStash uses", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("Failed to load the sharing settings.");
     expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
+    // The error stands alone: no 2 GB floor and no "Loading…" that never ends.
+    expect(wrapper.find(".vram-meta").text()).toBe("");
     // Nor the run-alone switch: its default is not the stored value.
     const sw = wrapper.findAllComponents({ name: "v-switch" }).find(
       (c) => c.attributes("aria-label") === "Run a workflow alone after it runs out of memory",
     );
     expect(sw.attributes("disabled")).toBe("true");
+  });
+
+  // The card's size comes from the progress poll, which can take seconds on a
+  // large library. Until it lands the row's refs hold the 2 GB floor, which is
+  // neither the stored limit nor the card's range.
+  it("shows no VRAM limit until the card's size arrives, then the stored one", async () => {
+    let answerPoll;
+    const poll = new Promise((resolve) => {
+      answerPoll = resolve;
+    });
+    apiClient.get.mockImplementation((url) =>
+      url === "/workers/progress" ? poll : Promise.resolve({ data: {} }),
+    );
+    try {
+      const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+      await flushPromises();
+      expect(wrapper.find(".vram-value").text()).toBe("—");
+      expect(wrapper.find(".vram-meta").text()).toBe("Loading…");
+      expect(wrapper.findComponent({ name: "v-slider" }).attributes("disabled")).toBe("true");
+
+      answerPoll({ data: { process: { vram_total_gb: 24 } } });
+      await flushPromises();
+      expect(wrapper.find(".vram-value").text()).toBe("8 GB");
+      expect(wrapper.find(".vram-meta").text()).toBe("max 22 GB");
+      expect(compute.patchUserConfig).not.toHaveBeenCalled();
+    } finally {
+      apiClient.get.mockReset().mockResolvedValue({ data: {} });
+    }
   });
 
   it("writes the run-alone switch through the user config", async () => {
@@ -469,5 +503,109 @@ describe("Which GPU PixlStash uses", () => {
     await flushPromises();
     expect(compute.patchUserConfig).toHaveBeenCalledWith({ auto_exclusive_after_oom: false });
   });
+
+  // Closing Settings unmounts the pane, so a limit moved just before the
+  // close is still inside the save's debounce.
+  it("saves a VRAM limit still waiting to save when Settings closes", async () => {
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await nextTick();
+      expect(compute.patchUserConfig).not.toHaveBeenCalled();
+
+      wrapper.unmount();
+      expect(compute.patchUserConfig.mock.calls).toEqual([[{ max_vram_gb: 6 }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // With the pane gone, its own error line is drawn nowhere.
+  it("says so in a notice when that save fails after Settings has closed", async () => {
+    setActivePinia(createPinia());
+    const notices = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    compute.patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await nextTick();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(notices.notices.map(({ level, text }) => ({ level, text }))).toEqual([
+      { level: "error", text: "Could not save the VRAM limit." },
+    ]);
+    expect(warn).toHaveBeenCalledWith("Could not save the VRAM limit.", expect.any(Error));
+    warn.mockRestore();
+  });
+
+  // While the pane is open its own error line says it; a notice would say it twice.
+  it("shows a failed VRAM limit save in the pane, not in a notice, while Settings is open", async () => {
+    setActivePinia(createPinia());
+    const notices = useNoticeStore();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    compute.patchUserConfig.mockRejectedValue(new Error("offline"));
+    const wrapper = mount(ComputeSection, { props: { view: "compute", open: true } });
+    await flushPromises();
+    vi.useFakeTimers();
+    try {
+      wrapper.findComponent({ name: "v-slider" }).vm.$emit("update:modelValue", 6);
+      await vi.advanceTimersByTimeAsync(500);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flushPromises();
+
+    expect(wrapper.find(".vram-err").text()).toBe("Failed to update VRAM budget.");
+    expect(notices.notices).toEqual([]);
+    warn.mockRestore();
+    wrapper.unmount();
+  });
 });
 
+// The Server pane's API reference link: the one section a browser session
+// sees, and the Guide's way to the API reference.
+describe("Server › API reference", () => {
+  beforeEach(() => {
+    delete window.pixlstashDesktop;
+  });
+
+  const titles = (wrapper) =>
+    wrapper.findAll(".s-section__title").map((t) => t.text());
+
+  it("is the whole pane in a browser, and opens the server's /scalar", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+      await flushPromises();
+      expect(titles(wrapper)).toEqual(["API"]);
+      expect(wrapper.find(".compute-links").exists()).toBe(false);
+      await wrapper.find('[data-guide="api.reference"]').trigger("click");
+      expect(open).toHaveBeenCalledWith("/scalar", "_blank", "noopener");
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("sits below remote access and desktop on the desktop", async () => {
+    const desktop = installDesktop({ runtime: null, accelerators: [] });
+    desktop.getServerSettings = vi
+      .fn()
+      .mockResolvedValue({ enabled: false, port: 9537, ssl: false, urls: [] });
+    desktop.getDesktopPrefs = vi
+      .fn()
+      .mockResolvedValue({ hideToTrayOnClose: true, shellCommand: null });
+    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+    await flushPromises();
+    expect(titles(wrapper)).toEqual(["Remote access", "Desktop", "API"]);
+    expect(wrapper.find('[data-guide="api.reference"]').exists()).toBe(true);
+  });
+});

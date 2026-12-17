@@ -1,5 +1,6 @@
 """System-level utilities (hardware detection, etc.)."""
 
+import ctypes
 import logging
 import os
 import re
@@ -10,6 +11,7 @@ from typing import Optional
 
 from pixlstash.utils.accelerator import is_apple_silicon, physical_memory_mb
 from pixlstash.utils.vram_utils import query_total_vram_mb
+from pixlstash.utils.win32_api import win32
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,19 @@ class StorageDevice:
     total_bytes: int
     free_bytes: int
     kind: Optional[str] = None
+
+
+def child_process_env() -> dict[str, str]:
+    """``os.environ`` without any ``PIXLSTASH_*`` variable, for a program we run.
+
+    Those carry the backend's own state (the loopback port, the desktop session
+    token), and no program PixlStash launches may inherit them.
+    """
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("PIXLSTASH_")
+    }
 
 
 def mount_point_of(path: str) -> str:
@@ -219,14 +234,13 @@ def _windows_volume_label(mount_point: str) -> Optional[str]:
     and unhelpful" string this whole function exists to replace.
     """
     try:
-        import ctypes
-
         buffer = ctypes.create_unicode_buffer(261)
         root = mount_point if mount_point.endswith("\\") else mount_point + "\\"
-        ok = ctypes.windll.kernel32.GetVolumeInformationW(
-            ctypes.c_wchar_p(root),
+        ok = win32().GetVolumeInformationW(
+            root,
             buffer,
-            ctypes.sizeof(buffer),
+            # In characters, not bytes: Windows writes up to this many.
+            len(buffer),
             None,
             None,
             None,
@@ -314,10 +328,8 @@ def _windows_device_kind(mount_point: str) -> Optional[str]:
     this deliberately does not distinguish an SSD from a platter.
     """
     try:
-        import ctypes
-
         root = mount_point if mount_point.endswith("\\") else mount_point + "\\"
-        drive_type = ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root))
+        drive_type = win32().GetDriveTypeW(root)
     except (AttributeError, OSError, ValueError) as exc:
         logger.debug("GetDriveTypeW failed for %r (%s).", mount_point, exc)
         return None

@@ -13,6 +13,7 @@ import pytest
 
 from pixlstash.services.comfyui_recipe_service import CLIP_TYPE_BY_FAMILY
 from pixlstash.services.workflow_card_service import ShelfMark, _mark_fields
+from pixlstash.training import presets
 from pixlstash.utils.known_base_models import (
     COMPANION_LAYOUTS,
     FAMILY_ICONS,
@@ -149,6 +150,29 @@ def test_minimax_h3_image_is_a_model_of_its_own():
         "MiniMax H3",
         "filename",
     )
+
+
+def test_every_training_recipe_base_folds_to_its_family():
+    """A trained LoRA's base model is its header's `ss_base_model_version`
+    (`run_importer`), which ai-toolkit fills with the arch, read through
+    `family_of`. One that does not fold leaves the LoRA with no family, so
+    family-filtered LoRA lists never offer it: Klein's `flux2_klein_9b` did not."""
+    expected = {
+        "chroma1-base": "chroma",
+        "flux2-klein-9b-base": "flux2",
+        "ideogram-4-6": "ideogram",
+        "krea2-raw": "krea2",
+        "minimax-h3-image": "minimax_h3",
+        "minimax-h3-image-model": "minimax_h3_image",
+        "minimax-h3-motion": "minimax_h3",
+        "moss-image-base": "moss_image",
+        "zimage-turbo": "zimage",
+    }
+    shipped = presets.list_presets()
+    assert {preset["id"] for preset in shipped} == set(expected)
+    for preset in shipped:
+        header = preset["locked"]["model.arch"].split(":")[0]
+        assert family_of(header) == expected[preset["id"]], (preset["id"], header)
 
 
 def test_moss_image_is_named_by_its_file_and_loads_its_encoder_as_itself():
@@ -855,6 +879,7 @@ def test_a_card_slot_the_shelf_does_not_hold_is_named_from_its_filename():
     assert _mark_fields(None, None, "unet") == {
         "quant": None,
         "base_model_family": None,
+        "base_model_canonical": None,
     }
 
 
@@ -870,6 +895,33 @@ def test_a_base_model_the_shelf_cannot_answer_for_takes_its_filenames_family():
     assert _mark_fields(stated, "flux1-dev.sft", "unet")["base_model_family"] == "sdxl"
     # Only a base model: a VAE named for one is not a model of that family.
     assert _mark_fields(None, "flux1-dev.sft", "vae")["base_model_family"] is None
+
+
+def test_a_slot_names_the_base_model_its_fine_tunes_group_under():
+    """Fine-tunes and variants of one base model share one known base model."""
+    names = {
+        "qwen_image_2512_fp8.safetensors": "Qwen-Image",
+        "qwen_image_layered.safetensors": "Qwen-Image",
+        "sd_xl_refiner_1.0.safetensors": "SDXL 1.0",
+        "moodyKrea2MixUncensoredW_v80.safetensors": "Krea 2",
+    }
+    for name, base in names.items():
+        assert _mark_fields(None, name, "checkpoint")["base_model_canonical"] == base
+    # A name several shelf files share is read off the filename.
+    assert (
+        _mark_fields(ShelfMark(), "sd_xl_refiner_1.0.safetensors", "checkpoint")[
+            "base_model_canonical"
+        ]
+        == "SDXL 1.0"
+    )
+    # The shelf's identified base model wins over the filename's.
+    held = ShelfMark(base_model="sdxl", base_model_canonical="SDXL 1.0")
+    assert _mark_fields(held, "flux1-dev.sft", "unet")["base_model_canonical"] == (
+        "SDXL 1.0"
+    )
+    # A base model somebody typed that no entry knows is never second-guessed.
+    typed = ShelfMark(base_model="my own base")
+    assert _mark_fields(typed, "flux1-dev.sft", "unet")["base_model_canonical"] is None
 
 
 def test_a_training_run_wears_its_base_models_release_tile():

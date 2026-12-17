@@ -5,6 +5,8 @@ import os
 import torch
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
 
 IMAGE_SIZE = 448
@@ -24,7 +26,7 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
         ext = os.path.splitext(img_path)[1].lower()
         if ext in SUPPORTED_IMAGE_EXTS:
             try:
-                image = Image.open(img_path).convert("RGB")
+                image = exif_transposed(Image.open(img_path)).convert("RGB")
                 image = self.preprocess_image(image)
             except Exception as e:
                 logger.error(f"Could not load image path: {img_path}, error: {e}")
@@ -35,14 +37,9 @@ class ImageLoadingDatasetPrepper(torch.utils.data.Dataset):
             try:
                 import cv2
 
-                cap = cv2.VideoCapture(img_path)
+                cap = VideoUtils.open_capture(img_path)
                 if not cap.isOpened():
                     logger.error(f"Could not open video file: {img_path}")
-                    return None
-                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                if frame_count < 1:
-                    logger.error(f"No frames found in video: {img_path}")
-                    cap.release()
                     return None
                 frame_indices = [0]
                 images = []

@@ -2,6 +2,7 @@ import { onUnmounted, watch } from "vue";
 import {
   API_BASE_URL,
   appendShareToken,
+  bootEpoch,
   checkSession,
   isReadOnly,
   toBackendWebSocketUrl,
@@ -26,8 +27,11 @@ import { patchWorkflowCard } from "../api/workflows";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
+import { SKIN_DETAIL_CHANGED_EVENT } from "./useSkinDetail";
 import {
   isFullRestoreRequestInFlight,
+  markFullRestoreSocketClosed,
   prepareForFullRestoreTransition,
   reloadAfterFullRestore,
 } from "../utils/fullRestoreTransition";
@@ -40,10 +44,12 @@ const BACKEND_URL = API_BASE_URL;
 const GRID_WS_COALESCE_MS = 200;
 
 // The close reasons the server gives code 1012 (Service Restart): a library
-// switch and the full-restore barrier. uvicorn sends a bare 1012 on every
-// graceful shutdown, so a 1012 without one of these is a server going away.
+// switch, the full-restore barrier, and a socket that fell behind and was not
+// sent an event. uvicorn sends a bare 1012 on every graceful shutdown, so a
+// 1012 without one of these is a server going away.
 const LIBRARY_SWITCH_CLOSE_REASON = "Library switched";
 const FULL_RESTORE_CLOSE_REASON = "Database restore in progress";
+const MISSED_UPDATES_CLOSE_REASON = "Missed updates";
 
 /** The reasons the server gives when it closes a socket for its credential. */
 const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
@@ -52,8 +58,8 @@ const CREDENTIAL_CLOSE_REASONS = new Set(["Credential ended", "Token expired"]);
  * Apply the server's WebSocket close contract.
  *
  * Code 1012 with the switch reason is not a transient disconnect: every id and
- * store value in this SPA belongs to the retired library. Reload the document
- * instead of reconnecting the socket underneath stale client state.
+ * store value in this SPA belongs to the retired library, so reload the
+ * document instead of reconnecting the socket underneath stale client state.
  *
  * Code 1008 with one of the credential reasons means the session or token
  * that opened the socket no longer admits it. The session check decides what
@@ -155,14 +161,19 @@ export function vramOomNotice({
  * @param {object} deps
  * @param {import("vue").Ref} deps.gridContainer - the grid's template ref.
  * @param {Function} deps.refreshSidebar
+ * @param {Function} deps.refreshSidebarDebounced
  * @param {Function} deps.refreshSidebarPicturesDebounced
+ * @param {() => void} [deps.onCharactersChanged] - a person's pictures or
+ *   faces changed: the Studio re-reads its cast cards.
  * @param {(modelId: number) => void} [deps.openModel] - opens the shelf on that
  *   model, the "Show" of the notice a Downloads arrival raises.
  */
 export function useUpdatesSocket({
   gridContainer,
   refreshSidebar,
+  refreshSidebarDebounced,
   refreshSidebarPicturesDebounced,
+  onCharactersChanged,
   openModel,
 }) {
   const wsStore = useWsStore();
@@ -187,6 +198,10 @@ export function useUpdatesSocket({
   let reconnectEnabled = false;
   let gridWsCoalesceTimer = null;
   let fullRestorePending = false;
+  // The server's epoch from this tab's first socket. Each socket opens with a
+  // `connected` frame carrying the current one, which a library switch or a
+  // full restore replaces.
+  let epoch = null;
   // "A sidebar strip a few seconds after the moves stop" (release plan §4
   // Phase 5): reorganising a folder queues one EXTERNAL_MOVES_PENDING event
   // per scan, and a scan runs once per batch rather than once per file, but
@@ -285,23 +300,21 @@ export function useUpdatesSocket({
   // delegates to the ImageGrid template-ref's defineExpose'd methods (Tier-3
   // imperative API), no-oping safely if the grid isn't mounted yet.
   const gridApi = {
-    insertGridImagesById: (ids) =>
-      gridContainer.value?.insertGridImagesById?.(ids),
+    insertGridImagesById: (ids, options) =>
+      gridContainer.value?.insertGridImagesById?.(ids, options),
     refreshGridImage: (id) => gridContainer.value?.refreshGridImage?.(id),
     refreshStackFacets: (ids) => gridContainer.value?.refreshStackFacets?.(ids),
-    refreshThumbnailUrls: (ids) =>
-      gridContainer.value?.refreshThumbnailUrls?.(ids),
+    refreshSetIds: (ids) => gridContainer.value?.refreshSetIds?.(ids),
     applyRotatedCards: (ids) => gridContainer.value?.applyRotatedCards?.(ids),
     hasPendingGridImages: () =>
       gridContainer.value?.hasPendingGridImages?.() === true,
-    repositionImageByScore: (id, score) =>
-      gridContainer.value?.repositionImageByScore?.(id, score),
-    repositionImageBySmartScore: (id) =>
-      gridContainer.value?.repositionImageBySmartScore?.(id),
     refreshSmartScoreForImage: (id) =>
       gridContainer.value?.refreshSmartScoreForImage?.(id),
+    refetchInPlace: () => gridContainer.value?.refetchInPlace?.(),
     removeImagesById: (ids) => gridContainer.value?.removeImagesById?.(ids),
     isImagesLoading: () => gridContainer.value?.isImagesLoading?.() ?? false,
+    isSearchResultsActive: () =>
+      gridContainer.value?.isSearchResultsActive?.() ?? false,
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),
@@ -372,6 +385,38 @@ export function useUpdatesSocket({
       try {
         payload = JSON.parse(event.data);
       } catch {
+        return;
+      }
+      if (payload?.type === "connected") {
+        if (epoch === null) {
+          epoch = payload.epoch;
+          // The session check before the tab's first reads saw another
+          // epoch: a library switch landed before this socket opened, so
+          // those reads may be the old library's.
+          const booted = bootEpoch();
+          if (booted !== null && booted !== payload.epoch) {
+            disconnectUpdatesSocket();
+            window.location.reload();
+          }
+        } else if (payload.epoch !== epoch) {
+          // A library switch or a full restore happened while the socket was
+          // down, so every id this tab holds may be gone. The tab's own full
+          // restore is left to its request, which reloads the tab once it
+          // settles, a failure with an answer included.
+          if (isFullRestoreRequestInFlight()) {
+            // Its events are about the restored library, which this tab does
+            // not show yet, so it stops listening until the request settles.
+            markFullRestoreSocketClosed();
+            disconnectUpdatesSocket();
+            return;
+          }
+          disconnectUpdatesSocket();
+          window.location.reload();
+        } else {
+          // A reconnect does not replay the events sent while the socket was
+          // down.
+          resyncStores();
+        }
         return;
       }
       // The operation log has no WS event of its own: a metadata mutation
@@ -470,6 +515,21 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsOrientationUpdate?.key || 0) + 1;
             wsStore.wsOrientationUpdate = { key: nextKey, pictureIds };
           }
+          // Stacked, merged or unstacked in another tab or window: an open
+          // lightbox folds its filmstrip, which the grid's deferred re-read
+          // never reaches while it is up. Not for this tab's own change, which
+          // was folded where it was made, and not for background work, which
+          // the grid too keeps from moving cards under the reader.
+          if (
+            changedFields.includes("stack_id") &&
+            payload.source === "ui" &&
+            payload.origin_client_id !== wsStore.clientId
+          ) {
+            wsStore.wsStackUpdate = {
+              key: (wsStore.wsStackUpdate?.key || 0) + 1,
+              pictureIds,
+            };
+          }
         }
         if (
           pictureIds.length > 0 &&
@@ -495,7 +555,13 @@ export function useUpdatesSocket({
         // Everything else goes through the origin-aware decision table.
         gridRealtimeSync.handleMessage(payload);
       } else if (payload?.type === "characters_changed") {
-        refreshSidebar();
+        // A face auto-assignment arrives as two of these back to back.
+        refreshSidebarDebounced();
+        // A sheet's panels join their person only once face extraction has
+        // read them, after the Studio's own re-read: its cast card follows.
+        onCharactersChanged?.();
+        // The open Skin detail section re-reads its person (useSkinDetail).
+        window.dispatchEvent(new Event(SKIN_DETAIL_CHANGED_EVENT));
       } else if (payload?.type === "tags_changed") {
         const pictureIds = Array.isArray(payload.picture_ids)
           ? payload.picture_ids
@@ -722,9 +788,22 @@ export function useUpdatesSocket({
           // other tab immediately clears session stores and bootstraps afresh.
           if (isFullRestoreRequestInFlight()) {
             reconnectEnabled = false;
+            markFullRestoreSocketClosed();
             return;
           }
           transitionAfterFullRestore();
+          return;
+        }
+        if (
+          event?.code === 1012 &&
+          event?.reason === MISSED_UPDATES_CLOSE_REASON &&
+          isFullRestoreRequestInFlight()
+        ) {
+          // A socket that fell behind can be dropped while this tab's own
+          // restore runs. Leave the tab to that request, which reloads it
+          // when it settles, as with the restore close above.
+          reconnectEnabled = false;
+          markFullRestoreSocketClosed();
           return;
         }
         if (fullRestorePending) {
@@ -740,7 +819,14 @@ export function useUpdatesSocket({
         clearTimeout(updatesReconnectTimer);
       }
       handleUpdatesSocketClose(event, {
-        reload: () => window.location.reload(),
+        // The detached Lightbox window closes instead: its URL names a picture
+        // by an id from the old library, which in the new one is some other
+        // picture or none. The main window reloads and opens a new one on
+        // the next picture shown.
+        reload: () =>
+          useLightboxWindowStore().isLightboxWindow
+            ? window.close()
+            : window.location.reload(),
         reconnect: () => {
           // After a credential close this runs once the session check
           // answers, and the tab may have been torn down by then.
@@ -752,6 +838,35 @@ export function useUpdatesSocket({
         },
       });
     };
+  }
+
+  /**
+   * Re-read every store the stream feeds, for a socket that has reopened.
+   *
+   * The grid is re-read in place, not through fullGridReload, which a grid
+   * scrolled past half a row skips. A share session is sent no events, so it
+   * has missed none, and most of these reads are owner-only.
+   */
+  function resyncStores() {
+    if (isReadOnly.value) return;
+    gridApi.refetchInPlace();
+    clearPillIds();
+    refreshSidebar();
+    operationStore.refresh({ narrate: false });
+    dedupStore.resync();
+    inboxStore.refreshSoon();
+    importFoldersStore.refreshSoon();
+    tasksStore.nudge();
+    movesStore.fetchPending();
+    workflowsStore.onWorkflowsChanged({ reason: "recipes" });
+    // As a scan does: a model that arrived while the socket was down is New.
+    if (modelShelfStore.loaded) modelShelfStore.fetchRows({ markNew: true });
+    useWorkflowTemplatesStore().onModelsArrived();
+    const modelFolders = useModelFoldersStore();
+    if (modelFolders.loaded) modelFolders.refresh({ quiet: true });
+    snapshotsStore.fetchSnapshots();
+    snapshotsStore.fetchStatus();
+    wsStore.wsResync = { key: wsStore.wsResync.key + 1 };
   }
 
   function disconnectUpdatesSocket() {
@@ -791,8 +906,7 @@ export function useUpdatesSocket({
 
   // ImageGrid asks to raise the "view changed externally" pill for an external
   // tag change under an active tag filter (instead of reshuffling the filtered
-  // grid under the user). Skip ids already queued in the "new pictures" pill so a
-  // just-imported batch being tagged doesn't double-pill.
+  // grid under the user).
   //
   // While the tagger is running the ids are held instead: a pass over a
   // library changes tags in eight-picture batches, and raising the pill per
@@ -801,13 +915,6 @@ export function useUpdatesSocket({
   // A Set, so a long pass costs one insert per id rather than a rebuild of
   // everything held so far on every eight-picture batch.
   const heldSortChangedIds = new Set();
-
-  /** Queue the pill's ids on the store, minus anything the import pill owns. */
-  function publishSortChangedIds(ids) {
-    const pending = new Set(wsStore.pendingExternalImportIds);
-    const fresh = ids.filter((id) => !pending.has(id));
-    if (fresh.length) wsStore.addSortChangedExternalIds(fresh);
-  }
 
   /** Hand whatever is held to the store. Bypasses the hold test on purpose:
    *  the two callers below release BECAUSE the reason to hold has gone (the
@@ -818,7 +925,7 @@ export function useUpdatesSocket({
     if (!heldSortChangedIds.size) return;
     const ids = Array.from(heldSortChangedIds);
     heldSortChangedIds.clear();
-    publishSortChangedIds(ids);
+    wsStore.addSortChangedExternalIds(ids);
   }
 
   function onFlagSortChanged(ids) {
@@ -827,7 +934,7 @@ export function useUpdatesSocket({
       for (const id of ids) heldSortChangedIds.add(id);
       return;
     }
-    publishSortChangedIds(ids);
+    wsStore.addSortChangedExternalIds(ids);
   }
 
   watch(
@@ -852,16 +959,14 @@ export function useUpdatesSocket({
     },
   );
 
-  // A grid rebuild has reconciled whatever the pills were offering, so the
-  // queued ids are stale.
-  watch(
-    () => gridStore.gridVersion,
-    () => {
-      wsStore.clearPendingExternalImportIds();
-      wsStore.clearSortChangedExternalIds();
-      heldSortChangedIds.clear();
-    },
-  );
+  // A grid rebuild or re-read has reconciled whatever the pills were offering,
+  // so the queued ids are stale.
+  function clearPillIds() {
+    wsStore.clearPendingExternalImportIds();
+    wsStore.clearSortChangedExternalIds();
+    heldSortChangedIds.clear();
+  }
+  watch(() => gridStore.gridVersion, clearPillIds);
 
   onUnmounted(() => {
     // The held ids are the one piece of state here the store does not already

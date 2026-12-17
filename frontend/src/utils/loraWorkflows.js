@@ -88,8 +88,10 @@ export function pairedCheckpoints(handMade, sha256s) {
  * @param {Object} card - a `GET /workflows` card.
  * @param {Array<Object>} loras - shelf rows (`listAdapters`).
  * @param {Set<string>} paired - `pairedCheckpoints(...)` for these LoRAs.
+ * @param {Set<string>} offered - the card types fitted; any other type is
+ *   `needs_picture`. Detail face passes its own (`faceDetail.js`).
  */
-export function workflowFit(card, loras, paired = new Set()) {
+export function workflowFit(card, loras, paired = new Set(), offered = OFFERED_TYPES) {
   const checkpoint = checkpointModel(card);
   const usedKeys = new Set(
     (card.recipe_values?.loras || []).map((value) => nameKey(value.name)),
@@ -104,7 +106,7 @@ export function workflowFit(card, loras, paired = new Set()) {
       (lora) => lora?.filename && usedKeys.has(nameKey(lora.filename)),
     ),
   };
-  if (card.type && !OFFERED_TYPES.has(card.type)) {
+  if (card.type && !offered.has(card.type)) {
     return { ...base, fit: "needs_picture" };
   }
   // No LoRA at all says nothing either way, as one with no family does.
@@ -186,16 +188,19 @@ export function fitPeople(card, loras, characters) {
  * @param {Array<Object>} cards - `GET /workflows` cards.
  * @param {Array<Object>} loras - shelf rows; empty narrows nothing.
  * @param {Array<Object>} handMade - `fetchWorkflowSets().hand_made`.
+ * @param {Set<string>} [offered] - see {@link workflowFit}.
  * @returns {{match: Array<Object>, unknown: Array<Object>, clash: Array<Object>,
  *   needsPicture: Array<Object>}}
  */
-export function fitWorkflows(cards, loras, handMade) {
+export function fitWorkflows(cards, loras, handMade, offered = OFFERED_TYPES) {
   const own = (loras || []).filter(Boolean);
   const paired = pairedCheckpoints(
     handMade,
     own.map((lora) => lora.sha256),
   );
-  const fits = (cards || []).map((card) => workflowFit(card, own, paired));
+  const fits = (cards || []).map((card) =>
+    workflowFit(card, own, paired, offered),
+  );
   const score = (entry) => (entry.paired ? 2 : 0) + (entry.usedBefore ? 1 : 0);
   // `sort` is stable, so ties keep the server's order.
   const ranked = (fit) =>

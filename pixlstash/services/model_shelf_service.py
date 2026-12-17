@@ -463,7 +463,7 @@ def fetch_attachments(vault, *, sha256: Optional[str] = None) -> dict[str, list[
         return list(session.exec(statement).all())
 
     grouped: dict[str, list[dict]] = {}
-    for row in vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE):
+    for row in vault.db.run_immediate_read_task(fetch):
         grouped.setdefault(row.adapter_sha256, []).append(
             {"entity_type": row.entity_type, "entity_id": row.entity_id}
         )
@@ -483,9 +483,7 @@ def fetch_character_names(vault) -> dict[int, str]:
 
     return {
         int(character_id): name
-        for character_id, name in vault.db.run_task(
-            fetch, priority=DBPriority.IMMEDIATE
-        )
+        for character_id, name in vault.db.run_immediate_read_task(fetch)
         if name and name.strip()
     }
 
@@ -588,7 +586,7 @@ def fetch_picture_counts(hub, vault) -> dict[int, dict[str, int]]:
         ``{model_id: {"verified": n, "by_filename": n}}``, models no kept
         picture used absent.
     """
-    pictures = vault.db.run_task(recipe_picture_counts, priority=DBPriority.IMMEDIATE)
+    pictures = vault.db.run_immediate_read_task(recipe_picture_counts)
     if not pictures:
         return {}
     by_name, by_digest, _filenames, _names = recipe_asset_index(hub)
@@ -2007,7 +2005,7 @@ def attached_hashes(vault, entity_type: str, entity_id: int) -> set[str]:
             ).all()
         )
 
-    return set(vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE))
+    return set(vault.db.run_immediate_read_task(fetch))
 
 
 def character_lora_hashes(vault) -> set[str]:
@@ -2032,10 +2030,7 @@ def character_lora_hashes(vault) -> set[str]:
             ).all()
         )
 
-    return {
-        str(sha256).lower()
-        for sha256 in vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE)
-    }
+    return {str(sha256).lower() for sha256 in vault.db.run_immediate_read_task(fetch)}
 
 
 def lora_people(vault, digests) -> set[int]:
@@ -2061,8 +2056,7 @@ def lora_people(vault, digests) -> set[int]:
         )
 
     return {
-        int(character_id)
-        for character_id in vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE)
+        int(character_id) for character_id in vault.db.run_immediate_read_task(fetch)
     }
 
 
@@ -2086,7 +2080,7 @@ def lora_owners(vault) -> dict[str, set[int]]:
         )
 
     owners: dict[str, set[int]] = {}
-    for sha256, character_id in vault.db.run_task(fetch, priority=DBPriority.IMMEDIATE):
+    for sha256, character_id in vault.db.run_immediate_read_task(fetch):
         owners.setdefault(str(sha256).lower(), set()).add(int(character_id))
     return owners
 
@@ -2857,7 +2851,7 @@ def folder_removal_consequences(
                     found[(entity_type, int(entity_id))] = name or ""
             return found
 
-        named = vault.db.run_task(entity_names, priority=DBPriority.IMMEDIATE)
+        named = vault.db.run_immediate_read_task(entity_names)
         for (entity_type, entity_id), model_ids in attached.items():
             if (entity_type, entity_id) not in named:
                 # An attachment to a person or set this library no longer has
@@ -2892,7 +2886,7 @@ def folder_removal_consequences(
         bucket.sort(key=lambda entry: str(entry["name"]).lower())
 
     recipe_models = resolve_recipe_models(hub, index)[0]
-    counts = vault.db.run_task(recipe_picture_counts, priority=DBPriority.IMMEDIATE)
+    counts = vault.db.run_immediate_read_task(recipe_picture_counts)
     pictures = sum(
         counts.get(recipe, 0)
         for recipe, members in recipe_models.items()

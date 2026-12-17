@@ -18,6 +18,7 @@ from sqlmodel import select
 from pixlstash.database import DBPriority
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
+from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.inference.engine import InferenceEngine
 from pixlstash.inference.vram_budget import ORT_ARENA_SHARE
 from pixlstash.utils.accelerator import CUDA, onnx_execution_providers
@@ -245,6 +246,8 @@ class FaceExtractionTask(BaseTask):
             all_changed: list = []
             pending_flushes: list = []
             for i in range(0, len(self._pictures), self._FLUSH_CHUNK_SIZE):
+                if self._stop_event.is_set():
+                    break
                 chunk = self._pictures[i : i + self._FLUSH_CHUNK_SIZE]
                 changed, bulk_faces, bulk_thumbnail_crops = self._extract_features(
                     chunk,
@@ -254,8 +257,6 @@ class FaceExtractionTask(BaseTask):
                 preload_wait_s = 0.0  # only charge it to the first chunk
                 pending_flushes.append((bulk_faces, bulk_thumbnail_crops))
                 all_changed.extend(changed or [])
-                if self._stop_event.is_set():
-                    break
 
             # Release preloaded numpy arrays immediately - each BGR image can
             # be several MB; a batch of 64 can be 500+ MB held unnecessarily.
@@ -325,6 +326,9 @@ class FaceExtractionTask(BaseTask):
         # "keep models in memory" toggle appear to do nothing in nvidia-smi.
         cls._global_insightface_app = None
         cls._global_cpu_insightface_app = None
+        # The drawn-face pass's detector is a detection model too, released
+        # with these by every caller (shutdown, idle unload, the drains).
+        AnimeFaceDetector.release()
         with cls._app_instances_lock:
             for inst in list(cls._app_instances):
                 inst._insightface_app = None
@@ -655,12 +659,9 @@ class FaceExtractionTask(BaseTask):
         returns different pixels on HEVC than the seek does. Seeking keeps the
         frames the detector has always received.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         try:
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if frame_count < 1:
-                logger.warning("No frames found in video: %s", file_path)
-                return [], 1.0
             frames: list[tuple[int, np.ndarray]] = []
             inv_scale = 1.0
 
@@ -678,6 +679,11 @@ class FaceExtractionTask(BaseTask):
             ret, frame = cap.read()
             if ret and frame is not None:
                 frames.append((0, reduced(frame)))
+            elif frame_count < 1:
+                # Checked after reading frame 0: a clip saved without its
+                # length reports no frame count but still has that frame.
+                logger.warning("No frames found in video: %s", file_path)
+                return [], 1.0
             step = max(1, frame_count // 3)
             for frame_index in range(step, frame_count, step):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
@@ -763,7 +769,10 @@ class FaceExtractionTask(BaseTask):
                 _batch_paths.append(_p)
                 _batch_imgs.append(_bimg)
         setup_s += time.time() - _setup_start
-        if _batch_imgs:
+        # A stop that landed during init skips detection: a process's first GPU
+        # call can take a minute, and the picture loop below discards the result
+        # once the task is stopped.
+        if _batch_imgs and not self._stop_event.is_set():
             _infer_start = time.time()
             _batch_results = FaceExtractionTask.detect_faces_in_images(
                 self._insightface_app, _batch_imgs
@@ -814,6 +823,7 @@ class FaceExtractionTask(BaseTask):
             logger.debug("Looking for faces in picture %s %s", pic.id, pic.description)
 
             face_objects = []
+            nothing_read = False
 
             # A GIF's extension is an image one, so the multi-frame test has
             # to come first or an animated GIF never reaches the video path.
@@ -827,6 +837,7 @@ class FaceExtractionTask(BaseTask):
                         file_path, self.INFERENCE_MAX_SIDE
                     )
                 image_load_s += time.time() - read_start
+                nothing_read = img is None
 
                 if img is not None and need_faces:
                     faces = batched_detections.get(file_path)
@@ -847,9 +858,16 @@ class FaceExtractionTask(BaseTask):
                             img.shape[0],
                             face_expand_fraction,
                         )
+                        detail_bbox = Face.widen_face_bbox(
+                            face.bbox,
+                            img.shape[1],
+                            img.shape[0],
+                            face_expand_fraction,
+                        )
                         # Scale bbox from loaded-image space to original pixel space.
                         if inv_scale != 1.0 and expanded_bbox:
                             expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                            detail_bbox = [v * inv_scale for v in detail_bbox]
                         features_bytes = None
                         if hasattr(face, "embedding") and face.embedding is not None:
                             features_bytes = face.embedding.astype("float32").tobytes()
@@ -858,6 +876,7 @@ class FaceExtractionTask(BaseTask):
                                 picture_id=pic.id,
                                 face_index=-1,
                                 bbox=expanded_bbox,
+                                detail_bbox=detail_bbox,
                                 character_id=None,
                                 frame_index=0,
                                 features=features_bytes,
@@ -889,6 +908,7 @@ class FaceExtractionTask(BaseTask):
                         read_start = time.time()
                         frames, inv_scale = self._read_video_frames(file_path)
                         image_load_s += time.time() - read_start
+                    nothing_read = not frames
                     first_frame = None
                     first_bboxes = []
                     if frames:
@@ -933,17 +953,25 @@ class FaceExtractionTask(BaseTask):
                                     file_path,
                                     frame_index,
                                 )
+                            detail_bbox = Face.widen_face_bbox(
+                                face.bbox,
+                                frame.shape[1],
+                                frame.shape[0],
+                                face_expand_fraction,
+                            )
                             if frame_index == 0:
                                 # Loaded-frame space, matching first_frame.
                                 first_bboxes.append(expanded_bbox)
                             # Scale bbox from loaded-frame space to source pixels.
                             if inv_scale != 1.0 and expanded_bbox:
                                 expanded_bbox = [v * inv_scale for v in expanded_bbox]
+                                detail_bbox = [v * inv_scale for v in detail_bbox]
                             face_objects.append(
                                 Face(
                                     picture_id=pic.id,
                                     face_index=-1,
                                     bbox=expanded_bbox,
+                                    detail_bbox=detail_bbox,
                                     character_id=None,
                                     frame_index=frame_index,
                                     features=features_bytes,
@@ -977,6 +1005,21 @@ class FaceExtractionTask(BaseTask):
                 face_obj.face_index = idx
 
             if need_faces:
+                # Held, not stored as having no face, while its drive is
+                # unplugged: the finder looks only for a picture with no Face
+                # row. Another stage may have held it first. `nothing_read`
+                # and the `exists` test are shortcuts, not needed for
+                # correctness: a file that was read or is there is in a folder
+                # that is not empty, which the location checks do not hold
+                # unless it cannot be listed. They save a listing per picture.
+                if (
+                    nothing_read
+                    and not os.path.exists(file_path)
+                    and self._db.unprocessable_images.hold_if_unreachable(
+                        pic.id, file_path
+                    )
+                ):
+                    continue
                 if not face_objects:
                     # Not a warning: most pictures have no face in them, and
                     # a warning per picture buried the real ones.
@@ -1035,36 +1078,11 @@ class FaceExtractionTask(BaseTask):
                         exc,
                     )
                     continue
-                if loaded_w <= 0 or loaded_h <= 0:
-                    continue
-                # Recover exif-corrected source dims (the space the boxes live in)
-                # from the loaded image and its inverse scale; the bitmap is a
-                # uniform scale of the same source, so its aspect ratio matches.
-                src_w = max(1, int(round(loaded_w * inv_scale)))
-                src_h = max(1, int(round(loaded_h * inv_scale)))
-                dims = ImageUtils.thumbnail_bitmap_size(src_w, src_h)
-                if dims is None:
-                    continue
-                bmp_w, bmp_h = dims
-                scale = bmp_w / float(loaded_w)
-                faces_bitmap = [
-                    [v * scale for v in b] for b in bboxes_loaded if b and len(b) == 4
-                ]
-                crop_x, crop_y, crop_side = FaceUtils.square_crop_rect(
-                    bmp_w, bmp_h, faces_bitmap
+                crop = self.square_crop_update(
+                    loaded_w, loaded_h, inv_scale, bboxes_loaded
                 )
-                bulk_thumbnail_crops.append(
-                    (
-                        pic_id,
-                        {
-                            "width": bmp_w,
-                            "height": bmp_h,
-                            "x": crop_x,
-                            "y": crop_y,
-                            "side": crop_side,
-                        },
-                    )
-                )
+                if crop is not None:
+                    bulk_thumbnail_crops.append((pic_id, crop))
             thumb_gen_s += time.time() - _thumb_gen_start
 
         elapsed = time.time() - batch_start
@@ -1098,6 +1116,48 @@ class FaceExtractionTask(BaseTask):
 
         return updates, bulk_faces, bulk_thumbnail_crops
 
+    @staticmethod
+    def square_crop_update(
+        loaded_w: int, loaded_h: int, inv_scale: float, bboxes_loaded
+    ) -> dict | None:
+        """The thumbnail's face-weighted square-crop columns, or None to leave them.
+
+        Pure geometry, shared with the drawn-face pass.
+
+        Args:
+            loaded_w, loaded_h: The picture as loaded for detection.
+            inv_scale: ``load_image_bgr_reduced``'s factor from loaded to source.
+            bboxes_loaded: Face boxes in loaded pixels.
+
+        Returns:
+            ``{"width", "height", "x", "y", "side"}`` in bitmap pixels.
+        """
+        if loaded_w <= 0 or loaded_h <= 0:
+            return None
+        # Recover exif-corrected source dims (the space the boxes live in)
+        # from the loaded image and its inverse scale; the bitmap is a
+        # uniform scale of the same source, so its aspect ratio matches.
+        src_w = max(1, int(round(loaded_w * inv_scale)))
+        src_h = max(1, int(round(loaded_h * inv_scale)))
+        dims = ImageUtils.thumbnail_bitmap_size(src_w, src_h)
+        if dims is None:
+            return None
+        bmp_w, bmp_h = dims
+        scale = bmp_w / float(loaded_w)
+        faces_bitmap = [
+            [v * scale for v in b] for b in bboxes_loaded if b and len(b) == 4
+        ]
+        crop_x, crop_y, crop_side = FaceUtils.square_crop_rect(
+            bmp_w, bmp_h, faces_bitmap
+        )
+        return {
+            "width": bmp_w,
+            "height": bmp_h,
+            "x": crop_x,
+            "y": crop_y,
+            "side": crop_side,
+        }
+
     def _flush_to_db(
         self,
         bulk_faces: list,
@@ -1106,16 +1166,27 @@ class FaceExtractionTask(BaseTask):
         """Submit the face rows and thumbnail crops to the writer; return the future.
 
         Called AFTER releasing the inference semaphore so that the SQLite
-        commit does not block the next task from starting inference. The
-        caller waits on the returned future before the task completes - see
-        `_run_task` for why that wait is load-bearing.
+        commit does not block the next task from starting inference. The task
+        completes without waiting on the returned future - see `_run_task`.
         """
         if not bulk_faces and not bulk_thumbnail_crops:
             return None
 
         def bulk_write(session, faces, crops):
+            # A picture is detected only while it has no face row, but since the
+            # batch was read a face drawn by hand may hold a slot these
+            # detections would also take, or the picture may have been purged.
+            still_faceless = set(
+                session.exec(
+                    select(Picture.id).where(
+                        Picture.id.in_({face.picture_id for face in faces}),
+                        ~Picture.faces.any(),
+                    )
+                ).all()
+            )
             for face in faces:
-                session.add(face)
+                if face.picture_id in still_faceless:
+                    session.add(face)
             try:
                 session.commit()
             except IntegrityError:
@@ -1126,6 +1197,8 @@ class FaceExtractionTask(BaseTask):
                 return
 
             for picture_id, crop in crops:
+                if picture_id not in still_faceless:
+                    continue
                 picture = session.get(Picture, picture_id)
                 if picture is None:
                     continue

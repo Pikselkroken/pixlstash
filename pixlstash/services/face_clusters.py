@@ -8,11 +8,17 @@ picked as who the person *is*.
 
 * :func:`cluster_faces` is average-linkage clustering on cosine distance, cut
   at ``1 - threshold``: two groups merge while the mean likeness between their
-  faces clears *threshold*. Pure; no database.
+  faces clears *threshold*. Past ``_MOST_LINKED`` faces it clusters a sample
+  and the rest join the group they are most like. Pure; no database.
 * :func:`centrality` is each face's cosine similarity to its group's centroid
   (the mean of the unit embeddings). The cluster view sizes faces by it and
   the reference selectors take the most central first, so both agree on what
   "typical" means.
+* :func:`ranked_by_likeness` ranks every face against one chosen face: the
+  cluster view's centred ranking. Nothing is stored.
+* :func:`seeded_cluster` ranks every face against the centre of picked
+  pictures' faces, and :func:`probable_faces` finds unassigned faces near that
+  centre: the cluster view's "From your picks". Nothing is stored.
 * The **reference cluster** is stored as picture ids at the moment of the pick
   (``CharacterReferenceMember``) and frozen: a picture added later never
   joins it. An id whose picture is deleted or no longer carries the person's
@@ -45,6 +51,11 @@ logger = get_logger(__name__)
 # are calibrated on real libraries (docs/backend_architecture.md §25.30).
 SAME_PERSON = 0.45
 STRICTNESS = {"loose": 0.35, "normal": SAME_PERSON, "strict": 0.55}
+
+# Average linkage holds the distance of every pair of faces, so its memory grows
+# with the square of their number and its time faster still. A person with more
+# faces is clustered on a sample of this many.
+_MOST_LINKED = 5000
 
 # person_cluster_ids' last answers, keyed on everything they are computed from.
 _PERSON_CLUSTERS: dict[tuple, list[list[int]]] = {}
@@ -106,10 +117,29 @@ def likeness(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.clip(_unit(a) @ _unit(b), -1.0, 1.0))
 
 
+def ranked_by_likeness(
+    faces: list[tuple[int, np.ndarray]], centre: np.ndarray
+) -> list[tuple[int, float]]:
+    """``(picture_id, likeness to centre)``, most alike first."""
+    if not faces:
+        return []
+    sims = np.clip(_unit([vec for _, vec in faces]) @ _unit(centre), -1.0, 1.0)
+    return sorted(
+        ((pid, float(s)) for (pid, _), s in zip(faces, sims, strict=True)),
+        key=lambda m: (-m[1], m[0]),
+    )
+
+
 def cluster_faces(
     faces: list[tuple[int, np.ndarray]], threshold: float = SAME_PERSON
 ) -> tuple[list[Cluster], list[int]]:
     """Group *faces* by identity.
+
+    Up to ``_MOST_LINKED`` faces are clustered exactly. Past it, a sample of
+    that many is clustered and every other face joins the group whose faces it
+    is most like on average, when that clears *threshold* as a merge must; one
+    that clears it for no group is unclustered. A look with too few faces to
+    land in the sample can therefore come out unclustered.
 
     Args:
         faces: ``(picture_id, embedding)``, one face per picture.
@@ -119,15 +149,10 @@ def cluster_faces(
         ``(clusters, unclustered)``: clusters of two or more, largest first,
         and the picture ids of the faces that matched no one.
     """
-    # ponytail: O(n²) distance matrix; sample or cap if a person passes ~5k faces.
     if len(faces) < 2:
         return [], [pid for pid, _ in faces]
     units = _unit([vec for _, vec in faces])
-    labels = fcluster(
-        linkage(units, method="average", metric="cosine"),
-        t=1.0 - threshold,
-        criterion="distance",
-    )
+    labels = _labels(units, [pid for pid, _ in faces], threshold)
     groups: dict[int, list[int]] = {}
     for index, label in enumerate(labels):
         groups.setdefault(int(label), []).append(index)
@@ -137,9 +162,7 @@ def cluster_faces(
             unclustered.append(faces[indices[0]][0])
             continue
         vecs = units[indices]
-        sims = vecs @ vecs.T
-        n = len(indices)
-        cohesion = float((sims.sum() - n) / (n * (n - 1)))
+        cohesion = _cohesion(vecs)
         members = sorted(
             zip((faces[i][0] for i in indices), centrality(vecs), strict=True),
             key=lambda m: (-m[1], m[0]),
@@ -147,6 +170,91 @@ def cluster_faces(
         clusters.append(Cluster(members, cohesion, centroid(vecs)))
     clusters.sort(key=lambda c: (-len(c.members), c.members[0][0]))
     return clusters, sorted(unclustered)
+
+
+def _labels(units: np.ndarray, picture_ids: list[int], threshold: float) -> np.ndarray:
+    """Each face's group: average linkage cut at ``1 - threshold``, on a sample
+    of ``_MOST_LINKED`` faces past that many (see :func:`cluster_faces`)."""
+    if len(units) <= _MOST_LINKED:
+        return _linked(units, threshold)
+    # Golden-ratio hashing spreads the sample over the person's pictures, and a
+    # face added later moves at most one other face out of it.
+    keys = np.asarray(picture_ids, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    sample = np.sort(np.argsort(keys, kind="stable")[:_MOST_LINKED])
+    _, sampled = np.unique(_linked(units[sample], threshold), return_inverse=True)
+    # A face's mean likeness to a group's faces is its likeness to the mean of
+    # their unit vectors: the measure two groups merge on.
+    means = np.zeros((sampled.max() + 1, units.shape[1]))
+    np.add.at(means, sampled, units[sample])
+    means /= np.bincount(sampled)[:, None]
+    labels = np.empty(len(units), dtype=np.int64)
+    labels[sample] = sampled
+    rest = np.setdiff1d(np.arange(len(units)), sample)
+    alone = len(means)
+    # In blocks: with every sampled face its own group, all at once would be
+    # tens of thousands of faces by 5,000 groups.
+    for start in range(0, len(rest), 1024):
+        block = rest[start : start + 1024]
+        likeness = units[block] @ means.T
+        best = likeness.argmax(axis=1)
+        joins = likeness[np.arange(len(block)), best] >= threshold
+        labels[block[joins]] = best[joins]
+        unmatched = block[~joins]
+        labels[unmatched] = np.arange(alone, alone + len(unmatched))
+        alone += len(unmatched)
+    return labels
+
+
+def _linked(units: np.ndarray, threshold: float) -> np.ndarray:
+    return fcluster(
+        linkage(units, method="average", metric="cosine"),
+        t=1.0 - threshold,
+        criterion="distance",
+    )
+
+
+def _cohesion(units: np.ndarray) -> float:
+    """The mean likeness between every two of the unit *units*; 1.0 for one."""
+    n = len(units)
+    if n < 2:
+        return 1.0
+    # Every ordered pair's likeness, each face with itself included, sums to
+    # the squared length of the summed vectors: no n-by-n matrix is built.
+    summed = units.sum(axis=0)
+    return float((summed @ summed - n) / (n * (n - 1)))
+
+
+def seeded_cluster(
+    faces: list[tuple[int, np.ndarray]], seed_ids
+) -> tuple[Cluster, list[int]]:
+    """Every one of *faces* ranked by likeness to the centre of the seeds' faces.
+
+    The centroid of the seeds ranks faces in the same order as their mean
+    likeness to each seed (that mean is ``|m|`` times the centroid likeness, ``m``
+    the seeds' mean), so one centre serves both readings.
+
+    Args:
+        faces: ``(picture_id, embedding)``, one face per picture.
+        seed_ids: The picked picture ids.
+
+    Returns:
+        ``(cluster, ignored)``: the cluster's members are all of *faces*, most
+        alike first, its cohesion how well the seeds hold together; *ignored*
+        the seed ids with no face in *faces*.
+
+    Raises:
+        ValueError: No seed has a face in *faces*.
+    """
+    wanted = set(seed_ids)
+    seeds = [vec for pid, vec in faces if pid in wanted]
+    if not seeds:
+        raise ValueError(f"None of the seeds {sorted(wanted)} has a face here")
+    ignored = sorted(wanted - {pid for pid, _ in faces})
+    centre = centroid(seeds)
+    cluster = Cluster(
+        ranked_by_likeness(faces, centre), _cohesion(_unit(seeds)), centre
+    )
+    return cluster, ignored
 
 
 @dataclass
@@ -212,6 +320,73 @@ def person_faces(
     # Embeddings of another width (a pack change mid-refresh) cannot be compared.
     width = Counter(face.vector.size for face in out).most_common(1)
     return [face for face in out if width and face.vector.size == width[0][0]]
+
+
+def _unassigned_rows(session: Session, character_id: int, model_pack: str | None):
+    """Unassigned faces with an embedding, on live pictures with no face of the
+    person; filtered by *model_pack* as :func:`person_faces` filters."""
+    carrying = select(Face.picture_id).where(Face.character_id == character_id)
+    rows = session.exec(
+        select(
+            Face.id,
+            Face.picture_id,
+            Face.features,
+            Face.model_pack,
+            Picture.score,
+            Picture.source_picture_id,
+            Picture.format,
+            Picture.width,
+            Picture.height,
+            Picture.thumbnail_width,
+            Picture.thumbnail_height,
+            Picture.orientation,
+        )
+        .join(Picture, Face.picture_id == Picture.id)
+        .where(
+            Face.character_id.is_(None),
+            Face.features.is_not(None),
+            Picture.deleted.is_(False),
+            Face.picture_id.not_in(carrying),
+        )
+    ).all()
+    packs = {row[3] for row in rows}
+    if model_pack and packs != {None}:
+        rows = [row for row in rows if row[3] == model_pack]
+    return rows
+
+
+def probable_faces(
+    vault,
+    character_id: int,
+    model_pack: str | None,
+    centre: np.ndarray,
+    floor: float = STRICTNESS["loose"],
+    limit: int = 200,
+) -> list[tuple[int, PersonFace, float]]:
+    """Unassigned faces that look like *centre*: "probably" the person.
+
+    The best face of each picture without one of the person's, at or above
+    *floor*, most alike first, at most *limit*.
+
+    Returns:
+        ``(face_id, face, likeness)`` for each.
+    """
+    # ponytail: full scan of unassigned faces; a vector index if libraries pass ~100k faces
+    rows = vault.db.run_immediate_read_task(_unassigned_rows, character_id, model_pack)
+    best: dict[int, tuple[int, PersonFace, float]] = {}
+    for face_id, pid, features, _pack, score, source, fmt, *shape in rows:
+        vec = vector(features)
+        # Embeddings of another width cannot be compared.
+        if vec is None or vec.size != centre.size:
+            continue
+        value = likeness(vec, centre)
+        if value >= floor and (pid not in best or value > best[pid][2]):
+            best[pid] = (
+                face_id,
+                PersonFace(pid, vec, score, source, fmt, *shape),
+                value,
+            )
+    return sorted(best.values(), key=lambda m: (-m[2], m[1].picture_id))[:limit]
 
 
 def sheet_panels(faces: list[PersonFace]) -> set[int]:
@@ -350,7 +525,7 @@ def person_cluster_ids(
         return None
     faces, reference = found
     # The grid asks once for its count and again for every stream batch; the
-    # linkage is what costs (about 1 s at 5k faces), the read is not. Keyed on
+    # linkage is what costs (about 3 s at 5k faces), the read is not. Keyed on
     # the faces read, so any change to them clusters afresh.
     digest = hashlib.blake2b(digest_size=16)
     for face in faces:

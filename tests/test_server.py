@@ -46,6 +46,7 @@ from sqlalchemy import text
 from sqlmodel import Session, delete, select, update
 from urllib.parse import quote
 
+from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import (
     Character,
     DeletedFileLog,
@@ -76,9 +77,11 @@ from pixlstash.inference.cpu_query_encoders import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.server import BuildAssets, Server
 from tests.utils import (
     bearer_client,
+    random_png,
     seed_likeness_stable,
     upload_pictures_and_wait,
     wait_for_faces,
@@ -91,16 +94,8 @@ _REGRESSION_DIR = Path(__file__).resolve().parent / "regression"
 # CI runs in a reduced-size mode, but some tests intentionally reference
 # fixture indices up to 15.
 TEST_SIZE = 16 if os.getenv("GITHUB_ACTIONS") == "true" else 50
-random_images = []
-total_bytes = 0
-for i in range(TEST_SIZE):
-    arr = np.random.randint(0, 256, (1024, 1024, 3), dtype=np.uint8)
-    img = Image.fromarray(arr)
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-    img_bytes = buf.getvalue()
-    random_images.append(img_bytes)
-    total_bytes += len(img_bytes)
+random_images = [random_png(i) for i in range(TEST_SIZE)]
+total_bytes = sum(len(img) for img in random_images)
 
 
 def get_project_version():
@@ -800,6 +795,17 @@ def test_unassigned_by_splits_no_character_from_no_set(server, client):
         assert counted.status_code == 200
         assert counted.json()["count"] == len(names), params
 
+    # A set filter keeps the No character view to the set.
+    params = {
+        "character_id": "UNASSIGNED",
+        "unassigned_by": "character",
+        "set_id": set_id,
+    }
+    listed = client.get("/pictures", params=params)
+    assert listed.status_code == 200
+    assert {item["id"] for item in listed.json()} & set(ids.values()) == {ids["in_set"]}
+    assert client.get("/pictures/count", params=params).json()["count"] == 1
+
     bad = client.get(
         "/pictures", params={"character_id": "UNASSIGNED", "unassigned_by": "both"}
     )
@@ -873,6 +879,14 @@ def test_unassigned_ignores_a_stack_sibling_in_the_scrapheap(server, client):
 
     assert unassigned("character") == {ids["loose"]}
     assert unassigned("set") == {ids["loose"]}
+
+    # The Scrapheap keeps to a set filter too: ``named`` is still a member.
+    assert client.delete(f"/pictures/{ids['loose']}").status_code == 200
+    params = {"only_deleted": "true", "set_id": set_id}
+    binned = client.get("/pictures", params=params)
+    assert binned.status_code == 200
+    assert {item["id"] for item in binned.json()} & set(ids.values()) == {ids["named"]}
+    assert client.get("/pictures/count", params=params).json()["count"] == 1
 
 
 def test_unassigned_lists_the_stack_member_a_picture_link_shares(server, client):
@@ -1520,6 +1534,24 @@ def test_unassigned_project_filter_with_id_returns_matching_picture(client):
     assert pic_assigned not in {item.get("id") for item in resp_assigned.json()}
 
 
+def test_shared_only_with_nothing_shared_empties_the_unassigned_view(client):
+    """With no picture shared, "Shared only" leaves the "No character" view empty.
+
+    The filter narrows the view to the shared ids, and an owner who shares
+    nothing narrows it to none: an empty scope, not an absent one.
+    """
+    picture = upload_pictures_and_wait(
+        client, [("file", ("unshared.png", random_images[0], "image/png"))]
+    )["results"][0]["picture_id"]
+    view = {"character_id": "UNASSIGNED"}
+    shared = {**view, "shared_only": "true"}
+    assert client.get("/pictures", params={"shared_only": "true"}).json() == []
+    assert picture in {p["id"] for p in client.get("/pictures", params=view).json()}
+
+    assert client.get("/pictures", params=shared).json() == []
+    assert client.get("/pictures/count", params=shared).json() == {"count": 0}
+
+
 def test_stack_query_respects_project_filter(server, client):
     """Stack endpoint should honor project_id filters when building candidates."""
     imports = [
@@ -1707,6 +1739,7 @@ def test_character_likeness_query_respects_project_filter(client, monkeypatch):
         candidate_ids=None,
         deleted_only=False,
         stack_leaders_only=False,
+        use_cache=False,
     ):
         ids = sorted(set(candidate_ids or []))
         return [
@@ -1749,6 +1782,75 @@ def test_character_likeness_query_respects_project_filter(client, monkeypatch):
     unassigned_ids = {item.get("id") for item in unassigned_resp.json()}
     assert pic_b in unassigned_ids
     assert pic_a not in unassigned_ids
+
+
+def test_the_likeness_sort_narrows_a_person_to_the_id_scope(server, client):
+    """Under the likeness sort, "Shared only" lists and counts only the shared
+    picture of a person, and ``id`` only the named one, as under every other
+    sort."""
+    shared, other = (
+        result["picture_id"]
+        for result in upload_pictures_and_wait(
+            client,
+            [
+                ("file", ("likeness-shared.png", random_images[14], "image/png")),
+                ("file", ("likeness-other.png", random_images[15], "image/png")),
+            ],
+        )["results"]
+    )
+    person = client.post("/characters", json={"name": "Likeness Scope"}).json()[
+        "character"
+    ]["id"]
+
+    def create_faces(session):
+        for picture in (shared, other):
+            session.add(
+                Face(
+                    picture_id=picture,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=person,
+                    bbox=[0, 0, 16, 16],
+                    features=np.ones(8, np.float32).tobytes(),
+                    # The current pack: any other makes the model-refresh sweep
+                    # re-detect this picture and delete the face as undetected.
+                    model_pack=DEFAULT_MODEL_PACK,
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(create_faces)
+    minted = client.post(
+        "/users/me/token",
+        json={
+            "description": "likeness scope",
+            "scope": "READ",
+            "resource_type": "picture",
+            "resource_id": shared,
+        },
+    )
+    assert minted.status_code == 200, minted.text
+    view = {
+        "sort": "CHARACTER_LIKENESS",
+        "character_id": person,
+        "reference_character_id": person,
+    }
+    try:
+        listed = client.get("/pictures", params=view)
+        assert sorted(p["id"] for p in listed.json()) == sorted([shared, other])
+
+        shared_only = {**view, "shared_only": "true"}
+        assert [
+            p["id"] for p in client.get("/pictures", params=shared_only).json()
+        ] == [shared]
+        assert client.get("/pictures/count", params=shared_only).json() == {"count": 1}
+        named = client.get("/pictures", params={**view, "id": other})
+        assert [p["id"] for p in named.json()] == [other]
+    finally:
+        # The module's server keeps tokens between tests, and a later test's
+        # picture can reuse this picture's id.
+        revoked = client.delete(f"/users/me/token/{minted.json()['token_id']}")
+        assert revoked.status_code == 200, revoked.text
 
 
 def test_import_sidecar_txt_tags_for_matching_image(client):
@@ -2588,21 +2690,40 @@ def _record_query_encoding(server, monkeypatch):
         ``(encodes, searches, writer)``: ``encodes`` collects
         ``(encoder, text, thread, embedding)`` per encode, ``searches`` the
         keyword arguments of each ``semantic_search`` call, and ``writer`` is
-        the database writer thread no encode may run on.
+        the database writer thread no encode may run on. An encode inside a
+        read-path task (``run_immediate_read_task``) records ``writer`` too:
+        it holds a pooled connection and the restore fence for a model call.
     """
     writer = server.vault.db._task_worker
     assert writer is not None and writer.is_alive(), "no live DB writer thread"
     encodes = []
     searches = []
+    in_read_task = threading.local()
+    real_read_task = server.vault.db.run_immediate_read_task
+
+    def flagged_read_task(func, *args, **kwargs):
+        def flagged(session, *a, **k):
+            in_read_task.on = True
+            try:
+                return func(session, *a, **k)
+            finally:
+                in_read_task.on = False
+
+        return real_read_task(flagged, *args, **kwargs)
+
+    def encoding_thread():
+        if getattr(in_read_task, "on", False):
+            return writer
+        return threading.current_thread()
 
     def fake_text_embedding(text):
         embedding = np.full(384, 0.5, dtype=np.float32)
-        encodes.append(("sbert", text, threading.current_thread(), embedding))
+        encodes.append(("sbert", text, encoding_thread(), embedding))
         return embedding
 
     def fake_clip_text_embedding(text):
         embedding = np.full(512, 0.25, dtype=np.float32)
-        encodes.append(("clip", text, threading.current_thread(), embedding))
+        encodes.append(("clip", text, encoding_thread(), embedding))
         return embedding
 
     real_semantic_search = Picture.semantic_search
@@ -2616,6 +2737,7 @@ def _record_query_encoding(server, monkeypatch):
         server.vault, "generate_clip_text_embedding", fake_clip_text_embedding
     )
     monkeypatch.setattr(Picture, "semantic_search", classmethod(spy_semantic_search))
+    monkeypatch.setattr(server.vault.db, "run_immediate_read_task", flagged_read_task)
 
     # Positive control for the thread identity: an encode made inside a
     # database task records ``writer``, so the ``is not writer`` checks in the
@@ -2628,16 +2750,21 @@ def _record_query_encoding(server, monkeypatch):
         f"an encode inside a database task ran on {control_thread!r}, not on "
         f"the DB writer {writer!r}"
     )
+    server.vault.db.run_immediate_read_task(
+        lambda session: server.vault.generate_text_embedding("control")
+    )
+    _, _, control_thread, _ = encodes.pop()
+    assert control_thread is writer, "an encode inside a read task was not caught"
     return encodes, searches, writer
 
 
 def test_text_search_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):
-    """``GET /pictures/search`` encodes its query before queuing the search.
+    """``GET /pictures/search`` encodes its query before the search's database task.
 
-    The search runs on the single DB writer thread, so an encode there holds
-    every database write for the length of a model call.
+    An encode inside that task holds a pooled connection and the restore fence
+    (or, on the writer, every database write) for the length of a model call.
     """
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
@@ -2677,23 +2804,27 @@ def test_text_search_reads_offset_and_limit_as_the_route_types_them(
 def test_export_by_query_encodes_the_query_off_the_db_writer_thread(
     server, client, monkeypatch
 ):
-    """``GET /pictures/export?query=`` encodes its query before queuing the search.
-
-    Export by query uses only the SBERT encoder, on ``"A photo of " + query``.
+    """``GET /pictures/export?query=`` encodes its query before queuing the
+    search, and searches as ``/pictures/search`` does: both encoders on the
+    query as typed, the read-text weight and the match floors.
     """
     encodes, searches, writer = _record_query_encoding(server, monkeypatch)
 
     _run_export(server, client, "a red bicycle")
 
     assert [(name, text) for name, text, _, _ in encodes] == [
-        ("sbert", "A photo of a red bicycle"),
-    ], "export must encode 'A photo of <query>' once, with SBERT only"
-    assert encodes[0][2] is not writer, (
-        "the export query encode ran on the DB writer thread"
-    )
+        ("sbert", "a red bicycle"),
+        ("clip", "a red bicycle"),
+    ], "export must encode the query once per encoder, SBERT first"
+    for name, _, thread, _ in encodes:
+        assert thread is not writer, (
+            f"the {name} export query encode ran on the DB writer thread"
+        )
     assert len(searches) == 1, searches
     assert searches[0]["query_embedding"] is encodes[0][3]
-    assert searches[0].get("clip_query_embedding") is None
+    assert searches[0]["clip_query_embedding"] is encodes[1][3]
+    assert searches[0]["match_floors"] == SEARCH_MATCH_FLOORS
+    assert searches[0]["text_match_weight"] == OCR_TEXT_MATCH_WEIGHT
 
 
 def _run_export(server, client, query):

@@ -64,12 +64,84 @@ export async function removePictureTag(
 /**
  * Read the tags of many pictures in one request.
  * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Array<Object>>} one row per picture (the response body).
  */
-export async function bulkFetchTags(pictureIds) {
-  return unwrap(apiClient.post(`/pictures/tags/bulk_fetch`, {
-    picture_ids: pictureIds,
-  }));
+export async function bulkFetchTags(pictureIds, { signal } = {}) {
+  const url = `/pictures/tags/bulk_fetch`;
+  const body = { picture_ids: pictureIds };
+  return unwrap(
+    signal
+      ? apiClient.post(url, body, { signal })
+      : apiClient.post(url, body),
+  );
+}
+
+/**
+ * Count each tag over a selection of any size.
+ *
+ * Unlike {@link bulkFetchTags} there is no cap: it returns counts, not each
+ * picture's tags.
+ *
+ * @param {Array<number|string>} pictureIds
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
+ * @returns {Promise<{total: number, tags: Array<{tag: string, count: number,
+ *   locked: number}>}>} the response body; `locked` is how many of the
+ *   pictures carrying the tag a locked set freezes.
+ */
+export async function fetchTagSummary(pictureIds, { signal } = {}) {
+  const url = `/pictures/tags/summary`;
+  const body = { picture_ids: pictureIds };
+  return unwrap(
+    signal
+      ? apiClient.post(url, body, { signal })
+      : apiClient.post(url, body),
+  );
+}
+
+/**
+ * Add one tag to every listed picture that lacks it, in one request.
+ *
+ * The whole addition is one undo step.
+ *
+ * @param {Array<number|string>} pictureIds
+ * @param {string} tag
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - gesture batch id; adding several tags at
+ *   once shares one, so the gesture is one undo step.
+ * @returns {Promise<{count: number, picture_ids: Array<number>,
+ *   skipped_locked: Array<number>}>} the response body.
+ */
+export async function bulkAddTag(pictureIds, tag, { batchId } = {}) {
+  return unwrap(apiClient.post(
+    `/pictures/tags/bulk_add`,
+    { picture_ids: pictureIds, tag },
+    operationBatchHeaders(batchId),
+  ));
+}
+
+/**
+ * Remove one tag from every listed picture that carries it, in one request.
+ *
+ * The server records the human reject for each, so a re-tag does not bring
+ * the tag back, and the whole removal is one undo step.
+ *
+ * @param {Array<number|string>} pictureIds
+ * @param {string} tag
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - gesture batch id; removing several
+ *   chips at once shares one, so the gesture is one undo step.
+ * @returns {Promise<{count: number, picture_ids: Array<number>,
+ *   skipped_locked: Array<number>}>} the response body.
+ */
+export async function bulkRemoveTag(pictureIds, tag, { batchId } = {}) {
+  return unwrap(apiClient.post(
+    `/pictures/tags/bulk_remove`,
+    { picture_ids: pictureIds, tag },
+    operationBatchHeaders(batchId),
+  ));
 }
 
 /**
@@ -106,23 +178,23 @@ export async function removeTagEverywhere(
  * @param {string} [options.status] - filter to one status, e.g. `"REJECTED"`.
  * @param {boolean} [options.includeMeta=true] - include the acceptance
  *   threshold, which the UI needs to draw the near-miss band.
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object|Array<Object>>} the response body: either a bare
  *   array or a `{ tag_predictions, meta }` envelope, depending on server
  *   version.
  */
 export async function listTagPredictions(
   pictureId,
-  { status, includeMeta = true } = {},
+  { status, includeMeta = true, signal } = {},
 ) {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
   if (includeMeta) params.set("include_meta", "1");
   const query = params.toString();
-  return unwrap(apiClient.get(
-    query
-      ? `/pictures/${pictureId}/tag_predictions?${query}`
-      : `/pictures/${pictureId}/tag_predictions`,
-  ));
+  const url = query
+    ? `/pictures/${pictureId}/tag_predictions?${query}`
+    : `/pictures/${pictureId}/tag_predictions`;
+  return unwrap(signal ? apiClient.get(url, { signal }) : apiClient.get(url));
 }
 
 /**

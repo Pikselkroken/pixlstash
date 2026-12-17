@@ -19,11 +19,12 @@ import SidebarScopeSlot from "./SidebarScopeSlot.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import UserSettingsDialog from "../settings/UserSettingsDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
-import HeadlineTourCard from "./HeadlineTourCard.vue";
 import KeyCap from "../widgets/KeyCap.vue";
 import Segmented from "../widgets/Segmented.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import ReviewEndDialog from "../reviews/ReviewEndDialog.vue";
+import SidebarCaret from "./SidebarCaret.vue";
+import SidebarFooterBand from "./SidebarFooterBand.vue";
 import AppDialog from "../widgets/AppDialog.vue";
 import FolderMappingWizard from "../folders/FolderMappingWizard.vue";
 import { useFolderMappingStore } from "../../stores/useFolderMappingStore";
@@ -51,6 +52,7 @@ import {
 } from "../../api/pictureSets";
 import {
   inspectLibraryPath,
+  listLibraryFolderPictures,
   listLibraryFolders,
   openLibraryFolder,
 } from "../../api/libraries";
@@ -77,8 +79,10 @@ import {
   isPictureDrag,
   readInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../../utils/media.js";
 import { isOwnShareCopyDrop } from "../../utils/shareDrag.js";
+import { endSetDrag, startSetDrag } from "../../utils/setDrag.js";
 import {
   PROJECT_VIEW_MODE,
   characterCountUpdates,
@@ -100,6 +104,7 @@ import {
 } from "../../utils/setTree.js";
 import {
   findMatch,
+  folderSubtreePrefix,
   folderTreeRows,
   inProjectBranch,
 } from "../../utils/libraryTree.js";
@@ -113,7 +118,6 @@ import {
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
-import { useWhatsChangedStore } from "../../stores/useWhatsChangedStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSetTreeExpansion } from "../../composables/useSetTreeExpansion";
@@ -135,6 +139,7 @@ import { useFilterStore } from "../../stores/useFilterStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { errorDetail } from "../../utils/apiError";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
+import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { activateOnEnterOrSpace } from "../../utils/keyboardActivation.js";
 import {
@@ -143,6 +148,7 @@ import {
   UNASSIGNED_PICTURES_ID,
   useViewStore,
 } from "../../stores/useViewStore";
+import { isImeKey } from "../../utils/keyboard";
 
 // Publishes id → name maps for the ImageGrid breadcrumb. The sidebar is the
 // authoritative name source (it fetches these lists); see useEntityNamesStore.
@@ -151,7 +157,6 @@ const entityNames = useEntityNamesStore();
 // context menu and the review scope pickers, so they live in one store (§4).
 const entityLists = useEntityListsStore();
 const sidebarStore = useSidebarStore();
-const whatsChanged = useWhatsChangedStore();
 const lockedSetsStore = useLockedSetsStore();
 // Failures and outcomes report through the notice surface rather than a
 // blocking native alert() (docs/design/notice-surface.md §1).
@@ -289,6 +294,7 @@ const emit = defineEmits([
   "train-lora",
   "create-training-set",
   "character-sheets",
+  "item-sheets",
   "face-clusters",
   "import-finished",
   "set-error",
@@ -318,8 +324,9 @@ const dragOverSet = ref(null);
 const { expandedTreeKeys, toggleTreeKey, expandTreeKeys } =
   useSetTreeExpansion();
 
-// The People and Sets sections fold away under their heads, remembered across
+// Review, People and Sets fold away under their heads, remembered across
 // reloads like an inspector section.
+const reviewCollapsed = useSectionCollapse("review", { scope: "sidebar" });
 const peopleCollapsed = useSectionCollapse("people", { scope: "sidebar" });
 const setsCollapsed = useSectionCollapse("sets", { scope: "sidebar" });
 
@@ -395,6 +402,9 @@ const tagReviewRowEl = ref(null);
 const sidebarCtxDeleteIds = ref([]); // character IDs to delete via context menu
 // Right-click on a section HEADER (not an item): 'people' | 'sets', or null. Offers the "create/add" action.
 const sidebarCtxHeader = ref(null);
+// The header's toggle, for a dialog its menu opens to hand focus back to: the
+// header itself takes no focus.
+let sidebarCtxHeaderEl = null;
 // Right-click on empty/uncovered sidebar space: offers the view toggles
 // (auto-hide, dock mode).
 const sidebarCtxEmpty = ref(false);
@@ -773,7 +783,7 @@ const pendingForThisLibrary = computed(() => {
 });
 
 /**
- * The empty library's "Choose a folder…" / "Import them…".
+ * The empty library's "Use existing folder…" / "Import them…".
  *
  * When the library's own folder holds pictures the way in is the mapping
  * wizard over that folder, the same one the offer opens, never "Add a
@@ -816,12 +826,24 @@ async function chooseLibraryFolder() {
 }
 
 // The wizard's open state is the store's, so Settings › Libraries & imports and the
-// empty library's "Choose a folder…" open this same mounted instance.
+// empty library's "Use existing folder…" open this same mounted instance.
 function openFolderMappingWizard(resume = null) {
   mappingStore.openWizard(resume);
 }
 
-async function folderMappingWizardCommitted() {
+/** A finished folder-structure commit leaves the folders matched to a locked
+ * set unfiled, and says so only in its result. */
+function warnLockedSetsSkipped(result) {
+  const count = result?.skipped_locked_set_ids?.length ?? 0;
+  if (!count) return;
+  noticeStore.warning(
+    `Nothing was filed into ${count} locked set${count === 1 ? "" : "s"} - a locked set's members can't change until it is unlocked.`,
+    { key: "folder-mapping-locked-sets" },
+  );
+}
+
+async function folderMappingWizardCommitted(result) {
+  warnLockedSetsSkipped(result);
   mappingStore.closeWizard();
   await fetchReferenceFolders();
   // A newly added folder may be active-but-unscanned, same as a plain add.
@@ -907,7 +929,11 @@ async function pendingEntryIsLive(entry) {
     commitChecks.set(
       id,
       getFolderStructureCommitStatus(id)
-        .then((body) => body?.status === "completed")
+        .then((body) => {
+          if (body?.status !== "completed") return false;
+          warnLockedSetsSkipped(body.result);
+          return true;
+        })
         .catch((error) => {
           console.warn("Could not check whether the saved import finished", {
             commitTaskId: id,
@@ -1740,12 +1766,17 @@ const sortModel = computed({
 });
 
 // --- Character Editor Dialog Functions ---
+// Set by a caller that makes a person somewhere else (the Studio's New cast
+// member), so the new person is handed back rather than opened in Media.
+let characterCreatedHandler = null;
+
 function openCharacterEditor(char = null) {
   characterEditorCharacter.value = char;
   characterEditorOpen.value = true;
 }
 
 function closeCharacterEditor() {
+  characterCreatedHandler = null;
   characterEditorOpen.value = false;
   characterEditorCharacter.value = null;
 }
@@ -1759,12 +1790,17 @@ function openSetEditor(set = null) {
 function closeSetEditor() {
   setEditorOpen.value = false;
   setEditorSet.value = null;
+  setFromFolderRow = null;
 }
 
 // A new set opens, as a new project does. After the list has it: selectSet
 // reads the set's project off the list, and inside a project a set read as in
 // none filters the grid to UNASSIGNED.
 async function openCreatedSet(created) {
+  // Read before the first await: the editor's `close` follows `saved`.
+  const folderRow = setFromFolderRow;
+  setFromFolderRow = null;
+  if (folderRow) await fillFromFolder(folderRow, "set", created);
   await fetchPictureSets();
   selectSet(created.id, created.name);
 }
@@ -2279,8 +2315,11 @@ function openSidebarCtxMenu(type, item, event) {
     sidebarCtxProject.value = null;
     sidebarCtxAllPictures.value = false;
     sidebarCtxDeleteIds.value = [];
-    if (type === "header") sidebarCtxHeader.value = item;
-    else if (type === "empty") sidebarCtxEmpty.value = true;
+    if (type === "header") {
+      sidebarCtxHeader.value = item;
+      const header = event?.currentTarget ?? null;
+      sidebarCtxHeaderEl = header?.querySelector?.("button") ?? header;
+    } else if (type === "empty") sidebarCtxEmpty.value = true;
     sidebarCtxX.value = event.clientX;
     sidebarCtxY.value = event.clientY;
     sidebarCtxVisible.value = true;
@@ -2531,6 +2570,22 @@ async function toggleSetLock(set) {
   }
 }
 
+// Reset to automatic (#2148): a smart set drops the owner's own additions and
+// removals and holds what its filter matches again.
+async function resetSmartSet(set) {
+  closeSidebarCtxMenu();
+  if (!set?.id) return;
+  try {
+    await patchPictureSet(set.id, { smart_reset: true });
+    refreshSidebar();
+  } catch (e) {
+    console.error("Failed to reset smart set", set.id, e);
+    noticeStore.error(`Couldn't reset ${set.name}. ${noticeDetail(e)}`, {
+      key: "smart-set-reset",
+    });
+  }
+}
+
 // --- Child sets (#2124): New set inside…, Move out of… ---
 
 // Sets nest three levels at most, counting the person or top-level set; the
@@ -2632,7 +2687,8 @@ async function shareResource(resourceType, resourceId, label) {
   shareDialogOpen.value = true;
 }
 
-function createCharacter(projectId = undefined) {
+function createCharacter(projectId = undefined, onCreated = null) {
+  characterCreatedHandler = onCreated;
   // Find the next available unique name in the format "Character 0001"
   const existingCharacters = Array.isArray(characters.value)
     ? characters.value
@@ -2956,6 +3012,43 @@ const isFinding = computed(() => findQuery.value.trim() !== "");
 const peopleOpen = computed(() => !peopleCollapsed.value || isFinding.value);
 const setsOpen = computed(() => !setsCollapsed.value || isFinding.value);
 
+// A folded head that hides the open view keeps its selection rail, so the
+// user can still see where they are.
+const reviewHeadHoldsView = computed(
+  () =>
+    reviewCollapsed.value &&
+    (isInboxView.value ||
+      isDuplicatesView.value ||
+      isTagReviewView.value ||
+      isMovesView.value),
+);
+function isCharacterRowActive(branch, char) {
+  return (
+    (selectedCharacterIdSet.value.size > 0
+      ? selectedCharacterIdSet.value.has(char.id)
+      : selectionStore.selectedCharacter === char.id) &&
+    selectionOwnsHighlight.value &&
+    branchIsScope(branch.projectId, char)
+  );
+}
+function peopleHeadHoldsView(branch) {
+  return (
+    !peopleOpen.value &&
+    branch.characters.some((char) => isCharacterRowActive(branch, char))
+  );
+}
+function setsHeadHoldsView(branch) {
+  return (
+    !setsOpen.value &&
+    selectionOwnsHighlight.value &&
+    branch.sets.some(
+      (set) =>
+        selectedSetIdSet.value.has(set.id) &&
+        branchIsScope(branch.projectId, set),
+    )
+  );
+}
+
 /**
  * Does a Folders row stand for what the grid shows? In a project's scope, only
  * the rows under that project. With no scope (a deep link to a person, say),
@@ -3115,7 +3208,12 @@ function folderRowCount(row) {
 }
 
 function folderRowActive(row) {
-  if (row.kind === "folder" || !selectionOwnsHighlight.value) return false;
+  if (row.kind === "folder")
+    return (
+      selectionStore.selectedFolderFilter?.pathPrefix ===
+      folderSubtreePrefix(row.path)
+    );
+  if (!selectionOwnsHighlight.value) return false;
   const placed = row.kind === "project" || row.kind === "global" ? null : row.entity;
   if (!branchIsScope(row.projectId, placed)) return false;
   if (row.kind === "project" || row.kind === "global")
@@ -3129,7 +3227,8 @@ function folderRowActive(row) {
 
 // A row opens what the folder names, not the folder: a project or Global its
 // branch, a person inside the nearest project, a set whole. The owner's own
-// folder names nothing, so it only opens and closes.
+// folder names nothing, so it opens its pictures, sub-folders included, the
+// way a set would (#3830); its chevron opens and closes it.
 function openFolderRow(row, event = null) {
   if (row.kind === "project" || row.kind === "global") {
     openProjectBranch(row.projectId);
@@ -3143,8 +3242,12 @@ function openFolderRow(row, event = null) {
     );
   } else if (row.kind === "set") {
     openSetRow(row.entity, event);
-  } else if (row.childCount) {
-    toggleTreeKey(row.key);
+  } else {
+    clearFolderSelection();
+    emit("select-folder", {
+      pathPrefix: folderSubtreePrefix(row.path),
+      label: row.name,
+    });
   }
 }
 
@@ -3181,6 +3284,52 @@ async function openFolderInFileManager(row) {
           ? `Nothing is filed in “${row.name}” any more.`
           : "Couldn't open that folder - the machine running PixlStash has no desktop file manager.",
       { key: "sidebar-open-folder" },
+    );
+  }
+}
+
+// A plain folder's menu (#3831): a new set or person named after the folder,
+// filled with every picture filed in it and below it, the row's count.
+let setFromFolderRow = null;
+
+function createSetFromFolder(row) {
+  createSet(row.projectId ?? undefined);
+  setEditorSet.value = { ...setEditorSet.value, name: row.name };
+  setFromFolderRow = row;
+}
+
+function createCharacterFromFolder(row) {
+  createCharacter(row.projectId ?? undefined, async (saved) => {
+    await fillFromFolder(row, "character", saved);
+    selectCharacter(saved.id, saved.name);
+  });
+  characterEditorCharacter.value = {
+    ...characterEditorCharacter.value,
+    name: row.name,
+  };
+}
+
+async function fillFromFolder(row, kind, entity) {
+  try {
+    const { picture_ids: ids = [] } = await listLibraryFolderPictures(row.path);
+    if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
+    else if (ids.length) await addCharacterFaces(entity.id, ids);
+    noticeStore.success(
+      `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
+      { key: "sidebar-folder-fill" },
+    );
+    if (kind === "character") {
+      await fetchSidebarData();
+      await fetchCharacterThumbnail(entity.id);
+    }
+  } catch (err) {
+    console.error(
+      `Failed to fill ${kind} ${entity.id} from the folder ${row.path}`,
+      err,
+    );
+    noticeStore.error(
+      `Created ${entity.name}, but couldn't add the pictures from “${row.name}”. ${errorDetail(err)}`,
+      { key: "sidebar-folder-fill" },
     );
   }
 }
@@ -3227,11 +3376,14 @@ function matchCountLabel(n) {
 
 function onFindKeydown(event) {
   if (event.key === "Escape") {
-    if (!findQuery.value) return;
+    // An input method's Escape cancels its composition, which `findQuery`
+    // does not hold yet, so it stops here even when the field reads empty.
+    if (!findQuery.value && !isImeKey(event)) return;
     event.preventDefault();
     event.stopPropagation();
+    if (isImeKey(event)) return;
     findQuery.value = "";
-  } else if (event.key === "Enter") {
+  } else if (event.key === "Enter" && !isImeKey(event)) {
     event.preventDefault();
     findMatches.value[0]?.();
   }
@@ -3322,19 +3474,22 @@ function folderNodeItems(node) {
       row.path.startsWith(below) && (row.kind === "character" || row.kind === "set"),
   );
   return [
-    node.row.kind !== "folder"
-      ? {
-          key: "all",
-          label: `All of ${node.label}`,
-          icon: "mdi-image-multiple-outline",
-          run: () => openFolderRow(node.row),
-        }
-      : {
-          key: "open",
-          label: "Open in file manager",
-          icon: "mdi-folder-open-outline",
-          run: () => openFolderInFileManager(node.row),
-        },
+    {
+      key: "all",
+      label: `All of ${node.label}`,
+      icon: "mdi-image-multiple-outline",
+      run: () => openFolderRow(node.row),
+    },
+    ...(node.row.kind === "folder"
+      ? [
+          {
+            key: "open",
+            label: "Open in file manager",
+            icon: "mdi-folder-open-outline",
+            run: () => openFolderInFileManager(node.row),
+          },
+        ]
+      : []),
     ...(kids.length ? [{ key: "sep", sep: true }] : []),
     ...kids.map((row) => ({
       key: row.key,
@@ -3581,6 +3736,32 @@ const importLabel = computed(() =>
   scopedProjectObj.value ? `Import to ${scopedProjectObj.value.name}` : "Import",
 );
 
+// The band's create verbs beside Import: the same three the section heads'
+// "+" make, always a new one, in the scope's project when there is one.
+const footerVerbs = [
+  {
+    id: "project",
+    label: "New project…",
+    icon: "mdi-folder-outline",
+    mark: [12, 13],
+    run: () => createProject(),
+  },
+  {
+    id: "person",
+    label: "New person…",
+    icon: "mdi-account-outline",
+    mark: true,
+    run: () => createCharacter(),
+  },
+  {
+    id: "set",
+    label: "New set…",
+    icon: "mdi-image-multiple-outline",
+    mark: true,
+    run: () => createSet(),
+  },
+];
+
 function isCountNew(id) {
   return Boolean(id && countNewTags.value[id]);
 }
@@ -3621,7 +3802,7 @@ function sidebarCountRequestKey() {
   });
 }
 
-async function fetchSidebarData() {
+async function readSidebarCounts() {
   const requestEpoch = (sidebarCountEpoch += 1);
   // The per-character and per-project counts arrive ON the shared lists
   // (`include_counts`), so this pass has to hold those lists before it can read
@@ -3640,6 +3821,10 @@ async function fetchSidebarData() {
   const isCurrentRequest = () =>
     requestEpoch === sidebarCountEpoch &&
     requestKey === sidebarCountRequestKey();
+  // A newer pass is owed or running and reads all of this again, so a
+  // superseded pass stops at its next read rather than hold a connection for
+  // counts it would not write.
+  const isSuperseded = () => requestEpoch !== sidebarCountEpoch;
   const shouldFlash = flashCountsNextFetch.value;
   // Per-character counts come off the list rows fetched above: one read for
   // the whole tree instead of a `/characters/{id}/summary` per row (#651). Both
@@ -3665,6 +3850,7 @@ async function fetchSidebarData() {
       projectCounts.value[id] = count;
     }
   }
+  if (isSuperseded()) return;
   // Fetch total image count for END key logic
   try {
     // All images summary
@@ -3674,6 +3860,7 @@ async function fetchSidebarData() {
   } catch (e) {
     console.warn("Error fetching all images summary:", e);
   }
+  if (isSuperseded()) return;
   try {
     // The Folders tree's Unassigned: in no project, and no person or set
     // of the ones in no project either, so every picture in Global is under
@@ -3686,6 +3873,7 @@ async function fetchSidebarData() {
   } catch (e) {
     console.warn("Error fetching unassigned images summary:", e);
   }
+  if (isSuperseded()) return;
   try {
     const data = await getCharacterSummary(SCRAPHEAP_PICTURES_ID, undefined);
     if (isCurrentRequest())
@@ -3693,6 +3881,7 @@ async function fetchSidebarData() {
   } catch (e) {
     console.warn("Error fetching scrapheap images summary:", e);
   }
+  if (isSuperseded()) return;
   // Pictures in no project: the Not in a project and Global rows. Only where
   // a project tree renders, since for
   // a token scoped to a character / picture / set this is a project route that
@@ -3709,6 +3898,7 @@ async function fetchSidebarData() {
   // The Inbox row's number, inside the sidebar's project like the grid it
   // opens. Owner only, as the row is.
   if (!isReadOnly.value) void inboxStore.refreshCount();
+  if (isSuperseded()) return;
   // Favourites in the whole library, as the row means (#2448): the same
   // `/pictures/count` query the grid's filter makes. Owner only, as the row is.
   if (!isReadOnly.value) {
@@ -3720,6 +3910,40 @@ async function fetchSidebarData() {
     }
   }
   if (isCurrentRequest()) flashCountsNextFetch.value = false;
+}
+
+// One count pass at a time. A pass reads its counts one after another, so a
+// slow read holds a browser connection for as long as it takes, and passes run
+// side by side would each hold one. A call during a pass owes one pass after
+// it, shared by every call until it starts. Owing a pass supersedes the
+// running one: that pass writes no more counts and does not clear a flash the
+// owed pass was asked for. The last pass asked for runs to the end, so the
+// counts catch up with every change, but a caller's promise settles when the
+// pass it joined ends: for a superseded pass, before the newer one writes.
+let sidebarCountPass = null;
+let owedSidebarCountPass = null;
+let sidebarUnmounted = false;
+onBeforeUnmount(() => {
+  sidebarUnmounted = true;
+});
+
+function fetchSidebarData() {
+  if (!sidebarCountPass) {
+    sidebarCountPass = readSidebarCounts().finally(() => {
+      sidebarCountPass = null;
+    });
+    return sidebarCountPass;
+  }
+  sidebarCountEpoch += 1;
+  // Owed on either outcome: a pass that fails rejects only its own callers.
+  owedSidebarCountPass ??= sidebarCountPass.then(runOwedPass, runOwedPass);
+  return owedSidebarCountPass;
+}
+
+function runOwedPass() {
+  owedSidebarCountPass = null;
+  if (sidebarUnmounted) return;
+  return fetchSidebarData();
 }
 
 async function fetchCharacters() {
@@ -3760,14 +3984,21 @@ async function fetchCharacterThumbnail(characterId) {
     // bytes only when the thumbnail actually changed. Re-adding a buster here
     // would defeat that (integration_architecture.md §9).
     const blob = await getCharacterThumbnail(characterId);
-
-    // Create an object URL for the blob
-    const blobUrl = URL.createObjectURL(blob);
-    characterThumbnails.value[characterId] = blobUrl;
+    setCharacterThumbnail(characterId, URL.createObjectURL(blob));
   } catch (e) {
     console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
-    characterThumbnails.value[characterId] = null;
+    setCharacterThumbnail(characterId, null);
   }
+}
+
+// Every refresh fetches each thumbnail again as a new object URL, and the blob
+// behind the old one stays in memory until that URL is revoked. The revoke
+// waits for the next render: until then the row, and the toolbar's
+// similarity-sort avatar (a copy through the sort store), still show it.
+function setCharacterThumbnail(characterId, url) {
+  const previous = characterThumbnails.value[characterId];
+  characterThumbnails.value[characterId] = url;
+  if (previous) nextTick(() => URL.revokeObjectURL(previous));
 }
 
 // --- Sorting & Pagination ---
@@ -4019,7 +4250,10 @@ async function handleDropOnSet(setId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(event.dataTransfer),
+      },
     );
     if (!files.length) {
       warnNothingImportable();
@@ -4149,7 +4383,10 @@ async function onCharacterDrop(characterId, event) {
     if (isOwnShareCopyDrop(event.dataTransfer)) return;
     const files = await extractSupportedImportFilesFromDataTransfer(
       event.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(event.dataTransfer),
+      },
     );
     if (!files.length) {
       warnNothingImportable();
@@ -4264,9 +4501,13 @@ async function characterSaved(saved) {
   await fetchCharacters(); // Refresh characters
   await fetchSortOptions(); // Ensure sort options include similarity when characters exist
   await fetchPictureSets(); // Refresh picture sets to include reference sets
+  const handOver = characterCreatedHandler;
   closeCharacterEditor();
   // A new person opens, as a new project does.
-  if (created && saved?.id) selectCharacter(saved.id, saved.name);
+  if (created && saved?.id) {
+    if (handOver) handOver(saved);
+    else selectCharacter(saved.id, saved.name);
+  }
 }
 
 onMounted(() => {
@@ -4683,6 +4924,7 @@ defineExpose({
   currentProjectId,
   openCurrentSelectionEditor,
   clearFind,
+  createCharacter,
 });
 </script>
 
@@ -5104,7 +5346,7 @@ defineExpose({
               <span class="sidebar-list-icon"
                 ><v-icon size="16">mdi-image-multiple-outline</v-icon></span
               >
-              <span class="sidebar-list-label">All media</span>
+              <span class="sidebar-list-label" data-guide="libraries.all-media">All media</span>
               <span class="sidebar-list-count">{{
                 categoryCounts[ALL_PICTURES_ID] ?? ""
               }}</span>
@@ -5123,7 +5365,7 @@ defineExpose({
               <span class="sidebar-list-icon"
                 ><v-icon size="16">mdi-heart-outline</v-icon></span
               >
-              <span class="sidebar-list-label">Favourites</span>
+              <span class="sidebar-list-label" data-guide="browse-inspect.favourites">Favourites</span>
               <span class="sidebar-list-count">{{
                 favouriteCount ?? ""
               }}</span>
@@ -5140,7 +5382,7 @@ defineExpose({
             <span class="sidebar-list-icon"
               ><v-icon size="16">mdi-trash-can-outline</v-icon></span
             >
-            <span class="sidebar-list-label">Scrapheap</span>
+            <span class="sidebar-list-label" data-guide="undo-recovery.scrapheap">Scrapheap</span>
             <!-- `?? ""`, not `|| ""`: an empty Scrapheap has a count of 0,
                  and 0 is an answer, so it renders. Only a count that has
                  not arrived yet is blank. This is the same distinction
@@ -5151,155 +5393,199 @@ defineExpose({
             }}</span>
           </button>
 
-          <!-- Review: the queues whose number goes down as you work. -->
-          <div class="sidebar-section-header" role="presentation">
-            <span class="sidebar-section-title">Review</span>
-          </div>
-          <!-- The Inbox: added within the chosen period, with no person and
-               no set. The count follows the period the toolbar picks; caught
-               up, it stays with a 0 as the other Review rows do. -->
-          <button
-            v-if="!isReadOnly"
-            type="button"
-            :class="['sidebar-list-item', { active: isInboxView }]"
-            :aria-current="isInboxView ? 'page' : undefined"
-            @click="emit('select-inbox')"
-          >
-            <span class="sidebar-list-icon"
-              ><v-icon size="16">mdi-inbox-arrow-down-outline</v-icon></span
-            >
-            <span class="sidebar-list-label">Inbox</span>
-            <span class="sidebar-list-count" data-testid="inbox-count">{{
-              inboxStore.count?.toLocaleString() ?? ""
-            }}</span>
-          </button>
-          <!-- `aria-disabled`, not `disabled`: a read-only session must still
-               be able to focus the row and read the title that explains why
-               it is inert. The click guard stays. -->
-          <button
-            type="button"
-            :class="[
-              'sidebar-list-item',
-              {
-                active: isDuplicatesView,
-                'sidebar-list-item--unavailable': isReadOnly,
-              },
-            ]"
-            :aria-current="isDuplicatesView ? 'page' : undefined"
-            :aria-disabled="isReadOnly || undefined"
-            @click="isReadOnly || emit('select-duplicates', {})"
-          >
-            <Tooltip
-              :text="isReadOnly ? READ_ONLY_DEDUP_HINT : ''"
-              activator="parent"
-            />
-            <span class="sidebar-list-icon"
-              ><v-icon size="16">mdi-content-duplicate</v-icon></span
-            >
-            <span class="sidebar-list-label">Duplicates</span>
-            <span v-if="dedupStore.isScanning" class="sidebar-dedup-scanning">
-              <Tooltip
-                text="Still looking for duplicates. Groups appear as they are found."
-                activator="parent"
-              />
-              <v-progress-circular indeterminate size="10" width="1.5" />
-            </span>
-            <!-- A presence DOT, not a count (owner call, 2026-07-29): the
-                 group count moves with the tier gate and the threshold, so it
-                 read as churn. The dot only says "there are duplicates to
-                 review"; the queue's own header carries the numbers. -->
-            <span v-if="dedupStore.hasDuplicates" class="sidebar-dedup-dot">
-              <Tooltip text="There are duplicates to review" activator="parent" />
-            </span>
-          </button>
-          <!-- Tags: a view like Duplicates, so it lights while it is
-               up. Its open reviews nest under it, each lit while it is the one
-               on screen, then "New review…". The list is the view's own data,
-               so the children show while the view is open. -->
-          <button
-            v-if="!isReadOnly"
-            ref="tagReviewRowEl"
-            type="button"
-            :class="['sidebar-list-item', { active: isTagReviewView }]"
-            :aria-current="
-              isTagReviewView && reviewBoardShown ? 'page' : undefined
-            "
-            @click="openTagReviewBoard"
-          >
-            <span class="sidebar-list-icon"
-              ><v-icon size="16">mdi-tag-check-outline</v-icon></span
-            >
-            <span class="sidebar-list-label">Tags</span>
-          </button>
-          <template v-if="!isReadOnly && isTagReviewView">
-            <button
-              v-for="review in reviewSessionsStore.sessions"
-              :key="review.id"
-              type="button"
+          <!-- Review: the queues whose number goes down as you work. It folds
+               like People and Sets; folded, its head says what it hides (the
+               Inbox count, the Duplicates dot) and keeps the selection rail
+               while the open view is one of its rows. -->
+          <div class="sidebar-section-block">
+            <div
               :class="[
-                'sidebar-list-item',
-                'sidebar-review-session',
-                { active: isReviewSessionShown(review.id) },
+                'sidebar-section-header',
+                'sidebar-section-header--collapsible',
+                { 'sidebar-section-header--holds-view': reviewHeadHoldsView },
               ]"
-              :aria-current="
-                isReviewSessionShown(review.id) ? 'page' : undefined
-              "
-              :aria-label="`Review “${review.tag}”, ${reviewProgressText(review)} decided`"
-              @click="reviewSessionsStore.openSession(review.id)"
-              @contextmenu.prevent="
-                openSidebarCtxMenu('review', review, $event)
-              "
-              @keydown="onReviewRowKey(review, $event)"
+              @click="reviewCollapsed = !reviewCollapsed"
             >
-              <span class="sidebar-list-icon"
-                ><v-icon size="14">mdi-tag-outline</v-icon></span
+              <button
+                type="button"
+                class="sidebar-tree-toggle sidebar-section-toggle"
+                :aria-expanded="String(!reviewCollapsed)"
+                aria-controls="sidebar-section-review"
+                :aria-label="`${reviewCollapsed ? 'Expand' : 'Collapse'} Review`"
+                @click.stop="reviewCollapsed = !reviewCollapsed"
               >
-              <span class="sidebar-list-label">
-                <span class="sidebar-list-label-text">{{ review.tag }}</span>
+                <SidebarCaret :open="!reviewCollapsed" />
+              </button>
+              <span class="sidebar-section-title">Review</span>
+              <span
+                v-if="reviewCollapsed"
+                class="sidebar-section-summary"
+                data-testid="review-summary"
+              >
+                <span v-if="!isReadOnly && inboxStore.count != null">{{
+                  inboxStore.count.toLocaleString()
+                }}</span>
+                <span v-if="dedupStore.hasDuplicates" class="sidebar-dedup-dot">
+                  <Tooltip
+                    text="There are duplicates to review"
+                    activator="parent"
+                  />
+                </span>
               </span>
-              <span class="sidebar-review-progress" aria-hidden="true"
-                ><span
-                  class="sidebar-review-progress-fill"
-                  :style="{ width: `${reviewProgressPct(review)}%` }"
-                ></span
-              ></span>
-              <span class="sidebar-list-count sidebar-review-session-count">{{
-                reviewProgressText(review)
-              }}</span>
-            </button>
-            <button
-              type="button"
-              class="sidebar-list-item sidebar-review-session sidebar-review-new"
-              @click="reviewSessionsStore.newReviewTick++"
+            </div>
+            <div
+              v-show="!reviewCollapsed"
+              id="sidebar-section-review"
+              class="sidebar-section-rows"
             >
-              <span class="sidebar-list-icon"
-                ><v-icon size="14">mdi-plus</v-icon></span
+              <!-- The Inbox: added within the chosen period, with no person and
+                   no set. The count follows the period the toolbar picks; caught
+                   up, it stays with a 0 as the other Review rows do. -->
+              <button
+                v-if="!isReadOnly"
+                type="button"
+                :class="['sidebar-list-item', { active: isInboxView }]"
+                data-guide="review-clean-up.inbox"
+                :aria-current="isInboxView ? 'page' : undefined"
+                @click="emit('select-inbox')"
               >
-              <span class="sidebar-list-label">New review…</span>
-            </button>
-          </template>
-          <!-- Moves: a to-do queue, not a permanent destination, so it earns
-               its row while the queue holds anything at all - including an
-               off_layout-only backlog, which has nothing to decide but still
-               has to be reachable before its retention window expires it
-               unseen (see hasAnyPending's own comment). The count only ever
-               names what needs a DECISION; an off_layout-only queue shows the
-               row with no number, not a "0" that reads as empty. -->
-          <button
-            v-if="movesStore.hasAnyPending"
-            type="button"
-            :class="['sidebar-list-item', { active: isMovesView }]"
-            :aria-current="isMovesView ? 'page' : undefined"
-            @click="emit('select-moves')"
-          >
-            <span class="sidebar-list-icon"
-              ><v-icon size="16">mdi-folder-move-outline</v-icon></span
-            >
-            <span class="sidebar-list-label">Moves</span>
-            <span v-if="movesStore.hasPending" class="sidebar-list-count">{{
-              movesStore.pendingCount
-            }}</span>
-          </button>
+                <span class="sidebar-list-icon"
+                  ><v-icon size="16">mdi-inbox-arrow-down-outline</v-icon></span
+                >
+                <span class="sidebar-list-label">Inbox</span>
+                <span class="sidebar-list-count" data-testid="inbox-count">{{
+                  inboxStore.count?.toLocaleString() ?? ""
+                }}</span>
+              </button>
+              <!-- `aria-disabled`, not `disabled`: a read-only session must still
+                   be able to focus the row and read the title that explains why
+                   it is inert. The click guard stays. -->
+              <button
+                type="button"
+                :class="[
+                  'sidebar-list-item',
+                  {
+                    active: isDuplicatesView,
+                    'sidebar-list-item--unavailable': isReadOnly,
+                  },
+                ]"
+                :aria-current="isDuplicatesView ? 'page' : undefined"
+                :aria-disabled="isReadOnly || undefined"
+                @click="isReadOnly || emit('select-duplicates', {})"
+              >
+                <Tooltip
+                  :text="isReadOnly ? READ_ONLY_DEDUP_HINT : ''"
+                  activator="parent"
+                />
+                <span class="sidebar-list-icon"
+                  ><v-icon size="16">mdi-content-duplicate</v-icon></span
+                >
+                <span class="sidebar-list-label" data-guide="stacks-duplicates.duplicates-queue">Duplicates</span>
+                <span v-if="dedupStore.isScanning" class="sidebar-dedup-scanning">
+                  <Tooltip
+                    text="Still looking for duplicates. Groups appear as they are found."
+                    activator="parent"
+                  />
+                  <v-progress-circular indeterminate size="10" width="1.5" />
+                </span>
+                <!-- A presence DOT, not a count (owner call, 2026-07-29): the
+                     group count moves with the tier gate and the threshold, so it
+                     read as churn. The dot only says "there are duplicates to
+                     review"; the queue's own header carries the numbers. -->
+                <span v-if="dedupStore.hasDuplicates" class="sidebar-dedup-dot">
+                  <Tooltip text="There are duplicates to review" activator="parent" />
+                </span>
+              </button>
+              <!-- Tags: a view like Duplicates, so it lights while it is
+                   up. Its open reviews nest under it, each lit while it is the one
+                   on screen, then "New review…". The list is the view's own data,
+                   so the children show while the view is open. -->
+              <button
+                v-if="!isReadOnly"
+                ref="tagReviewRowEl"
+                type="button"
+                :class="['sidebar-list-item', { active: isTagReviewView }]"
+                :aria-current="
+                  isTagReviewView && reviewBoardShown ? 'page' : undefined
+                "
+                @click="openTagReviewBoard"
+              >
+                <span class="sidebar-list-icon"
+                  ><v-icon size="16">mdi-tag-check-outline</v-icon></span
+                >
+                <span class="sidebar-list-label">Tags</span>
+              </button>
+              <template v-if="!isReadOnly && isTagReviewView">
+                <button
+                  v-for="review in reviewSessionsStore.sessions"
+                  :key="review.id"
+                  type="button"
+                  :class="[
+                    'sidebar-list-item',
+                    'sidebar-review-session',
+                    { active: isReviewSessionShown(review.id) },
+                  ]"
+                  :aria-current="
+                    isReviewSessionShown(review.id) ? 'page' : undefined
+                  "
+                  :aria-label="`Review “${review.tag}”, ${reviewProgressText(review)} decided`"
+                  @click="reviewSessionsStore.openSession(review.id)"
+                  @contextmenu.prevent="
+                    openSidebarCtxMenu('review', review, $event)
+                  "
+                  @keydown="onReviewRowKey(review, $event)"
+                >
+                  <span class="sidebar-list-icon"
+                    ><v-icon size="14">mdi-tag-outline</v-icon></span
+                  >
+                  <span class="sidebar-list-label">
+                    <span class="sidebar-list-label-text">{{ review.tag }}</span>
+                  </span>
+                  <span class="sidebar-review-progress" aria-hidden="true"
+                    ><span
+                      class="sidebar-review-progress-fill"
+                      :style="{ width: `${reviewProgressPct(review)}%` }"
+                    ></span
+                  ></span>
+                  <span class="sidebar-list-count sidebar-review-session-count">{{
+                    reviewProgressText(review)
+                  }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="sidebar-list-item sidebar-review-session sidebar-review-new"
+                  @click="reviewSessionsStore.newReviewTick++"
+                >
+                  <span class="sidebar-list-icon"
+                    ><v-icon size="14">mdi-plus</v-icon></span
+                  >
+                  <span class="sidebar-list-label" data-guide="review-clean-up.tag-reviews">New review…</span>
+                </button>
+              </template>
+              <!-- Moves: a to-do queue, not a permanent destination, so it earns
+                   its row while the queue holds anything at all - including an
+                   off_layout-only backlog, which has nothing to decide but still
+                   has to be reachable before its retention window expires it
+                   unseen (see hasAnyPending's own comment). The count only ever
+                   names what needs a DECISION; an off_layout-only queue shows the
+                   row with no number, not a "0" that reads as empty. -->
+              <button
+                v-if="movesStore.hasAnyPending"
+                type="button"
+                :class="['sidebar-list-item', { active: isMovesView }]"
+                :aria-current="isMovesView ? 'page' : undefined"
+                @click="emit('select-moves')"
+              >
+                <span class="sidebar-list-icon"
+                  ><v-icon size="16">mdi-folder-move-outline</v-icon></span
+                >
+                <span class="sidebar-list-label" data-guide="review-clean-up.moves">Moves</span>
+                <span v-if="movesStore.hasPending" class="sidebar-list-count">{{
+                  movesStore.pendingCount
+                }}</span>
+              </button>
+            </div>
+          </div>
 
           <!-- Below Review, one switch chooses how the rest is drawn (#2448):
                Library is PixlStash's own structure, Folders the tree as the
@@ -5425,7 +5711,11 @@ defineExpose({
                 class="sidebar-section-block"
               >
                 <div
-                  class="sidebar-section-header sidebar-section-header--collapsible"
+                  :class="[
+                    'sidebar-section-header',
+                    'sidebar-section-header--collapsible',
+                    { 'sidebar-section-header--holds-view': peopleHeadHoldsView(branch) },
+                  ]"
                   @click="isFinding || (peopleCollapsed = peopleOpen)"
                   @contextmenu.prevent.stop="
                     openSidebarCtxMenu('header', 'people', $event)
@@ -5440,11 +5730,12 @@ defineExpose({
                     :aria-label="`${peopleOpen ? 'Collapse' : 'Expand'} People`"
                     @click.stop="isFinding || (peopleCollapsed = peopleOpen)"
                   >
-                    <v-icon size="16">{{
-                      peopleOpen ? "mdi-chevron-down" : "mdi-chevron-right"
-                    }}</v-icon>
+                    <SidebarCaret :open="peopleOpen" />
                   </button>
                   <span class="sidebar-section-title">People</span>
+                  <span v-if="!peopleOpen" class="sidebar-section-summary">{{
+                    branch.characters.length
+                  }}</span>
                   <span
                     v-if="!isReadOnly"
                     class="sidebar-header-actions sidebar-move-to-project-wrap"
@@ -5564,11 +5855,7 @@ defineExpose({
                         :aria-label="`${isTreeOpen(`c:${char.id}`) ? 'Hide' : 'Show'} the sets in ${char.name}`"
                         @click.stop="toggleTreeKey(`c:${char.id}`)"
                       >
-                        <v-icon size="16">{{
-                          isTreeOpen(`c:${char.id}`)
-                            ? "mdi-chevron-down"
-                            : "mdi-chevron-right"
-                        }}</v-icon>
+                        <SidebarCaret :open="isTreeOpen(`c:${char.id}`)" />
                       </button>
                       <span
                         v-if="
@@ -5688,6 +5975,9 @@ defineExpose({
                       @contextmenu.prevent="
                         openSidebarCtxMenu('set', row.set, $event)
                       "
+                      :draggable="isReadOnly ? undefined : 'true'"
+                      @dragstart="startSetDrag($event, row.set)"
+                      @dragend="endSetDrag"
                       @dragover="dragOverSetItem(row.set.id, $event)"
                       @dragleave="dragLeaveSetItem($event)"
                       @drop.prevent="handleDropOnSet(row.set.id, $event)"
@@ -5704,9 +5994,7 @@ defineExpose({
                         :aria-label="`${row.expanded ? 'Hide' : 'Show'} the sets in ${row.set.name}`"
                         @click.stop="toggleTreeKey(`s:${row.set.id}`)"
                       >
-                        <v-icon size="16">{{
-                          row.expanded ? "mdi-chevron-down" : "mdi-chevron-right"
-                        }}</v-icon>
+                        <SidebarCaret :open="row.expanded" />
                       </button>
                       <span
                         v-if="row.level > 0"
@@ -5800,6 +6088,20 @@ defineExpose({
                           >{{ setBuildLine(row.set).text }}</span
                         >
                       </span>
+                      <Tooltip
+                        v-if="row.set.smart"
+                        :text="smartSetDescription(row.set)"
+                      >
+                        <template #activator="{ props: tipProps }">
+                          <v-icon
+                            v-bind="tipProps"
+                            class="sidebar-lock-icon"
+                            size="11"
+                            data-testid="set-smart-icon"
+                            >mdi-filter-variant</v-icon
+                          >
+                        </template>
+                      </Tooltip>
                       <Tooltip v-if="row.set.locked" :text="SET_LOCKED_ROW_TITLE">
                         <template #activator="{ props: tipProps }">
                           <v-icon
@@ -5848,7 +6150,11 @@ defineExpose({
                 class="sidebar-section-block"
               >
                 <div
-                  class="sidebar-section-header sidebar-section-header--collapsible"
+                  :class="[
+                    'sidebar-section-header',
+                    'sidebar-section-header--collapsible',
+                    { 'sidebar-section-header--holds-view': setsHeadHoldsView(branch) },
+                  ]"
                   @click="isFinding || (setsCollapsed = setsOpen)"
                   @contextmenu.prevent.stop="
                     openSidebarCtxMenu('header', 'sets', $event)
@@ -5863,11 +6169,12 @@ defineExpose({
                     :aria-label="`${setsOpen ? 'Collapse' : 'Expand'} Sets`"
                     @click.stop="isFinding || (setsCollapsed = setsOpen)"
                   >
-                    <v-icon size="16">{{
-                      setsOpen ? "mdi-chevron-down" : "mdi-chevron-right"
-                    }}</v-icon>
+                    <SidebarCaret :open="setsOpen" />
                   </button>
                   <span class="sidebar-section-title">Sets</span>
+                  <span v-if="!setsOpen" class="sidebar-section-summary">{{
+                    branch.sets.length
+                  }}</span>
                   <span
                     v-if="!isReadOnly"
                     class="sidebar-header-actions sidebar-move-to-project-wrap"
@@ -5957,6 +6264,9 @@ defineExpose({
                       @contextmenu.prevent="
                         openSidebarCtxMenu('set', row.set, $event)
                       "
+                      :draggable="isReadOnly ? undefined : 'true'"
+                      @dragstart="startSetDrag($event, row.set)"
+                      @dragend="endSetDrag"
                       @dragover="dragOverSetItem(row.set.id, $event)"
                       @dragleave="dragLeaveSetItem($event)"
                       @drop.prevent="handleDropOnSet(row.set.id, $event)"
@@ -5973,9 +6283,7 @@ defineExpose({
                         :aria-label="`${row.expanded ? 'Hide' : 'Show'} the sets in ${row.set.name}`"
                         @click.stop="toggleTreeKey(`s:${row.set.id}`)"
                       >
-                        <v-icon size="16">{{
-                          row.expanded ? "mdi-chevron-down" : "mdi-chevron-right"
-                        }}</v-icon>
+                        <SidebarCaret :open="row.expanded" />
                       </button>
                       <span
                         v-if="row.level > 0"
@@ -6069,6 +6377,20 @@ defineExpose({
                           >{{ setBuildLine(row.set).text }}</span
                         >
                       </span>
+                      <Tooltip
+                        v-if="row.set.smart"
+                        :text="smartSetDescription(row.set)"
+                      >
+                        <template #activator="{ props: tipProps }">
+                          <v-icon
+                            v-bind="tipProps"
+                            class="sidebar-lock-icon"
+                            size="11"
+                            data-testid="set-smart-icon"
+                            >mdi-filter-variant</v-icon
+                          >
+                        </template>
+                      </Tooltip>
                       <Tooltip v-if="row.set.locked" :text="SET_LOCKED_ROW_TITLE">
                         <template #activator="{ props: tipProps }">
                           <v-icon
@@ -6462,26 +6784,22 @@ defineExpose({
       </template>
     </div>
     <!-- end sidebar-scroll -->
-    <!-- The 2.0 training tour's card (#2145), at the foot until dismissed. -->
-    <HeadlineTourCard
-      v-if="!sidebarStore.effectiveDocked && whatsChanged.cardShown"
-    />
     <!-- The footer band (#2159): one amber Import that names where the
-         pictures will land. Owner only, and not on the docked rail. -->
-    <div
+         pictures will land, then the other things made here. Owner only, and
+         not on the docked rail. -->
+    <SidebarFooterBand
       v-if="!sidebarStore.effectiveDocked && !isReadOnly"
-      class="sidebar-footer-band"
+      :verbs="footerVerbs"
     >
       <AppButton
         variant="primary"
-        block
         icon-left="plus"
         class="sidebar-import-btn"
         :tooltip="importTooltip"
         @click="emit('open-import')"
         >{{ importLabel }}</AppButton
       >
-    </div>
+    </SidebarFooterBand>
     <div v-if="isReadOnly" class="sidebar-readonly-notice">
       <v-icon size="12">mdi-lock-outline</v-icon>
       <span class="sidebar-readonly-notice-label">Read-only view</span>
@@ -6542,7 +6860,31 @@ defineExpose({
           <v-icon class="ctx-icon">mdi-folder-open-outline</v-icon>
           Open in file manager
         </button>
-        <div v-if="sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project'" class="ctx-sep"></div>
+        <template v-if="sidebarCtxFolderRow.kind === 'folder'">
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-set"
+            @click="
+              createSetFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-image-album</v-icon>
+            Create set from folder…
+          </button>
+          <button
+            class="ctx-item"
+            data-testid="ctx-folder-create-person"
+            @click="
+              createCharacterFromFolder(sidebarCtxFolderRow);
+              closeSidebarCtxMenu();
+            "
+          >
+            <v-icon class="ctx-icon">mdi-account-plus-outline</v-icon>
+            Create person from folder…
+          </button>
+        </template>
+        <div v-if="sidebarCtxFolderRow.kind !== 'folder' && (sidebarCtxFolderRow.depth > 0 || sidebarCtxFolderRow.kind === 'project')" class="ctx-sep"></div>
       </template>
       <div v-if="isReadOnly && !sidebarCtxEmpty" class="ctx-readonly-header">
         <span class="ctx-readonly-pill">
@@ -6558,6 +6900,7 @@ defineExpose({
              sidebar, so its context menu is where owners now find it. -->
         <button
           class="ctx-item"
+          data-guide="libraries.about-library"
           :disabled="isReadOnly"
           @click="
             emit('select-insights');
@@ -6633,7 +6976,7 @@ defineExpose({
                them, so repeating the name only bought an ellipsis: the menu is
                260px wide and "Suggest more pictures of <a real name>" does not
                fit. The title below still names them in full. -->
-          <span class="ctx-label-text">Suggest more pictures</span>
+          <span class="ctx-label-text" data-guide="similar-faces.suggest-pictures">Suggest more pictures</span>
         </button>
         <button
           v-if="!isReadOnly && filterStore.comfyuiConfigured"
@@ -6651,7 +6994,7 @@ defineExpose({
           <v-icon class="ctx-icon">mdi-sitemap-outline</v-icon>
           <!-- The reason is in the label as well as the tooltip, as on the
                duplicates row below: a disabled row cannot be focused. -->
-          <span class="ctx-label-text">{{
+          <span class="ctx-label-text" data-guide="consistent-characters.create-with-lora">{{
             sidebarCtxLoraState === "none"
               ? "No LoRA attached"
               : "Create with LoRA…"
@@ -6704,7 +7047,6 @@ defineExpose({
         </button>
         <button
           class="ctx-item"
-          data-tour="train-lora"
           :disabled="isReadOnly"
           @click="
             emit('train-lora', {
@@ -6716,7 +7058,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-school-outline</v-icon>
-          <span class="ctx-label-text">Train LoRA…</span>
+          <span class="ctx-label-text" data-guide="consistent-characters.train-lora">Train LoRA…</span>
         </button>
         <button
           class="ctx-item"
@@ -6732,7 +7074,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-face-recognition</v-icon>
-          <span class="ctx-label-text">Faces and reference cluster…</span>
+          <span class="ctx-label-text" data-guide="similar-faces.face-clusters">Faces and reference cluster…</span>
         </button>
         <button
           class="ctx-item"
@@ -6749,7 +7091,26 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-draw</v-icon>
-          <span class="ctx-label-text">Generate character sheets…</span>
+          <span class="ctx-label-text" data-guide="consistent-characters.character-sheets">Generate character sheets…</span>
+        </button>
+        <button
+          class="ctx-item"
+          :disabled="isReadOnly"
+          data-testid="ctx-outfit-sheets"
+          @click="
+            emit('item-sheets', {
+              kind: 'outfit',
+              character: {
+                id: sidebarCtxCharacter.id,
+                name: sidebarCtxCharacter.name,
+              },
+              returnFocusTo: sidebarCtxCharacterEl,
+            });
+            closeSidebarCtxMenu();
+          "
+        >
+          <v-icon class="ctx-icon">mdi-hanger</v-icon>
+          <span class="ctx-label-text" data-guide="studio.outfit-sheets">Draw outfit sheets…</span>
         </button>
         <button
           class="ctx-item"
@@ -6765,7 +7126,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-image-multiple-outline</v-icon>
-          <span class="ctx-label-text">Create a training set…</span>
+          <span class="ctx-label-text" data-guide="consistent-characters.training-set">Create a training set…</span>
         </button>
         <button
           class="ctx-item"
@@ -6793,6 +7154,7 @@ defineExpose({
             !isReadOnly &&
             (openCharacterEditor(sidebarCtxCharacter), closeSidebarCtxMenu())
           "
+          data-guide="people.pick-thumbnail"
         >
           <v-icon class="ctx-icon">mdi-pencil</v-icon>
           Edit
@@ -6808,6 +7170,7 @@ defineExpose({
               sidebarCtxCharacter.name,
             )
           "
+          data-guide="share-links.remove-shares"
         >
           <v-icon class="ctx-icon">mdi-link-variant-off</v-icon>
           Remove all shares
@@ -6833,7 +7196,6 @@ defineExpose({
              under it lead the menu. -->
         <button
           class="ctx-item"
-          data-tour="train-lora"
           :disabled="isReadOnly"
           @click="
             emit('train-lora', {
@@ -6845,7 +7207,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-school-outline</v-icon>
-          <span class="ctx-label-text">Train LoRA…</span>
+          <span class="ctx-label-text" data-guide="consistent-characters.train-lora">Train LoRA…</span>
         </button>
         <button
           class="ctx-item"
@@ -6867,7 +7229,7 @@ defineExpose({
             activator="parent"
           />
           <v-icon class="ctx-icon">mdi-folder-plus-outline</v-icon>
-          <span class="ctx-label-text"
+          <span class="ctx-label-text" data-guide="sets-projects.nest-sets"
             >New set inside "{{ sidebarCtxSet.name }}"…</span
           >
         </button>
@@ -6883,7 +7245,7 @@ defineExpose({
             activator="parent"
           />
           <v-icon class="ctx-icon">mdi-image-search</v-icon>
-          <span class="ctx-label-text">Suggest more pictures</span>
+          <span class="ctx-label-text" data-guide="similar-faces.suggest-pictures">Suggest more pictures</span>
         </button>
         <!-- Hidden on a locked set for the same reason: the run files its
              pictures into the set, and a locked set refuses them. -->
@@ -6903,7 +7265,7 @@ defineExpose({
             activator="parent"
           />
           <v-icon class="ctx-icon">mdi-sitemap-outline</v-icon>
-          <span class="ctx-label-text">{{
+          <span class="ctx-label-text" data-guide="consistent-characters.create-with-lora">{{
             sidebarCtxLoraState === "none"
               ? "No LoRA attached"
               : "Create with LoRA…"
@@ -6945,7 +7307,7 @@ defineExpose({
           "
         >
           <v-icon class="ctx-icon">mdi-share-variant-outline</v-icon>
-          <span class="ctx-label-text">Share "{{ sidebarCtxSet.name }}"</span>
+          <span class="ctx-label-text" data-guide="share-links.share-set">Share "{{ sidebarCtxSet.name }}"</span>
         </button>
         <button
           class="ctx-item"
@@ -6974,7 +7336,7 @@ defineExpose({
                 : "mdi-layers-triple"
             }}
           </v-icon>
-          Icon
+          <span data-guide="sets-projects.icon-color">Icon</span>
           <v-icon class="ctx-arrow">mdi-chevron-right</v-icon>
         </button>
         <Teleport to="body">
@@ -7139,11 +7501,33 @@ defineExpose({
               : "Move to the top level"
           }}</span>
         </button>
+        <!-- A smart set the owner edited by hand (#2148). Greyed while locked:
+             a locked set keeps the pictures it has. -->
+        <button
+          v-if="sidebarCtxSet.smart?.custom"
+          class="ctx-item"
+          :disabled="isReadOnly || sidebarCtxSet.locked"
+          :class="{ 'ctx-item--disabled': sidebarCtxSet.locked }"
+          data-testid="smart-set-reset"
+          @click="resetSmartSet(sidebarCtxSet)"
+        >
+          <Tooltip
+            :text="
+              sidebarCtxSet.locked
+                ? SET_LOCK_REASON
+                : 'Hold what its filter matches again: drops the pictures you added or took out by hand'
+            "
+            activator="parent"
+          />
+          <v-icon class="ctx-icon">mdi-filter-variant</v-icon>
+          <span class="ctx-label-text">Reset to automatic</span>
+        </button>
         <!-- A set still being built saves its build as it goes: locked, it
              could neither save nor be cancelled. -->
         <button
           class="ctx-item"
           :disabled="isReadOnly || !!sidebarCtxSet.building"
+          data-guide="sets-projects.lock-set"
           @click="toggleSetLock(sidebarCtxSet)"
         >
           <v-icon class="ctx-icon">{{
@@ -7307,6 +7691,36 @@ defineExpose({
         >
           <v-icon class="ctx-icon">mdi-image-album</v-icon>
           Create set
+        </button>
+        <button
+          class="ctx-item"
+          :disabled="isReadOnly"
+          data-testid="ctx-location-sheets"
+          @click="
+            emit('item-sheets', {
+              kind: 'location',
+              returnFocusTo: sidebarCtxHeaderEl,
+            });
+            closeSidebarCtxMenu();
+          "
+        >
+          <v-icon class="ctx-icon">mdi-map-marker-outline</v-icon>
+          <span data-guide="studio.location-sheets">Create location…</span>
+        </button>
+        <button
+          class="ctx-item"
+          :disabled="isReadOnly"
+          data-testid="ctx-prop-sheets"
+          @click="
+            emit('item-sheets', {
+              kind: 'prop',
+              returnFocusTo: sidebarCtxHeaderEl,
+            });
+            closeSidebarCtxMenu();
+          "
+        >
+          <v-icon class="ctx-icon">mdi-umbrella-outline</v-icon>
+          <span data-guide="studio.props">Draw prop sheets…</span>
         </button>
       </template>
       <!-- ── Empty-space menu (right-click uncovered sidebar area) ── -->

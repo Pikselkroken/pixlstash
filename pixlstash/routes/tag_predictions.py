@@ -186,7 +186,7 @@ def create_router(server) -> APIRouter:
         summary="Confirm a tag prediction",
         description=(
             "Marks the prediction as CONFIRMED and ensures a corresponding row "
-            "exists in the Tag table.  Emits a CHANGED_PICTURES event and records "
+            "exists in the Tag table.  Emits CHANGED_PICTURES and CHANGED_TAGS events and records "
             "an undoable ``pictures.tags.confirm`` operation, so undo reverses "
             "both the Tag row and the human-label ledger entry.  423 when a "
             "locked picture set freezes the picture (nothing is recorded)."
@@ -217,7 +217,7 @@ def create_router(server) -> APIRouter:
         # token may reach this route, but /operations* is OWNER_ONLY, so only the
         # owner can ever see or undo the row (precedent N2, v1.9 authz sign-off).
         try:
-            _result, _operation = operation_log_service.run_recorded_metadata_task(
+            _, _ = operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 _confirm,
                 op_type=operation_log_service.OP_TAGS_CONFIRM,
@@ -231,7 +231,17 @@ def create_router(server) -> APIRouter:
             EventType.CHANGED_PICTURES,
             {"picture_ids": [pic_id], "origin_client_id": origin_client_id},
         )
-        sync_picture_sidecar(server, pic_id)
+        # The tag the confirm adds can move the picture into or out of a
+        # tag-filtered grid; that grid listens for tags_changed (#3332).
+        server.vault.notify(
+            EventType.CHANGED_TAGS,
+            {
+                "picture_ids": [pic_id],
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+            },
+        )
+        sync_picture_sidecar(server, pic_id, edited_tags=[tag])
         return {"status": "confirmed", "tag": tag}
 
     @router.post(
@@ -279,6 +289,15 @@ def create_router(server) -> APIRouter:
         )
         server.handle_vault_event(
             EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": [pic_id],
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+            },
+        )
+        # A rejection changes what a rejected-tag filter matches (#3332).
+        server.vault.notify(
+            EventType.CHANGED_TAGS,
             {
                 "picture_ids": [pic_id],
                 "origin_client_id": origin_client_id,

@@ -98,8 +98,8 @@
             type="text"
             placeholder="Group name"
             aria-label="New group name"
-            @keydown.enter.prevent="commitNew"
-            @keydown.escape.stop.prevent="cancelNew"
+            @keydown.enter.prevent="!isImeKey($event) && commitNew()"
+            @keydown.escape.stop.prevent="!isImeKey($event) && cancelNew()"
             @blur="cancelNew"
           />
         </div>
@@ -325,6 +325,7 @@ import { debounce } from "../../utils/utils";
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import TagImportDialog from "./TagImportDialog.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 // What Import reads. The MIME types matter as much as the extensions: a Linux
 // desktop file chooser (the portal Electron and Chromium use) builds its

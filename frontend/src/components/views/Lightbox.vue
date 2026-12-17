@@ -196,6 +196,7 @@
              Z: at fit → snap to 100%, otherwise → snap to fit. -->
         <AppBarButton
           class="zoom-btn"
+          data-guide="browse-inspect.zoom"
           icon="magnify"
           :aria-label="zoomButtonTitle"
           :tooltip="zoomButtonTitle"
@@ -213,10 +214,10 @@
           aria-keyshortcuts="F"
           @click.stop="toggleFullscreen"
         />
-        <!-- Narrow windows have no rail, so the rating comes back here as a
-             menu. -->
+        <!-- Windows of 720px or less have no rail, so the rating comes back
+             here as a menu. -->
         <v-menu
-          v-if="image && isMobile"
+          v-if="image && railDropped"
           v-model="starMenuOpen"
           location="bottom end"
           origin="top end"
@@ -359,48 +360,114 @@
             @pointerleave="onPanEnd"
           >
             <div ref="mediaInnerRef" class="lightbox-media-inner">
+              <!-- The last frame of the video just left (#3774). -->
+              <canvas
+                v-if="heldFrame"
+                :ref="paintHeldFrame"
+                :width="heldFrame.width"
+                :height="heldFrame.height"
+                aria-hidden="true"
+                class="lightbox-img"
+              />
               <template v-if="image">
                 <template v-if="isSupportedVideoFile(getLightboxFormat(image))">
+                  <img
+                    v-if="heldImageSrc && !videoError"
+                    :src="heldImageSrc"
+                    alt=""
+                    aria-hidden="true"
+                    class="lightbox-img"
+                  />
                   <video
                     v-if="!videoError"
                     ref="videoRef"
                     :src="videoSrc"
                     class="lightbox-video"
+                    :class="{ 'lightbox-incoming--held': heldImageSrc || heldFrame }"
                     controls
                     preload="metadata"
                     playsinline
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @loadedmetadata="updateLightboxDims"
+                    @loadeddata="releaseHolds"
                     @error="handleVideoError"
                   ></video>
-                  <div v-else class="lightbox-video-error">
-                    <v-icon size="48" color="grey-lighten-1"
+                  <!-- One box for every way a refused clip goes (#2807): a
+                       copy being made, a copy offered, or no copy at all. -->
+                  <div
+                    v-else
+                    ref="videoErrorRef"
+                    class="lightbox-video-error"
+                  >
+                    <v-progress-circular
+                      v-if="copyNotice?.wait"
+                      indeterminate
+                      size="28"
+                      width="3"
+                    />
+                    <v-icon v-else size="48" color="grey-lighten-1"
                       >mdi-video-off-outline</v-icon
                     >
-                    <p class="lightbox-video-error-msg">
+                    <template v-if="copyNotice">
+                      <p v-if="copyNotice.head" class="lightbox-video-error-head">
+                        {{ copyNotice.head }}
+                      </p>
+                      <p v-if="copyNotice.text" class="lightbox-video-error-msg">
+                        {{ copyNotice.text }}
+                      </p>
+                    </template>
+                    <p v-else class="lightbox-video-error-msg">
                       Your browser cannot play this video format ({{
                         getLightboxFormat(image).toUpperCase()
                       }}).
+                      <template v-if="videoCopy?.detail">{{
+                        videoCopy.detail
+                      }}</template>
                     </p>
-                    <a
-                      :href="videoSrc"
-                      download
-                      class="lightbox-video-download-btn"
-                    >
-                      <v-icon size="18">mdi-download</v-icon>
-                      Download video
-                    </a>
+                    <div class="lightbox-video-error-acts">
+                      <AppButton
+                        v-if="copyNotice?.offer"
+                        variant="primary"
+                        on-dark
+                        icon-left="play"
+                        @click.stop="askForCopy(true)"
+                      >
+                        Make a playable copy
+                      </AppButton>
+                      <AppButton
+                        ref="videoDownloadRef"
+                        class="lightbox-video-download-btn"
+                        variant="secondary"
+                        on-dark
+                        icon-left="download"
+                        @click.stop="downloadOriginalVideo"
+                      >
+                        Download video
+                      </AppButton>
+                    </div>
                   </div>
                 </template>
+                <img
+                  v-else-if="deletePreview?.src && deletePreview.id === String(image.id)"
+                  :key="deletePreview.id"
+                  :src="deletePreview.src"
+                  :alt="image.description || 'Preview'"
+                  class="lightbox-img"
+                  style="width: 100%; height: 100%"
+                  aria-busy="true"
+                  draggable="false"
+                  @error="deletePreview = null"
+                />
                 <template v-else>
                   <img
-                    v-if="fullImageSrc && !fullImageError"
-                    :key="fullImageSrc"
+                    v-if="shownImageSrc && !fullImageError"
+                    :key="shownImageSrc"
                     ref="imgRef"
-                    :src="fullImageSrc"
+                    :src="shownImageSrc"
                     :alt="image.description || 'Full Image'"
                     class="lightbox-img"
+                    :class="{ 'lightbox-incoming--held': heldFrame }"
                     :draggable="!isZoomed"
                     @dragstart="handleMediaDragStart"
                     @load="handleFullImageLoad"
@@ -421,6 +488,29 @@
                    one is being drawn, and a face's box for as long as its crop
                    is clicked on. Out of the way while a selection is being
                    painted. -->
+              <!-- Detail face's pick mode: every face, the picked one ringed. -->
+              <template v-if="lightboxReady && facePick.state.active">
+                <button
+                  v-for="face in facePick.state.faces"
+                  :key="`pick-${face.face_id}`"
+                  type="button"
+                  class="face-pick-box"
+                  :class="{
+                    'face-pick-box--picked':
+                      face.face_id === facePick.state.pickedId,
+                    'face-pick-box--blocked': !!facePick.blockedReason(face),
+                  }"
+                  :style="facePickBoxStyle(face)"
+                  :aria-pressed="
+                    face.face_id === facePick.state.pickedId ? 'true' : 'false'
+                  "
+                  :aria-label="`Pick ${facePick.label(face)}`"
+                  @pointerdown.stop
+                  @click.stop="facePick.pick(face)"
+                >
+                  <span class="face-pick-label">{{ facePick.label(face) }}</span>
+                </button>
+              </template>
               <template v-if="lightboxReady && !paintActive">
                 <div
                   v-if="
@@ -516,11 +606,21 @@
                 class="lightbox-draw-rect"
                 :style="drawRectStyle"
               ></div>
+              <!-- A skin detail set drawn over the picture, not saved (Edit tab). -->
+              <img
+                v-if="skinPreview && sidebarTab === 'edit'"
+                class="skin-detail-preview"
+                :src="skinPreview.url"
+                alt=""
+                :style="wordLayerStyle(lightboxDims)"
+              />
               <!-- The Edit tab's selection and crop frame (Paint tools). -->
               <PaintLayer
                 v-if="paintActive && lightboxReady"
                 :paint="paint"
                 :dims="lightboxDims"
+                :scale="mediaScale"
+                :hot="extendHot"
               />
               <!-- One picture over another, cut at the slider: the original
                    over an edit's result, or any two pictures picked. -->
@@ -584,6 +684,18 @@
             </div>
           </div>
 
+          <!-- A skin detail preview being drawn (Edit tab). Styled with the
+               preview, in SkinDetailSection. -->
+          <div
+            v-if="skinPreviewBusy && sidebarTab === 'edit'"
+            class="skin-detail-busy"
+            aria-hidden="true"
+            data-testid="skin-detail-busy"
+          >
+            <v-icon size="16" class="mdi-spin">mdi-loading</v-icon>
+            Drawing skin detail
+          </div>
+
           <!-- The way out of a comparison, where it cannot be zoomed or
                panned away: the bottom of the screen, glowing its own teal. -->
           <div
@@ -633,11 +745,17 @@
               paint.tool.value
             "
             class="paint-input-layer"
-            :class="`paint-input-layer--${paint.tool.value}`"
+            :class="[
+              `paint-input-layer--${paint.tool.value}`,
+              paint.tool.value === 'extend' &&
+                extendHot &&
+                `paint-input-layer--extend-${extendCursor}`,
+            ]"
             @pointerdown.prevent="onPaintStart"
             @pointermove.prevent="onPaintMove"
             @pointerup.prevent="onPaintEnd"
             @pointercancel.prevent="onPaintCancel"
+            @pointerleave="onPaintLeave"
             @click.stop
             @dblclick.stop
             @touchstart.stop
@@ -688,6 +806,14 @@
             <Tooltip text="Next (→)" activator="parent" :describe="false" />
             <v-icon>mdi-chevron-right</v-icon>
           </button>
+          <!-- The frames below show, but cannot seek a clip that will not
+               play; they will once its copy does (#2807). -->
+          <span
+            v-if="copyNotice && band === 'clip'"
+            class="lightbox-copy-hint"
+            :class="{ hidden: chromeHidden }"
+            >Frames seek once the copy plays</span
+          >
           <!-- The signpost to the Edit tab, shown and hidden with the arrows.
                Gone while that tab is up (you are already there) and under a
                comparison, whose After tag holds this corner. -->
@@ -719,20 +845,18 @@
             zoomAnnouncement
           }}</span>
 
-          <!-- Both hints stand down while a receipt is up: they are ambient
-               teaching with no deadline, the receipt is feedback on a committed
-               action that expires. "Click or Space to show controls" under an
-               Undo button is worse than redundant, because that click is not
-               the click the user wants. They return when the receipt retires. -->
+          <!-- Both hints (this one and the chrome hint under the filmstrip)
+               stand down while a receipt is up: they are ambient teaching with
+               no deadline, the receipt is feedback on a committed action that
+               expires. "Click or Space to show controls" beside an Undo button
+               is worse than redundant, because that click is not the click the
+               user wants. They return when the receipt retires. -->
           <div
             v-if="swipeHintVisible && !hasReceipt"
             class="lightbox-swipe-hint"
           >
             <v-icon size="18">mdi-swap-horizontal</v-icon>
             <span>Swipe to navigate</span>
-          </div>
-          <div v-if="chromeHidden && !hasReceipt" class="lightbox-chrome-hint">
-            <span>Click or <kbd>Space</kbd> to show controls</span>
           </div>
         </div>
 
@@ -760,6 +884,37 @@
         <!-- The tools themselves are in the Edit tab; the options of the one
              in hand that act on the picture (combine mode, tolerance, crop
              framings) float above it. Brush size is in the tab too. -->
+        <div
+          v-if="facePick.state.active && !chromeHidden"
+          class="face-pick-bar"
+          role="toolbar"
+          aria-label="Detail face"
+        >
+          <span class="face-pick-bar-text" role="status">
+            {{ facePickBarText }}
+          </span>
+          <AppButton
+            size="sm"
+            variant="ghost"
+            on-dark
+            key-hint="esc"
+            @click.stop="facePick.stop()"
+          >
+            Cancel
+          </AppButton>
+          <AppButton
+            size="sm"
+            variant="primary"
+            on-dark
+            key-hint="enter"
+            data-testid="face-pick-confirm"
+            :tooltip="facePick.confirmReason.value"
+            :aria-disabled="facePick.confirmReason.value ? 'true' : undefined"
+            @click.stop="facePick.confirm()"
+          >
+            Detail face…
+          </AppButton>
+        </div>
         <PaintOptionsBar
           v-if="paintActive && !chromeHidden && paintOptionsShown"
           :paint="paint"
@@ -767,37 +922,113 @@
           @apply-crop="applyCrop"
         />
 
-        <!-- Right-click on a filmstrip thumb: Compare, greyed with its reason
-             until two are picked. -->
+        <!-- Right-click on a filmstrip thumb: the picks when it is one of
+             them, else that thumb alone. Every verb says how many. -->
         <Teleport to="body">
           <div
-            v-if="filmstripMenu"
+            v-if="filmstripMenuView"
             ref="filmstripMenuRef"
             class="filmstrip-ctx-menu ctx-menu ctx-menu--on-dark"
             :style="{ left: `${filmstripMenu.x}px`, top: `${filmstripMenu.y}px` }"
             role="menu"
             tabindex="-1"
           >
+            <div
+              v-if="filmstripMenuView.heading"
+              class="ctx-label section-label"
+            >
+              {{ filmstripMenuView.heading }}
+            </div>
             <button
               class="ctx-item"
               role="menuitem"
               type="button"
-              :disabled="!!filmstripCompareReason"
+              data-verb="compare"
+              :disabled="!!filmstripMenuView.compareReason"
               @click="compareFromFilmstripMenu"
             >
               <Tooltip
                 :text="
-                  filmstripCompareReason ||
+                  filmstripMenuView.compareReason ||
                   'Lay one picture over the other, cut at a slider'
                 "
                 activator="parent"
               />
               <v-icon class="ctx-icon">mdi-compare-horizontal</v-icon>
-              Compare
-              <span v-if="filmstripCompareReason" class="ctx-meta">{{
-                COMPARE_NOTES[filmstripCompareReason] || "Ctrl-click another"
+              {{ filmstripMenuView.compareLabel }}
+              <span v-if="filmstripMenuView.compareReason" class="ctx-meta">{{
+                FILMSTRIP_COMPARE_NOTES[filmstripMenuView.compareReason] ||
+                "Ctrl-click another"
               }}</span>
             </button>
+            <button
+              class="ctx-item"
+              role="menuitem"
+              type="button"
+              data-verb="save"
+              @click="saveFromFilmstripMenu"
+            >
+              <Tooltip text="Save to your device" activator="parent" />
+              <v-icon class="ctx-icon">mdi-download</v-icon>
+              {{ filmstripMenuView.saveLabel }}
+            </button>
+            <button
+              v-if="!isReadOnly"
+              class="ctx-item"
+              role="menuitem"
+              type="button"
+              data-verb="stack"
+              :disabled="!!filmstripMenuView.stackReason"
+              @click="stackFromFilmstripMenu"
+            >
+              <Tooltip
+                :text="
+                  filmstripMenuView.stackReason ||
+                  'Stack these pictures under one cover'
+                "
+                activator="parent"
+              />
+              <v-icon class="ctx-icon">mdi-layers</v-icon>
+              {{ filmstripMenuView.stackLabel }}
+              <span v-if="filmstripMenuView.stackReason" class="ctx-meta">{{
+                FILMSTRIP_STACK_NOTES[filmstripMenuView.stackReason]
+              }}</span>
+            </button>
+            <template v-if="filmstripMenu.picked">
+              <div class="ctx-sep" role="separator" />
+              <button
+                class="ctx-item"
+                role="menuitem"
+                type="button"
+                data-verb="clear-picks"
+                @click="clearFilmstripPicks"
+              >
+                <v-icon class="ctx-icon">mdi-close</v-icon>
+                Clear picks
+                <span class="ctx-shortcut" aria-hidden="true">Esc</span>
+              </button>
+            </template>
+            <template v-if="!isReadOnly">
+              <div class="ctx-sep" role="separator" />
+              <button
+                class="ctx-item ctx-item--danger"
+                role="menuitem"
+                type="button"
+                data-verb="delete"
+                @click="deleteFromFilmstripMenu"
+              >
+                <Tooltip
+                  :text="
+                    inScrapheap
+                      ? 'Delete from the library for good'
+                      : 'Move to the Scrapheap'
+                  "
+                  activator="parent"
+                />
+                <v-icon class="ctx-icon">mdi-delete</v-icon>
+                {{ filmstripMenuView.deleteLabel }}
+              </button>
+            </template>
           </div>
         </Teleport>
 
@@ -820,12 +1051,38 @@
         :picked-ids="filmstripPicks"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
+        @pick-range="onFilmstripPickRange"
         @context-menu="onFilmstripContextMenu"
         @toggle-expand="toggleFilmstripStackExpand"
         @prefetch="prefetchFilmstripStackMembers"
         @visible-range="filmstripVisible = $event"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
-      />
+      >
+        <template v-if="bandOptions.length > 1" #lead>
+          <Segmented
+            v-model="band"
+            variant="icon"
+            orientation="horizontal"
+            aria-label="Band shows"
+            :options="bandOptions"
+          />
+        </template>
+        <template v-if="band !== 'pictures'" #clip>
+          <VideoStoryboard
+            :src="storyboardSrc"
+            :duration="videoMeta.duration"
+            :media="videoRef"
+            :waveform="waveform"
+            :clip-length="videoCopy?.duration_seconds ?? null"
+            @unavailable="storyboardMissingId = image?.id"
+          />
+        </template>
+      </LightboxFilmstrip>
+      <!-- In the hidden filmstrip's place: the band keeps its room, so the
+           picture never moves when the chrome goes. -->
+      <div v-if="chromeHidden && !hasReceipt" class="lightbox-chrome-hint">
+        <span>Click or <kbd>Space</kbd> to show controls</span>
+      </div>
       </div>
       <!-- The shared inspector (shell contract rule 8), in its lightbox
            variant: dark in both themes. It stands where the right rail stands,
@@ -878,14 +1135,16 @@
             @create-person="openCreatePersonForFace"
             @hover-tag="(label) => (hoveredTagLabel = label)"
             @pick-title="descriptionPanelRef?.selectText(pictureName)"
+            @colour-filter="emit('close')"
             @tags-applied="onTagsApplied"
             @lightbox-change="(payload) => emit('lightbox-change', payload)"
           >
-            <template v-if="!isMobile" #faces-footer>
+            <template v-if="!railDropped" #faces-footer>
               <AppButton
                 size="sm"
                 on-dark
                 icon-left="vector-square-plus"
+                data-guide="people.draw-face-box"
                 @click="drawFaceFromPanel"
               >
                 Draw a face box
@@ -941,6 +1200,7 @@
           :comfyui-progress="comfyuiProgress"
           :comfyui-progress-percent="comfyuiProgressPercent"
           :paint="paint"
+          :face-picking="facePick.state.active"
           :apply-to-ids="applyToIds"
           :comfyui-configured="comfyuiConfigured"
           @show-picture="showEditResult"
@@ -952,7 +1212,7 @@
                immediately, with Undo on the receipt; greyed with the reason
                when the file cannot carry a turn every viewer agrees on. -->
           <template #quick-changes>
-            <div class="lightbox-quick">
+            <div class="lightbox-quick" data-guide="edit-picture.quick-changes">
               <div class="section-label section-label--on-dark">
                 Quick changes
               </div>
@@ -992,6 +1252,7 @@
                   variant="ghost"
                   on-dark
                   icon-left="crop"
+                  data-guide="edit-picture.crop"
                   :tooltip="
                     paint.hasSelection.value
                       ? 'Crop to a new picture, starting around the selection (C)'
@@ -1006,8 +1267,8 @@
                   Crop
                 </AppButton>
                 <!-- Upscale… (#1868): this picture, by the factor and model
-                     the Run popup's added upscale remembers, stacked on top
-                     of it. -->
+                     the Run popup's added upscale remembers, put first in
+                     its stack as the cover. -->
                 <AppButton
                   v-if="canUpscaleCurrent"
                   size="sm"
@@ -1041,6 +1302,7 @@
                     <AppButton
                       v-bind="filterMenuProps"
                       class="lightbox-comfy-activator"
+                      data-guide="edit-picture.filters"
                       size="sm"
                       variant="ghost"
                       on-dark
@@ -1058,7 +1320,12 @@
                       Filters…
                     </AppButton>
                   </template>
-                  <div class="lightbox-comfy-panel">
+                  <!-- An input method's Escape stops here, or Vuetify's
+                       window listener closes the menu (as in AppDialog). -->
+                  <div
+                    class="lightbox-comfy-panel"
+                    @keydown.esc="isImeKey($event) && $event.stopPropagation()"
+                  >
                     <div class="lightbox-comfy-header">Filters</div>
                     <div class="lightbox-comfy-body">
                       <div
@@ -1108,8 +1375,35 @@
                     </div>
                   </div>
                 </v-menu>
+                <!-- Detail face: a pick mode on the picture, as Crop is, that
+                     opens the Run popup on the face-detailer built-in. -->
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  on-dark
+                  icon-left="face-recognition"
+                  data-testid="lightbox-detail-face"
+                  :tooltip="detailFaceTitle"
+                  :aria-pressed="facePick.state.active ? 'true' : 'false'"
+                  :aria-disabled="detailFaceBlocked ? 'true' : undefined"
+                  :aria-label="
+                    detailFaceBlocked
+                      ? `Detail face: ${detailFaceTitle}`
+                      : undefined
+                  "
+                  @click.stop="detailFaceBlocked || toggleFacePick()"
+                >
+                  Detail face
+                </AppButton>
               </div>
             </div>
+            <SkinDetailSection
+              v-if="SKIN_DETAIL && image?.id"
+              :picture="image"
+              @run-plugin="(request) => emit('run-plugin', request)"
+              @preview="skinPreview = $event"
+              @preview-busy="skinPreviewBusy = $event"
+            />
           </template>
         </LightboxEditPanel>
       </AppInspector>
@@ -1146,6 +1440,7 @@ import {
   onMounted,
   onUnmounted,
   ref,
+  shallowRef,
   computed,
   nextTick,
   toRefs,
@@ -1168,6 +1463,7 @@ import {
   setInternalDragPayload,
   dedupeDetections,
   displayedAspectRatio,
+  preloadBitmap,
 } from "../../utils/media.js";
 import {
   API_BASE_URL,
@@ -1182,14 +1478,24 @@ import {
   addPictureFace,
   downloadPicture,
   rotatePictures,
+  pictureStoryboardUrl,
+  pictureVideoCopyUrl,
+  fetchWaveform,
+  fetchVideoCopyStatus,
+  requestVideoCopy,
+  getThumbnails,
 } from "../../api/pictures";
 import {
   listCharacters,
   getCharacterName,
-  getCharacterThumbnail,
   addCharacterFacesByFaceId,
 } from "../../api/characters";
-import { listStackPictures, setStackOrder } from "../../api/stacks";
+import {
+  createStack,
+  getStack,
+  listStackPictures,
+  setStackOrder,
+} from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
 import { recipeForPanel } from "../../utils/pictureRecipe.js";
 import { listProjects } from "../../api/projects";
@@ -1203,13 +1509,13 @@ import { useProjectStore } from "../../stores/useProjectStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
-import { useWhatsChangedStore } from "../../stores/useWhatsChangedStore";
 import {
   normalizeWheelDelta,
   ZOOM_EXIT_GESTURE_GAP_MS,
 } from "../../utils/zoomMath";
 import { nextFreeCharacterName } from "../../utils/characterCreateFlow.js";
 import { bareDigit } from "../../utils/shortcutKeys";
+import { isImeKey } from "../../utils/keyboard";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -1221,12 +1527,16 @@ import LightboxFilmstrip from "./LightboxFilmstrip.vue";
 import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
+import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
+import { SKIN_DETAIL } from "../../utils/skinDetail";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
+import { useFacePick } from "../../composables/useFacePick";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import {
   MODE_TOOLS,
   PAINT_TOOLS,
   SIZED_TOOLS,
+  extendSidesAt,
   usePaintSelection,
 } from "../../composables/usePaintSelection";
 import { cropFramings } from "../../utils/cropFramings";
@@ -1234,15 +1544,19 @@ import LightboxActionReceipt from "../widgets/LightboxActionReceipt.vue";
 import LightboxSaveAsDialog from "../widgets/LightboxSaveAsDialog.vue";
 import PluginParametersUI from "../widgets/PluginParametersUI.vue";
 import RailPicture from "../panels/RailPicture.vue";
+import Segmented from "../widgets/Segmented.vue";
+import VideoStoryboard from "../widgets/VideoStoryboard.vue";
 import { isDescriptionSentinel } from "../../utils/descriptions";
+import { videoCopyNotice } from "../../utils/videoCopy";
 import { FAVOURITE_KEY } from "../../stores/useFavouritesStore";
 import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
-  applyStackBackgroundAlpha,
+  applyStackBadgeTint,
   faceBoxColor,
   getStackColor,
   getStackColorIndexFromId,
+  getStackHue,
   toggleScore,
 } from "../../utils/utils.js";
 import {
@@ -1334,10 +1648,22 @@ const props = defineProps({
   orientationUpdate: { type: Object, default: () => ({}) },
   // Signals a "Detect faces again" landed for the named pictures (`faces`).
   facesUpdate: { type: Object, default: () => ({}) },
+  // Signals pictures were stacked, merged or unstacked in another tab or
+  // window (`stack_id`).
+  stackUpdate: { type: Object, default: () => ({}) },
+  // Signals the live stream reopened, so any of the signals above may have
+  // been missed.
+  resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
+  // The grid's own stack colour for a picture, so a stack wears the same hue
+  // here as in the grid. The grid numbers stacks by where they appear on it,
+  // which the lightbox cannot work out alone.
+  stackColorFor: { type: Function, default: null },
   showProblemIcon: { type: Boolean, default: true },
   // False from the Scrapheap, which shows no heart: click and H both go inert.
   favouritable: { type: Boolean, default: true },
+  // The Scrapheap, where the filmstrip menu's Delete is Delete forever.
+  inScrapheap: { type: Boolean, default: false },
   availablePlugins: { type: Array, default: () => [] },
   comfyuiProgress: { type: Object, default: null },
   comfyuiProgressPercent: { type: Number, default: 0 },
@@ -1354,6 +1680,10 @@ const props = defineProps({
   // The view the picture was opened from ("All Pictures", a set's name): the
   // toolbar's way back names where it goes.
   viewLabel: { type: String, default: "Back" },
+  // False in the detached Lightbox window (#3331): a window on another screen
+  // is not an overlay, so Escape, a click on the dark area and a middle click
+  // leave it up. The back button still closes it.
+  dismissable: { type: Boolean, default: true },
 });
 
 const {
@@ -1369,6 +1699,8 @@ const {
   textUpdate,
   orientationUpdate,
   facesUpdate,
+  stackUpdate,
+  resync,
   showStacks,
   showProblemIcon,
   availablePlugins,
@@ -1715,6 +2047,10 @@ const zoomAnnouncement = zoom.announcement;
 const isPanning = ref(false);
 const lastPointer = ref({ x: 0, y: 0 });
 const lightboxExpandedStackIds = ref(new Set());
+// Stacks unfolded on the reader's behalf, to show a member reached without
+// opening its stack (the stack chip's arrows, a member opened directly). They
+// stay folded as far as ← and → go, and fold again once the reader leaves.
+const lightboxAutoExpandedStackIds = new Set();
 const lightboxExpandedStackMembers = ref(new Map());
 const lightboxExpandedStackLoading = ref(new Set());
 const lightboxStackSignatures = ref(new Map());
@@ -1730,6 +2066,9 @@ const lightboxStackReloadToken = ref(0);
 // displayed card stays fresh independently: it lives in `image.value` and is
 // updated by local edits / fetchLightboxMetadata, not by this snapshot.
 const frozenAllImages = ref(null);
+// Pending id → the picture on screen when this gesture began, for Undo.
+const pendingDeletes = ref(new Map());
+const deletePreview = ref(null);
 
 // Membership source for everything that builds the navigation sequence. While
 // open, read the frozen snapshot; otherwise read live `allImages`.
@@ -1789,6 +2128,7 @@ const allImageLeaderByStackId = computed(() => {
 
 function resetLightboxStackState() {
   lightboxExpandedStackIds.value = new Set();
+  lightboxAutoExpandedStackIds.clear();
   lightboxExpandedStackMembers.value = new Map();
   lightboxExpandedStackLoading.value = new Set();
   lightboxStackSignatures.value = new Map();
@@ -1796,6 +2136,7 @@ function resetLightboxStackState() {
 }
 
 function applyInitialExpandedStackState() {
+  lightboxAutoExpandedStackIds.clear();
   const raw = Array.isArray(initialExpandedStackIds.value)
     ? initialExpandedStackIds.value
     : [];
@@ -1813,6 +2154,7 @@ function setLightboxImageById(nextId) {
     return;
   }
   const nextIdKey = String(nextId);
+  if (pendingDeletes.value.has(nextIdKey)) return;
   const currentId = image.value?.id;
   const isSameImage =
     currentId !== null &&
@@ -1867,7 +2209,8 @@ function setLightboxImageById(nextId) {
         ? { smartScore: existingSmartScore }
         : {}),
       // Preserve the locally-edited score. `target` here is the frozen navigation
-      // snapshot captured on open, so it carries the pre-edit score. Re-applying it
+      // snapshot captured on open; the score/heart write-back watcher keeps it
+      // in step, but only once the edit's own reactive flush has run. Re-applying it
       // for the same image would clobber an optimistic rating change (a 0 toggle is a
       // valid edit, hence the != null guard rather than a truthiness check).
       ...(isSameImage && existingScore != null ? { score: existingScore } : {}),
@@ -1914,7 +2257,8 @@ function setLightboxImageById(nextId) {
  * `initialImageId` move found nothing and did nothing. Its grid row is read by
  * id and slotted in after the picture the run started from, so next/prev and
  * the filmstrip agree with what is on screen; then the grid is told, so the
- * URL follows. A run's own result comes through here too (`showRunResult`),
+ * URL follows. Its stack is re-read too, so every member's count and place
+ * match what the run left (the stack chip hides while they disagree). A run's own result comes through here too (`showRunResult`),
  * which first checks the reader is still on the picture it was made from.
  */
 async function showEditResult(id, sourceId) {
@@ -1959,6 +2303,13 @@ async function showEditResult(id, sourceId) {
   }
   setLightboxImageById(idKey);
   void ensureLightboxFilmstripForImage();
+  // Stacking the result moved the rest of its stack too: the picture it was
+  // made from into a new stack, or every member to a new count and place.
+  // The snapshot still holds those rows as they were, and the stack chip
+  // stays hidden while its count and the members it finds disagree. Re-read
+  // the stack and place every member, as for a stack change from elsewhere.
+  // Always: a row already in the snapshot may predate the stacking.
+  void placeStackChangeFromElsewhere([idKey]);
   if (beforeSrc) {
     compare.value = { resultId: idKey, beforeSrc, beforeId: String(sourceId) };
     comparePosition.value = 50;
@@ -1979,7 +2330,7 @@ function showRunResult(id, sourceId, stackId) {
   const onSource = String(shown.id) === String(sourceId);
   const inItsStack =
     stackId != null && String(getPictureStackId(shown) ?? "") === String(stackId);
-  if (onSource || inItsStack) void showEditResult(id, sourceId);
+  if (onSource || inItsStack) return showEditResult(id, sourceId);
 }
 
 const emit = defineEmits([
@@ -2029,7 +2380,6 @@ const lightboxPluginParameters = ref({});
 const lockedSetsStore = useLockedSetsStore();
 const userPrefsStore = useUserPrefsStore();
 // The 2.0 checklist ticks a gesture when it is done for real (#2145).
-const whatsChanged = useWhatsChangedStore();
 const isCurrentLocked = computed(() =>
   lockedSetsStore.isLocked(image.value?.id),
 );
@@ -2376,13 +2726,38 @@ async function ensureLightboxFilmstripForImage() {
   if (!shouldExpand) return;
   const stackCount = getLightboxStackCount(image.value);
   if (stackCount <= 1) return;
-  if (!lightboxExpandedStackIds.value.has(stackId)) {
-    const nextIds = new Set(lightboxExpandedStackIds.value);
-    nextIds.add(stackId);
-    lightboxExpandedStackIds.value = nextIds;
-  }
+  unfoldStackForReader(stackId);
   await ensureLightboxStackMembersLoaded(stackId, image.value);
 }
+
+/** Unfold a folded stack to show one of its members; see the set above. */
+function unfoldStackForReader(stackId) {
+  if (lightboxExpandedStackIds.value.has(stackId)) return;
+  lightboxAutoExpandedStackIds.add(stackId);
+  lightboxExpandedStackIds.value = new Set([
+    ...lightboxExpandedStackIds.value,
+    stackId,
+  ]);
+}
+
+// Leaving a stack unfolded on the reader's behalf folds it again, so the next
+// ← or → into it lands on its cover.
+watch(
+  () => getPictureStackId(image.value),
+  (stackId, previousStackId) => {
+    if (
+      !previousStackId ||
+      stackId === previousStackId ||
+      !lightboxAutoExpandedStackIds.has(previousStackId)
+    ) {
+      return;
+    }
+    lightboxAutoExpandedStackIds.delete(previousStackId);
+    const nextIds = new Set(lightboxExpandedStackIds.value);
+    nextIds.delete(previousStackId);
+    lightboxExpandedStackIds.value = nextIds;
+  },
+);
 
 function getLightboxLocalStackMembers(stackId) {
   if (!stackId) return [];
@@ -2439,6 +2814,7 @@ function getLightboxStackCount(item) {
 
 function getLightboxStackColor(item) {
   if (!item) return null;
+  if (props.stackColorFor) return props.stackColorFor(item);
   if (typeof item.stackColor === "string" && item.stackColor) {
     return item.stackColor;
   }
@@ -2640,6 +3016,8 @@ function getLightboxStackLeaderId(stackId) {
 async function toggleFilmstripStackExpand(item) {
   const stackId = getPictureStackId(item);
   if (!stackId) return;
+  // The reader's own choice now: it stays as they leave it.
+  lightboxAutoExpandedStackIds.delete(stackId);
   if (lightboxExpandedStackIds.value.has(stackId)) {
     const currentStackId = getPictureStackId(image.value);
     if (currentStackId === stackId && image.value?.id != null) {
@@ -2648,6 +3026,7 @@ async function toggleFilmstripStackExpand(item) {
       // collapsed filmstrip; staying on it would cause ensureLightboxFilmstripForImage
       // to immediately re-expand the stack on the next allImages poll or metadata fetch.
       const leaderId = getLightboxStackLeaderId(stackId);
+      if (pendingDeletes.value.has(leaderId)) return;
       if (leaderId && leaderId !== String(image.value.id)) {
         setLightboxImageById(leaderId);
       }
@@ -2712,14 +3091,13 @@ function stepStack(direction) {
   const place = lightboxStackPlace.value;
   const stackId = getPictureStackId(image.value);
   if (!place || !stackId) return;
-  const ids = getLightboxStackOrder(stackId);
-  const targetId = ids[(place.position + direction + ids.length) % ids.length];
-  if (!lightboxExpandedStackIds.value.has(stackId)) {
-    lightboxExpandedStackIds.value = new Set([
-      ...lightboxExpandedStackIds.value,
-      stackId,
-    ]);
-  }
+  const ids = getLightboxStackOrder(stackId).filter(
+    (id) => !pendingDeletes.value.has(id),
+  );
+  const index = ids.indexOf(String(image.value.id));
+  if (index < 0) return;
+  const targetId = ids[(index + direction + ids.length) % ids.length];
+  unfoldStackForReader(stackId);
   setLightboxImageById(targetId);
 }
 
@@ -2804,7 +3182,10 @@ async function moveStackMember(pictureId, where) {
 }
 
 const filmstripImages = computed(() => {
-  return collapseLightboxStackImages(lightboxImages.value);
+  const items = collapseLightboxStackImages(lightboxImages.value);
+  return pendingDeletes.value.size
+    ? items.filter((item) => !pendingDeletes.value.has(String(item.id)))
+    : items;
 });
 
 watch(
@@ -2878,17 +3259,41 @@ async function applyAllImagesUpdate() {
   }
 }
 
+async function refreshFromAllImages() {
+  // Don't disturb the DOM while the user is actively typing - the reactive
+  // update to image.value causes a DOM patch that can blur the focused input.
+  // Set a flag so we apply the update as soon as editing finishes.
+  if (isAddingTag.value || isDescriptionEditing.value) {
+    pendingAllImagesUpdate.value = true;
+    return;
+  }
+  await applyAllImagesUpdate();
+}
+
+watch(() => allImages.value, refreshFromAllImages);
+
+// A grid streaming in writes each batch's rows into the array it already
+// handed down, so the row of the picture on screen can land without
+// `allImages` being replaced. Re-read the picture when its row turns up, as
+// the replacement would have; a move to another picture is not an arrival.
+// Opened mid-stream, the snapshot frozen on open holds only the rows loaded
+// by then, so while it lacks the picture the live list is searched too; the
+// re-read then re-freezes the snapshot with the row in it.
 watch(
-  () => allImages.value,
-  async () => {
-    // Don't disturb the DOM while the user is actively typing - the reactive
-    // update to image.value causes a DOM patch that can blur the focused input.
-    // Set a flag so we apply the update as soon as editing finishes.
-    if (isAddingTag.value || isDescriptionEditing.value) {
-      pendingAllImagesUpdate.value = true;
-      return;
-    }
-    await applyAllImagesUpdate();
+  [
+    () => (open.value ? (image.value?.id ?? null) : null),
+    () => {
+      if (!open.value || image.value?.id == null) return false;
+      const key = String(image.value.id);
+      if (allImageById.value.has(key)) return true;
+      return (Array.isArray(allImages.value) ? allImages.value : []).some(
+        (item) => item?.id != null && String(item.id) === key,
+      );
+    },
+  ],
+  ([shownId, hasRow], [shownBefore, hadRow]) => {
+    if (shownId == null || String(shownId) !== String(shownBefore)) return;
+    if (hasRow && !hadRow) void refreshFromAllImages();
   },
 );
 
@@ -2911,6 +3316,7 @@ watch(showStacks, (value) => {
     void ensureLightboxFilmstripForImage();
   } else {
     lightboxExpandedStackIds.value = new Set();
+    lightboxAutoExpandedStackIds.clear();
   }
 });
 
@@ -2932,8 +3338,9 @@ function setScore(n) {
   }
   // Score is label/curation data: a locked picture can't be re-scored.
   if (isCurrentLocked.value) return;
-  image.value.score = toggleScore(image.value.score, n);
-  emit("apply-score", image.value, image.value.score);
+  const previous = image.value.score;
+  image.value.score = toggleScore(previous, n);
+  emit("apply-score", image.value, image.value.score, previous);
 }
 
 // The owner's heart is not label data, so a locked picture can still take one.
@@ -2943,6 +3350,82 @@ function toggleFavourite() {
   emit("apply-favourite", image.value, image.value.favourite);
 }
 
+// A rating or heart changed here lives on `image.value`, a copy. Moving to
+// another picture and back rebuilds that copy from the snapshot frozen on open
+// or, for a stack member, from the members read for the filmstrip - both
+// still holding the old values, and the metadata merge lets them win (#3339).
+// So write the change back into both. Watching rather than patching in
+// setScore/toggleFavourite also carries back a refused heart's revert that
+// lands while the reader is still on the picture (one that lands after they
+// moved on mutates the old copy, which this cannot see).
+watch(
+  [
+    () => image.value?.id,
+    () => image.value?.score,
+    () => image.value?.favourite,
+  ],
+  ([id, score, favourite], [previousId] = []) => {
+    if (id == null || String(id) !== String(previousId ?? "")) return;
+    const key = String(id);
+    const patch = (item) =>
+      String(item?.id) === key &&
+      (item.score !== score || item.favourite !== favourite)
+        ? { ...item, score, favourite }
+        : item;
+    const frozen = frozenAllImages.value;
+    if (Array.isArray(frozen) && frozen.some((item) => patch(item) !== item)) {
+      frozenAllImages.value = frozen.map(patch);
+    }
+    let membersChanged = false;
+    const nextMembers = new Map();
+    for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+      const images = entry?.images;
+      if (Array.isArray(images) && images.some((m) => patch(m) !== m)) {
+        membersChanged = true;
+        nextMembers.set(stackId, { ...entry, images: images.map(patch) });
+      } else {
+        nextMembers.set(stackId, entry);
+      }
+    }
+    if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+  },
+);
+
+/**
+ * Put back a rating or heart the server refused, wherever this Lightbox holds
+ * the picture: on screen, in the frozen snapshot, in a stack's members. Only
+ * where it still shows the refused value, so a later change the reader made
+ * on top is kept. The grid calls this once the save has failed, which is
+ * often after the reader has moved on to another picture.
+ *
+ * @param {number|string} id - the picture.
+ * @param {"score"|"favourite"} field
+ * @param {*} refused - the value the save tried to store.
+ * @param {*} previous - the value to put back.
+ */
+function restoreRating(id, field, refused, previous) {
+  const key = String(id);
+  const restore = (item) =>
+    String(item?.id) === key && item[field] === refused
+      ? { ...item, [field]: previous }
+      : item;
+  if (String(image.value?.id) === key && image.value[field] === refused) {
+    image.value[field] = previous;
+  }
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(restore);
+  const nextMembers = new Map();
+  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+    nextMembers.set(
+      stackId,
+      Array.isArray(entry?.images)
+        ? { ...entry, images: entry.images.map(restore) }
+        : entry,
+    );
+  }
+  lightboxExpandedStackMembers.value = nextMembers;
+}
+
 function showPrevImage() {
   return navigateLightboxImage(-1);
 }
@@ -2950,8 +3433,21 @@ function showPrevImage() {
 function navigateLightboxImage(direction) {
   const sorted = filmstripImages.value;
   if (!image.value || !sorted.length) return;
-  const idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
+  let idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
   if (idx === -1) return;
+  // A stack unfolded only to show this member is still folded to ← and →:
+  // step from the end of its run, so the step leaves the stack.
+  const stackId = getPictureStackId(image.value);
+  if (stackId && lightboxAutoExpandedStackIds.has(stackId)) {
+    const inStack = (i) => getPictureStackId(sorted[i]) === stackId;
+    let first = idx;
+    let last = idx;
+    while (inStack(first - 1)) first -= 1;
+    while (inStack(last + 1)) last += 1;
+    // The stack is the whole strip: folded, there is nowhere to step.
+    if (first === 0 && last === sorted.length - 1) return;
+    idx = direction > 0 ? last : first;
+  }
   const nextIdx = (idx + direction + sorted.length) % sorted.length;
   setLightboxImageById(sorted[nextIdx]?.id ?? null);
 }
@@ -2976,6 +3472,8 @@ let deletedHere = [];
 
 watch(open, () => {
   deletedHere = [];
+  pendingDeletes.value = new Map();
+  deletePreview.value = null;
 });
 
 const ARRIVED_CLASSES = [
@@ -3009,6 +3507,52 @@ function pickSurvivor(list, currentId, gone) {
   return null;
 }
 
+function deleteSuccessor(list, currentId, gone) {
+  const stackId = getPictureStackId(image.value);
+  const stackList =
+    stackId && lightboxExpandedStackIds.value.has(stackId)
+      ? list.filter((item) => getPictureStackId(item) === stackId)
+      : [];
+  return (
+    pickSurvivor(stackList, currentId, gone) ??
+    pickSurvivor(list, currentId, gone)
+  );
+}
+
+// Hide pending pictures only in navigation. The frozen rows and Undo history
+// change on confirmation, so a refusal simply reveals the original rows.
+function previewDelete(ids) {
+  if (!open.value) return;
+  const gone = new Set(ids.map(String));
+  const currentId = String(image.value?.id);
+  const target = gone.has(currentId)
+    ? deleteSuccessor(filmstripImages.value, currentId, gone)
+    : null;
+  // Keep the last picture up until we know whether to close.
+  if (gone.has(currentId) && !target) return;
+  const pending = pendingDeletes.value;
+  // Show the next thumb immediately. Keep full-size media and its controls
+  // for the committed step, so rapid deletes don't compete with original
+  // downloads and a preview is distinguishable from a completed move.
+  const id = target && String(target.id);
+  const src = target && filmstripCanvasData.value.items.find(
+    (item) => String(item.id) === id,
+  )?.thumbSrc;
+  for (const id of gone) pending.set(id, currentId);
+  if (target) {
+    deletePreview.value = src ? { id, src, from: currentId } : null;
+    setLightboxImageById(target.id);
+    playArrival(target.from);
+    void ensureLightboxFilmstripForImage();
+  }
+  return () => {
+    if (target && deletePreview.value?.from === currentId) {
+      deletePreview.value = null;
+    }
+    for (const id of gone) pending.delete(id);
+  };
+}
+
 /**
  * Pictures deleted from here have left the view: drop them from the sequence
  * and step to the next one in the lightbox's order, or the previous one at the
@@ -3020,26 +3564,21 @@ function pickSurvivor(list, currentId, gone) {
 function removePictures(ids) {
   const gone = new Set((ids ?? []).map(String));
   if (!gone.size) return true;
+  filmstripPicks.value = filmstripPicks.value.filter((id) => !gone.has(id));
   const currentId = String(image.value?.id ?? "");
   // The reader may have stepped on while the delete was in flight: then the
   // picture on screen stays, and only the sequence loses the deleted one.
   const stays = !gone.has(currentId);
   const list = filmstripImages.value;
-  const stackId = getPictureStackId(image.value);
-  const stackList =
-    stackId && lightboxExpandedStackIds.value.has(stackId)
-      ? list.filter((item) => getPictureStackId(item) === stackId)
-      : [];
-  const target = stays
-    ? null
-    : (pickSurvivor(stackList, currentId, gone) ??
-      pickSurvivor(list, currentId, gone));
+  const target = stays ? null : deleteSuccessor(list, currentId, gone);
   if (!stays && !target) return false;
 
   const members = lightboxExpandedStackMembers.value;
+  const firstId = gone.values().next().value;
+  const shownId = pendingDeletes.value.get(firstId) ?? currentId;
   deletedHere.push({
     ids: gone,
-    shownId: stays ? [...gone][0] : currentId,
+    shownId: gone.has(shownId) ? shownId : firstId,
     images: lightboxImages.value,
     members,
   });
@@ -3096,8 +3635,25 @@ watch(
     if (!open.value || !entry) return;
     if (!(restore?.ids ?? []).some((id) => entry.ids.has(String(id)))) return;
     deletedHere.pop();
-    frozenAllImages.value = entry.images;
-    lightboxExpandedStackMembers.value = entry.members;
+    // The order from before the delete, with each picture that stayed as it
+    // is now: a rating or heart given since then is kept.
+    const byId = (list) =>
+      new Map((list ?? []).map((item) => [String(item?.id), item]));
+    const rows = byId(lightboxImages.value);
+    frozenAllImages.value = entry.images.map(
+      (item) => rows.get(String(item?.id)) ?? item,
+    );
+    const nextMembers = new Map();
+    for (const [stackId, members] of entry.members) {
+      const now = byId(lightboxExpandedStackMembers.value.get(stackId)?.images);
+      nextMembers.set(stackId, {
+        ...members,
+        images: (members?.images ?? []).map(
+          (m) => now.get(String(m?.id)) ?? m,
+        ),
+      });
+    }
+    lightboxExpandedStackMembers.value = nextMembers;
     const signatures = new Map(lightboxStackSignatures.value);
     for (const key of signatures.keys()) {
       signatures.set(key, getLightboxStackSignature(key));
@@ -3137,6 +3693,18 @@ function handleKeydown(e) {
   if (filmstripMenu.value) {
     if (e.key === "Escape") closeFilmstripMenu();
     return;
+  }
+  if (facePick.state.active && !isEditableElement(e.target)) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      facePick.stop();
+      return;
+    }
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.repeat) {
+      e.preventDefault();
+      facePick.confirm();
+      return;
+    }
   }
 
   // Ctrl+Enter is the Edit tab's Run wherever focus is while the tab is on
@@ -3257,8 +3825,10 @@ function handleKeydown(e) {
     }
   }
 
-  // When chrome is hidden, only Space and Escape reveal it - other keys still
-  // navigate/act but don't bring the chrome back.
+  // With the chrome hidden, Space and Escape only bring it back and the arrows
+  // step without it. Every other key is a hotkey: the chrome comes back first,
+  // then the key does its job below (T, E, S, a digit...). A key held with
+  // Ctrl, Alt or Meta is the browser's or the system's and leaves it hidden.
   if (chromeHidden.value) {
     if (e.key === " " || e.key === "Spacebar") {
       e.preventDefault();
@@ -3287,34 +3857,18 @@ function handleKeydown(e) {
       else showNextImage();
       return;
     }
-    // Escape reveals chrome (and closes draw mode if active)
     if (e.key === "Escape") {
       handleUserActivity();
       return;
     }
-    // T reveals chrome, opens the sidebar, and starts tag entry
-    if (e.key === "t" || e.key === "T") {
-      e.preventDefault();
-      handleUserActivity();
-      if (!isReadOnly.value) beginTagEntry();
-      return;
-    }
-    // E: the Edit tab, the hidden chip's key. On that tab already, E is the
-    // Eraser, which waits for the chrome like the other tool keys.
-    if (isEditKey(e) && editTabOffered.value) {
-      e.preventDefault();
-      openEditTab();
-      return;
-    }
-    // All other keys: ignore while chrome is hidden
-    return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
   }
 
   handleUserActivity();
 
   // The tag field takes its own Escape (RailTags), one layer per press.
   if (isDescriptionEditing.value || isAddingTag.value) {
-    if (e.key === "Escape" && isDescriptionEditing.value) {
+    if (e.key === "Escape" && isDescriptionEditing.value && !isImeKey(e)) {
       descriptionPanelRef.value?.cancelEditDescription();
     }
     return;
@@ -3335,7 +3889,7 @@ function handleKeydown(e) {
         // Nothing is typed into a slider or a checkbox: a Refine slider
         // just let go of must not stop Escape clearing the selection.
         target.blur();
-      } else if (target.closest(".edit-pane") && !e.isComposing) {
+      } else if (target.closest(".edit-pane") && !isImeKey(e)) {
         // A text field in the Edit tab (the instruction box) lets go on Escape
         // and nothing more: the next Escape carries on down the order below.
         e.preventDefault();
@@ -3400,8 +3954,12 @@ function handleKeydown(e) {
     } else if (paintActive.value && paint.tool.value) {
       // The tool goes down before anything closes.
       paint.setTool(null);
-    } else if (paintActive.value && paint.hasSelection.value) {
-      // The selection goes first; the next Escape closes the lightbox.
+    } else if (
+      paintActive.value &&
+      (paint.hasSelection.value || paint.hasExtension.value)
+    ) {
+      // The selection or extension goes first; the next Escape closes the
+      // lightbox.
       paint.clear();
     } else if (filmstripPicks.value.length) {
       filmstripPicks.value = [];
@@ -3413,7 +3971,7 @@ function handleKeydown(e) {
       // The Faces panel, not the lightbox, wherever focus was left.
       namingFaces.value = false;
       railPictureRef.value?.focusPencil();
-    } else {
+    } else if (props.dismissable) {
       emit("close");
     }
   } else if (["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key)) {
@@ -3504,6 +4062,11 @@ function handleKeydown(e) {
 
 const isMobile = ref(false);
 const MOBILE_BREAKPOINT = 900;
+// The rail (and its toggle) goes only below the desktop app's smallest window
+// (800 px), so a small desktop window keeps its inspector. Lightbox.css drops
+// the rail at the same width.
+const railDropped = ref(false);
+const RAIL_BREAKPOINT = 720;
 // Teleport target, found on mount (see `onMounted`); null in a test that
 // mounts the lightbox on its own, which then draws it in place.
 const lightboxHost = ref(null);
@@ -3519,6 +4082,7 @@ let lastTouchEndTime = 0;
 function updateViewportMetrics() {
   if (typeof window !== "undefined") {
     isMobile.value = window.innerWidth <= MOBILE_BREAKPOINT;
+    railDropped.value = window.innerWidth <= RAIL_BREAKPOINT;
   }
 }
 
@@ -3595,8 +4159,7 @@ function handleMiddleClick(event) {
   if (middleClickKept(event)) return;
   if (menuWasOpenOnPointerDown) return;
   event.preventDefault();
-  whatsChanged.tick("close");
-  emit("close");
+  if (props.dismissable) emit("close");
 }
 
 // ── Media context menu (right-click / keyboard) ────────────────────────────
@@ -3728,8 +4291,7 @@ function handleLightboxClick(event) {
   // Ahead of the chrome branches: the dark area closes whether the chrome is
   // shown or hidden.
   if (isDarkAreaClick(event, target)) {
-    whatsChanged.tick("close");
-    emit("close");
+    if (props.dismissable) emit("close");
     return;
   }
   if (chromeHidden.value) {
@@ -3750,10 +4312,11 @@ function handleLightboxClick(event) {
     handleUserActivity();
     return;
   }
-  // The Edit tab's tools live in the chrome. While they are out, any click
-  // that gets past the paint input layer (a press with no tool held, a stroke
-  // the layer did not take) must not hide the toolbox mid-edit; Space still can.
-  if (paintActive.value) {
+  // The Edit tab's tools live in the chrome. While a tool is in hand, a click
+  // that gets past the paint input layer (a stroke the layer did not take)
+  // must not hide the toolbox mid-edit; Space still can. With no tool held a
+  // click hides the chrome as on any other tab (#3776).
+  if (paintActive.value && paint.tool.value) {
     handleUserActivity();
     return;
   }
@@ -3791,7 +4354,7 @@ function isEditKey(e) {
  * `display: none` - opening the tab there would arm the Paint layer over the
  * picture with no toolbox in sight. */
 const editTabOffered = computed(
-  () => editTabShown.value && !paintActive.value && !isMobile.value,
+  () => editTabShown.value && !paintActive.value && !railDropped.value,
 );
 
 /** E and the canvas's Edit chip: the Edit tab, in a pane opened for it if the
@@ -3812,7 +4375,7 @@ function toggleSidebar() {
 }
 
 const edgeTabShown = computed(
-  () => !!image.value && !inspectorShown.value && !isMobile.value,
+  () => !!image.value && !inspectorShown.value && !railDropped.value,
 );
 /** What the closed inspector's edge tab names: the tab it reopens on. */
 const edgeTabLabel = computed(
@@ -3855,6 +4418,7 @@ function stagePadding() {
 /** Z and the toolbar button: toggle between the snap stops, fit ↔ 100%,
  * centre-anchored. */
 function toggleZoomSnap() {
+  if (extendView.value) return;
   zoom.toggleSnap();
 }
 
@@ -3865,6 +4429,7 @@ function onCanvasDblClick(event) {
   if (target instanceof HTMLElement && target.closest(".lightbox-nav")) {
     return;
   }
+  if (extendView.value) return;
   zoom.toggleSnap(canvasCursorFromEvent(event));
 }
 
@@ -3937,10 +4502,11 @@ function handleMediaDragStart(event) {
 }
 
 /** The canvas wheel. Ctrl/Meta+wheel always zooms (a trackpad pinch arrives
- * as Ctrl+wheel), Shift+wheel always browses, painting always zooms, and the
- * plain wheel follows the user's "Mouse wheel in the viewer" setting. Zoom is
- * the shared continuous cursor-anchored model: exponential in the normalized
- * delta, the point under the pointer stays put, wheel-out clamps at fit. */
+ * as Ctrl+wheel), Shift+wheel or Alt+wheel always browses, painting always
+ * zooms, and the plain wheel follows the user's "Mouse wheel in the viewer"
+ * setting. Zoom is the shared continuous cursor-anchored model: exponential in
+ * the normalized delta, the point under the pointer stays put, wheel-out
+ * clamps at fit. */
 function onCanvasWheel(event) {
   if (!open.value) return;
   handleUserActivity();
@@ -3948,12 +4514,14 @@ function onCanvasWheel(event) {
     !event.ctrlKey &&
     !event.metaKey &&
     (event.shiftKey ||
+      event.altKey ||
       (!paintActive.value && userPrefsStore.viewerWheelAction === "browse"));
-  whatsChanged.tick("wheel");
   if (browse) {
     wheelBrowse(event);
     return;
   }
+  // Extend holds the view at its own fit, so the frame stays in sight.
+  if (extendView.value) return;
   zoom.wheelZoom(event, canvasCursorFromEvent(event));
 }
 
@@ -3991,8 +4559,11 @@ function wheelBrowse(event) {
 // already renders the fitted image, so the CSS scale is scale/fitScale.
 const mediaTransformStyle = computed(() => {
   const { x, y } = zoom.offset.value;
+  const view = extendView.value;
   return {
-    transform: `translate(${x}px, ${y}px) scale(${zoom.transformScale.value})`,
+    transform: view
+      ? `translate(${x + view.x}px, ${y + view.y}px) scale(${mediaScale.value})`
+      : `translate(${x}px, ${y}px) scale(${zoom.transformScale.value})`,
   };
 });
 
@@ -4012,8 +4583,8 @@ const zoomButtonTitle = computed(() => {
     : `Zoom ${pct} - click to fit (Z)`;
 });
 
-// The filmstrip scrolls on its own, natively, as the grid does: the wheel and
-// a trackpad move it by the pixel, and clicking a thumb leaves it where it is,
+// The filmstrip scrolls on its own, natively, as the grid does: the wheel, a
+// trackpad and a mouse drag move it by the pixel, and clicking a thumb leaves it where it is,
 // so the second thumb stays second. It follows the picture on screen only when
 // that picture would leave view (LightboxFilmstrip `reveal`), and every open
 // starts centred, even on the picture it was closed on.
@@ -4021,10 +4592,10 @@ const zoomButtonTitle = computed(() => {
 // A band under the stage (#2163): each thumb as tall as the band allows and as
 // wide as its picture's own shape, clamped so a panorama does not fill the
 // strip and a sliver can still be hit.
-const FILMSTRIP_THUMB_H = 56; // LightboxFilmstrip's --filmstrip-thumb-h
+const FILMSTRIP_THUMB_H = 96; // LightboxFilmstrip's --filmstrip-thumb-h
 const FILMSTRIP_GAP = 2;
-const FILMSTRIP_MIN_W = 24;
-const FILMSTRIP_MAX_W = 140;
+const FILMSTRIP_MIN_W = 40;
+const FILMSTRIP_MAX_W = 240;
 const FILMSTRIP_RENDER_BUFFER = 20;
 // The thumbs in view, as the strip last reported them.
 const filmstripVisible = ref({ first: 0, last: 0 });
@@ -4095,6 +4666,19 @@ watch(open, (value) => {
   revealInFilmstrip();
 });
 
+// Picture id -> the batch read's thumbnail URL, for filmstrip items that came
+// without one (stack members read here, rows the grid has not drawn); null
+// while the read is out. The read's `?v=` moves when a thumbnail is rebuilt,
+// which a plain URL the browser keeps for an hour would not show.
+const filmstripThumbs = ref(new Map());
+
+// A picture whose thumbnail was rebuilt while this Lightbox stays open (the
+// detached window never closes it): its cached URL goes, so the next draw
+// reads the new `?v=`.
+function forgetFilmstripThumbs(ids) {
+  for (const id of ids ?? []) filmstripThumbs.value.delete(String(id));
+}
+
 const filmstripCanvasData = computed(() => {
   const images = filmstripImages.value;
   const safeCurrentIndex = filmstripCurrentIndex.value ?? -1;
@@ -4128,30 +4712,29 @@ const filmstripCanvasData = computed(() => {
 
     // Pre-compute all display fields for LightboxFilmstrip
     const thumbSrc = (() => {
-      if (item.thumbnail) {
-        const thumbnail = String(item.thumbnail);
-        if (!thumbnail) return "";
-        if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
-        if (thumbnail.startsWith("/")) {
-          return appendShareToken(
-            backendUrl.value ? `${backendUrl.value}${thumbnail}` : thumbnail,
-          );
-        }
-        return appendShareToken(thumbnail);
-      }
-      if (item.id != null && backendUrl.value) {
+      const thumbnail = String(
+        item.thumbnail || filmstripThumbs.value.get(String(item.id)) || "",
+      );
+      if (!thumbnail) return "";
+      if (thumbnail.startsWith("http")) return appendShareToken(thumbnail);
+      if (thumbnail.startsWith("/")) {
         return appendShareToken(
-          `${backendUrl.value}/pictures/thumbnails/${item.id}.webp`,
+          backendUrl.value ? `${backendUrl.value}${thumbnail}` : thumbnail,
         );
       }
-      return "";
+      return appendShareToken(thumbnail);
     })();
+    // Drawn as the grid draws it: the open band in the grid's mat colour and
+    // the badge glyph in its badge tint, both from the stack's hue alone.
     const stackColor = getLightboxStackColor(item);
-    const stackTileStyle = (() => {
-      if (!isStackExpanded) return {};
-      const color = applyStackBackgroundAlpha(stackColor);
-      return color ? { "--filmstrip-stack-bg": color } : {};
-    })();
+    const stackHue = getStackHue(stackColor);
+    const stackTint = applyStackBadgeTint(stackColor);
+    const stackTileStyle =
+      isStackExpanded && stackHue !== null
+        ? {
+            "--filmstrip-stack-bg": `hsl(${stackHue} var(--stack-mat-saturation) var(--stack-mat-lightness))`,
+          }
+        : {};
 
     return {
       ...item,
@@ -4179,7 +4762,7 @@ const filmstripCanvasData = computed(() => {
           : [];
         return tags.length ? `Penalised tags: ${tags.join(", ")}` : "";
       })(),
-      stackIconStyle: stackColor ? { color: stackColor } : {},
+      stackIconStyle: stackTint ? { color: stackTint } : {},
       stackTileStyle,
     };
   });
@@ -4188,6 +4771,42 @@ const filmstripCanvasData = computed(() => {
 });
 
 const filmstripCanvasWindow = computed(() => filmstripCanvasData.value.items);
+
+watch(
+  () => (open.value ? filmstripCanvasWindow.value : null),
+  (items) => {
+    if (!items) {
+      // A fresh map per open: the next open reads current versions, and a read
+      // still out lands in a map nothing draws from.
+      filmstripThumbs.value = new Map();
+      return;
+    }
+    const thumbs = filmstripThumbs.value;
+    const ids = [
+      ...new Set(
+        items
+          .filter((item) => !item.thumbnail && item.id != null)
+          .map((item) => String(item.id)),
+      ),
+    ].filter((id) => !thumbs.has(id));
+    if (!ids.length) return;
+    for (const id of ids) thumbs.set(id, null);
+    getThumbnails(ids)
+      .catch((e) => {
+        console.warn("Couldn't read the filmstrip thumbnails", ids, e);
+        return {};
+      })
+      .then((answer) => {
+        // An id the read has no URL for keeps the plain one.
+        for (const id of ids) {
+          thumbs.set(
+            id,
+            answer[id]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`,
+          );
+        }
+      });
+  },
+);
 
 // ── Boxes on demand ────────────────────────────────────────────────────────
 //
@@ -4353,11 +4972,65 @@ const lightboxCanvasRef = ref(null);
 const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
 const videoError = ref(null); // set to MediaError when browser can't play the video
+
+// On a video the filmstrip's band shows the clip's frames instead (#2147),
+// one switch away from the set's pictures. The choice holds while the
+// lightbox steps: pictures always show the filmstrip, videos what was last
+// chosen. A clip whose storyboard cannot be made keeps the filmstrip.
+const BAND_PICTURES = {
+  id: "pictures",
+  label: "Pictures in this view",
+  icon: "image-multiple",
+};
+const BAND_CLIP = { id: "clip", label: "Frames of this clip", icon: "movie" };
+const bandShows = ref("clip");
+const storyboardMissingId = ref(null);
+const storyboardShown = computed(
+  () =>
+    Boolean(image.value?.id) &&
+    isSupportedVideoFile(getLightboxFormat(image.value)) &&
+    storyboardMissingId.value !== image.value.id,
+);
+// The thumbnail's cache-buster, so a rewritten file's frames are fetched anew.
+const storyboardSrc = computed(() => {
+  const version = String(image.value?.thumbnail || "").match(/[?&]v=([^&]+)/);
+  return pictureStoryboardUrl(image.value?.id, {
+    version: version ? decodeURIComponent(version[1]) : undefined,
+  });
+});
+
+const bandOptions = computed(() => [
+  BAND_PICTURES,
+  ...(storyboardShown.value ? [BAND_CLIP] : []),
+]);
+/** What the band shows now: the choice, where this picture offers it. */
+const band = computed({
+  get: () => {
+    if (bandShows.value === "clip" && storyboardShown.value) return "clip";
+    return "pictures";
+  },
+  set: (value) => {
+    bandShows.value = value;
+  },
+});
+
+// Back on the pictures, show where this one sits: the strip was hidden, so
+// nothing revealed it while the lightbox stepped.
+watch(
+  () => band.value !== "pictures",
+  (other) => {
+    if (other) return;
+    nextTick(() => {
+      const idx = filmstripCurrentIndex.value;
+      if (idx !== undefined) filmstripRef.value?.reveal?.(idx, { centre: true });
+    });
+  },
+);
 // Derive the video src from id + format only - deliberately excludes pixel_sha
 // so the URL stays stable across metadata merges (which would otherwise abort
 // the in-progress download). Returns '' while format is not yet known, which
 // also keeps the <video> element from being created prematurely via v-if.
-const videoSrc = computed(() => {
+const originalVideoSrc = computed(() => {
   const id = image.value?.id;
   const fmt = image.value?.format;
   if (!id || !fmt || !isSupportedVideoFile(`file.${fmt}`)) return "";
@@ -4365,6 +5038,105 @@ const videoSrc = computed(() => {
     `${backendUrl.value}/pictures/${id}.${fmt.toLowerCase()}`,
   );
 });
+const videoSrc = computed(() =>
+  originalVideoSrc.value && videoCopy.value?.state === "ready"
+    ? pictureVideoCopyUrl(image.value.id)
+    : originalVideoSrc.value,
+);
+
+// ── Playable copies and the waveform (#2807) ──────────────────────────────
+// The browser says it cannot play the original (MEDIA_ERR_SRC_NOT_SUPPORTED)
+// and only then is a copy asked for: made at once when it is quick, offered
+// with its estimate when not, polled while it is made. The copy carries on on
+// the server when the lightbox steps away; coming back asks again and is told
+// `preparing` or `ready`. A copy that will not play either ends at the plain
+// box: it never asks again.
+const COPY_POLL_MS = 2000;
+const videoCopy = ref(null);
+const videoErrorRef = ref(null);
+const videoDownloadRef = ref(null);
+const copyNotice = computed(() => videoCopyNotice(videoCopy.value));
+// Bumped whenever the clip's copy is no longer this lightbox's business
+// (stepped away, closed, asked afresh), so a late answer or tick is dropped.
+let copyRun = 0;
+let copyPollTimer = 0;
+
+function stopVideoCopy() {
+  copyRun += 1;
+  window.clearTimeout(copyPollTimer);
+  copyPollTimer = 0;
+  videoCopy.value = null;
+}
+
+async function askForCopy(confirm) {
+  const id = image.value?.id;
+  if (!id) return;
+  stopVideoCopy();
+  const run = copyRun;
+  videoCopy.value = { state: "asking" };
+  // The offer's button goes with the offer: keep the keyboard in the box.
+  if (confirm) nextTick(() => videoDownloadRef.value?.focus?.());
+  await settleVideoCopy(id, run, () =>
+    requestVideoCopy(id, { confirm }).catch((err) => {
+      // A read-only share token may not start a copy (the POST is refused),
+      // but it may watch one that exists or is being made.
+      if (err?.response?.status !== 403) throw err;
+      return fetchVideoCopyStatus(id);
+    }),
+  );
+}
+
+async function settleVideoCopy(id, run, read) {
+  let status;
+  try {
+    status = await read();
+  } catch (err) {
+    console.warn(`Could not get a playable copy of picture ${id}`, err);
+    status = { state: "failed" };
+  }
+  if (run !== copyRun) return;
+  videoCopy.value = status;
+  if (status?.state === "ready") {
+    // The box goes and the <video> comes back on the copy; focus that was in
+    // the box moves to the stage holding it rather than dropping to the page.
+    const hadFocus = videoErrorRef.value?.contains(document.activeElement);
+    videoError.value = null;
+    if (hadFocus) nextTick(() => lightboxCanvasRef.value?.focus());
+  } else if (status?.state === "preparing") {
+    copyPollTimer = window.setTimeout(
+      () => settleVideoCopy(id, run, () => fetchVideoCopyStatus(id)),
+      COPY_POLL_MS,
+    );
+  }
+}
+
+function downloadOriginalVideo() {
+  const link = document.createElement("a");
+  link.href = originalVideoSrc.value;
+  link.download = "";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+// Any answer but a 200 with peaks means no lane: never an error state.
+const waveform = ref(null);
+watch(
+  () => storyboardShown.value && image.value?.id,
+  async (id) => {
+    waveform.value = null;
+    if (!id) return;
+    try {
+      const data = await fetchWaveform(id);
+      if (image.value?.id === id && data?.peaks?.length) waveform.value = data;
+    } catch (err) {
+      console.info(
+        `No waveform for picture ${id} (${err?.response?.status ?? err})`,
+      );
+    }
+  },
+  { immediate: true },
+);
 // A cold overlay route initially knows only the picture id. An extension-less
 // `/pictures/{id}` is the JSON detail endpoint, not media: mounting it as an
 // <img> yields a successful HTTP response followed by a decode error. Wait for
@@ -4422,6 +5194,124 @@ const fullImageSrc = computed(() => {
   }
   return buildFullImageSrc(image.value);
 });
+
+// How long the outgoing picture stays up while the next one loads (#3774).
+// ponytail: one flat ceiling; past it the new picture shows as it streams in.
+const LIGHTBOX_SWAP_WAIT_MS = 2000;
+
+// The URL the <img> shows. Stepping to the next picture used to swap the keyed
+// <img> at once, so the stage stood empty until the new file arrived and
+// decoded. Now the picture on screen stays until the next one is decoded, and
+// the two change in one frame. With nothing decoded on screen (first open,
+// after a video, a broken or half-loaded picture) there is nothing to hold, so
+// the new URL goes in at once and streams in as before.
+const shownImageSrc = ref("");
+// Picture to video: the picture stays up, the video hidden behind it, until
+// the video has its first frame (`loadeddata`), fails, or the ceiling passes.
+const heldImageSrc = ref("");
+let videoHoldTimer = null;
+function releaseVideoHold() {
+  clearTimeout(videoHoldTimer);
+  videoHoldTimer = null;
+  if (!heldImageSrc.value) return;
+  heldImageSrc.value = "";
+  // The video was measured hidden; measure it where it now stands.
+  scheduleLightboxDimsUpdate();
+}
+watch(
+  fullImageSrc,
+  (src) => {
+    const el = imgRef.value;
+    const decoded = Boolean(el?.complete && el.naturalWidth);
+    if (!src && decoded && videoSrc.value) {
+      clearTimeout(videoHoldTimer);
+      heldImageSrc.value = el.getAttribute("src");
+      videoHoldTimer = setTimeout(releaseVideoHold, LIGHTBOX_SWAP_WAIT_MS);
+    } else if (src) {
+      releaseVideoHold();
+    }
+    if (!src || !decoded) {
+      shownImageSrc.value = src;
+      return;
+    }
+    if (src === shownImageSrc.value) return;
+    void preloadBitmap(src, LIGHTBOX_SWAP_WAIT_MS).then(() => {
+      // Overtaken: the reader stepped on again meanwhile.
+      if (fullImageSrc.value === src) shownImageSrc.value = src;
+    });
+  },
+  { immediate: true },
+);
+// Closed during a hold: the next open must not mount the outgoing URL.
+watch(open, (isOpen) => {
+  if (isOpen) return;
+  shownImageSrc.value = fullImageSrc.value;
+  releaseHolds();
+});
+
+// Leaving a video (to a picture or another video): its element goes or is
+// emptied, so its last frame is copied onto a canvas first and stays up, the
+// incoming media hidden behind it, until that media loads, fails, or the
+// ceiling passes. Copying is a GPU blit; no encoding, and a cross-origin video
+// only taints the canvas, which is never read back.
+const heldFrame = shallowRef(null);
+let frameHoldTimer = null;
+let paintedFrame = null;
+function releaseFrameHold() {
+  clearTimeout(frameHoldTimer);
+  frameHoldTimer = null;
+  if (!heldFrame.value) return;
+  heldFrame.value = null;
+  paintedFrame = null;
+  scheduleLightboxDimsUpdate();
+}
+function releaseHolds() {
+  releaseVideoHold();
+  releaseFrameHold();
+}
+function captureVideoFrame(el) {
+  if (!el || el.readyState < 2 || !el.videoWidth || !el.videoHeight) {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = el.videoWidth;
+  canvas.height = el.videoHeight;
+  try {
+    canvas.getContext("2d").drawImage(el, 0, 0);
+  } catch (err) {
+    console.warn(
+      "Could not copy the video's last frame; the stage is empty until the next picture loads",
+      err,
+    );
+    return null;
+  }
+  return canvas;
+}
+watch(videoSrc, (src, previousSrc) => {
+  // A close empties the video too; nothing is held for the next open.
+  if (!previousSrc || !open.value) return;
+  const frame = captureVideoFrame(videoRef.value);
+  if (!frame) return;
+  clearTimeout(frameHoldTimer);
+  paintedFrame = null;
+  heldFrame.value = frame;
+  frameHoldTimer = setTimeout(releaseFrameHold, LIGHTBOX_SWAP_WAIT_MS);
+});
+function paintHeldFrame(el) {
+  if (!el || !heldFrame.value || paintedFrame === heldFrame.value) return;
+  try {
+    el.getContext("2d").drawImage(heldFrame.value, 0, 0);
+    paintedFrame = heldFrame.value;
+  } catch (err) {
+    console.warn("Could not draw the held video frame", err);
+  }
+}
+
+/** The <img> only once it shows the open picture, never the outgoing one. */
+function openPictureImgEl() {
+  const el = imgRef.value;
+  return el && el.getAttribute("src") === fullImageSrc.value ? el : null;
+}
 const lightboxDims = ref({
   width: 1,
   height: 1,
@@ -4457,7 +5347,7 @@ function getDrawPoint(event) {
   // The bounding rect is the TRANSFORMED box (pan + continuous scale), while
   // dims are layout-space, so the cursor divides through the CSS scale before
   // the layout-space mapping. At fit the scale is 1 and this is a no-op.
-  const cssScale = zoom.transformScale.value || 1;
+  const cssScale = mediaScale.value || 1;
   const localX = (event.clientX - rect.left) / cssScale - (dims.offsetX || 0);
   const localY = (event.clientY - rect.top) / cssScale - (dims.offsetY || 0);
   const clampedX = clamp(localX, 0, dims.width);
@@ -4584,6 +5474,190 @@ const paintActive = computed(
   () =>
     editTabShown.value && inspectorShown.value && sidebarTab.value === "edit",
 );
+// ── Detail face: pick a face, then the Run popup on the face detailer ─────
+const facePick = useFacePick({
+  pictureId: computed(() => image.value?.id ?? null),
+  pictureUrl: fullImageSrc,
+  runDialogStore,
+});
+const detailFaceBlocked = computed(
+  () =>
+    !image.value ||
+    isSupportedVideoFile(getLightboxFormat(image.value)) ||
+    paint.hasSelection.value,
+);
+const detailFaceTitle = computed(() => {
+  if (image.value && isSupportedVideoFile(getLightboxFormat(image.value))) {
+    return "Detail face works on still pictures";
+  }
+  if (paint.hasSelection.value) return SELECTION_BLOCKS_REASON;
+  return facePick.state.active
+    ? "Stop picking a face"
+    : "Redraw a face with its person's LoRA, keeping its expression";
+});
+const facePickBarText = computed(() => {
+  const face = facePick.picked.value;
+  if (facePick.state.loading) return "Finding the faces…";
+  if (!face) return facePick.confirmReason.value;
+  const who = facePick.nameOf(face);
+  const whose = who ? `${who}'s face` : "This face";
+  return facePick.state.faces.length > 1
+    ? `${whose} · click another face to switch`
+    : whose;
+});
+function toggleFacePick() {
+  // One mode at a time: the paint tools are put down, as Crop puts them down.
+  if (!facePick.state.active) paint.setTool(null);
+  facePick.toggle();
+}
+/** A face's box on the media, in the space the face overlays use. */
+function facePickBoxStyle(face) {
+  const { width, height } = facePick.state;
+  const dims = lightboxDims.value;
+  if (!width || !height || !dims?.naturalWidth) return { display: "none" };
+  // The detail boxes are in the picture as shown; the overlay maps pixels of
+  // the natural size, which is the same picture at another scale.
+  const sx = dims.naturalWidth / width;
+  const sy = dims.naturalHeight / height;
+  const [x1, y1, x2, y2] = face.bbox;
+  const { left, top, width: w, height: h, display } = getOverlayBoxStyle(
+    [x1 * sx, y1 * sy, x2 * sx, y2 * sy],
+    "",
+  );
+  return { left, top, width: w, height: h, display };
+}
+// Another picture, or the Edit tab off screen, puts the mode down.
+watch(
+  () => [image.value?.id, paintActive.value],
+  () => {
+    if (facePick.state.active) facePick.stop();
+  },
+);
+watch(
+  () => paint.tool.value,
+  (tool) => {
+    if (tool && facePick.state.active) facePick.stop();
+  },
+);
+watch(
+  () => runDialogStore.facePickAgain,
+  () => {
+    if (paintActive.value) toggleFacePick();
+  },
+);
+// ── Extend: the view holds the extended canvas ─────────────────────────────
+// The layout already fits the picture to the stage, so the canvas is fitted
+// by scaling the media down: the picture at EXTEND_FIT of the stage with
+// nothing added, the extended canvas at EXTEND_FIT of it as it grows, centred.
+// Refitted when a drag ends, never during one: a refit moves the edge under
+// the pointer, and the next move would read that as more drag.
+const EXTEND_FIT = 0.6;
+// How near an edge, in screen pixels, a press takes hold of it.
+const EXTEND_GRAB_PX = 12;
+const extendFitted = ref(null);
+const extendView = computed(() =>
+  paintActive.value && paint.extending.value ? extendFitted.value : null,
+);
+/** The CSS scale the media is drawn at: the zoom's, or Extend's. */
+const mediaScale = computed(
+  () => extendView.value?.scale ?? zoom.transformScale.value,
+);
+// The sides under the pointer with Extend in hand, as `left,top`.
+const extendHot = ref("");
+const extendCursor = computed(() => {
+  const hot = extendHot.value;
+  if (hot === "left,top" || hot === "right,bottom") return "nwse";
+  if (hot === "right,top" || hot === "left,bottom") return "nesw";
+  return hot === "left" || hot === "right" ? "ew" : "ns";
+});
+
+function fitExtendView() {
+  const canvas = lightboxCanvasRef.value;
+  const pad = stagePadding();
+  const stageWidth = (canvas?.clientWidth || 0) - pad.x;
+  const stageHeight = (canvas?.clientHeight || 0) - pad.y;
+  const { width, height, naturalWidth, naturalHeight } = lightboxDims.value;
+  if (stageWidth <= 1 || stageHeight <= 1 || !(naturalWidth > 1)) {
+    extendFitted.value = null;
+    return;
+  }
+  const { left, top, right, bottom } = paint.extension;
+  // The new area in layout pixels, where the picture is `width` wide.
+  const l = (left * width) / naturalWidth;
+  const r = (right * width) / naturalWidth;
+  const t = (top * height) / naturalHeight;
+  const b = (bottom * height) / naturalHeight;
+  const scale =
+    EXTEND_FIT *
+    Math.min(stageWidth / (width + l + r), stageHeight / (height + t + b));
+  extendFitted.value = {
+    scale,
+    x: ((l - r) / 2) * scale,
+    y: ((t - b) / 2) * scale,
+  };
+}
+
+watch(
+  [
+    () => paintActive.value && paint.extending.value,
+    () => paint.draft.value?.tool === "extend",
+    () => [paint.extension.left, paint.extension.top],
+    () => [paint.extension.right, paint.extension.bottom],
+    () => [lightboxDims.value.width, lightboxDims.value.height],
+  ],
+  ([on, dragging]) => {
+    if (!on) {
+      extendHot.value = "";
+      return;
+    }
+    if (dragging) return;
+    // Out of any zoom first: the view is Extend's own fit.
+    if (!zoom.atFit.value) zoom.snapTo(zoom.fitScale.value);
+    fitExtendView();
+  },
+  { immediate: true },
+);
+
+// A stage resize along the axis the bare picture is not fitted by leaves its
+// layout size, and so the watch above, unchanged, while the extended canvas's
+// fit has changed: refit on the stage's own size too, between drags.
+let extendStageObserver = null;
+watch(
+  () =>
+    paintActive.value && paint.extending.value ? lightboxCanvasRef.value : null,
+  (canvas) => {
+    extendStageObserver?.disconnect();
+    extendStageObserver = null;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    extendStageObserver = new ResizeObserver(() => {
+      if (paint.draft.value?.tool !== "extend") fitExtendView();
+    });
+    extendStageObserver.observe(canvas);
+  },
+);
+onUnmounted(() => extendStageObserver?.disconnect());
+
+/** A press point in fractions of the picture, past its edges too. */
+function extendPoint(event) {
+  if (!lightboxReady.value) return null;
+  const rect = mediaInnerRef.value?.getBoundingClientRect();
+  if (!rect) return null;
+  const dims = lightboxDims.value;
+  const cssScale = mediaScale.value || 1;
+  const x = (event.clientX - rect.left) / cssScale - (dims.offsetX || 0);
+  const y = (event.clientY - rect.top) / cssScale - (dims.offsetY || 0);
+  return { x: x / dims.width, y: y / dims.height };
+}
+
+function extendTolerance() {
+  const { width, height } = lightboxDims.value;
+  const scale = mediaScale.value || 1;
+  return {
+    x: EXTEND_GRAB_PX / (width * scale),
+    y: EXTEND_GRAB_PX / (height * scale),
+  };
+}
+
 // The floating options strip, for the tools whose options act on the picture.
 const paintOptionsShown = computed(
   () => MODE_TOOLS.has(paint.tool.value) || paint.tool.value === "crop",
@@ -4645,16 +5719,44 @@ function releasePaintPointer(event) {
 
 function onPaintStart(event) {
   if (event.button !== 0) return;
-  const at = paintPoint(event);
+  const extending = paint.tool.value === "extend";
+  const at = extending ? extendPoint(event) : paintPoint(event);
   if (!at) return;
-  paint.begin(at, { shift: event.shiftKey, alt: event.altKey });
+  paint.begin(at, {
+    shift: event.shiftKey,
+    alt: event.altKey,
+    tolerance: extending ? extendTolerance() : undefined,
+  });
   event.currentTarget?.setPointerCapture?.(event.pointerId);
 }
 
 function onPaintMove(event) {
+  if (paint.tool.value === "extend") {
+    const at = extendPoint(event);
+    if (!at) return;
+    if (paint.draft.value) {
+      paint.move(at);
+    } else {
+      extendHot.value = extendSidesAt(
+        at,
+        paint.extension,
+        {
+          width: lightboxDims.value.naturalWidth,
+          height: lightboxDims.value.naturalHeight,
+        },
+        extendTolerance(),
+      ).join(",");
+    }
+    return;
+  }
   if (!paint.draft.value) return;
   const at = paintPoint(event);
   if (at) paint.move(at);
+}
+
+/** Off the stage, no handle is under the pointer any more. */
+function onPaintLeave() {
+  if (!paint.draft.value) extendHot.value = "";
 }
 
 function onPaintEnd(event) {
@@ -4814,61 +5916,184 @@ watch(
   { immediate: true },
 );
 
-// ── Filmstrip picks: Ctrl/Cmd-click, for Compare ─────────────────────────
-// Ids, in the order picked, two at most: a third pick drops the oldest. The
-// first Ctrl-click picks the picture on screen too, so one Ctrl-click on
-// another thumb makes a pair.
+// ── Filmstrip picks: Ctrl/Cmd-click, Shift-click ─────────────────────────
+// Ids, in the order picked, as many as the reader picks. The picture on
+// screen is never picked for them: Compare with one pick lays the picture on
+// screen under it, so a Delete of the picks never takes it unasked. Only a
+// Shift-click run that starts on it takes it, as the reader asked.
 const filmstripPicks = ref([]);
 
 function onFilmstripPick(item) {
   const id = item?.id == null ? "" : String(item.id);
   if (!id) return;
-  let picks = filmstripPicks.value;
-  const current = image.value?.id == null ? "" : String(image.value.id);
-  if (!picks.length && current && current !== id) picks = [current];
+  const picks = filmstripPicks.value;
   filmstripPicks.value = picks.includes(id)
     ? picks.filter((pick) => pick !== id)
-    : [...picks, id].slice(-2);
+    : [...picks, id];
 }
 
-const filmstripCompareReason = computed(() => {
-  if (filmstripPicks.value.length !== 2) {
-    return "Ctrl-click a picture in the filmstrip to compare it with this one";
+// Shift-click adds the run of thumbs from the last pick, or from the picture
+// on screen when nothing is picked, up to this one. They are added in the
+// direction of the run, so the thumb clicked is the last pick and the next
+// Shift-click carries on from it.
+function onFilmstripPickRange(item) {
+  const id = item?.id == null ? "" : String(item.id);
+  if (!id) return;
+  const picks = filmstripPicks.value;
+  const anchor = picks.length
+    ? picks[picks.length - 1]
+    : String(image.value?.id ?? "");
+  const order = filmstripIndexById.value;
+  const from = order.get(anchor);
+  const to = order.get(id);
+  if (from == null || to == null) {
+    if (!picks.includes(id)) filmstripPicks.value = [...picks, id];
+    return;
+  }
+  const run = filmstripImages.value
+    .slice(Math.min(from, to), Math.max(from, to) + 1)
+    .map((item) => (item?.id == null ? "" : String(item.id)))
+    .filter((runId) => runId && !picks.includes(runId));
+  if (to < from) run.reverse();
+  if (run.length) filmstripPicks.value = [...picks, ...run];
+}
+
+const FILMSTRIP_PICK_REASON =
+  "Ctrl-click a picture in the filmstrip to compare it with this one";
+const FILMSTRIP_PICK_TWO_REASON =
+  "Compare takes two pictures, or one to lay over this one";
+const FILMSTRIP_COMPARE_NOTES = {
+  ...COMPARE_NOTES,
+  [FILMSTRIP_PICK_TWO_REASON]: "Pick two",
+};
+
+/** A filmstrip picture's row by id, or null when the lightbox has none. */
+function filmstripRow(id) {
+  return (
+    filmstripImageById.value.get(String(id)) ||
+    allImageById.value.get(String(id)) ||
+    null
+  );
+}
+
+/** What Compare lays over what for these ids: two as they are, one over the
+ * picture on screen, else null. */
+function filmstripComparePair(ids) {
+  if (ids.length === 2) return ids;
+  const current = image.value?.id == null ? "" : String(image.value.id);
+  if (ids.length === 1 && current && ids[0] !== current) {
+    return [current, ids[0]];
+  }
+  return null;
+}
+
+function filmstripCompareReasonFor(ids) {
+  const pair = filmstripComparePair(ids);
+  if (!pair) {
+    return ids.length > 2 ? FILMSTRIP_PICK_TWO_REASON : FILMSTRIP_PICK_REASON;
   }
   // A pick whose row is not in the lightbox's lists is taken for a picture
   // here; `startCompare` reads both by id and refuses a video there.
-  const rows = filmstripPicks.value.map(
-    (id) =>
-      filmstripImageById.value.get(id) ||
-      allImageById.value.get(id) || { id, format: "png" },
+  return compareBlockReason(
+    pair.map((id) => filmstripRow(id) || { id, format: "png" }),
   );
-  return compareBlockReason(rows);
-});
-
-async function compareFilmstripPicks() {
-  if (filmstripCompareReason.value) return;
-  const [beforeId, afterId] = filmstripPicks.value;
-  // Kept on a refusal (a video among them), so a pick can be swapped out.
-  if (await startCompare(beforeId, afterId)) filmstripPicks.value = [];
 }
 
-// The filmstrip's right-click menu: `{x, y, invoker}` while open.
+const FILMSTRIP_STACK_PICK_REASON =
+  "Ctrl-click or Shift-click thumbs to pick the pictures to stack";
+const FILMSTRIP_STACK_SAME_REASON = "These pictures are already one stack";
+const FILMSTRIP_STACK_NOTES = {
+  [FILMSTRIP_STACK_PICK_REASON]: "Pick two or more",
+  [FILMSTRIP_STACK_SAME_REASON]: "Already stacked",
+};
+
+function filmstripStackReasonFor(ids) {
+  if (ids.length < 2) return FILMSTRIP_STACK_PICK_REASON;
+  const stackIds = new Set(
+    ids.map((id) => getPictureStackId(filmstripRow(id))),
+  );
+  if (stackIds.size === 1 && !stackIds.has(null)) {
+    return FILMSTRIP_STACK_SAME_REASON;
+  }
+  return null;
+}
+
+const filmstripCompareReason = computed(() =>
+  filmstripCompareReasonFor(filmstripPicks.value),
+);
+
+async function compareFilmstrip(ids) {
+  if (filmstripCompareReasonFor(ids)) return false;
+  const [beforeId, afterId] = filmstripComparePair(ids);
+  return startCompare(beforeId, afterId);
+}
+
+async function compareFilmstripPicks() {
+  // Kept on a refusal (a video among them), so a pick can be swapped out.
+  if (await compareFilmstrip(filmstripPicks.value)) filmstripPicks.value = [];
+}
+
+// The filmstrip's right-click menu: `{x, y, invoker, ids, picked}` while
+// open. It acts on the picks when the thumb is one of them, else on that
+// thumb alone, as a file manager does.
 const filmstripMenu = ref(null);
 const filmstripMenuRef = ref(null);
-// Room for the one row, so a thumb at the bottom keeps its menu on screen.
-const FILMSTRIP_MENU_ROOM_PX = 56;
+
+const filmstripMenuView = computed(() => {
+  const menu = filmstripMenu.value;
+  if (!menu) return null;
+  const count = menu.ids.length;
+  const many = count > 1;
+  const noun = mediaActionInfo(filmstripRow(menu.ids[0]))?.noun || "picture";
+  const pictures = many ? `${count} pictures` : noun;
+  // A stack shut in the strip shows its cover alone, and the grid's delete
+  // takes every member of it: say so in the count.
+  const doomed = menu.ids.reduce((sum, id) => {
+    const row = filmstripRow(id);
+    const stackId = getPictureStackId(row);
+    const shut = stackId && !lightboxExpandedStackIds.value.has(stackId);
+    return sum + (shut ? Math.max(1, getLightboxStackCount(row)) : 1);
+  }, 0);
+  const doomedPictures = doomed > 1 ? `${doomed} pictures` : noun;
+  return {
+    heading: menu.picked
+      ? `${count} ${count === 1 ? "picture" : "pictures"} picked`
+      : "",
+    compareLabel: count === 1 ? "Compare with the picture on screen" : "Compare",
+    compareReason: filmstripCompareReasonFor(menu.ids),
+    saveLabel: `Save ${pictures}`,
+    // The server merges a shut stack whole, so count its members too.
+    stackLabel: doomed > 1 ? `Stack ${doomedPictures}` : "Stack",
+    stackReason: filmstripStackReasonFor(menu.ids),
+    deleteLabel: props.inScrapheap
+      ? `Delete ${many ? `${pictures} ` : ""}forever…`
+      : doomed > 1
+        ? `Delete ${doomedPictures}`
+        : "Delete",
+  };
+});
 
 function onFilmstripContextMenu(item, event) {
   if (item?.id == null) return;
-  // Right-click picks the thumb, as a Ctrl-click does: one right-click on
-  // another picture makes a pair with the one on screen.
-  if (!filmstripPicks.value.includes(String(item.id))) onFilmstripPick(item);
+  const id = String(item.id);
+  const picked = filmstripPicks.value.includes(id);
   filmstripMenu.value = {
     x: event.clientX,
-    y: Math.min(event.clientY, window.innerHeight - FILMSTRIP_MENU_ROOM_PX),
+    y: event.clientY,
     invoker: event.currentTarget,
+    ids: picked ? [...filmstripPicks.value] : [id],
+    picked,
   };
-  nextTick(() => filmstripMenuRef.value?.focus());
+  nextTick(() => {
+    const el = filmstripMenuRef.value;
+    const menu = filmstripMenu.value;
+    if (!el || !menu) return;
+    // Opened from the strip at the foot of the screen: keep it all on screen.
+    const rect = el.getBoundingClientRect();
+    menu.x = Math.max(0, Math.min(menu.x, window.innerWidth - rect.width));
+    menu.y = Math.max(0, Math.min(menu.y, window.innerHeight - rect.height));
+    el.focus();
+  });
 }
 
 function closeFilmstripMenu() {
@@ -4877,9 +6102,241 @@ function closeFilmstripMenu() {
   invoker?.focus?.();
 }
 
-function compareFromFilmstripMenu() {
+async function compareFromFilmstripMenu() {
+  const menu = filmstripMenu.value;
   filmstripMenu.value = null;
-  compareFilmstripPicks();
+  if (!menu) return;
+  if ((await compareFilmstrip(menu.ids)) && menu.picked) {
+    filmstripPicks.value = [];
+  }
+}
+
+function clearFilmstripPicks() {
+  filmstripPicks.value = [];
+  closeFilmstripMenu();
+}
+
+async function saveFromFilmstripMenu() {
+  const ids = filmstripMenu.value?.ids ?? [];
+  closeFilmstripMenu();
+  // Keep rows that are not loaded: `savePictures` counts them as failures.
+  const rows = ids.map(filmstripRow);
+  if (rows.length === 1 && rows[0]) await saveMedia(rows[0]);
+  else if (rows.length) await savePictures(rows);
+}
+
+// Stacks the pictures in the strip's order: a merge of stacks keeps the one
+// that comes first there. The server picks the cover itself, by score.
+async function stackFromFilmstripMenu() {
+  const menu = filmstripMenu.value;
+  filmstripMenu.value = null;
+  // Most of the thumbs are about to fold under the cover.
+  lightboxCanvasRef.value?.focus?.();
+  if (!menu || isReadOnly.value || filmstripStackReasonFor(menu.ids)) return;
+  const order = filmstripIndexById.value;
+  const at = (id) => order.get(id) ?? Infinity;
+  const ids = [...menu.ids].sort((a, b) => at(a) - at(b));
+  let stack;
+  try {
+    stack = await createStack(ids.map(Number));
+  } catch (err) {
+    console.error(
+      `Failed to stack pictures ${ids.join(", ")} from the filmstrip`,
+      err,
+    );
+    noticeStore.error(
+      `Couldn't stack those pictures. ${errorDetail(err) || "Try again."}`,
+      { key: "filmstrip-stack" },
+    );
+    return;
+  }
+  const stacked = new Set(ids);
+  filmstripPicks.value = filmstripPicks.value.filter((id) => !stacked.has(id));
+  placeNewLightboxStack(stack);
+  emit("lightbox-change", {
+    imageId: image.value?.id ?? null,
+    fields: { stack: true },
+    stackId: String(stack.id),
+  });
+}
+
+/**
+ * Show a stack made here at once. The strip draws the snapshot frozen on
+ * open, which the grid's refetch does not reach until the lightbox closes, so
+ * every member takes its new place there: the stack folds under the cover the
+ * server chose, and a picture on screen that folded away stays shown with its
+ * stack opened for it.
+ *
+ * @param {Object} stack - the `POST /stacks` response, members in stack order.
+ */
+function placeNewLightboxStack(stack) {
+  const memberIds = Array.isArray(stack?.picture_ids)
+    ? stack.picture_ids.map(String)
+    : [];
+  if (stack?.id == null || memberIds.length < 2) return;
+  const count = memberIds.length;
+  placeLightboxStackMembers(
+    new Map(
+      memberIds.map((id, position) => [
+        id,
+        stackPlace(stack.id, position, count),
+      ]),
+    ),
+  );
+  // A read of a change from elsewhere still out may predate this stack: read
+  // again, after it.
+  if (stackChangesWaiting.size) void placeStackChangeFromElsewhere([]);
+}
+
+/** A picture's stack fields, in both spellings; a null stack unstacks it. */
+function stackPlace(stackId, position, count) {
+  return {
+    stack_id: stackId,
+    stackId,
+    stack_position: position,
+    stackPosition: position,
+    stack_count: count,
+    stackCount: count,
+  };
+}
+
+/**
+ * Give pictures their new stack places in the frozen snapshot and on screen.
+ *
+ * @param {Map<string, Object>} placeById - picture id to its `stackPlace`.
+ */
+function placeLightboxStackMembers(placeById) {
+  // The stacks pictures went into, each with a member to read its count from.
+  const memberByStack = new Map();
+  for (const [id, where] of placeById) {
+    const stackId = getPictureStackId(where);
+    if (stackId && !memberByStack.has(stackId)) memberByStack.set(stackId, id);
+  }
+  // Stacks merged into these, or left, leave their cached members behind.
+  const touched = new Set(memberByStack.keys());
+  const place = (item) => {
+    const where = placeById.get(String(item?.id));
+    if (!where) return item;
+    const before = getPictureStackId(item);
+    if (before) touched.add(before);
+    return { ...item, ...where };
+  };
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(place);
+  const shown = placeById.get(String(image.value?.id));
+  if (shown) {
+    const before = getPictureStackId(image.value);
+    if (before) touched.add(before);
+    Object.assign(image.value, shown);
+  }
+  const nextMembers = new Map(lightboxExpandedStackMembers.value);
+  for (const key of touched) nextMembers.delete(key);
+  lightboxExpandedStackMembers.value = nextMembers;
+  // Re-record each stack's signature, or the next grid repaint reads the new
+  // stack as a restructure and sends the reader to its cover.
+  const signatures = new Map(lightboxStackSignatures.value);
+  for (const key of signatures.keys()) {
+    signatures.set(key, getLightboxStackSignature(key));
+  }
+  lightboxStackSignatures.value = signatures;
+  for (const [stackId, memberId] of memberByStack) {
+    if (!lightboxExpandedStackIds.value.has(stackId)) continue;
+    void ensureLightboxStackMembersLoaded(
+      stackId,
+      allImageById.value.get(memberId) ?? null,
+      { force: true },
+    );
+  }
+  void ensureLightboxFilmstripForImage();
+}
+
+// Held pictures named by stack changes from elsewhere and not yet placed, and
+// the newest read of them (see placeStackChangeFromElsewhere).
+const stackChangesWaiting = new Set();
+let stackChangeRead = 0;
+
+/**
+ * Fold a stack change made in another tab or window (#3773): the grid in the
+ * main window while this is the detached Lightbox, or the other way round.
+ * Like a stack made here, it cannot wait for close: the detached window's
+ * Lightbox never closes while the reader works in the grid. The event names
+ * the pictures, not their stacks, so the ones this Lightbox holds are re-read
+ * for their stack, and each stack for its members in order and its count
+ * (a `fields=grid` row carries no count).
+ *
+ * Only the newest read is applied, and it reads every picture still waiting,
+ * so a slow read can neither undo a newer change nor lose an older one.
+ *
+ * A result shown here that stacked itself with its original (showEditResult)
+ * goes through this too: the server moved the other members, not this window.
+ *
+ * @param {Array<number|string>} pictureIds - every picture the change moved.
+ */
+async function placeStackChangeFromElsewhere(pictureIds) {
+  const held = new Set(lightboxImages.value.map((item) => String(item?.id)));
+  if (image.value?.id != null) held.add(String(image.value.id));
+  for (const id of pictureIds ?? []) {
+    if (held.has(String(id))) stackChangesWaiting.add(String(id));
+  }
+  const ids = [...stackChangesWaiting];
+  if (!ids.length) return;
+  const read = ++stackChangeRead;
+  const placeById = new Map();
+  try {
+    const rows = await listPicturesByIds(ids, { fields: "grid" });
+    const stackIds = new Set();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row?.id == null) continue;
+      const stackId = getPictureStackId(row);
+      if (stackId) stackIds.add(stackId);
+      else placeById.set(String(row.id), stackPlace(null, null, null));
+    }
+    // Each stack on its own: one merged away meanwhile (a 404) costs only its
+    // own pictures, and the change that removed it sends its own event.
+    const stacks = await Promise.all(
+      [...stackIds].map((stackId) =>
+        getStack(stackId).catch((err) => {
+          console.error(
+            `Could not re-read stack ${stackId} after a stack change elsewhere; its pictures keep their old stack in the filmstrip`,
+            err,
+          );
+          return null;
+        }),
+      ),
+    );
+    for (const stack of stacks) {
+      if (!stack) continue;
+      const memberIds = Array.isArray(stack?.picture_ids)
+        ? stack.picture_ids
+        : [];
+      memberIds.forEach((id, position) => {
+        placeById.set(
+          String(id),
+          stackPlace(stack.id ?? stack.stack_id, position, memberIds.length),
+        );
+      });
+    }
+  } catch (err) {
+    console.error(
+      `Could not re-read pictures ${ids.join(", ")} after a stack change elsewhere; the filmstrip keeps their old stacks until the next change or close`,
+      err,
+    );
+    return;
+  }
+  // Overtaken by a newer read, which covers these pictures too.
+  if (read !== stackChangeRead) return;
+  stackChangesWaiting.clear();
+  if (open.value && placeById.size) placeLightboxStackMembers(placeById);
+}
+
+// The picks leave the picks as the grid removes them (`removePictures`): a
+// locked one, which stays, stays picked.
+function deleteFromFilmstripMenu() {
+  const ids = filmstripMenu.value?.ids ?? [];
+  filmstripMenu.value = null;
+  // The thumb it was opened on may be about to go.
+  lightboxCanvasRef.value?.focus?.();
+  if (ids.length) emit("delete-picture", null, { ids });
 }
 
 // The stage resizes with the window and when the rail opens or shuts beside
@@ -4901,17 +6358,21 @@ function scheduleLightboxDimsUpdate() {
 }
 
 function updateLightboxDims() {
-  if (imgRef.value) {
-    const rect = imgRef.value.getBoundingClientRect();
-    const width = imgRef.value.clientWidth || rect.width || 1;
-    const height = imgRef.value.clientHeight || rect.height || 1;
+  // The outgoing picture is not measured: the boxes and the zoom wait for the
+  // open one's load event.
+  const held = Boolean(heldImageSrc.value || heldFrame.value);
+  const img = held ? null : openPictureImgEl();
+  if (img) {
+    const rect = img.getBoundingClientRect();
+    const width = img.clientWidth || rect.width || 1;
+    const height = img.clientHeight || rect.height || 1;
     lightboxDims.value.width = width;
     lightboxDims.value.height = height;
-    lightboxDims.value.naturalWidth = imgRef.value.naturalWidth;
-    lightboxDims.value.naturalHeight = imgRef.value.naturalHeight;
-    lightboxDims.value.offsetX = imgRef.value.offsetLeft || 0;
-    lightboxDims.value.offsetY = imgRef.value.offsetTop || 0;
-  } else if (videoRef.value) {
+    lightboxDims.value.naturalWidth = img.naturalWidth;
+    lightboxDims.value.naturalHeight = img.naturalHeight;
+    lightboxDims.value.offsetX = img.offsetLeft || 0;
+    lightboxDims.value.offsetY = img.offsetTop || 0;
+  } else if (videoRef.value && !held) {
     const rect = videoRef.value.getBoundingClientRect();
     const width = videoRef.value.clientWidth || rect.width || 1;
     const height = videoRef.value.clientHeight || rect.height || 1;
@@ -4970,6 +6431,7 @@ function handleFullImageLoad(event) {
   // Ignore a late event from the element replaced by a reactive src change.
   if (mediaEventSrc(event) !== fullImageSrc.value) return;
   fullImageErrorSrc.value = "";
+  releaseFrameHold();
   updateLightboxDims();
 }
 
@@ -4977,6 +6439,7 @@ function handleFullImageError(event) {
   const failedSrc = mediaEventSrc(event);
   if (!failedSrc || failedSrc !== fullImageSrc.value) return;
   console.warn("Full image load error for", event?.target?.src || failedSrc);
+  releaseFrameHold();
   fullImageErrorSrc.value = failedSrc;
 }
 
@@ -4987,7 +6450,9 @@ function handleVideoError(event) {
   // MEDIA_ERR_SRC_NOT_SUPPORTED (code 4) is the most common - browser doesn't
   // support the container/codec (e.g. Firefox + .mov/ProRes).
   console.warn(`Video load error (code ${code}): ${msg}`);
+  releaseHolds();
   videoError.value = err ?? { code, message: msg };
+  if (code === 4 && !videoCopy.value) void askForCopy(false);
 }
 
 onMounted(() => {
@@ -5030,12 +6495,15 @@ onUnmounted(() => {
     clearTimeout(swipeHintTimer);
     swipeHintTimer = null;
   }
-  clearCharacterThumbnails();
   closeFallbackSaveDialog();
+  stopVideoCopy();
 });
 
 watch(open, (isOpen) => {
   if (!isOpen) {
+    // The <video> goes with the lightbox; reopened, it asks afresh.
+    videoError.value = null;
+    stopVideoCopy();
     swipeHintVisible.value = false;
     if (swipeHintTimer) {
       clearTimeout(swipeHintTimer);
@@ -5110,8 +6578,8 @@ function onTouchEnd(event) {
       handleUserActivity();
       return;
     }
-    // As a click: the Edit tab keeps its chrome.
-    if (chromeHidden.value || paintActive.value) {
+    // As a click: the Edit tab keeps its chrome while a tool is in hand.
+    if (chromeHidden.value || (paintActive.value && paint.tool.value)) {
       handleUserActivity();
     } else {
       chromeHidden.value = true;
@@ -5120,11 +6588,20 @@ function onTouchEnd(event) {
 }
 
 const faceBboxes = ref([]);
+// The Edit tab's skin detail preview ({url, label}), drawn over the picture.
+const skinPreview = ref(null);
+const skinPreviewBusy = ref(false);
+// A preview belongs to the picture it was drawn for; another picture starts without one.
+watch(
+  () => image.value?.id,
+  () => {
+    skinPreview.value = null;
+    skinPreviewBusy.value = false;
+  },
+);
 const detectionBboxes = ref([]);
 const characters = ref([]);
 const charactersLoading = ref(false);
-const characterThumbnails = ref({});
-let characterThumbnailEpoch = 0;
 let metadataRequestId = 0;
 let faceBboxesRequestId = 0;
 let detectionBboxesRequestId = 0;
@@ -5346,60 +6823,20 @@ function detectionBoxColor(det) {
   return faceBoxColor(detectionColorIndex.value.get(det?.label ?? "") ?? 0);
 }
 
+// The people list is read for the names only (the create-person flow picks the
+// next free default name from it); the lightbox shows no person's thumbnail.
 async function fetchCharacters() {
   if (!backendUrl.value || charactersLoading.value) return;
   charactersLoading.value = true;
-  const requestEpoch = (characterThumbnailEpoch += 1);
   try {
     const data = await listCharacters();
-    const list = Array.isArray(data) ? data : [];
-    characters.value = list;
-    await Promise.all(
-      list.map(async (char) => fetchCharacterThumbnail(char?.id, requestEpoch)),
-    );
+    characters.value = Array.isArray(data) ? data : [];
   } catch (e) {
     console.error("Failed to fetch characters:", e);
     characters.value = [];
   } finally {
-    if (requestEpoch === characterThumbnailEpoch) {
-      charactersLoading.value = false;
-    }
+    charactersLoading.value = false;
   }
-}
-
-async function fetchCharacterThumbnail(characterId, requestEpoch) {
-  if (!characterId || !backendUrl.value) return;
-  try {
-    const blob = await getCharacterThumbnail(characterId, {
-      cacheBuster: Date.now(),
-    });
-    if (requestEpoch !== characterThumbnailEpoch) return;
-    const blobUrl = URL.createObjectURL(blob);
-    const existing = characterThumbnails.value[characterId];
-    if (existing) {
-      URL.revokeObjectURL(existing);
-    }
-    characterThumbnails.value = {
-      ...characterThumbnails.value,
-      [characterId]: blobUrl,
-    };
-  } catch (e) {
-    console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
-    if (requestEpoch !== characterThumbnailEpoch) return;
-    characterThumbnails.value = {
-      ...characterThumbnails.value,
-      [characterId]: null,
-    };
-  }
-}
-
-function clearCharacterThumbnails() {
-  Object.values(characterThumbnails.value).forEach((url) => {
-    if (url) {
-      URL.revokeObjectURL(url);
-    }
-  });
-  characterThumbnails.value = {};
 }
 
 // ── Create a person from a face row (#645) ───────────────────────────────────
@@ -5459,9 +6896,12 @@ async function openCreatePersonForFace(face, query) {
  * flipped `createPersonOpen` to false by the time the window handler reads it.
  * So the key is taken in the CAPTURE phase, ahead of every bubble listener,
  * exactly as `ImageGridContextMenu` does, and the dialog is closed here.
+ *
+ * An input method's Escape in the name field cancels its composition and is
+ * left to it: `AppDialog` stops that one without closing.
  */
 function onCreatePersonKeydownCapture(e) {
-  if (!createPersonOpen.value || e.key !== "Escape") return;
+  if (!createPersonOpen.value || e.key !== "Escape" || isImeKey(e)) return;
   e.stopImmediatePropagation();
   e.preventDefault();
   handleCreatePersonClose();
@@ -5570,6 +7010,14 @@ function preloadAdjacentImages() {
     if (!url) return [];
     const probe = new Image();
     probe.src = url;
+    // Decoded ahead too, so stepping onto it swaps in at once (#3774).
+    probe.decode?.().catch((err) => {
+      console.warn(
+        "Could not decode neighbour %s ahead; it decodes when shown",
+        url,
+        err,
+      );
+    });
     return [probe];
   });
 }
@@ -5598,6 +7046,7 @@ watch(
         offsetY: 0,
       };
       videoError.value = null;
+      stopVideoCopy();
       fullImageErrorSrc.value = "";
       scheduleLightboxDimsUpdate();
       fetchFaceBboxes(newId);
@@ -5609,6 +7058,7 @@ watch(
       faceBboxes.value = [];
       detectionBboxes.value = [];
       videoError.value = null;
+      stopVideoCopy();
       fullImageErrorSrc.value = "";
       comfyMetadata.value = null;
       recipeTabShown.value = false;
@@ -5705,6 +7155,23 @@ onPictureSignal(orientationUpdate, "named", (id) => {
   void refreshAfterTurn(id);
 });
 
+// Stacked, merged or unstacked in another tab or window. Every picture the
+// strip holds counts, not only the one on screen.
+let lastStackUpdateKey = 0;
+watch(stackUpdate, (payload) => {
+  const key = payload?.key || 0;
+  if (!key || key === lastStackUpdateKey) return;
+  lastStackUpdateKey = key;
+  if (!open.value) return;
+  void placeStackChangeFromElsewhere(payload.pictureIds);
+});
+
+// The live stream reopened without replaying what it missed, which can be any
+// of the changes above: re-read all of it.
+onPictureSignal(resync, "any", (id) => {
+  void refreshAfterTurn(id);
+});
+
 // The Info tab names the picture by its description's first sentence; one
 // still being written has none.
 const pictureName = computed(() => {
@@ -5756,17 +7223,33 @@ function handleDescriptionUpdate(imageId, newDescription) {
   // would land carrying the pre-save description, which the merge below now
   // treats as authoritative.
   metadataRequestId += 1;
-  if (image.value && image.value.id === imageId) {
+  // Compare as strings: a lightbox reopened from the URL holds the id as a
+  // string until the grid row (a number) replaces it, which can happen while
+  // the save is in flight. A strict match then dropped the reset's null.
+  if (image.value && String(image.value.id) === String(imageId)) {
     image.value = { ...image.value, description: newDescription };
   }
   if (Array.isArray(allImages.value)) {
-    const idx = allImages.value.findIndex((img) => img && img.id === imageId);
+    const idx = allImages.value.findIndex(
+      (img) => img && String(img.id) === String(imageId),
+    );
     if (idx !== -1) {
       allImages.value[idx] = {
         ...allImages.value[idx],
         description: newDescription,
       };
     }
+  }
+  // The snapshot frozen on open too: a grid repaint re-resolves the picture
+  // from it, and a reset's null does not survive that (only a non-null
+  // description is kept), so an old copy there would bring the text back.
+  const frozen = frozenAllImages.value;
+  if (Array.isArray(frozen)) {
+    frozenAllImages.value = frozen.map((item) =>
+      String(item?.id) === String(imageId)
+        ? { ...item, description: newDescription }
+        : item,
+    );
   }
   emit("update-description", imageId, newDescription);
 }
@@ -5828,6 +7311,33 @@ async function saveMedia(target = null) {
       { key: "save-lightbox-media" },
     );
     return false;
+  }
+}
+
+/** Save several pictures at once: one download each, one notice for all. */
+async function savePictures(rows) {
+  // `row &&`: mediaActionInfo(null) means the picture on screen.
+  const infos = rows.map((row) => row && mediaActionInfo(row)).filter(Boolean);
+  let saved = 0;
+  for (const info of infos) {
+    try {
+      triggerMediaDownload(await fetchOriginalMedia(info), info.filename);
+      saved += 1;
+    } catch (err) {
+      console.error("Failed to save a picture from the filmstrip", info.id, err);
+    }
+  }
+  // Count against every row the menu offered, so one with no known format
+  // reads as a failure rather than dropping out of the total.
+  if (saved === rows.length) {
+    noticeStore.success(`Download started for ${saved} pictures.`, {
+      key: "save-lightbox-media",
+    });
+  } else {
+    noticeStore.error(
+      `Saved ${saved} of ${rows.length} pictures. The rest could not be read.`,
+      { key: "save-lightbox-media" },
+    );
   }
 }
 
@@ -5945,7 +7455,7 @@ function copyAvailability() {
       };
     }
   } else {
-    const el = imgRef.value;
+    const el = openPictureImgEl();
     if (!el?.complete || !el.naturalWidth || !el.naturalHeight) {
       return {
         available: false,
@@ -5961,7 +7471,8 @@ async function renderMediaPng(target = null) {
   if (!info || String(info.id) !== String(image.value?.id)) {
     throw new Error("That media is no longer displayed.");
   }
-  const source = info.mediaKind === "video" ? videoRef.value : imgRef.value;
+  const source =
+    info.mediaKind === "video" ? videoRef.value : openPictureImgEl();
   const width =
     info.mediaKind === "video" ? source?.videoWidth : source?.naturalWidth;
   const height =
@@ -6048,23 +7559,77 @@ function canvasToBlob(canvas, type) {
   });
 }
 
+/**
+ * The frame on screen as a new picture: the built-in `extract_frame` plugin
+ * reads it from the original at the video's current time, as a JPEG dated
+ * like the video, in this video's stack.
+ */
+function extractFrame(target = null) {
+  const info = mediaActionInfo(target);
+  if (info?.mediaKind !== "video") return;
+  if (String(info.id) !== String(image.value?.id)) return;
+  emit("run-plugin", {
+    pluginName: "extract_frame",
+    pictureIds: [info.id],
+    parameters: { time: videoRef.value?.currentTime || 0 },
+    stack: true,
+  });
+}
+
+/**
+ * What travels with the Lightbox between windows (#3331): the inspector's
+ * tab and the Edit tab's typed instruction. A description being typed is not
+ * here: the field drops its draft on blur, which clicking Detach or Attach
+ * already is.
+ */
+function handoffState() {
+  return {
+    tab: chosenSidebarTab.value,
+    instruction: editPanelRef.value?.instruction?.() ?? "",
+  };
+}
+
+// The Edit tab may mount after the handoff lands (the picture still loading).
+let pendingInstruction = "";
+watch(editPanelRef, (panel) => {
+  if (!panel || !pendingInstruction) return;
+  panel.setInstruction(pendingInstruction);
+  pendingInstruction = "";
+});
+
+function restoreHandoff(state) {
+  if (!state) return;
+  if (state.tab) chosenSidebarTab.value = state.tab;
+  pendingInstruction = state.instruction || "";
+  if (editPanelRef.value && pendingInstruction) {
+    editPanelRef.value.setInstruction(pendingInstruction);
+    pendingInstruction = "";
+  }
+}
+
 defineExpose({
   // The picture on screen, which the grid selects when the reader closes.
   currentPicture: () => image.value,
+  handoffState,
+  restoreHandoff,
   saveMedia,
   saveMediaAs,
   copyMedia,
+  extractFrame,
   showRunResult,
   // A picture just made from this one (a crop, a filter), without a compare.
   showPicture: (id) => showEditResult(id, null),
   moveStackMember,
   removePictures,
+  previewDelete,
   // Stacks opened here: a delete of one of their members takes just that one.
   expandedStackIds: () => new Set(lightboxExpandedStackIds.value),
   // A Segment run started: press the toggle so its boxes show when they land.
   showSegmentation: () => {
     showDetections.value = true;
   },
+  restoreRating,
+  forgetFilmstripThumbs,
 });
 </script>
 <style scoped src="./Lightbox.css"></style>

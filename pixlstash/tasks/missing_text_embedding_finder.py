@@ -13,6 +13,7 @@ from pixlstash.db_models import (
     Tag,
 )
 from pixlstash.task_runner import TaskCancelledError
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder
 from .text_embedding_task import TextEmbeddingTask
@@ -82,6 +83,10 @@ class MissingTextEmbeddingFinder(SimpleMissingFinder, BaseDeferringFinder):
                     escape=DESCRIPTION_SENTINEL_ESCAPE_CHAR,
                 ),
             )
+        # A held picture (an unplugged drive) must not fill the window ahead
+        # of ones that can be embedded now.
+        suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
+        query = without_ids(query, session, suppressed_ids, Picture.id)
         query = query.order_by(Picture.id)
         query = query.limit(limit + len(self._deferred))
         return [

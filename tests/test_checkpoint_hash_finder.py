@@ -15,6 +15,8 @@ moment the second one is hashed. Two rules under test throughout:
 
 import hashlib
 import os
+import shutil
+import threading
 
 import pytest
 
@@ -27,7 +29,9 @@ from pixlstash.services.model_workflow_sets import (
 from pixlstash.task_runner import TaskRunner
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 from pixlstash.tasks.missing_checkpoint_hash_finder import MissingCheckpointHashFinder
+from pixlstash.utils.path_utils import open_unchanged
 from pixlstash.work_planner import WorkPlanner
+from tests.utils import named_pipe, queued
 
 
 def register(
@@ -70,8 +74,14 @@ def register(
         )
         conn.execute(
             "INSERT INTO model_file (model_id, model_folder_id, relpath, state, "
-            "seen_at) VALUES (?, ?, ?, ?, 'now')",
-            (model_id, folder_id, relpath, state),
+            "seen_at, file_mtime) VALUES (?, ?, ?, ?, 'now', ?)",
+            (
+                model_id,
+                folder_id,
+                relpath,
+                state,
+                os.stat(path).st_mtime_ns if os.path.exists(path) else None,
+            ),
         )
     return model_id
 
@@ -95,22 +105,87 @@ class TestHashing:
         path = write_model(tmp_path / "sdxl.safetensors")
         checkpoint_id = register(hub, path)
 
-        result = CheckpointHashTask(hub, [(checkpoint_id, str(path))]).run()
+        result = CheckpointHashTask(hub, [queued(hub, checkpoint_id, path)]).run()
 
         stored = rows(hub)
         assert result["hashed"] == 1
         assert stored[0]["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         assert stored[0]["hashed_at"] is not None
 
+    def test_a_link_repointed_since_the_scan_is_not_read(self, hub, tmp_path):
+        """A checkpoint replaced by a link to another file after the scan is
+        deferred unread, and an ordinary checkpoint is still hashed."""
+        real = write_model(tmp_path / "models" / "real.safetensors")
+        real_id = register(hub, real)
+        linked = tmp_path / "models" / "linked.safetensors"
+        linked_id = register(hub, write_model(linked, b"another model"))
+        os.remove(linked)
+        other = write_model(tmp_path / "elsewhere" / "other.bin", b"some other file")
+        os.symlink(other, linked)
+
+        result = CheckpointHashTask(
+            hub, [queued(hub, linked_id, linked), queued(hub, real_id, real)]
+        ).run()
+
+        assert result["deferred"] == [linked_id]
+        assert {row["id"]: row["sha256"] for row in rows(hub)} == {
+            real_id: hashlib.sha256(real.read_bytes()).hexdigest(),
+            linked_id: None,
+        }
+
     def test_an_unreadable_file_defers_instead_of_raising(self, hub, tmp_path):
         path = tmp_path / "gone.safetensors"
         checkpoint_id = register(hub, write_model(path))
         os.remove(path)
 
-        result = CheckpointHashTask(hub, [(checkpoint_id, str(path))]).run()
+        result = CheckpointHashTask(hub, [queued(hub, checkpoint_id, path)]).run()
 
         assert result["deferred"] == [checkpoint_id]
         assert rows(hub)[0]["sha256"] is None
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_is_refused_without_waiting_for_a_writer(self, tmp_path):
+        pipe = tmp_path / "swapped.safetensors"
+        os.mkfifo(pipe)
+        raised = []
+
+        def read():
+            try:
+                open_unchanged(str(pipe), 0, 0)
+            except OSError as exc:
+                raised.append(exc)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(5)
+        if reader.is_alive():
+            # Play the writer, so the waiting open returns and the test ends.
+            os.close(os.open(pipe, os.O_RDWR))
+            reader.join()
+            pytest.fail("open_unchanged waited for a writer on a named pipe")
+        assert isinstance(raised[0], shutil.SpecialFileError)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+    def test_a_named_pipe_swapped_in_is_deferred_unread(self, hub, tmp_path):
+        """Opening a named pipe to read waits for a writer, so one swapped in
+        for a registered checkpoint would hold the task for good."""
+        real = write_model(tmp_path / "real.safetensors")
+        real_id = register(hub, real)
+        swapped = tmp_path / "swapped.safetensors"
+        swapped_id = register(hub, write_model(swapped, b"another model"))
+        os.remove(swapped)
+
+        with named_pipe(str(swapped)):
+            result = CheckpointHashTask(
+                hub, [queued(hub, swapped_id, swapped), queued(hub, real_id, real)]
+            ).run()
+
+        assert result["deferred"] == [swapped_id]
+        assert result["hashed"] == 1
+        assert {row["id"]: row["sha256"] for row in rows(hub)} == {
+            real_id: hashlib.sha256(real.read_bytes()).hexdigest(),
+            swapped_id: None,
+        }
 
 
 class TestCollisionIsAMerge:
@@ -126,7 +201,7 @@ class TestCollisionIsAMerge:
         second_id = register(hub, second)
 
         result = CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         assert result["merged"] == 1
@@ -169,7 +244,7 @@ class TestCollisionIsAMerge:
         second_id = register(hub, second)
 
         CheckpointHashTask(
-            hub, [(second_id, str(second)), (first_id, str(first))]
+            hub, [queued(hub, second_id, second), queued(hub, first_id, first)]
         ).run()
 
         surviving = rows(hub)
@@ -201,7 +276,7 @@ class TestCollisionIsAMerge:
                 )
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         survivor = hub.fetchone(
@@ -221,7 +296,7 @@ class TestCollisionIsAMerge:
         second_id = register(hub, second, base_model="flux.1-dev")
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         assert rows(hub)[0]["base_model"] == "flux.1-dev"
@@ -241,7 +316,7 @@ class TestCollisionIsAMerge:
             )
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         survivor = rows(hub)[0]["id"]
@@ -265,7 +340,7 @@ class TestCollisionIsAMerge:
             )
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         survivor = rows(hub)[0]["id"]
@@ -289,7 +364,7 @@ class TestCollisionIsAMerge:
             )
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         (surviving,) = rows(hub)
@@ -311,7 +386,7 @@ class TestCollisionIsAMerge:
         second_id = register(hub, second, base_model="flux.1-dev")
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         surviving = rows(hub)[0]
@@ -340,7 +415,7 @@ class TestCollisionIsAMerge:
             )
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         (surviving,) = rows(hub)
@@ -370,7 +445,7 @@ class TestCollisionIsAMerge:
             )
 
         CheckpointHashTask(
-            hub, [(first_id, str(first)), (second_id, str(second))]
+            hub, [queued(hub, first_id, first), queued(hub, second_id, second)]
         ).run()
 
         (surviving,) = rows(hub)
@@ -398,7 +473,7 @@ class TestCollisionIsAMerge:
                 (digest, first_id),
             )
 
-        CheckpointHashTask(hub, [(second_id, str(second))]).run()
+        CheckpointHashTask(hub, [queued(hub, second_id, second)]).run()
 
         assert [row["id"] for row in rows(hub)] == [first_id]
         assert len(locations(hub)) == 2
@@ -410,7 +485,7 @@ class TestCollisionIsAMerge:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         checkpoint_id = register(hub, path, sha256=digest)
 
-        result = CheckpointHashTask(hub, [(checkpoint_id, str(path))]).run()
+        result = CheckpointHashTask(hub, [queued(hub, checkpoint_id, path)]).run()
 
         assert result["deferred"] == []
         assert [row["id"] for row in rows(hub)] == [checkpoint_id]

@@ -2,26 +2,34 @@
 
 import json
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlmodel import Session, delete, select, text
 
 from pixlstash.database import (
     OCR_TEXT_MATCH_WEIGHT,
+    SEARCH_MATCH_FLOORS,
     ocr_query_terms,
     ocr_text_match,
     ocr_word_matches,
 )
 from pixlstash.db_models import Picture, Tag
+from pixlstash.inference.engine import InferenceEngine
 from pixlstash.server import Server
+from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS
+from pixlstash.tagger_plugins.sbert import SBERT_MODEL_NAME
 from pixlstash.task_runner import TaskCancelledError
 from pixlstash.tagger_plugins.florence2 import _words_from_ocr_regions
 from pixlstash.tasks.base_task import TaskPriority
 from pixlstash.tasks.missing_ocr_finder import MissingOcrFinder
 from pixlstash.tasks.ocr_task import OCR_MIN_TEXT_SCORE, OcrTask
 from pixlstash.tasks.task_type import TaskType
+from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 
 RECEIPT = (
     "BAKERY No.4\nHARBOUR ST. 12\n14/09/2026 10:42\nSourdough 6.50\n"
@@ -151,6 +159,13 @@ def server():
                     TaskType.IMAGE_EMBEDDING,
                     TaskType.TAGGER,
                     TaskType.DESCRIPTION,
+                    TaskType.THUMBNAIL_GENERATION,
+                    TaskType.COLOUR_SHARES,
+                    TaskType.DRAWN_FACES,
+                    TaskType.PIXEL_SHA,
+                    TaskType.FACE_EXTRACTION,
+                    TaskType.COMFYUI_EXTRACTION,
+                    TaskType.ORIENTATION,
                 ]
             )
             yield srv
@@ -239,6 +254,169 @@ def test_search_does_not_return_text_heavy_pictures_for_unrelated_queries(
     assert not any(row["text_match"] for row in rows.values())
 
 
+@pytest.fixture(scope="module")
+def engine():
+    """The real CLIP and SBERT models, on the CPU."""
+    engine = InferenceEngine.create(force_cpu=True)
+    yield engine
+    engine.close()
+
+
+@pytest.fixture
+def described(server, pictures, engine, monkeypatch):
+    """Five pictures embedded by the real models, searched with real queries.
+
+    A flamingo known only by its look (CLIP), a lion known only by its caption
+    (SBERT), a lighthouse known only by its tags, a whale with all three:
+    look, caption and tags, and a generated picture of a person whose text
+    embedding also holds the name, the prompt, the model and the LoRA, as the
+    library builds it. The person is named here; the library takes the name
+    from an assigned face.
+
+    The engine is not handed to the vault, whose finders would then start
+    work on this module's pictures; only the query encoders are.
+    """
+    workflow = engine.text_embedding_workflow
+    monkeypatch.setattr(
+        server.vault, "generate_text_embedding", lambda q: workflow.encode_query(q)[0]
+    )
+    monkeypatch.setattr(
+        server.vault, "generate_clip_text_embedding", workflow.encode_clip_query
+    )
+    good = Path(__file__).parent.parent / "pictures" / "good"
+    rows = {
+        "flamingo": (good / "Good4.jpg", None, []),
+        "lion": (
+            None,
+            "A male lion lying on dry grass in the savanna, its mane golden in "
+            "the evening sun.",
+            [],
+        ),
+        "lighthouse": (
+            None,
+            None,
+            ["lighthouse", "cliff", "fog", "outdoors", "no_humans"],
+        ),
+        "whale": (
+            good / "Good6.jpg",
+            "A humpback whale leaping out of the blue ocean with its fins spread.",
+            ["whale", "ocean", "water", "splash", "outdoors", "no_humans"],
+        ),
+        "clementine": (
+            good.parent / "Bad1.png",
+            "A woman with short brown hair in a black leather jacket leaning "
+            "against a wall covered in graffiti.",
+            ["1girl", "solo", "brown_hair", "short_hair", "jacket"]
+            + ["leather_jacket", "smile", "graffiti", "wall", "realistic"],
+        ),
+    }
+    people = {"clementine": "Clementine"}
+    pics = {}
+    for name, (path, caption, _) in rows.items():
+        pic = Picture(text_score=0.0, description=caption)
+        if path:
+            image = Image.open(path).convert("RGB")
+            (embedding,) = engine.clip_service.encode_image_batch([image])
+            pic.image_embedding = embedding.tobytes()
+            metadata = ImageUtils.extract_embedded_metadata(path)
+            info = extract_comfy_workflow_info(metadata) or {}
+            pic.comfyui_positive_prompt = info.get("positive_prompt")
+            pic.comfyui_models = json.dumps(info.get("models") or [])
+            pic.comfyui_loras = json.dumps(info.get("loras") or [])
+        if caption:
+            data = pic.text_embedding_data()
+            if name in people:
+                data["characters"] = [{"name": people[name], "description": None}]
+            (embedding,) = engine.text_embedding_workflow.encode(
+                [SimpleNamespace(text_embedding_data=lambda data=data: data)]
+            )
+            pic.text_embedding = embedding.tobytes()
+        pics[name] = pic
+
+    def create(session: Session):
+        session.add_all(pics.values())
+        session.commit()
+        ids = {name: pic.id for name, pic in pics.items()}
+        for name, (_, _, tags) in rows.items():
+            session.add_all(Tag(picture_id=ids[name], tag=tag) for tag in tags)
+        session.commit()
+        return ids
+
+    ids = server.vault.db.run_task(create)
+    yield ids
+
+    def remove(session: Session):
+        session.exec(delete(Tag).where(Tag.picture_id.in_(ids.values())))
+        session.exec(delete(Picture).where(Picture.id.in_(ids.values())))
+        session.commit()
+
+    server.vault.db.run_task(remove)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("flamingo", {"flamingo"}),
+        ("lion", {"lion"}),
+        ("lighthouse", {"lighthouse"}),
+        # By the name and the prompt; the caption alone scores 0.04.
+        ("clementine", {"clementine"}),
+        # By its tag: the prompt takes the text cosine from 0.39 to 0.13.
+        ("graffiti", {"clementine"}),
+        ("blorptastic wuzzle", set()),
+        ("submarine", set()),
+    ],
+)
+def test_search_returns_the_pictures_that_answer_the_query(
+    server, client, pictures, described, query, expected
+):
+    """Searched with no threshold, as MCP searches.
+
+    The flamingo scores less on the combined score than the whale does for
+    "blorptastic wuzzle", and the lion less than the whale does for
+    "submarine", so no floor on that score keeps both and drops the whale.
+    """
+    response = client.get("/pictures/search", params={"query": query})
+    assert response.status_code == 200, response.text
+    names = {id_: name for name, id_ in {**pictures, **described}.items()}
+    found = {names[row["id"]] for row in response.json() if row["id"] in names}
+    assert found == expected
+
+
+def test_the_match_floors_belong_to_the_search_models():
+    """``SEARCH_MATCH_FLOORS`` are cosines of these two models. Another model
+    needs its floors measured again, as the search tests above do."""
+    assert (CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS, SBERT_MODEL_NAME) == (
+        "ViT-B-32",
+        "laion2b_s34b_b79k",
+        "all-MiniLM-L6-v2",
+    )
+    assert SEARCH_MATCH_FLOORS == {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
+
+
+def test_search_in_the_scrapheap_returns_only_the_heap(server, client, pictures):
+    """``only_deleted=true`` (what the Scrapheap view sends) searches the heap."""
+
+    def bin_receipt(session: Session):
+        session.get(Picture, pictures["receipt"]).deleted = True
+        session.commit()
+
+    server.vault.db.run_task(bin_receipt)
+
+    # "1" is as true as "true" to the declared boolean parameter.
+    for flag in ("true", "1"):
+        response = client.get(
+            "/pictures/search",
+            params={"query": "coffee", "threshold": 0.01, "only_deleted": flag},
+        )
+        assert response.status_code == 200, response.text
+        assert [row["id"] for row in response.json()] == [pictures["receipt"]]
+
+    rows = _search(client, "coffee")
+    assert pictures["receipt"] not in rows
+    assert pictures["menu"] in rows
+
+
 def test_search_and_metadata_rows_do_not_carry_the_text(server, client, pictures):
     row = _search(client, "coffee")[pictures["receipt"]]
     assert "ocr_text" not in row and "ocr_words" not in row
@@ -294,8 +472,12 @@ def test_read_again_keeps_the_text_and_queues_an_urgent_read(
     assert client.post(f"/pictures/{pictures['menu']}/text/read").status_code == 404
 
 
-def test_task_stores_text_and_marks_unreadable_pictures_read(server, client, pictures):
+def test_task_stores_text_and_marks_unreadable_pictures_read(
+    server, client, pictures, tmp_path
+):
     lines = _lines("OPEN 8-18")
+    # In a folder that is there: one on an unplugged drive is held.
+    (tmp_path / "shop.png").write_bytes(b"a picture")
 
     class FakeEngine:
         def read_text(self, paths):
@@ -308,10 +490,8 @@ def test_task_stores_text_and_marks_unreadable_pictures_read(server, client, pic
             )
         ).all()
         for pic in pics:
-            pic.file_path = (
-                "/home/me/shop.png"
-                if pic.id == pictures["photo"]
-                else "/home/me/clip.mp4"
+            pic.file_path = str(
+                tmp_path / ("shop.png" if pic.id == pictures["photo"] else "clip.mp4")
             )
             session.add(pic)
         session.commit()
@@ -341,20 +521,21 @@ def test_task_stores_text_and_marks_unreadable_pictures_read(server, client, pic
     assert stored[pictures["unread"]] == ("", None)
 
 
-def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(server, pictures):
+def test_a_picture_the_reader_skipped_in_a_good_batch_is_stored_empty(
+    server, pictures, tmp_path
+):
     lines = _lines("OPEN 8-18")
+    shop = str(tmp_path / "shop.png")
+    Path(shop).write_bytes(b"a picture")
+    # In a folder that is there: one on an unplugged drive is held instead.
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"not a picture")
 
     class PartialEngine:
         def read_text(self, paths):
-            return {"/home/me/shop.png": lines}
+            return {shop: lines}
 
-    pics = _set_files(
-        server,
-        {
-            pictures["photo"]: "/home/me/shop.png",
-            pictures["unread"]: "/home/me/bad.png",
-        },
-    )
+    pics = _set_files(server, {pictures["photo"]: shop, pictures["unread"]: str(bad)})
     OcrTask(server.vault.db, PartialEngine(), list(pics))._run_task()
 
     def fetch(session: Session):
@@ -444,12 +625,17 @@ def test_finder_selects_only_unread_pictures_that_look_like_text(server, picture
     assert {pic.id for pic in found} & set(pictures.values()) == {pictures["unread"]}
 
 
-def test_a_batch_the_reader_returns_nothing_for_stays_unread(server, pictures):
+def test_a_batch_the_reader_returns_nothing_for_stays_unread(
+    server, pictures, tmp_path
+):
     class BrokenEngine:
         def read_text(self, paths):
             return {}
 
-    pics = _set_files(server, {pictures["unread"]: "/home/me/unread.png"})
+    # In a folder that is there: one on an unplugged drive is held, not read.
+    unread = tmp_path / "unread.png"
+    unread.write_bytes(b"a picture")
+    pics = _set_files(server, {pictures["unread"]: str(unread)})
     with pytest.raises(RuntimeError):
         OcrTask(server.vault.db, BrokenEngine(), list(pics))._run_task()
 
@@ -457,6 +643,23 @@ def test_a_batch_the_reader_returns_nothing_for_stays_unread(server, pictures):
         return session.get(Picture, pictures["unread"]).ocr_text
 
     assert server.vault.db.run_immediate_read_task(fetch) is None
+
+
+def test_a_batch_of_only_deleted_files_is_stored_empty(server, pictures, tmp_path):
+    class Engine:
+        def read_text(self, paths):
+            # The reader leaves out every file it cannot open.
+            return {path: [] for path in paths if Path(path).exists()}
+
+    # The folder is there and lists a file, so the picture's file was deleted.
+    (tmp_path / "kept.png").write_bytes(b"a picture")
+    pics = _set_files(server, {pictures["unread"]: str(tmp_path / "gone.png")})
+    OcrTask(server.vault.db, Engine(), list(pics)).run()
+
+    def fetch(session: Session):
+        return session.get(Picture, pictures["unread"]).ocr_text
+
+    assert server.vault.db.run_immediate_read_task(fetch) == ""
 
 
 def _token(client, scope, picture_id):

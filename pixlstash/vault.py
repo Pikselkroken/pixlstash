@@ -35,10 +35,12 @@ from .db_models import (
 )
 from .pixl_logging import get_logger
 from .scoring import match_faces_to_characters
+from .scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.startup_permissions import mkdir_private
 from pixlstash.inference.engine import InferenceEngine
 from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
+from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
 from .tasks.likeness_task import LikenessTask
 from .tasks.ocr_task import OcrTask
@@ -48,6 +50,7 @@ from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
 from .tasks.base_task import TaskStatus
 from .tasks.device_release_task import DeviceReleaseTask
 from .task_runner import TaskRunner
+from .resources import cuda_checkpoint
 from .resources.aitoolkit_tenant import AiToolkitProbe
 from .resources.arbiter import Lease, LeaseKind, Tenant, arbiter
 from .resources.comfyui_tenant import probe as comfyui_probe
@@ -59,6 +62,7 @@ from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
 from pixlstash.event_types import EventType
+from pixlstash.utils.service.scope_table import without_ids
 from pixlstash.utils.service.smart_score_invalidation import InteractiveRescoreRegistry
 from pixlstash.tagger_plugins.registry import (
     get_tagger_plugin_manager,
@@ -79,8 +83,12 @@ from pixlstash.services.stack_detector import set_cover
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
-from pixlstash.utils.aitoolkit_run import read_run
-from pixlstash.services.managed_model_store import find_download_folder
+from pixlstash.utils.training_run_folder import read_run
+from pixlstash.training.registry import DEFAULT_TRAINER
+from pixlstash.services.managed_model_store import (
+    find_download_folder,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_shelf_service import (
     fetch_attachments,
     replace_attachments,
@@ -89,7 +97,8 @@ from pixlstash.db_models.adapter_attachment import ENTITY_CHARACTER, ENTITY_SET
 from pixlstash.services.restore import RestoreService
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.trusted_sqlite import TrustedSQLiteLocation
-from pixlstash.utils.path_utils import LibraryRootsUnavailable
+from pixlstash.utils.path_utils import LibraryRootsUnavailable, lexically_within
+from pixlstash.utils.reference_folder_validator import validate_reference_root
 from pixlstash.tasks.missing_saved_recipe_workflow_finder import (
     MissingSavedRecipeWorkflowFinder,
 )
@@ -105,13 +114,56 @@ logger = get_logger(__name__)
 #: ends, without the arbiter waiting.
 YIELD_WAIT_S = 2.0
 
+#: The GPU worker task that unloads the models and suspends the CUDA context
+#: while a training run has the card (#2557).
+CUDA_SUSPEND_TASK = "SuspendCuda"
+
+#: A face of an edit's picture overlapping its source's face of a person by at
+#: least this much is taken to be that person's face.
+SOURCE_FACE_MIN_IOU = 0.3
+
+
+def _face_where_the_source_has(
+    session: Session, picture: Picture, character_id: int, faces: list[Face]
+) -> Optional[Face]:
+    """Of *faces*, the one where *picture*'s source shows *character_id*.
+
+    An edit of a picture, such as Detail face, keeps its size and leaves its
+    people where they were, so the person its LoRA names is the face over
+    theirs in the source, whatever its size. The largest face is the wrong
+    one when that person is not the largest in the picture. None when the
+    picture has no source, the sizes differ, or no face overlaps theirs.
+    """
+    if picture.source_picture_id is None:
+        return None
+    source = session.get(Picture, picture.source_picture_id)
+    if source is None or not picture.width or not picture.height:
+        return None
+    if (source.width, source.height) != (picture.width, picture.height):
+        return None
+    theirs = [
+        face.bbox
+        for face in Face.find(
+            session, picture_id=source.id, character_id=character_id, frame_index=0
+        )
+    ]
+    best, best_iou = None, SOURCE_FACE_MIN_IOU
+    for face in faces:
+        if face.frame_index != 0:
+            continue
+        for box in theirs:
+            iou = _bbox_iou(face.bbox, box)
+            if iou >= best_iou:
+                best, best_iou = face, iou
+    return best
+
 
 def _move_trained_attachment(
-    vault, run: dict, old_sha: Optional[str], new_sha: str
+    vault, run: dict, old_shas: Collection[str], new_sha: str
 ) -> None:
-    """Attach *new_sha* to the run's set or character, and *old_sha* no more.
+    """Attach *new_sha* to the run's set or character, and none of *old_shas*.
 
-    Every other attachment either model carries is kept: each write is a full
+    Every other attachment each model carries is kept: each write is a full
     replacement, so it is built from what the model holds now. A run of neither
     a set nor a character attaches nothing.
     """
@@ -121,7 +173,7 @@ def _move_trained_attachment(
         entity = (ENTITY_SET, run["set_id"])
     else:
         return
-    if old_sha:
+    for old_sha in old_shas:
         held = fetch_attachments(vault, sha256=old_sha).get(old_sha, [])
         kept = [(a["entity_type"], a["entity_id"]) for a in held]
         if entity in kept:
@@ -130,6 +182,96 @@ def _move_trained_attachment(
     kept = [(a["entity_type"], a["entity_id"]) for a in held]
     if entity not in kept:
         replace_attachments(vault, new_sha, kept + [entity])
+
+
+def _uncovered_run_lora(hub, run_id: int):
+    """The LoRA of a trained run whose stack has no cover: its final, or its
+    highest step without one (``id``, ``sha256``).
+
+    The stack has none when the import's first file was already on the shelf:
+    that row keeps the stack it was in.
+    """
+    return hub.fetchone(
+        "SELECT id, sha256 FROM model WHERE training_run_id = ? "
+        "ORDER BY training_step IS NOT NULL, training_step DESC, id DESC LIMIT 1",
+        (run_id,),
+    )
+
+
+def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
+    """Make the step chosen while the run trained its stack's cover, and attach
+    the cover to the job's character or set.
+
+    What a trained run's import does once its files are on the shelf. Running it
+    again changes nothing: a chosen step already the cover is not moved, and an
+    attachment already made is kept.
+
+    Args:
+        vault: The vault whose hub holds the stack.
+        info: The run's fields (``id``, ``uuid``, ``name``, ``set_id``,
+            ``character_id``).
+        stack_id: The ``adapter_stack`` the run's import made.
+
+    Returns:
+        The cover's ``sha256``, or None when the run has no model to attach.
+    """
+    hub = vault._hub
+    members = hub.fetchall(
+        "SELECT id, training_step, stack_position FROM model WHERE stack_id = ? "
+        "ORDER BY stack_position",
+        (stack_id,),
+    )
+    cover = next((m for m in members if m["stack_position"] == 0), None)
+    # The row is read again: the one the worker claimed predates a step chosen
+    # in the live view.
+    run = training_runs.get_run_by_uuid(hub, info["uuid"]) if info.get("uuid") else None
+    chosen = run.get("cover_step") if run else None
+    if chosen is not None:
+        final_step = run.get("total_steps")
+        picked = next(
+            (
+                m
+                for m in members
+                if m["training_step"] == chosen
+                or (m["training_step"] is None and chosen == final_step)
+            ),
+            None,
+        )
+        if picked is None:
+            # The final's step: the final kept another stack, and is the
+            # cover `_uncovered_run_lora` finds below.
+            if chosen != final_step:
+                logger.warning(
+                    "Step %s chosen as the cover of %s has no imported checkpoint "
+                    "(pruned by the trainer?); the final stays the cover.",
+                    chosen,
+                    info.get("name"),
+                )
+        elif cover is None or picked["id"] != cover["id"]:
+            set_cover(hub, stack_id, picked["id"])
+            cover = picked
+    if cover is None:
+        cover = _uncovered_run_lora(hub, info["id"])
+    if cover is None:
+        logger.warning(
+            "The cover of %s did not import; no LoRA is attached to the job's "
+            "character or set.",
+            info.get("name"),
+        )
+        return None
+    cover_row = hub.fetchone("SELECT sha256 FROM model WHERE id = ?", (cover["id"],))
+    if cover_row is None:
+        # The files have landed, so do not fail the run for a row that vanished
+        # after the import: the cover just has no hash to attach.
+        logger.warning(
+            "Cover model %s of %s landed but its row is gone; its hash is not "
+            "attached to the job's character or set.",
+            cover["id"],
+            info.get("name"),
+        )
+        return None
+    _move_trained_attachment(vault, info, (), cover_row["sha256"])
+    return cover_row["sha256"]
 
 
 class Vault:
@@ -258,6 +400,8 @@ class Vault:
         self.auth_service = None
 
         self._engine: InferenceEngine | None = None
+        # Two imports can both find no engine; one builds it, the other waits.
+        self._engine_build_lock = threading.Lock()
         self._force_cpu = force_cpu
         self._fast_captions = fast_captions
         self._insightface_model_pack = insightface_model_pack
@@ -310,6 +454,9 @@ class Vault:
         self._changed_tags_flush_delay_s = 2.0
         self._event_listeners = []
         self._event_listeners_lock = threading.Lock()
+        # Character-likeness rankings shared by the pages of one grid load
+        # (#2870). Every event in notify() may invalidate it.
+        self.likeness_rankings = LikenessRankingCache()
         self._path_mapper = path_mapper
         # Bridges an interactive tag edit that NULLs a smart_score to the immediate,
         # origin-stamped grid refresh emitted when its background rescore lands - so the
@@ -339,6 +486,7 @@ class Vault:
         self._arbiter.set_pixlstash_on_gpu(not force_cpu)
         # Lease ids PixlStash made room for, each holding the planner.
         self._yield_holds: set[str] = set()
+        self._cuda_suspend_task: Optional[DeviceReleaseTask] = None
         self._task_runner = TaskRunner(
             name="vault-task-runner",
             num_workers=worker_config.NUM_WORKERS,
@@ -359,6 +507,20 @@ class Vault:
             # The two sweeps that delete pictures revoke their share links on
             # the spot, before anything can take the ids.
             revoke_share_links=self.revoke_share_links,
+            # The purge judges a missing file by the library folder holding it.
+            reference_folder_roots=lambda: self.reference_folder_roots(validated=False),
+            reference_folder_mount_points=self.reference_folder_mount_points,
+            # A regenerated thumbnail is served, so it reads only contained files.
+            library_picture_path=self.library_picture_path,
+        )
+        # A picture is held while its library folder is unreachable, judged by
+        # the same folders as the purge, so a picture is held exactly when the
+        # purge keeps it.
+        self.db.unprocessable_images.use_library_locations(
+            lambda: (
+                (self.image_root, *self.reference_folder_roots(validated=False)),
+                self.reference_folder_mount_points(),
+            )
         )
         from pixlstash.tasks import (
             TaskType,
@@ -485,6 +647,15 @@ class Vault:
                     vault=self,
                 )
             )
+            # Replaces the hubless one too: the scan checks each watch folder
+            # against the libraries, which only the hub lists.
+            from pixlstash.tasks.missing_watch_folder_import_finder import (
+                MissingWatchFolderImportFinder,
+            )
+
+            self._planner_work_finders[TaskType.WATCH_FOLDERS] = (
+                MissingWatchFolderImportFinder(database=self.db, vault=self)
+            )
             # A training run's previews are files in its folder, so nothing
             # else finds their faces; the live view scores them against the
             # run's character (#2522).
@@ -515,6 +686,9 @@ class Vault:
         self._task_runner.add_task_complete_callback(
             self._work_planner.on_task_complete
         )
+        # Last, so a staged import keeps the library until the callbacks above
+        # have announced it.
+        self._task_runner.add_task_complete_callback(self._release_import_lease)
 
         self._ref_folder_watcher = ReferenceFolderWatcher(
             on_folder_changed=self._on_reference_folder_fs_changed,
@@ -525,17 +699,19 @@ class Vault:
     def ensure_ready(self):
         """Initialise the picture tagger so the planner can process work immediately.
 
-        Call this at server startup. Tests that do not need the tagger can skip it;
-        tagger init is also triggered lazily by get_worker_future().
+        Call this at server startup, and before work that needs the engine
+        without waiting on a worker, as a one-shot import does. Tests that do
+        not need the tagger can skip it.
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
-        if not self._engine:
-            self._engine = self._create_engine()
-            self._bind_engine_services()
+        with self._engine_build_lock:
+            if not self._engine:
+                self._engine = self._create_engine()
+                self._bind_engine_services()
 
     def start(self) -> None:
         """Start background workers.
@@ -553,6 +729,7 @@ class Vault:
         self._work_planner.start()
         self._arbiter.add_yielder(self._yield_gpu)
         self._arbiter.add_listener(self._on_resource_lease)
+        self._arbiter.set_suspender(self._queue_cuda_suspend)
         self._ref_folder_watcher.start()
         self._start_existing_folder_watches()
         if self._model_folder_watcher is not None:
@@ -653,6 +830,7 @@ class Vault:
             and self._work_planner.is_running()
         ):
             self._work_planner.wake()
+        self.likeness_rankings.on_event(event_type, data)
         with self._event_listeners_lock:
             listeners = list(self._event_listeners)
         for listener in listeners:
@@ -715,6 +893,14 @@ class Vault:
             )
 
         for rf in folders:
+            # The same check the roots are read through: a restored row of "/"
+            # must not put an FS watch on the whole disk.
+            refusal = validate_reference_root(rf.folder)
+            if refusal:
+                logger.warning(
+                    "Not watching reference folder %s: %s", rf.folder, refusal
+                )
+                continue
             try:
                 resolved = effective_mapper.resolve(rf.folder)
                 self._ref_folder_watcher.watch_folder(rf.id, resolved)
@@ -726,7 +912,7 @@ class Vault:
                     exc,
                 )
 
-    def reference_folder_roots(self) -> tuple[str, ...]:
+    def reference_folder_roots(self, *, validated: bool = True) -> tuple[str, ...]:
         """Return the roots pictures may legitimately live under besides image_root.
 
         Each configured reference folder contributes its stored (host-side)
@@ -747,6 +933,17 @@ class Vault:
         direction is safe, so the error is made distinguishable from "no
         reference folders are configured" and the allowlist caller is the one
         that catches it.
+
+        Args:
+            validated: True (the default) drops any row that fails
+                :func:`~pixlstash.utils.reference_folder_validator.validate_reference_root`,
+                for the allowlists: a root that may not exist is not one a
+                delete or a serve may follow a path into. False keeps every
+                row, for the blocklists and the "is this location reachable"
+                verdicts, where dropping an invalid row would shrink the
+                protection - a restored root of ``/`` must still block an
+                export into it and still count as a place a missing file
+                may be unreachable from.
 
         Returns:
             The root directories; an empty tuple only when no reference folder
@@ -780,12 +977,128 @@ class Vault:
 
         roots: list[str] = []
         for folder in folders:
+            # Every consumer reads this as the set of places a file may be
+            # deleted from or served out of, so a stored row is checked here
+            # rather than trusted: a restored archive can carry any row it
+            # likes, and the add-time check never ran on it.
+            refusal = validate_reference_root(folder) if validated else None
+            if refusal:
+                logger.warning(
+                    "Not using reference folder %s as a library root: %s",
+                    folder,
+                    refusal,
+                )
+                continue
             roots.append(folder)
             if self._path_mapper is not None:
                 mapped = self._path_mapper.resolve(folder)
                 if mapped != folder:
                     roots.append(mapped)
         return tuple(roots)
+
+    def reference_folder_mount_points(self) -> tuple[str, ...]:
+        """The mount points the reference-folder scan has recorded, as absolute paths.
+
+        A drive mounted at or below a reference folder looks like an ordinary
+        folder once unplugged, so the "is this location reachable" verdicts
+        (:func:`~pixlstash.services.scrapheap_service.file_location_is_unreachable`)
+        need this record to keep its pictures' rows. Each one is given in the
+        same forms as :meth:`reference_folder_roots`. Unvalidated: an extra
+        entry can only make a missing file read as unreachable, which keeps it.
+
+        Raises:
+            LibraryRootsUnavailable: The folder list could not be read.
+        """
+        from pixlstash.db_models.reference_folder import (
+            ReferenceFolder,
+            parse_mount_points,
+        )
+
+        def fetch(session: Session) -> list[tuple[str, str]]:
+            return [
+                (row.folder, row.mount_points)
+                for row in session.exec(select(ReferenceFolder)).all()
+                if row.folder and row.mount_points
+            ]
+
+        try:
+            rows = self.db.run_immediate_read_task(fetch)
+        except Exception as exc:
+            logger.warning(
+                "Could not read the reference folders' mount points of %s: %s",
+                self.image_root,
+                exc,
+            )
+            raise LibraryRootsUnavailable(
+                f"Could not read the reference folders of {self.image_root}: {exc}"
+            ) from exc
+
+        mounts: list[str] = []
+        for folder, recorded in rows:
+            bases = {folder}
+            if self._path_mapper is not None:
+                bases.add(self._path_mapper.resolve(folder))
+            for relative in parse_mount_points(recorded):
+                mounts.extend(
+                    os.path.normpath(os.path.join(base, relative)) for base in bases
+                )
+        return tuple(mounts)
+
+    def library_picture_roots(self) -> tuple[str, ...]:
+        """Every directory a stored ``Picture.file_path`` may legitimately resolve into.
+
+        Library pictures are stored relative to ``image_root``; reference-folder
+        pictures are stored absolute under a reference root (in whichever form
+        the path mapper gives). Nothing else writes a picture row, so a stored
+        path that resolves outside these is not a picture this library holds.
+
+        Raises:
+            LibraryRootsUnavailable: The reference folder list could not be read.
+        """
+        return (self.image_root, *self.reference_folder_roots())
+
+    def library_picture_path(self, stored_path: Optional[str]) -> Optional[str]:
+        """The on-disk path of a stored picture path, when this library holds it.
+
+        The one resolution for a sink that reads a picture's original or builds
+        a derivative from it. A relative path is joined to ``image_root``; the
+        result, with ``..`` collapsed, must lie under
+        :meth:`library_picture_roots` by its spelling (:func:`lexically_within`).
+        Symlinks in the path are not followed: one the owner made inside a root
+        is served, by design (§13, "Stored path containment"). Anything else
+        answers ``None``, which every caller already reads as a missing
+        source. So does a list that cannot be read: for an allowlist an
+        unknown answer refuses.
+
+        Args:
+            stored_path: ``Picture.file_path`` as stored.
+
+        Returns:
+            The path to open, or ``None``.
+        """
+        joined = ImageUtils.resolve_picture_path(self.image_root, stored_path)
+        if not joined:
+            return None
+        # Normalised before the check and returned normalised, so the value
+        # checked is the value opened: a `..` through a symlinked component
+        # would otherwise mean one path to the check and another to the read.
+        resolved = os.path.normpath(joined)
+        try:
+            roots = self.library_picture_roots()
+        except LibraryRootsUnavailable as exc:
+            logger.warning(
+                "Not reading picture %s: the library's folders could not be listed: %s",
+                stored_path,
+                exc,
+            )
+            return None
+        if lexically_within(resolved, roots):
+            return resolved
+        logger.error(
+            "Refusing picture %s: it resolves outside the library and its reference folders",
+            stored_path,
+        )
+        return None
 
     def watch_reference_folder(self, folder_id: int, folder_path: str) -> None:
         """Start watching *folder_path* for reference folder *folder_id*.
@@ -944,6 +1257,7 @@ class Vault:
             if self._task_runner is not None:
                 self._arbiter.remove_yielder(self._yield_gpu)
                 self._arbiter.remove_listener(self._on_resource_lease)
+                self._arbiter.set_suspender(None)
             if self._work_planner is not None:
                 self._work_planner.stop()
             if self._task_runner is not None:
@@ -960,11 +1274,14 @@ class Vault:
                 "leaving the models loaded rather than flushing the device under "
                 "it. They stay resident until the process exits."
             )
-        if not self._disable_background_workers and not worker_alive:
+        # Suspended for a training run, releasing a model is a CUDA call that
+        # blocks until the run ends; they were unloaded before the suspend.
+        keep_off_device = worker_alive or cuda_checkpoint.suspended()
+        if not self._disable_background_workers and not keep_off_device:
             FaceExtractionTask.release_detection_models()
             ImageEmbeddingTask.release_models()
         if self._engine:
-            if not worker_alive:
+            if not keep_off_device:
                 self._engine.close()
             del self._engine
             self._engine = None
@@ -1178,25 +1495,34 @@ class Vault:
             self.image_root,
             request_gpu=self._request_training_gpu,
             import_run=self._import_training_run,
+            settle_cover=lambda info, stack_id: _settle_trained_cover(
+                self, info, stack_id
+            ),
             notify=self.notify,
-            config_provider=self._training_config_provider,
+            config_provider=self.training_config,
             dataset_builder=dataset_builder,
             disable_background_workers=disable_background_workers,
             adopt_gpu=self._adopt_training_gpu,
             tenant=tenant,
         )
 
-    def _training_config_provider(self) -> dict:
-        """Read the owner's ai-toolkit config from the hub-backed owner row.
+    def training_config(self, trainer_name: str = DEFAULT_TRAINER) -> dict:
+        """Read the owner's settings for a training plugin from the owner row.
 
-        The ai-toolkit paths and pinned commit are owner-level machine settings,
-        so they live on the hub's ``user`` row (the AuthService reads it), not
-        on this vault's legacy ``user`` table.
+        The ai-toolkit paths are owner-level machine settings, so they live on
+        the hub's ``user`` row (the AuthService reads it), not on this vault's
+        legacy ``user`` table. No other plugin has settings yet.
+
+        Args:
+            trainer_name: The training plugin's registry name.
 
         Returns:
-            ``{"repo_path", "python"}`` (empty values if unset, or
-            ``{}`` when no owner row or AuthService is attached yet).
+            For ai-toolkit ``{"repo_path", "python"}`` (empty values if unset,
+            or ``{}`` when no owner row or AuthService is attached yet); ``{}``
+            for any other plugin.
         """
+        if trainer_name != DEFAULT_TRAINER:
+            return {}
         auth = self.auth_service
         if auth is None:
             return {}
@@ -1241,6 +1567,12 @@ class Vault:
         folder = find_download_folder(hub)
         if folder is None:
             raise RuntimeError("No model folder is set up to receive the trained LoRA.")
+        refusal = refused_by_path_rules(folder)
+        if refusal is not None:
+            raise RuntimeError(
+                f"{folder['path']} is not allowed now ({refusal}), so the trained "
+                "LoRA was not imported."
+            )
         subfolder = (
             "loras" if os.path.isdir(os.path.join(folder["path"], "loras")) else None
         )
@@ -1287,70 +1619,10 @@ class Vault:
         landed = [o for o in report.outcomes if o.status == STATUS_IMPORTED]
         if not landed:
             raise RuntimeError(f"No checkpoint of {report.run_name} could be imported.")
-
-        # Nothing is cancelled here, so outcomes[0] is the cover (position 0),
-        # unless the owner chose a step in the live view while it trained. The
-        # row is read again: the one the worker claimed predates that choice.
-        cover = report.outcomes[0]
-        run = (
-            training_runs.get_run_by_uuid(hub, info["uuid"])
-            if info.get("uuid")
-            else None
-        )
-        chosen = run.get("cover_step") if run else None
-        if chosen is not None:
-            final_step = run.get("total_steps")
-            picked = next(
-                (
-                    o
-                    for o in report.outcomes
-                    if o.status == STATUS_IMPORTED
-                    and o.model_id is not None
-                    and (o.step == chosen or (o.step is None and chosen == final_step))
-                ),
-                None,
-            )
-            if picked is None:
-                logger.warning(
-                    "Step %s chosen as the cover of %s has no imported checkpoint "
-                    "(pruned by the trainer?); the final stays the cover.",
-                    chosen,
-                    report.run_name,
-                )
-            elif picked is not cover:
-                set_cover(hub, report.stack_id, picked.model_id)
-                cover = picked
-        cover_sha = None
-        if cover.status == STATUS_IMPORTED and cover.model_id is not None:
-            cover_row = hub.fetchone(
-                "SELECT sha256 FROM model WHERE id = ?", (cover.model_id,)
-            )
-            if cover_row is None:
-                # The files have landed, so do not fail the run for a row that
-                # vanished after the import: the cover just has no hash to attach.
-                logger.warning(
-                    "Cover model %s of %s landed but its row is gone; its hash is "
-                    "not attached to the job's character or set.",
-                    cover.model_id,
-                    report.run_name,
-                )
-            else:
-                cover_sha = cover_row["sha256"]
-        else:
-            logger.warning(
-                "The cover of %s (%s) did not import; no LoRA is attached to %s.",
-                report.run_name,
-                cover.filename,
-                info.get("name"),
-            )
-
-        if cover_sha is not None:
-            _move_trained_attachment(self, info, None, cover_sha)
-
         return {
             "stack_id": report.stack_id,
             "imported": len(landed),
-            "cover_sha256": cover_sha,
+            "cover_sha256": _settle_trained_cover(self, info, report.stack_id),
         }
 
     def _import_trained_longer(
@@ -1522,18 +1794,12 @@ class Vault:
         )
         if target is None or target["stack_id"] is None:
             raise LookupError(f"No checkpoint of this run was kept at step {step}.")
-        current = next(
-            (
-                row
-                for row in rows
-                if row["stack_id"] == target["stack_id"] and row["stack_position"] == 0
-            ),
-            None,
-        )
         set_cover(hub, target["stack_id"], target["id"])
-        old_sha = current["sha256"] if current is not None else None
-        if target["sha256"] and target["sha256"] != old_sha:
-            _move_trained_attachment(self, run, old_sha, target["sha256"])
+        if target["sha256"]:
+            # Every other model of the run, not the cover of the target's
+            # stack: a final already on the shelf keeps the stack it was in.
+            others = {row["sha256"] for row in rows} - {target["sha256"], None}
+            _move_trained_attachment(self, run, others, target["sha256"])
         return True
 
     def _request_training_gpu(
@@ -1901,11 +2167,27 @@ class Vault:
             return None
         return self._task_runner.submit(task)
 
+    @staticmethod
+    def _release_import_lease(task, error):
+        """Give back a staged import's library read lease, however it settled."""
+        if task.type == "PictureImportTask":
+            task.release_library_lease()
+
     def _on_task_completed(self, task, error):
         if error is not None or task.status != TaskStatus.COMPLETED:
             return
 
         result = task.result if isinstance(task.result, dict) else {}
+
+        # These commit face or picture writes that no event below announces;
+        # the likeness rankings must not outlive them.
+        if (
+            (task.type == "ReferenceFolderScanTask" and result.get("removed_count"))
+            or (task.type == "MissingFilePurgeTask" and result.get("purged"))
+            or (task.type == "SourceFaceLikenessTask" and result.get("assigned"))
+            or (task.type == "FaceModelRefreshTask" and result.get("picture_ids"))
+        ):
+            self.likeness_rankings.clear()
 
         if task.type == "ReferenceFolderScanTask":
             imported_ids = result.get("imported_picture_ids") or []
@@ -1969,7 +2251,11 @@ class Vault:
                         },
                     )
                 remaining = int(
-                    self.db.run_immediate_read_task(SmartScoreTask.count_remaining) or 0
+                    self.db.run_immediate_read_task(
+                        SmartScoreTask.count_remaining,
+                        self.db.unprocessable_images.active_suppressed_ids(),
+                    )
+                    or 0
                 )
                 if remaining == 0:
                     # Exclude ids already announced origin-stamped above: re-announcing
@@ -2031,6 +2317,7 @@ class Vault:
                         "change_kind": "added",
                     },
                 )
+            task.announced.set()  # notify logs a listener's error, never raises
             return
 
         if task.type == "DetectionTask":
@@ -2047,6 +2334,20 @@ class Vault:
                         "change_kind": "updated",
                         "fields": ["detections"],
                         "origin_client_id": task.params.get("origin_client_id"),
+                    },
+                )
+            return
+
+        if task.type == "DrawnFaceTask":
+            picture_ids = result.get("picture_ids") or []
+            if picture_ids:
+                # "faces" is card content: the grid re-reads the boxes in place.
+                self.notify(
+                    EventType.CHANGED_PICTURES,
+                    {
+                        "picture_ids": picture_ids,
+                        "change_kind": "updated",
+                        "fields": ["faces"],
                     },
                 )
             return
@@ -2093,6 +2394,12 @@ class Vault:
             return
 
         if task.type == "FaceExtractionTask":
+            # New faces join the Unassigned and All likeness rankings, and this
+            # branch fires no event for them, so drop the rankings here and
+            # again as each of the task's deferred face writes lands.
+            self.likeness_rankings.clear()
+            for future in getattr(task, "pending_writes", None) or []:
+                future.add_done_callback(lambda _future: self.likeness_rankings.clear())
             self._notify_worker_ids_processed(TaskType.FACE_EXTRACTION, changed)
             picture_ids = result.get("picture_ids") or []
             if picture_ids:
@@ -2100,7 +2407,17 @@ class Vault:
                 # have character_id=None so no character sidebar data changes.
                 # _process_pending_character_assignments fires CHANGED_FACES
                 # itself only when it actually assigns a face to a character.
-                self._process_pending_character_assignments(picture_ids)
+                # Matched once every deferred face write has landed: ahead of
+                # them the match finds no face and drops the person.
+                def _match_once_written(writes):
+                    if writes:
+                        writes[0].add_done_callback(
+                            lambda _future: _match_once_written(writes[1:])
+                        )
+                    else:
+                        self._process_pending_character_assignments(picture_ids)
+
+                _match_once_written(getattr(task, "pending_writes", None) or [])
             return
 
         if task.type == "DescriptionTask":
@@ -2141,18 +2458,25 @@ class Vault:
                 self.notify(EventType.CHANGED_PICTURES, picture_ids)
                 self.notify(EventType.PICTURE_IMPORTED, picture_ids)
 
-    def _process_pending_character_assignments(self, picture_ids: list[int]) -> None:
+    def _process_pending_character_assignments(self, picture_ids: list[int]) -> Future:
         """Honour deferred face-to-character assignments after face extraction runs.
 
         When POST /characters/{id}/faces is called before face extraction has run
         for a picture, the endpoint stores the target character id in
         Picture.pending_character_id.  This method is called after
-        FaceExtractionTask completes and assigns the largest detected face for
-        each such picture to the stored character, then clears the field.
+        FaceExtractionTask completes and queues a write that runs once the face
+        rows the task queued are written. That write gives the stored character
+        the face that names nobody where the picture's source shows them (an
+        edit of the same size, such as Detail face), else the picture's largest
+        face that names nobody, then clears the field. A face
+        that names someone else is never taken, and a picture with a face
+        already naming the character is left as it is.
 
         A picture of several people (a run loading their LoRAs) waits in
         ``PicturePendingPerson`` rows instead; its faces are matched to them
         by likeness (``match_faces_to_characters``) and the rows deleted.
+
+        Returns the queued write's future.
         """
 
         def _assign_if_pending(session: Session) -> bool:
@@ -2168,19 +2492,52 @@ class Vault:
                 pic.pending_character_id = None
                 session.add(pic)
                 faces = session.exec(
-                    select(Face).where(
+                    select(Face)
+                    .where(
                         Face.picture_id == pic.id,
                         Face.face_index != -1,
                     )
+                    .order_by(Face.id)
                 ).all()
-                if not faces:
-                    # Extraction ran but found no real faces; discard pending.
+                if any(face.character_id == character_id for face in faces):
                     continue
-                best_face = max(faces, key=lambda f: (f.width or 0) * (f.height or 0))
-                if best_face.character_id != character_id:
-                    best_face.character_id = character_id
-                    session.add(best_face)
-                    assigned_any = True
+                unnamed = [face for face in faces if face.character_id is None]
+                if not unnamed:
+                    # No real face, or every one names someone; discard pending.
+                    if faces:
+                        logger.info(
+                            "Picture %s: every face already names someone, so "
+                            "pending person %s is dropped.",
+                            pic.id,
+                            character_id,
+                        )
+                    else:
+                        logger.info(
+                            "Picture %s: no face was found, so pending person %s "
+                            "is dropped.",
+                            pic.id,
+                            character_id,
+                        )
+                    continue
+                best_face = _face_where_the_source_has(
+                    session, pic, character_id, unnamed
+                )
+                if best_face is not None:
+                    logger.info(
+                        "Picture %s: pending person %s goes to face %s, where "
+                        "source picture %s shows them.",
+                        pic.id,
+                        character_id,
+                        best_face.id,
+                        pic.source_picture_id,
+                    )
+                else:
+                    best_face = max(
+                        unnamed, key=lambda f: (f.width or 0) * (f.height or 0)
+                    )
+                best_face.character_id = character_id
+                session.add(best_face)
+                assigned_any = True
             people_by_picture: dict[int, list[int]] = {}
             for row in session.exec(
                 select(PicturePendingPerson).where(
@@ -2209,14 +2566,26 @@ class Vault:
             session.commit()
             return assigned_any
 
-        try:
-            assigned = self.db.run_task(_assign_if_pending)
-        except Exception:
-            logger.exception("Failed to process pending character assignments")
-            return
-        if assigned:
-            self.notify(EventType.CHANGED_CHARACTERS)
-            self.notify(EventType.CHANGED_FACES)
+        def _notify_if_assigned(future) -> None:
+            try:
+                assigned = future.result()
+            except Exception:
+                logger.exception(
+                    "Failed to process pending character assignments for pictures %s",
+                    picture_ids,
+                )
+                return
+            if assigned:
+                self.notify(EventType.CHANGED_CHARACTERS)
+                self.notify(EventType.CHANGED_FACES)
+
+        # Queued, not awaited: the completion hook calls this on the GPU worker
+        # thread, or on the writer thread as the task's last face write lands,
+        # where waiting would deadlock. HIGH, so other stages' LOW writes do
+        # not hold it up.
+        future = self.db.submit_task(_assign_if_pending, priority=DBPriority.HIGH)
+        future.add_done_callback(_notify_if_assigned)
+        return future
 
     def _notify_worker_ids_processed(self, worker_type: TaskType, changed):
         self._notify_planner_ids_processed(worker_type, changed)
@@ -2281,8 +2650,10 @@ class Vault:
             concurrent.futures.Future: Future set to True when completed.
         """
         if not self._engine and self._planner_finders is None:
-            self._engine = self._create_engine()
-            self._bind_engine_services()
+            with self._engine_build_lock:
+                if not self._engine:
+                    self._engine = self._create_engine()
+                    self._bind_engine_services()
 
         # Register the watcher BEFORE checking the DB to avoid a TOCTOU race where
         # the task completes (and fires _notify_planner_ids_processed) in the gap
@@ -2350,6 +2721,9 @@ class Vault:
 
     def _build_worker_progress_snapshot(self) -> dict:
         progress = {}
+        # Built before the reads: on a cache miss it stats every held file,
+        # which on a dropped network share waits for the mount to time out.
+        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         for worker_type in TaskType.all():
             # When set by a branch below, this overrides the finder-based
             # activity check (used by user-triggered tasks that have no finder).
@@ -2359,40 +2733,61 @@ class Vault:
             )
             if worker_type == TaskType.DESCRIPTION:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_descriptions)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_descriptions, suppressed_ids
+                    )
                     or 0
                 )
                 label = "descriptions_generated"
             elif worker_type == TaskType.TAGGER:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_tags) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_tags, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "pictures_tagged"
             elif worker_type == TaskType.TAG_PREDICTION_BACKFILL:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_tag_predictions)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_tag_predictions, suppressed_ids
+                    )
                     or 0
                 )
                 label = "tag_prediction_backfill"
             elif worker_type == TaskType.QUALITY:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_quality) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_quality, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "quality_scored"
             elif worker_type == TaskType.FACE_EXTRACTION:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_missing_feature_extractions
+                        self._count_missing_feature_extractions, suppressed_ids
                     )
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.DRAWN_FACES:
+                # A whole-library backfill; `planner_managed` would read finished.
+                missing = int(
+                    self.db.run_immediate_read_task(
+                        self._count_missing_drawn_faces, suppressed_ids
+                    )
+                    or 0
+                )
+                label = "drawn_faces"
             elif worker_type == TaskType.TEXT_EMBEDDING:
                 described = int(
                     self.db.run_immediate_read_task(self._count_total_described) or 0
                 )
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_text_embeddings)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_text_embeddings, suppressed_ids
+                    )
                     or 0
                 )
                 total = max(described, 0)
@@ -2400,7 +2795,7 @@ class Vault:
             elif worker_type == TaskType.IMAGE_EMBEDDING:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_missing_image_embeddings
+                        self._count_missing_image_embeddings, suppressed_ids
                     )
                     or 0
                 )
@@ -2408,7 +2803,7 @@ class Vault:
             elif worker_type == TaskType.LIKENESS_PARAMETERS:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_pending_likeness_parameters
+                        self._count_pending_likeness_parameters, suppressed_ids
                     )
                     or 0
                 )
@@ -2497,7 +2892,7 @@ class Vault:
             elif worker_type == TaskType.COMFYUI_EXTRACTION:
                 missing = int(
                     self.db.run_immediate_read_task(
-                        self._count_missing_comfyui_extraction
+                        self._count_missing_comfyui_extraction, suppressed_ids
                     )
                     or 0
                 )
@@ -2523,14 +2918,17 @@ class Vault:
                 label = "snapshot_identity_scrub"
             elif worker_type == TaskType.TEXT_SCORE:
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_text_score) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_text_score, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "text_score"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
                 total, missing = self.db.run_immediate_read_task(
-                    OcrTask.count_progress
+                    self._count_ocr_progress, suppressed_ids
                 ) or (0, 0)
                 label = "text_read"
             elif worker_type == TaskType.DETECTION:
@@ -2614,16 +3012,39 @@ class Vault:
                 # working through them 128 at a time; every batch made the
                 # row pop back in, apparently finished.
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_orientations)
+                    self.db.run_immediate_read_task(
+                        self._count_missing_orientations, suppressed_ids
+                    )
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.COLOUR_SHARES:
+                # The colour backfill (#2151) walks the whole library once; in
+                # `planner_managed` it would read finished all the way through.
+                missing = int(
+                    self.db.run_immediate_read_task(
+                        self._count_missing_colour_shares, suppressed_ids
+                    )
+                    or 0
+                )
+                label = "colours_counted"
+            elif worker_type == TaskType.SMART_SCORE:
+                missing = int(
+                    self.db.run_immediate_read_task(
+                        self._count_missing_smart_scores, suppressed_ids
+                    )
+                    or 0
+                )
+                label = "smart_scored"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
                 # import does the same. The Tasks tab and Appearance read it.
                 missing = int(
-                    self.db.run_immediate_read_task(self._count_missing_thumbnails) or 0
+                    self.db.run_immediate_read_task(
+                        self._count_missing_thumbnails, suppressed_ids
+                    )
+                    or 0
                 )
                 label = "thumbnails_generated"
             else:
@@ -2679,29 +3100,66 @@ class Vault:
         return result or 0
 
     @staticmethod
-    def _count_missing_orientations(session: Session) -> int:
-        """Mirrors ``OrientationTask.find_pictures_missing_orientation``."""
-        result = session.exec(
+    def _count_missing_orientations(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``OrientationTask.find_pictures_missing_orientation``, so the
+        row can reach 0."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.orientation.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_thumbnails(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_colour_shares(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``MissingColourSharesFinder.fetch_missing``, so the row can reach 0."""
+        stmt = (
+            select(func.count())
+            .select_from(Picture)
+            .where(Picture.colour_shares.is_(None))
+            .where(Picture.deleted.is_(False))
+            .where(Picture.thumbnail_width.is_not(None))
+            .where(Picture.file_path.is_not(None))
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
+        if isinstance(result, (tuple, list)):
+            return result[0]
+        return result or 0
+
+    @staticmethod
+    def _count_missing_drawn_faces(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``MissingDrawnFaceFinder.fetch_missing``, so the row can reach 0."""
+        stmt = (
+            select(func.count())
+            .select_from(Picture)
+            .where(Picture.drawn_faces_checked.is_(None))
+            .where(Picture.deleted.is_(False))
+            .where(Picture.file_path.is_not(None))
+            .where(Picture.faces.any())
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
+        if isinstance(result, (tuple, list)):
+            return result[0]
+        return result or 0
+
+    @staticmethod
+    def _count_missing_thumbnails(session: Session, suppressed_ids: set[int]) -> int:
         """Pictures awaiting whole-frame thumbnail (re)generation.
 
-        Mirrors ``MissingThumbnailFinder._fetch_missing``: keyed on
+        Mirrors ``MissingThumbnailFinder.fetch_missing``: keyed on
         ``thumbnail_width IS NULL`` for live, file-backed pictures. Excludes
         undecodable pictures (issue #585) so the thumbnail worker's
         `remaining` can reach 0 instead of stalling on files that can never
         produce a thumbnail.
         """
-        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         stmt = (
             select(func.count())
             .select_from(Picture)
@@ -2709,20 +3167,19 @@ class Vault:
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_descriptions(session: Session) -> int:
+    def _count_missing_descriptions(session: Session, suppressed_ids: set[int]) -> int:
         # The same predicate MissingDescriptionFinder selects on: NULL or a
-        # ``__description::`` sentinel, and never a picture frozen by a locked
-        # set. A reset writes the sentinel, not NULL, so counting NULL alone
-        # read "N / N" through an entire regeneration (#1162).
-        result = session.exec(
+        # ``__description::`` sentinel, never a picture frozen by a locked
+        # set, and never a held one. A reset writes the sentinel, not NULL, so
+        # counting NULL alone read "N / N" through an entire regeneration (#1162).
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(
@@ -2735,28 +3192,36 @@ class Vault:
                 ),
                 ~Picture.id.in_(locked_picture_id_subquery()),
             )
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_tags(session: Session) -> int:
+    def _count_missing_tags(session: Session, suppressed_ids: set[int]) -> int:
+        """Leaves out held pictures, as ``MissingTagFinder`` does."""
         has_sentinel = Tag.tag.like(
             TAG_SENTINEL_LIKE_PATTERN, escape=TAG_SENTINEL_ESCAPE_CHAR
         )
-        result = session.exec(
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.tags.any(has_sentinel))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_tag_predictions(session: Session) -> int:
-        """Count pictures with real tags but no tag-prediction rows.
+    def _count_missing_tag_predictions(
+        session: Session, suppressed_ids: set[int] | None = None
+    ) -> int:
+        """Count pictures with real tags but no tag-prediction rows, leaving out
+        *suppressed_ids* as the finder does.
 
         These were tagged before predictions were written inline (or by a
         different engine then); the MissingTagPredictionFinder back-fills them.
@@ -2766,27 +3231,34 @@ class Vault:
         )
         has_real_tag = Picture.tags.any(and_(Tag.tag.is_not(None), ~has_sentinel))
         no_prediction = ~Picture.tag_predictions.any()
-        result = session.exec(
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(has_real_tag, no_prediction, Picture.deleted.is_(False))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_feature_extractions(session: Session) -> int:
-        result = session.exec(
-            select(func.count()).select_from(Picture).where(~Picture.faces.any())
-        ).one()
+    def _count_missing_feature_extractions(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        """Mirrors ``MissingFaceExtractionFinder.fetch_missing_features``, so the
+        row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(~Picture.faces.any())
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_quality(session: Session) -> int:
-        return QualityTask.count_missing_quality(session)
+    def _count_missing_quality(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``MissingQualityFinder.find_task``, so the row can reach 0."""
+        return QualityTask.count_missing_quality(session, suppressed_ids)
 
     @staticmethod
     def _count_total_described(session: Session) -> int:
@@ -2800,46 +3272,73 @@ class Vault:
         return result or 0
 
     @staticmethod
-    def _count_missing_text_embeddings(session: Session) -> int:
-        result = session.exec(
+    def _count_missing_text_embeddings(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        """Leaves out held pictures, as ``MissingTextEmbeddingFinder`` does."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.description.is_not(None))
             .where(Picture.text_embedding.is_(None))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
     @staticmethod
-    def _count_missing_comfyui_extraction(session: Session) -> int:
-        result = session.exec(
+    def _count_missing_comfyui_extraction(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        """Leaves out held pictures, as the finder does, so the row can reach 0."""
+        stmt = (
             select(func.count())
             .select_from(Picture)
             .where(Picture.comfyui_models.is_(None))
             .where(Picture.deleted.is_(False))
-        ).one()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        result = session.exec(stmt).one()
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
 
-    def _count_missing_image_embeddings(self, session: Session) -> int:
+    @staticmethod
+    def _count_missing_image_embeddings(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
         # Exclude undecodable pictures (issue #585) so "remaining" can reach 0
         # instead of stalling on files that can never produce an embedding.
-        suppressed_ids = self.db.unprocessable_images.active_suppressed_ids()
         return ImageEmbeddingTask.count_remaining(
             session, suppressed_ids=suppressed_ids
         )
 
     @staticmethod
-    def _count_pending_likeness_parameters(session: Session) -> int:
-        return LikenessParameterUtils.count_pending_parameters(session)
+    def _count_missing_smart_scores(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``MissingSmartScoreFinder._fetch_candidates``, so the row can reach 0."""
+        return SmartScoreTask.count_remaining(session, suppressed_ids)
 
     @staticmethod
-    def _count_missing_text_score(session: Session) -> int:
+    def _count_pending_likeness_parameters(
+        session: Session, suppressed_ids: set[int]
+    ) -> int:
+        return LikenessParameterUtils.count_pending_parameters(session, suppressed_ids)
+
+    @staticmethod
+    def _count_missing_text_score(session: Session, suppressed_ids: set[int]) -> int:
+        """Mirrors ``MissingTextScoreFinder._fetch_candidates``, so the row can reach 0."""
         from pixlstash.tasks.text_score_task import TextScoreTask
 
-        return TextScoreTask.count_missing_text_score(session)
+        return TextScoreTask.count_missing_text_score(session, suppressed_ids)
+
+    @staticmethod
+    def _count_ocr_progress(
+        session: Session, suppressed_ids: set[int]
+    ) -> tuple[int, int]:
+        """Mirrors ``MissingOcrFinder._fetch_candidates``, so the row can reach 0."""
+        return OcrTask.count_progress(session, suppressed_ids)
 
     @staticmethod
     def _count_pending_likeness_queue(session: Session) -> int:
@@ -2952,7 +3451,9 @@ class Vault:
         batch makes it return nothing for every picture in it, and on Metal
         the flush at the end kills the process beside a running model.
         """
-        if not self._engine:
+        if not self._engine or cuda_checkpoint.suspended():
+            # Suspended (#2557), they were unloaded before it and a CUDA call
+            # would block until the training run ends.
             return
         try:
             self._engine.aggressive_unload()
@@ -3028,6 +3529,42 @@ class Vault:
                 lease.label,
             )
         return stopped
+
+    def _queue_cuda_suspend(self) -> None:
+        """Have the GPU worker unload the models and suspend the CUDA context.
+
+        Called by the arbiter's poll thread while a training run has the card
+        to itself (#2557). On the GPU worker, nothing of PixlStash's is using
+        the device when the context goes; one request at a time.
+        """
+        runner = self._task_runner
+        pending = self._cuda_suspend_task
+        if (
+            self._closed
+            or runner is None
+            or not runner.gpu_worker_alive()
+            or (pending is not None and not pending.wait(0))
+        ):
+            return
+        task = DeviceReleaseTask(
+            CUDA_SUSPEND_TASK,
+            self._unload_and_suspend,
+            # Checked on the worker: no unload under PixlStash's own GPU work.
+            when=lambda: self._arbiter.wants_suspend(CUDA_SUSPEND_TASK),
+        )
+        try:
+            runner.submit(task)
+        except RuntimeError as exc:
+            logger.warning(
+                "Could not queue the CUDA suspend, the task runner is stopped: %s",
+                exc,
+            )
+            return
+        self._cuda_suspend_task = task
+
+    def _unload_and_suspend(self) -> None:
+        self.unload_models()
+        self._arbiter.suspend_pixlstash(CUDA_SUSPEND_TASK)
 
     def _release_yield_hold(self, lease_id: str) -> None:
         if lease_id in self._yield_holds:

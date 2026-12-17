@@ -1,9 +1,23 @@
+import contextlib
+import functools
+import json
+import os
+import sqlite3
+import stat
+import struct
+import subprocess
 import sys
+import threading
 import time
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 
+import cv2
+import numpy as np
 from fastapi.testclient import TestClient
-from sqlalchemy import func, update
+from PIL import Image
+from sqlalchemy import event, func, update
 from sqlmodel import delete, select, text
 
 from pixlstash.db_models import User, UserToken
@@ -13,6 +27,9 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.picture_likeness import PictureLikeness, PictureLikenessQueue
 from pixlstash.db_models.picture_set import PictureSet
 from pixlstash.db_models.project import Project
+from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import skin_map as SM
+from pixlstash.skin_detail.apply import FaceLandmarks
 
 API_PREFIX = "/api/v1"
 
@@ -378,6 +395,43 @@ def quiesce_background_work(server, timeout_s=60.0):
     )
 
 
+def let_next_insert_reuse_id(server, model, row_id: int) -> None:
+    """Make the next insert into *model*'s table take *row_id* once it is free.
+
+    Vault tables are AUTOINCREMENT (#2909), so SQLite no longer hands a
+    deleted row's id to the next insert; a library whose ``sqlite_sequence``
+    was rebuilt or cleared still does. Rewinding the sequence puts a test in
+    that state: the next id is ``max(seq, max(id)) + 1``.
+    """
+
+    def _rewind(session):
+        session.execute(
+            text("UPDATE sqlite_sequence SET seq = :seq WHERE name = :table"),
+            {"seq": row_id - 1, "table": model.__tablename__},
+        )
+        session.commit()
+
+    server.vault.db.run_task(_rewind)
+
+
+@contextlib.contextmanager
+def sqlite_variable_limit(server, limit: int = 999):
+    """Pin every vault connection's bound-variable limit to *limit* (999 is
+    SQLite's default before 3.32), so a thousand ids are past it."""
+    engine = server.vault.db._engine
+
+    def _set_limit(dbapi_conn, _record):
+        dbapi_conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+
+    event.listen(engine, "connect", _set_limit)
+    engine.dispose()
+    try:
+        yield
+    finally:
+        event.remove(engine, "connect", _set_limit)
+        engine.dispose()
+
+
 _SHARE_TARGET_MODELS = {
     "picture_set": PictureSet,
     "character": Character,
@@ -455,10 +509,9 @@ def reset_owner_auth(server):
     # Go through the flush helper so the revocation epoch is bumped too - a
     # bare _token_cache.clear() skips it (see AuthService._flush_token_cache).
     server.auth._flush_token_cache()
-    # The login lockout counter is process-wide, so a test that exercises
-    # rejected logins would otherwise lock out the tests that follow it.
-    server.auth._failed_login_attempts = 0
-    server.auth._login_lockout_until = 0.0
+    # Login lockouts are per source address, so a test that exercises rejected
+    # logins would otherwise lock out the tests that follow it.
+    server.auth.reset_login_failures()
 
     # Re-create the User row so the rest of the server behaves as on first
     # startup (no password set yet).
@@ -468,3 +521,352 @@ def reset_owner_auth(server):
 def fake_ort(providers):
     """A stand-in ``onnxruntime`` module offering ``providers``."""
     return types.SimpleNamespace(get_available_providers=lambda: list(providers))
+
+
+def closure_vars(fn):
+    """Map each free variable of the closure *fn* to its current value."""
+    return dict(zip(fn.__code__.co_freevars, (c.cell_contents for c in fn.__closure__)))
+
+
+@contextlib.contextmanager
+def named_pipe(path):
+    """A named pipe at *path* for the block; yields the reads it had to free.
+
+    Opening a named pipe to read waits for a writer. A thread plays the writer
+    for any reader that does, so code that reads the pipe ends instead of
+    hanging the test, and the yielded list records that it read it.
+    """
+    os.mkfifo(path)
+    freed = []
+    done = threading.Event()
+
+    def free_readers():
+        while not done.wait(0.1):
+            try:
+                # ENXIO while nobody has the pipe open to read.
+                fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            # A file the code under test put in the pipe's place opens at once
+            # and is no read of the pipe.
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                freed.append(path)
+            os.close(fd)
+
+    thread = threading.Thread(target=free_readers, daemon=True)
+    thread.start()
+    try:
+        yield freed
+    finally:
+        done.set()
+        thread.join()
+        # A server's background tasks walk the same folder and would wait on a
+        # pipe left behind. Opening it both ways never waits and frees a reader
+        # caught opening it; then the name goes. A file that replaced the pipe
+        # is the code under test's result and stays.
+        if stat.S_ISFIFO(os.lstat(path).st_mode):
+            fd = os.open(path, os.O_RDWR)
+            os.unlink(path)
+            os.close(fd)
+
+
+def exif_that_does_not_write_back(orientation: int | float) -> bytes:
+    """An EXIF block Pillow parses but cannot write back: beside *orientation*
+    its ResolutionUnit, a SHORT tag, holds the text ``"x"``. A float
+    orientation is stored as a FLOAT, which Pillow reads back as one."""
+    if isinstance(orientation, float):
+        entry = struct.pack(">HHIf", 0x0112, 11, 1, orientation)
+    else:
+        entry = struct.pack(">HHIHH", 0x0112, 3, 1, orientation, 0)
+    return (
+        b"Exif\x00\x00MM\x00*\x00\x00\x00\x08"
+        + struct.pack(">H", 2)
+        + entry
+        + struct.pack(">HHI4s", 0x0128, 2, 2, b"x")
+        + struct.pack(">I", 0)
+    )
+
+
+@functools.cache
+def random_png(index: int) -> bytes:
+    """A 1024x1024 PNG of random pixels, the same bytes for *index* within a run.
+
+    Built on first use, so a module that needs two pictures builds two.
+    """
+    pixels = np.random.randint(0, 256, (1024, 1024, 3), dtype=np.uint8)
+    buf = BytesIO()
+    Image.fromarray(pixels).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+# The skin-detail tests' synthetic face: the canonical face posed at a known
+# turn, so its landmarks are exact.
+SYNTHETIC_FACE_SIZE = 420
+SYNTHETIC_FACE_YAW_DEG = 20.0
+_SYNTHETIC_FACE_SCALE = 22.0  # px per cm of the canonical face
+
+
+def posed_face_points(points, yaw_deg=SYNTHETIC_FACE_YAW_DEG):
+    a = np.radians(yaw_deg)
+    ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    flip = np.diag([1.0, -1.0, -1.0])  # canonical y up, z out -> picture y down, z away
+    centre = [SYNTHETIC_FACE_SIZE / 2, SYNTHETIC_FACE_SIZE / 2 - 10, 0]
+    return (_SYNTHETIC_FACE_SCALE * (flip @ ry @ points.T)).T + centre
+
+
+def synthetic_face_landmarks(yaw_deg=SYNTHETIC_FACE_YAW_DEG):
+    lm68 = posed_face_points(G.A68, yaw_deg)
+    lm106 = np.zeros((106, 2))
+    lm106[G.NOSE106] = posed_face_points(G.N106, yaw_deg)[:, :2]
+    return FaceLandmarks(lm68=lm68, lm106=lm106, ref="synthetic")
+
+
+def synthetic_face_picture(face):
+    """Flat skin lit from the left, with dark eyes, brows and lips so the face has edges to measure."""
+    rng = np.random.default_rng(7)
+    img = np.empty((SYNTHETIC_FACE_SIZE, SYNTHETIC_FACE_SIZE, 3), np.float32)
+    img[:] = (150, 172, 214)  # BGR skin
+    img *= np.linspace(1.08, 0.92, SYNTHETIC_FACE_SIZE)[None, :, None]
+    for loop in SM.LOOPS.values():
+        cv2.fillPoly(img, [np.round(face.pts[loop]).astype(np.int32)], (60, 60, 90))
+    img += rng.normal(0, 1.5, img.shape)
+    return np.clip(cv2.GaussianBlur(img, (0, 0), 0.8), 0, 255).astype(np.uint8)
+
+
+def seeded_freckle_maps():
+    """A seeded freckle map: brown spots on the map's skin, grown to the padded canvas unchanged."""
+    rng = np.random.default_rng(11)
+    lab = np.zeros((G.MAP, G.MAP, 3), np.float32)
+    ys, xs = np.where(SM.skin_mask() > 0.9)
+    for i in rng.choice(len(xs), 400, replace=False):
+        spot = np.zeros((G.MAP, G.MAP), np.float32)
+        cv2.circle(spot, (int(xs[i]), int(ys[i])), int(rng.integers(3, 7)), 1.0, -1)
+        spot = cv2.GaussianBlur(spot, (0, 0), 1.5)
+        lab += spot[..., None] * np.array([-rng.uniform(3, 7), 1.0, 2.0], np.float32)
+    ext = np.zeros((G.EXT_N, G.EXT_N, 3), np.float32)
+    ext[G.PAD : G.PAD + G.MAP, G.PAD : G.PAD + G.MAP] = lab
+    return lab, ext
+
+
+@contextlib.contextmanager
+def serve_bytes(
+    body,
+    content_type="application/octet-stream",
+    gate=None,
+    length=None,
+    encoding=None,
+    asked=None,
+    status=200,
+    headers=None,
+):
+    """Serve *body* at a loopback URL; *gate*, when set, holds the second half.
+
+    *length* is the Content-Length claimed, the body's own unless given;
+    ``-1`` sends none. *encoding* is a Content-Encoding to claim, and *asked*,
+    a list, collects each request's headers. *status* and *headers* are the
+    answer's status and any further headers.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if asked is not None:
+                asked.append(dict(self.headers))
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
+            if length != -1:
+                self.send_header(
+                    "Content-Length", str(len(body) if length is None else length)
+                )
+            self.end_headers()
+            half = len(body) // 2
+            self.wfile.write(body[:half])
+            self.wfile.flush()
+            if gate is not None:
+                gate.wait(10)
+            try:
+                self.wfile.write(body[half:])
+            except OSError as exc:
+                # The client hung up on a cancel: expected here.
+                print(f"serve_bytes: client went away ({exc})")
+
+        def log_message(self, *args):
+            return
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_port}/model.safetensors"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def tensor_entry(shape):
+    """A safetensors header entry for an F16 tensor of *shape*, with no data."""
+    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
+
+
+def write_safetensors(path, tensors, metadata=None, payload=b""):
+    """Write a safetensors file whose tensor data is *payload*, none by default."""
+    header = dict(tensors)
+    if metadata is not None:
+        header["__metadata__"] = metadata
+    blob = json.dumps(header).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(blob)) + blob + payload)
+    return str(path)
+
+
+def write_adapter(path, *, name=None, base_model=None, triggers=None, pad=0):
+    """A file with LoRA tensor markers, so it is *proven* to be an adapter."""
+    tensors = {
+        f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2 + pad)
+    }
+    tensors["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
+    metadata = {"format": "pt"}
+    if name:
+        metadata["ss_output_name"] = name
+    if base_model:
+        metadata["ss_base_model_version"] = base_model
+    if triggers:
+        metadata["ss_tag_frequency"] = json.dumps({"1_set": {t: 1 for t in triggers}})
+    return write_safetensors(path, tensors, metadata)
+
+
+def write_checkpoint(path):
+    """Marker-free and far over the checkpoint parameter threshold."""
+    return write_safetensors(path, {"model.weight": tensor_entry([40000, 40000])})
+
+
+def write_complete_adapter(path):
+    """A LoRA whose header states 16 bytes of tensor data, and has them."""
+    tensors = {
+        "blocks.0.lora_A.weight": {
+            "dtype": "F16",
+            "shape": [2, 2],
+            "data_offsets": [0, 8],
+        },
+        "blocks.0.lora_B.weight": {
+            "dtype": "F16",
+            "shape": [2, 2],
+            "data_offsets": [8, 16],
+        },
+    }
+    return write_safetensors(path, tensors, payload=b"\x00" * 16)
+
+
+def insert_model_folder(hub, path, kind, is_default=0):
+    """Insert *path* into *hub* as a model folder of *kind*; returns its id."""
+    with hub.transaction() as conn:
+        cursor = conn.execute(
+            "INSERT INTO model_folder (path, kind, movable, is_default, created_at) "
+            "VALUES (?, ?, 'per_item', ?, '2026-10-14T00:00:00+00:00')",
+            (str(path), kind, is_default),
+        )
+        return int(cursor.lastrowid)
+
+
+def queued(hub, model_id, path):
+    """The batch entry the checkpoint hash finder hands out for *model_id* at *path*."""
+    row = hub.fetchone(
+        "SELECT m.file_size, mf.file_mtime FROM model m "
+        "JOIN model_file mf ON mf.model_id = m.id WHERE m.id = ?",
+        (model_id,),
+    )
+    return (model_id, str(path), row["file_size"], row["file_mtime"])
+
+
+@contextlib.contextmanager
+def authz_enforcing(server):
+    """Turn the authorization gate on for the block, and back as it was after."""
+    prev = server.authz._enforcing
+    server.authz._enforcing = True
+    try:
+        yield
+    finally:
+        server.authz._enforcing = prev
+
+
+@contextlib.contextmanager
+def remote_host_ops(server, enabled):
+    """Toggle the live ``allow_remote_host_ops`` flag (the property reads the
+    config dict live, so mutating it is enough)."""
+    cfg = server.auth._server_config
+    prev = cfg.get("allow_remote_host_ops")
+    cfg["allow_remote_host_ops"] = enabled
+    try:
+        yield
+    finally:
+        if prev is None:
+            cfg.pop("allow_remote_host_ops", None)
+        else:
+            cfg["allow_remote_host_ops"] = prev
+
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+MIGRATIONS_DIR = os.path.join(os.path.dirname(__file__), "..", "pixlstash")
+
+
+def run_alembic(args, db_url, cwd):
+    """Run ``alembic`` with *args* against *db_url* from *cwd*; returns the result."""
+    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return result
+
+
+def insert_minimal_row(conn, table, **overrides):
+    """Insert one row into *table*, filling every NOT NULL column it declares.
+
+    Driven off ``PRAGMA table_info`` rather than a hand-written column list, so
+    it does not go stale the next time a NOT NULL column is added.
+    """
+    columns, values = [], []
+    for _cid, name, col_type, notnull, default, pk in conn.execute(
+        f"PRAGMA table_info({table})"
+    ):
+        if name in overrides:
+            columns.append(name)
+            values.append(overrides[name])
+        elif notnull and not pk and default is None:
+            columns.append(name)
+            values.append(0 if "INT" in col_type.upper() else "")
+    placeholders = ", ".join("?" for _ in values)
+    conn.execute(
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values
+    )
+
+
+class ReadRecorder:
+    """A ComfyUI probe that notes the threads reading it, the arbiter's own
+    poll aside."""
+
+    def __init__(self):
+        self.readers = []
+
+    def _read(self, answer):
+        name = threading.current_thread().name
+        if name != "vram-arbiter":
+            self.readers.append(name)
+        return answer
+
+    def device(self):
+        return self._read(None)
+
+    def usage_mb(self):
+        return self._read(None)
+
+    def busy(self):
+        return self._read(False)
+
+    def idle(self):
+        return self._read(True)

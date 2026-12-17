@@ -14,9 +14,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy import bindparam as sa_bindparam, update as sa_update
 from sqlmodel import select
 
-from pixlstash.database import DBPriority, _compute_picture_metadata_hash
+from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
 from pixlstash.db_models import Character, Picture, PictureSet, Project
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
@@ -24,6 +25,7 @@ from pixlstash.services.portable_identity import sanitize_vault_file
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import (
     COMPRESSED_SUFFIX,
+    SNAPSHOT_SCRATCH_PREFIX,
     compress_snapshot,
     snapshot_scratch_dir,
 )
@@ -46,6 +48,123 @@ GFS_KEEP_OPPORTUNISTIC: int = 5
 
 # Minimum hours between opportunistic snapshots.
 OPPORTUNISTIC_MIN_HOURS: float = 1.0
+
+# The vault folder holding the skin-detail freckle maps (see services/skin_detail_service.py).
+SKIN_DETAIL_DIR = "skin_detail"
+
+# Pictures per call when the manifest hashes rows whose ``metadata_hash`` is
+# NULL. The batched helper holds every picture it was asked for (embedding
+# blobs included) until it returns, so the batch bounds that memory.
+_NULL_HASH_BATCH = 500
+
+
+def _link_or_copy(src: str, dest: str) -> None:
+    """Hard-link a map into a snapshot's copy. A map file is never rewritten, so every snapshot can share it at no
+    cost in space. A filesystem that cannot link (some removable drives) gets a real copy, which is logged."""
+    try:
+        os.link(src, dest)
+    except OSError as exc:
+        logger.info(
+            "SnapshotService: could not hard-link %s into the snapshot (%s); copying it",
+            src,
+            exc,
+        )
+        shutil.copy2(src, dest)
+
+
+def _copy_skin_detail_maps(vault_root: str, dest_rel: str) -> None:
+    """Copy the vault's skin-detail map folder to *dest_rel* beside a snapshot.
+
+    A vault with no freckle maps copies nothing. A failed copy removes its partial folder and raises, so a snapshot
+    is never recorded without the maps it was meant to carry.
+    """
+    src = resolve_path_within(vault_root, SKIN_DETAIL_DIR)
+    if not os.path.isdir(src):
+        return
+    dest = resolve_path_within(vault_root, dest_rel)
+    try:
+        shutil.copytree(src, dest, copy_function=_link_or_copy)
+    except OSError as exc:
+        shutil.rmtree(dest, ignore_errors=True)
+        logger.error(
+            "SnapshotService: could not copy the skin-detail maps %s to %s: %s",
+            src,
+            dest,
+            exc,
+            exc_info=True,
+        )
+        raise
+
+
+def _remove_snapshot_maps(vault_root: str, dest_rel: str) -> None:
+    """Remove a snapshot's copy of the skin-detail maps. A missing folder is fine; any other failure is logged."""
+    try:
+        dest = resolve_path_within(vault_root, dest_rel)
+    except ValueError as exc:
+        logger.error(
+            "SnapshotService: refused to remove skin-detail maps %r outside the vault: %s",
+            dest_rel,
+            exc,
+        )
+        return
+    if not os.path.isdir(dest):
+        return
+    try:
+        shutil.rmtree(dest)
+    except OSError as exc:
+        logger.warning(
+            "SnapshotService: could not remove the skin-detail maps %s: %s",
+            dest,
+            exc,
+        )
+
+
+def restore_skin_detail_maps(vault_root: str, manifest_relative_path: str) -> int:
+    """Copy back the freckle maps a snapshot carries that the live vault no longer has.
+
+    Each map file is named for its layer and never rewritten, so a file missing from the live folder is one deleted
+    after the snapshot, and the restored rows may name it again. Live files are never overwritten or removed: one
+    the restored database no longer names is left as an orphan, as an image file added after a snapshot is.
+
+    Returns:
+        The number of files copied back.
+    """
+    src = resolve_path_within(
+        vault_root, SnapshotService._skin_detail_relative_path(manifest_relative_path)
+    )
+    if not os.path.isdir(src):
+        return 0
+    live = resolve_path_within(vault_root, SKIN_DETAIL_DIR)
+    copied = 0
+    for folder, _dirs, files in os.walk(src):
+        for name in files:
+            source = os.path.join(folder, name)
+            try:
+                # Resolved, so a link left in the live folder cannot carry the copy outside it.
+                target = resolve_path_within(live, os.path.relpath(source, src))
+            except ValueError as exc:
+                logger.error(
+                    "SnapshotService: refused to restore the skin-detail map %s outside the vault: %s",
+                    source,
+                    exc,
+                )
+                continue
+            # lexists: a dangling link is still something live, never written through.
+            if os.path.lexists(target):
+                continue
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy2(source, target)
+                copied += 1
+            except OSError as exc:
+                logger.error(
+                    "SnapshotService: could not restore the skin-detail map %s to %s; "
+                    "the layer that uses it will fail to draw: %s",
+                    source,
+                    target,
+                    exc,
+                )
+    return copied
 
 
 class SnapshotService:
@@ -122,7 +241,7 @@ class SnapshotService:
             rel_snapshot,
         )
 
-        def _create_and_record(session):
+        def _write_and_insert(session):
             # VACUUM the live DB into a scratch .sqlite, drop the live
             # pipeline-state tables, then compress the archive to .sqlite.zst.
             # The expensive GPU-regenerated blobs (CLIP image/text embeddings,
@@ -131,7 +250,7 @@ class SnapshotService:
             # triggers a full re-embedding / re-detection pass. Only the .zst
             # is retained; the scratch file is always removed.
             tmp_dir = tempfile.mkdtemp(
-                prefix="pixlstash_snapshot_", dir=snapshot_scratch_dir(vault_root)
+                prefix=SNAPSHOT_SCRATCH_PREFIX, dir=snapshot_scratch_dir(vault_root)
             )
             tmp_sqlite = os.path.join(tmp_dir, "snapshot.sqlite")
             try:
@@ -157,6 +276,12 @@ class SnapshotService:
             with open(abs_hashes, "w", encoding="utf-8") as _fh:
                 json.dump(picture_hashes, _fh, separators=(",", ":"))
 
+            # The skin-detail freckle maps are files, not rows, so the snapshot
+            # carries its own copy of them beside the database archive.
+            _copy_skin_detail_maps(
+                vault_root, self._skin_detail_relative_path(rel_manifest)
+            )
+
             cp = Snapshot(
                 kind=kind,
                 created_at=now,
@@ -175,6 +300,30 @@ class SnapshotService:
             )
             session.add(cp)
             session.commit()
+            return cp
+
+        def _create_and_record(session):
+            try:
+                cp = _write_and_insert(session)
+            except Exception:
+                # No Snapshot row was committed, so nothing would ever remove the
+                # files this attempt wrote: a disk that filled up while the
+                # archive was compressed would keep the partial archive for good.
+                for orphan in (abs_snapshot, abs_manifest, abs_hashes):
+                    if not os.path.lexists(orphan):
+                        continue
+                    try:
+                        os.remove(orphan)
+                    except OSError as exc:
+                        logger.warning(
+                            "SnapshotService: could not remove %s of a failed snapshot: %s",
+                            orphan,
+                            exc,
+                        )
+                _remove_snapshot_maps(
+                    vault_root, self._skin_detail_relative_path(rel_manifest)
+                )
+                raise
             session.refresh(cp)
             return cp
 
@@ -287,6 +436,9 @@ class SnapshotService:
             )
             session.delete(cp)
             session.commit()
+            _remove_snapshot_maps(
+                vault_root, self._skin_detail_relative_path(cp.manifest_relative_path)
+            )
             for rel_path in rel_paths:
                 try:
                     path = resolve_path_within(vault_root, rel_path)
@@ -384,6 +536,22 @@ class SnapshotService:
         if manifest_relative_path.endswith(".manifest.json"):
             return manifest_relative_path[: -len(".manifest.json")] + ".hashes.json"
         return manifest_relative_path + ".hashes.json"
+
+    @staticmethod
+    def _skin_detail_relative_path(manifest_relative_path: str) -> str:
+        """Derive the skin-detail map folder of a snapshot from its manifest path.
+
+        ``<uuid>.manifest.json`` → ``<uuid>.skin_detail`` in the same dir.
+
+        Args:
+            manifest_relative_path: The snapshot's ``manifest_relative_path``.
+
+        Returns:
+            The relative path of the folder holding the copied freckle maps.
+        """
+        if manifest_relative_path.endswith(".manifest.json"):
+            return manifest_relative_path[: -len(".manifest.json")] + ".skin_detail"
+        return manifest_relative_path + ".skin_detail"
 
     def load_picture_hashes(self, snapshot_id: int) -> dict:
         """Load the per-picture ``{str(id): metadata_hash}`` sidecar.
@@ -613,7 +781,8 @@ class SnapshotService:
         """Build the manifest dict and the per-picture hash map.
 
         Args:
-            session: An active read session.
+            session: The writer task's session. The hashes computed for NULL
+                rows are stored through it; the caller's commit saves them.
 
         Returns:
             ``(manifest, picture_hashes)``. The manifest holds resource counts
@@ -627,14 +796,32 @@ class SnapshotService:
         # Pull id + metadata_hash together. The hash map lets the interactive
         # restore preview and hash-compare read hashes from the sidecar and
         # never decompress the snapshot archive. NULL hashes (legacy rows the
-        # after_flush hook hasn't stamped yet) are computed on the spot so the
-        # map is complete.
+        # after_flush hook hasn't stamped yet) are computed on the spot, in
+        # batches, so the map is complete.
         hash_rows = session.exec(select(Picture.id, Picture.metadata_hash)).all()
         picture_ids: list[int] = [row[0] for row in hash_rows]
+        null_ids = [pid for pid, h in hash_rows if h is None]
+        computed: dict[int, str] = {}
+        for start in range(0, len(null_ids), _NULL_HASH_BATCH):
+            computed.update(
+                _compute_picture_metadata_hashes(
+                    session, null_ids[start : start + _NULL_HASH_BATCH]
+                )
+            )
+        if computed:
+            # Stored so later snapshots and restore previews read them instead
+            # of hashing these pictures again.
+            table = Picture.__table__
+            session.execute(
+                sa_update(table)
+                .where(table.c.id == sa_bindparam("_pid"))
+                .values(metadata_hash=sa_bindparam("_hash")),
+                [{"_pid": pid, "_hash": h} for pid, h in computed.items()],
+            )
         picture_hashes: dict[str, str] = {}
         for pid, h in hash_rows:
             if h is None:
-                h = _compute_picture_metadata_hash(session, pid)
+                h = computed.get(pid)
             if h is not None:
                 picture_hashes[str(pid)] = h
         picture_set_count = session.exec(select(func.count(PictureSet.id))).one()
@@ -693,6 +880,10 @@ class SnapshotService:
                 to_delete = rows[keep:]
                 for cp in to_delete:
                     vault_root = self._vault.image_root
+                    _remove_snapshot_maps(
+                        vault_root,
+                        self._skin_detail_relative_path(cp.manifest_relative_path),
+                    )
                     for rel_path in (
                         cp.relative_path,
                         cp.manifest_relative_path,

@@ -40,7 +40,8 @@ the operation log.
 Keeper (stack-leader) selection reuses the shipped ordering - human ``score`` DESC,
 then ``smart_score`` DESC, then ``created_at`` DESC (recency), then ``id`` ASC -
 so a sweep-built stack has the same leader the grid would have picked. The one
-deliberate divergence from ``routes/stacks.py::_stack_order_key`` is that this
+deliberate divergence from the old ``routes/stacks.py::_stack_order_key`` order
+(#3318 replaced it with the creator's ``stack_cover_order``) is that this
 service reads the **stored** ``Picture.smart_score`` column (maintained by
 ``MissingSmartScoreFinder``) instead of recomputing smart scores live: a vault-wide
 sweep cannot afford a live batch recompute, and a picture whose smart score has not
@@ -439,7 +440,8 @@ class _LikenessForest:
 def member_order_key(meta: SweepMember) -> tuple[float, float, float, int]:
     """Canonical stack order: score DESC, smart score DESC, recency DESC, id ASC.
 
-    Mirrors ``routes/stacks.py::_stack_order_key`` and the grid's
+    Mirrors the old ``routes/stacks.py::_stack_order_key`` (since #3318 a new stack
+    sorts by the creator's ``stack_cover_order`` instead) and the grid's
     ``compareStackOrder``, so a sweep-built stack leads with the same picture the
     grid would have led with. The first element of the sorted list is the keeper.
     """

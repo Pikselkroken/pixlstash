@@ -14,6 +14,7 @@ import event. Both are covered here.
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,8 +23,12 @@ import pixlstash.services.comfyui_service as comfyui_service
 from pixlstash.services import comfyui_recipe_service
 from pixlstash.services import workflow_run_service
 from pixlstash.event_types import EventType
+from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 
 CKPT = "PixlStashCheckpointLoader"
+BUILT_IN_WORKFLOWS = (
+    Path(__file__).resolve().parents[1] / "pixlstash/data/comfyui-workflows/built-in"
+)
 
 SAVER_GRAPH = {
     "3": {"class_type": "KSampler", "inputs": {"seed": 1}},
@@ -209,6 +214,23 @@ class TestNodePolicy:
     def test_a_pack_node_without_an_entry_stays_refused(self):
         graph = {"9": _node("PixlStashSomethingNew")}
         assert _why(graph, **OPEN) == {"9": "no_policy"}
+
+    @pytest.mark.parametrize(
+        "path",
+        sorted(BUILT_IN_WORKFLOWS.glob("*.json")),
+        ids=lambda path: path.stem,
+    )
+    def test_every_built_in_workflow_may_run_its_pack_nodes(self, path):
+        # A built-in that uses a pack node the policy does not know shows
+        # "Will not run" on every machine.
+        graph = json.loads(path.read_text(encoding="utf-8"))
+        assert _why(graph, **STRICT) == {}
+
+    @pytest.mark.parametrize(
+        "class_type", ["PixlStashLocalLightnessMatch", "PixlStashLayoutTextEncode"]
+    )
+    def test_image_and_text_pack_nodes_run_anywhere(self, class_type):
+        assert _why({"9": _node(class_type)}, **STRICT) == {}
 
     def test_an_ordinary_graph_and_a_lookalike_are_not_pack_nodes(self):
         graph = {
@@ -756,6 +778,7 @@ class TestHistoryExtraction:
 class _FakeVault:
     def __init__(self):
         self.events = []
+        self.likeness_rankings = LikenessRankingCache()
 
     def notify(self, event_type, payload):
         self.events.append((event_type, payload))
@@ -805,7 +828,7 @@ class TestOutputProcessing:
         )
         monkeypatch.setattr(
             comfyui_service,
-            "_assign_outputs_to_stack_top",
+            "_assign_outputs_to_stack_front",
             lambda srv, stack_id, ids: calls.__setitem__("stacked", (stack_id, ids)),
         )
         monkeypatch.setattr(

@@ -7,6 +7,7 @@ import {
   setPicturesFavourite,
   submitGuestScores,
 } from "../api/pictures";
+import { setStackMemberPosition } from "../api/stacks";
 import { getPictureId } from "../utils/media.js";
 import { toggleScore } from "../utils/utils.js";
 import { useSortStore } from "../stores/useSortStore";
@@ -57,6 +58,9 @@ export function useGridScoring({
   triggerNewImageHighlight,
   updateVisibleThumbnails,
   removeImagesById,
+  searchResultsActive,
+  gridLoadEpoch,
+  buildPictureIdsQueryParams,
 }) {
   const sortStore = useSortStore();
   const filterStore = useFilterStore();
@@ -494,15 +498,28 @@ export function useGridScoring({
     );
     const toFetch = wanted.filter((id) => !existing.has(id));
     if (!toFetch.length) return;
+    // Search results hold only the matches, in the search's order, and the id
+    // read can check neither: run the search again.
+    if (searchResultsActive.value) {
+      refetchOrDeferToLightboxClose();
+      return;
+    }
     if (toFetch.length > MAX_INSERT_IDS) {
       refetchOrDeferToLightboxClose();
       return;
     }
 
+    const loadEpoch = gridLoadEpoch.value;
+    // Read through the view's own listing, so a picture the view does not
+    // show (another person, a set it is not in, a filter it fails) is not
+    // returned and so not inserted. The listing applies `id=` alongside
+    // every filter it takes.
+    const viewQuery = buildPictureIdsQueryParams();
     let fetched;
     try {
       const rows = await listPicturesByIds(toFetch, {
         fields: "grid",
+        viewQuery,
       });
       fetched = Array.isArray(rows) ? rows : [];
     } catch (e) {
@@ -512,6 +529,9 @@ export function useGridScoring({
       });
       return;
     }
+    // A grid fetch started during the read (a search submitted, another view
+    // picked, a reload) owns the rows now; these were read for the view before.
+    if (gridLoadEpoch.value !== loadEpoch) return;
     if (!fetched.length) return;
 
     const descending = gridSortDescending.value;
@@ -677,6 +697,8 @@ export function useGridScoring({
     }
   }
 
+  // Resolves false when the score was not stored, so a caller holding its own
+  // copy (the lightbox) can put it back, as setFavourite does.
   async function applyScore(img, newScore) {
     const imageId = img?.id;
     if (!imageId) {
@@ -686,7 +708,7 @@ export function useGridScoring({
           key: "score-missing-id",
         },
       );
-      return;
+      return false;
     }
     try {
       // Suppress the WS-driven gridVersion reload that the score apply triggers;
@@ -709,27 +731,32 @@ export function useGridScoring({
       if (isCharacterLikenessSortActive()) {
         if (lightboxOpen.value) {
           pendingLightboxGridRefresh.value = true;
-          return;
+          return true;
         }
         preserveScrollOnNextFetch.value = true;
         debouncedFetchAllGridImages();
-        return;
+        return true;
       }
       if (isSmartScoreSortActive()) {
         if (lightboxOpen.value) {
           pendingLightboxGridRefresh.value = true;
-          return;
+          return true;
         }
         preserveScrollOnNextFetch.value = true;
         debouncedFetchAllGridImages();
-        return;
+        return true;
       }
     } catch (e) {
       console.error("Failed to set score", e);
+      // Nothing was stored, so no WS echo comes to consume the skip, and it
+      // would eat the next real refresh (as in setFavourite).
+      skipNextWsRefresh.value = false;
       noticeStore.error(`Couldn't set that score. ${errorDetail(e)}`, {
         key: "score-set",
       });
+      return false;
     }
+    return true;
   }
 
   async function applyScoresForSelection(imageIds, targetScore) {
@@ -795,6 +822,7 @@ export function useGridScoring({
       // Nothing changed (already so, or in the Scrapheap): no WS echo comes
       // back to consume the skip, and it would eat the next real refresh.
       if (!body?.updated_ids?.length) skipNextWsRefresh.value = false;
+      reportCoverChanges(body?.covers_changed);
     } catch (e) {
       console.error("Failed to set favourite", [...keys], on, e);
       skipNextWsRefresh.value = false;
@@ -812,6 +840,50 @@ export function useGridScoring({
     // The sidebar's Favourites row carries a count, as a score's rows do.
     emit("refresh-sidebar");
     return true;
+  }
+
+  // Hearting a stacked picture makes it the cover (#3318). The cards in the
+  // grid are the old leaders, so it refetches in place, and the receipt says
+  // so with a way back. The WS echo is still skipped: this is the refresh.
+  function refreshCovers() {
+    preserveScrollOnNextFetch.value = true;
+    debouncedFetchAllGridImages({ force: true });
+  }
+
+  function reportCoverChanges(changes) {
+    if (!Array.isArray(changes) || !changes.length) return;
+    refreshCovers();
+    const many = changes.length > 1;
+    noticeStore.push({
+      level: "success",
+      text: many
+        ? `Favourited. It is now the cover of ${changes.length} stacks.`
+        : "Favourited. It is now the cover of this stack.",
+      key: "favourite-cover",
+      action: {
+        label: many ? "Keep the old covers" : "Keep the old cover",
+        handler: () => restoreCovers(changes),
+      },
+    });
+  }
+
+  async function restoreCovers(changes) {
+    const results = await Promise.allSettled(
+      changes.map((c) =>
+        setStackMemberPosition(c.stack_id, c.previous_cover_id, 0),
+      ),
+    );
+    const failed = results.filter((r) => r.status === "rejected");
+    if (failed.length) {
+      console.error("Failed to restore stack covers", changes, failed);
+      noticeStore.error(
+        `Couldn't put back ${failed.length} of ${changes.length} old cover${
+          changes.length > 1 ? "s" : ""
+        }. ${errorDetail(failed[0].reason)}`,
+        { key: "favourite-cover-restore" },
+      );
+    }
+    refreshCovers();
   }
 
   /** Favourite a mixed selection, unfavourite one that is all favourites. */
@@ -842,8 +914,6 @@ export function useGridScoring({
     getGridSmartScoreValue,
     smartScoreSortKey,
     invalidateVisibleThumbnailRanges,
-    repositionImageByScore,
-    repositionImageBySmartScore,
     gridImageSortKey,
     insertGridImagesById,
     refreshSmartScoreForImage,

@@ -19,8 +19,11 @@ Covers:
 import gc
 import json
 import os
+import re
 import sqlite3
 import tempfile
+import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -29,6 +32,8 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import (
+    Character,
+    Face,
     Picture,
     PictureSet,
     PictureSetMember,
@@ -42,13 +47,15 @@ from pixlstash.db_models.dedup import (
 )
 from pixlstash.db_models.operation import Operation
 from pixlstash.db_models.tag import Tag
+from pixlstash.db_models.tag_prediction import TagPrediction
 from pixlstash.server import Server
 from pixlstash.services import dedup_tier_service as tiers
 from pixlstash.services import dedup_verdict_service as verdicts
-from pixlstash.services import operation_log_service
+from pixlstash.services import keep_cover_only_service, operation_log_service
 from pixlstash.services import set_lock_service as set_locks
-from pixlstash.services.dedup_tier_service import TierPolicy
+from pixlstash.services.dedup_tier_service import DedupScope, ScopeType, TierPolicy
 from pixlstash.services.dedup_verdict_service import DedupVerdictError
+from pixlstash.tasks.base_task import TaskStatus
 
 
 @pytest.fixture
@@ -290,6 +297,49 @@ def test_stacking_unions_tags_onto_every_member(server):
     assert _tags(server, ids[1]) == expected
 
 
+def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server):
+    # The tagger predicted the flaw on both, but only the first carries the tag,
+    # so only the first is charged for it until the union copies the tag over.
+    ids = _seed(
+        server,
+        [
+            {
+                "pixel_sha": "aaa",
+                "size_bytes": 100,
+                "tags": ["watermark"],
+                "smart_score": 0.5,
+            },
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 0.5},
+        ],
+    )
+
+    def predict(session):
+        for picture_id in ids:
+            session.add(
+                TagPrediction(
+                    picture_id=picture_id,
+                    tag="watermark",
+                    confidence=0.9,
+                    model_version="test-v1",
+                )
+            )
+        session.commit()
+
+    _run(server, predict)
+    _scan(server)
+    _run(
+        server,
+        verdicts.apply_stack_verdict_in_session,
+        _one_signature(server),
+        None,
+        [],
+        None,
+    )
+    assert _tags(server, ids[1]) == {"watermark"}
+    assert _picture(server, ids[1]).smart_score is None
+    assert _picture(server, ids[0]).smart_score == 0.5
+
+
 def test_the_tag_union_skips_pipeline_sentinels(server):
     ids = _seed(
         server,
@@ -410,6 +460,408 @@ def test_the_union_is_refused_on_a_locked_set_rather_than_half_applied(server):
         )
     assert excinfo.value.status_code == 423
     assert _tags(server, ids[1]) == set()
+
+
+# ── a person the union leaves pending on a picture with faces ─────────────────
+
+
+def _seed_person_pair(server, *, second_has_face=True, stacked=False):
+    """Two exact duplicates; the first has a face named Alice.
+
+    The second has an unnamed face (extraction already ran on it) unless
+    *second_has_face* is False. With *stacked* the pair is already one stack,
+    the second its cover.
+    """
+
+    def insert(session):
+        alice = Character(name="Alice")
+        session.add(alice)
+        stack = PictureStack(name=None) if stacked else None
+        if stack is not None:
+            session.add(stack)
+        session.flush()
+        ids = []
+        for index in range(2):
+            picture = Picture(
+                file_path=f"/vault/pic_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bytes=500,
+                pixel_sha="aaa",
+                stack_id=int(stack.id) if stack else None,
+                stack_position=1 - index if stack else None,
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        session.add(
+            Face(
+                picture_id=ids[0],
+                face_index=0,
+                character_id=alice.id,
+                bbox=[0, 0, 40, 40],
+            )
+        )
+        unnamed_id = None
+        if second_has_face:
+            unnamed = Face(picture_id=ids[1], face_index=0, bbox=[0, 0, 30, 30])
+            session.add(unnamed)
+            session.flush()
+            unnamed_id = int(unnamed.id)
+        session.commit()
+        return {
+            "alice": int(alice.id),
+            "other": ids[1],
+            "unnamed_face": unnamed_id,
+            "stack": int(stack.id) if stack else None,
+        }
+
+    return _run(server, insert)
+
+
+def _person_state(server, ids):
+    """The second picture's pending person, and the person on its face."""
+
+    def read(session):
+        other = session.get(Picture, ids["other"])
+        face = session.get(Face, ids["unnamed_face"]) if ids["unnamed_face"] else None
+        return other.pending_character_id, face.character_id if face else None
+
+    return _run(server, read)
+
+
+def test_a_stack_verdict_gives_its_person_to_the_face_already_found_undoably(server):
+    ids = _seed_person_pair(server)
+    _scan(server)
+
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+    operation_log_service.undo(server.vault)
+    assert _person_state(server, ids) == (None, None)
+
+    operation_log_service.redo(server.vault)
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+
+def test_a_stack_verdict_gives_its_person_to_the_first_of_two_equal_faces(server):
+    """However the database returns them, the copy's earlier face is taken."""
+    ids = _seed_person_pair(server)
+
+    def second_face(session):
+        session.add(Face(picture_id=ids["other"], face_index=1, bbox=[50, 0, 80, 30]))
+        session.commit()
+
+    _run(server, second_face)
+    _scan(server)
+
+    def reverse(dbapi_connection, _record, _proxy):
+        dbapi_connection.execute("PRAGMA reverse_unordered_selects = ON")
+
+    engine = server.vault.db._engine
+    event.listen(engine, "checkout", reverse)
+    try:
+        verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    finally:
+        event.remove(engine, "checkout", reverse)
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+
+def test_keep_cover_only_gives_its_person_to_the_face_already_found_undoably(server):
+    ids = _seed_person_pair(server, stacked=True)
+
+    keep_cover_only_service.keep_cover_only(server.vault, stack_ids=[ids["stack"]])
+    assert not _run(server, lambda session: session.get(Picture, ids["other"]).deleted)
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+    operation_log_service.undo(server.vault)
+    assert _person_state(server, ids) == (None, None)
+
+
+def test_undoing_a_redo_leaves_a_face_found_since_the_merge_unnamed(server):
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    operation_log_service.undo(server.vault)
+
+    def extract(session):
+        face = Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30])
+        session.add(face)
+        session.commit()
+        return int(face.id)
+
+    ids["unnamed_face"] = _run(server, extract)
+
+    operation_log_service.redo(server.vault)
+    assert _person_state(server, ids) == (ids["alice"], None)
+
+    operation_log_service.undo(server.vault)
+    assert _person_state(server, ids) == (None, None)
+
+
+def test_a_pending_person_dropped_when_extraction_finds_no_face_is_logged(
+    server, caplog
+):
+    """A stack's person waits on a copy that face extraction has not reached.
+    When extraction finds no face there, the person is dropped, and the log
+    names the picture and the person."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (ids["alice"], None)
+
+    def extract(session):
+        session.add(
+            Face(picture_id=ids["other"], frame_index=0, face_index=-1, bbox=None)
+        )
+        session.commit()
+
+    _run(server, extract)
+    with caplog.at_level("INFO", logger="pixlstash.vault"):
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
+
+    assert _person_state(server, ids) == (None, None)
+    assert [
+        r.getMessage() for r in caplog.records if "is dropped" in r.getMessage()
+    ] == [
+        f"Picture {ids['other']}: no face was found, so pending person "
+        f"{ids['alice']} is dropped."
+    ]
+
+
+def test_a_pending_person_gets_the_face_extraction_writes_after_it_finishes(
+    server, monkeypatch
+):
+    """Face extraction finishes before its face rows are written: they wait in
+    the writer's queue. A stack's person waiting on the copy gets the face once
+    it is written, even when another write holds the database meanwhile and
+    the rows wait at a lower priority than the match."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+    assert _person_state(server, ids) == (ids["alice"], None)
+
+    db = server.vault.db
+    holding = threading.Event()
+    release = threading.Event()
+    matching = threading.Event()
+    submit = db.submit_task
+
+    matches = []
+
+    def submit_and_tell(func, *args, **kwargs):
+        future = submit(func, *args, **kwargs)
+        if func.__name__ == "_assign_if_pending":
+            matches.append(future)
+            matching.set()
+        return future
+
+    def hold(_session):
+        holding.set()
+        assert release.wait(timeout=10)
+
+    def found_face(session):
+        return session.exec(
+            select(Face.id).where(Face.picture_id == ids["other"])
+        ).one()
+
+    def write_face(session):
+        session.add(Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30]))
+        session.commit()
+
+    monkeypatch.setattr(db, "submit_task", submit_and_tell)
+    held = db.submit_task(hold, priority=DBPriority.LOW)
+    assert holding.wait(timeout=10)
+    face_write = db.submit_task(write_face, priority=DBPriority.LOW)
+    task = SimpleNamespace(
+        type="FaceExtractionTask",
+        status=TaskStatus.COMPLETED,
+        result={
+            "changed": [(Picture, ids["other"], "faces", None)],
+            "picture_ids": [ids["other"]],
+        },
+        params={},
+        pending_writes=[face_write],
+    )
+    done = threading.Thread(
+        target=server.vault._on_task_completed,
+        args=(task, None),
+        name="face-extraction-done",
+    )
+    done.start()
+    try:
+        # The hook runs on the GPU worker: it returns while the writer is
+        # still held.
+        done.join(timeout=10)
+        assert not done.is_alive()
+    finally:
+        release.set()
+    held.result(timeout=10)
+
+    face_write.result(timeout=10)
+    assert matching.wait(timeout=10)
+    matches[0].result(timeout=10)
+    ids["unnamed_face"] = _run(server, found_face)
+    assert _person_state(server, ids) == (None, ids["alice"])
+
+
+def test_a_pending_person_goes_to_the_first_of_two_equal_faces_found_later(server):
+    """However the database returns them, the copy's earlier face is taken
+    when extraction finds two faces of one size."""
+    ids = _seed_person_pair(server, second_has_face=False)
+    _scan(server)
+    verdicts.apply_stack_verdict(server.vault, _one_signature(server))
+
+    def extract(session):
+        faces = [
+            Face(picture_id=ids["other"], face_index=0, bbox=[0, 0, 30, 30]),
+            Face(picture_id=ids["other"], face_index=1, bbox=[50, 0, 80, 30]),
+        ]
+        session.add_all(faces)
+        session.commit()
+        return [int(face.id) for face in faces]
+
+    face_ids = _run(server, extract)
+
+    def reverse(dbapi_connection, _record, _proxy):
+        dbapi_connection.execute("PRAGMA reverse_unordered_selects = ON")
+
+    engine = server.vault.db._engine
+    event.listen(engine, "checkout", reverse)
+    try:
+        server.vault._process_pending_character_assignments([ids["other"]]).result(
+            timeout=10
+        )
+    finally:
+        event.remove(engine, "checkout", reverse)
+
+    def people(session):
+        return tuple(session.get(Face, face_id).character_id for face_id in face_ids)
+
+    assert _run(server, people) == (ids["alice"], None)
+
+
+def test_auto_stack_names_no_one_on_a_picture_with_no_face_and_one_undo_reverts(
+    server,
+):
+    """A bulk auto-stack gives the group's person to a copy's unnamed face, but
+    leaves a copy whose extraction found no face (only the sentinel row) with
+    no pending person, since no face will ever take it. One batch undo
+    reverts the run."""
+
+    def insert(session):
+        alice = Character(name="Alice")
+        session.add(alice)
+        session.flush()
+        ids = []
+        for index in range(3):
+            picture = Picture(
+                file_path=f"/vault/pic_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bytes=500,
+                pixel_sha="aaa",
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        unnamed = Face(picture_id=ids[2], face_index=0, bbox=[0, 0, 30, 30])
+        session.add_all(
+            [
+                Face(
+                    picture_id=ids[0],
+                    face_index=0,
+                    character_id=alice.id,
+                    bbox=[0, 0, 40, 40],
+                ),
+                Face(picture_id=ids[1], frame_index=0, face_index=-1, bbox=None),
+                unnamed,
+            ]
+        )
+        session.commit()
+        return int(alice.id), ids[1], int(unnamed.id)
+
+    alice, no_face, unnamed_face = _run(server, insert)
+    _scan(server)
+
+    def state(session):
+        return (
+            session.get(Picture, no_face).pending_character_id,
+            session.get(Face, unnamed_face).character_id,
+        )
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    assert report["groups"] == 1
+    assert _run(server, state) == (None, alice)
+
+    _run(server, operation_log_service.undo_batch_in_session, report["batch_id"])
+    assert _run(server, state) == (None, None)
+
+
+def test_auto_stack_reads_its_copies_faces_in_one_query(server):
+    """Giving the group's person to its copies reads their faces together,
+    not one query per copy, so a large group costs the same few reads."""
+
+    def insert(session):
+        alice = Character(name="Alice")
+        session.add(alice)
+        session.flush()
+        ids = []
+        for index in range(5):
+            picture = Picture(
+                file_path=f"/vault/pic_{index}.png",
+                format="png",
+                width=100,
+                height=100,
+                size_bytes=500,
+                pixel_sha="aaa",
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        session.add(
+            Face(
+                picture_id=ids[0],
+                face_index=0,
+                character_id=alice.id,
+                bbox=[0, 0, 40, 40],
+            )
+        )
+        session.commit()
+        return int(alice.id), ids[1:]
+
+    alice, copies = _run(server, insert)
+    _scan(server)
+
+    statements = []
+
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    engine = server.vault.db._engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    one_picture_face_reads = [
+        s
+        for s in statements
+        if re.search(r"FROM face\b.*\bface\.picture_id = \?", s, re.DOTALL)
+    ]
+    assert one_picture_face_reads == []
+    pending = _run(
+        server,
+        lambda session: [
+            session.get(Picture, pid).pending_character_id for pid in copies
+        ],
+    )
+    assert pending == [alice] * 4
 
 
 # ── keep separate, and the memory ─────────────────────────────────────────────
@@ -604,6 +1056,60 @@ def test_auto_stack_respects_a_limit(server):
     _scan(server)
     report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, 1)
     assert report["groups"] == 1
+    assert _run(server, tiers.count_unresolved_in_session, None, None) == 1
+
+
+def test_auto_stack_leaves_out_skipped_signatures(server):
+    """A paged run skips the groups an earlier page failed on, or each page
+    would pick them first again and never reach the rest."""
+    _seed_two_exact_groups(server)
+    _scan(server)
+    skipped = _one_signature(server)
+    report = _run(
+        server,
+        verdicts.bulk_auto_stack_in_session,
+        None,
+        None,
+        False,
+        1,
+        None,
+        "external",
+        None,
+        [skipped],
+    )
+    assert report["groups"] == 1
+    assert skipped not in {item["signature"] for item in report["results"]}
+    assert _one_signature(server) == skipped
+
+
+def test_a_paged_run_stops_before_writing_once_another_change_is_newer(server):
+    """Each page joins the run's batch only while that batch is newest in History.
+
+    Adding a page after another change would split the batch around it, and
+    undo would then refuse both. The dry run writes nothing, so it still runs.
+    """
+    ids = _seed_three_exact_groups(server)
+    _scan(server)
+    batch_id = "cli-auto-stack-run"
+    for _page in range(2):
+        report = _run(
+            server, verdicts.bulk_auto_stack_in_session, None, batch_id, False, 1
+        )
+        assert report["groups"] == 1
+
+    def add_tag(session):
+        session.add(Tag(picture_id=ids[0], tag="newer"))
+        session.flush()
+
+    operation_log_service.run_recorded_metadata_task(
+        server.vault, add_tag, op_type="test.newer", picture_ids=[ids[0]]
+    )
+
+    preview = _run(server, verdicts.bulk_auto_stack_in_session, None, batch_id, True)
+    assert preview["groups"] == 1
+    with pytest.raises(HTTPException) as refused:
+        _run(server, verdicts.bulk_auto_stack_in_session, None, batch_id, False, 1)
+    assert refused.value.status_code == 409
     assert _run(server, tiers.count_unresolved_in_session, None, None) == 1
 
 
@@ -2320,7 +2826,10 @@ def test_the_dry_run_still_counts_a_cover_that_gains_from_an_unfrozen_twin(serve
             # The stored preselection is the frozen one, so the preview has to
             # move the cover exactly as the real run does.
             {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
-            {"pixel_sha": "aaa", "size_bytes": 100},
+            # Ranked second on smart score, so the run moves the cover here. A
+            # tag also ranks a member up, so the tagged twin must not outrank
+            # it, or the moved cover would already carry the tag.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.0},
             {"pixel_sha": "aaa", "size_bytes": 100, "tags": ["sunset"]},
         ],
     )
@@ -2332,6 +2841,150 @@ def test_the_dry_run_still_counts_a_cover_that_gains_from_an_unfrozen_twin(serve
     ]
     assert summary["pictures"] == 2
     assert summary["covers_gaining_tags"] == 1
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    # The run did move the cover to the untagged twin the preview counted.
+    assert _picture(server, ids[1]).stack_position == 0
+
+
+# ── the preview's member read ─────────────────────────────────────────────────
+
+
+def _picture_walks(plan: list[str]) -> list[str]:
+    """The plan lines that visit every live picture rather than named ones.
+
+    ``picture`` reached through ``ix_picture_deleted`` on ``deleted`` alone, or
+    scanned outright, costs the whole library; reached by ``rowid`` it costs the
+    pictures asked for.
+    """
+    return [
+        line
+        for line in plan
+        if line.startswith("SCAN picture")
+        or (line.startswith("SEARCH picture") and line.endswith("(deleted=?)"))
+    ]
+
+
+def test_the_dry_run_reads_members_through_their_group_not_the_library(server):
+    """The preview's member read must cost the groups, not the library.
+
+    Joined to ``picture`` in one statement, SQLite (this database never runs
+    ``ANALYZE``) drove the read from ``picture`` and probed every live picture
+    once per planned group, so a library with thousands of groups outlasted the
+    client's timeout. The plan does not depend on the row counts, so a small
+    library shows it: every statement the summary runs over its own scopes is
+    explained on its own connection, while those scopes exist.
+    """
+    specs = []
+    for index in range(3):
+        specs.extend(
+            [
+                {"pixel_sha": f"sha{index}", "size_bytes": 100 + index},
+                {"pixel_sha": f"sha{index}", "size_bytes": 100 + index},
+            ]
+        )
+    _seed(server, specs)
+    _scan(server)
+
+    engine = server.vault.db._engine
+    plans: list[list[str]] = []
+
+    def explain(_conn, cursor, statement, parameters, _context, executemany):
+        collapsed = " ".join(statement.split()).lower()
+        if executemany or not collapsed.startswith("select"):
+            return
+        if "_pixlstash_dry_run_" not in collapsed:
+            return
+        rows = cursor.connection.execute(
+            "EXPLAIN QUERY PLAN " + statement, parameters
+        ).fetchall()
+        plans.append([str(row[-1]) for row in rows])
+
+    event.listen(engine, "after_cursor_execute", explain)
+    try:
+        report = _run(
+            server, verdicts.bulk_auto_stack_in_session, None, None, True, None
+        )
+    finally:
+        event.remove(engine, "after_cursor_execute", explain)
+
+    assert report["dry_run_summary"]["groups"] == 3
+    assert plans, "the summary ran no statement over its scopes"
+    # Members are found through their group's index...
+    assert any(
+        line.startswith("SEARCH dedupgroupmember") and line.endswith("(group_id=?)")
+        for plan in plans
+        for line in plan
+    ), plans
+    # ...and no statement walks the library to find them.
+    assert [walk for plan in plans for walk in _picture_walks(plan)] == [], plans
+
+
+def test_the_dry_run_leaves_out_a_member_scrapheaped_after_the_scan(server):
+    """A member deleted since the scan is neither promised nor a source of tags.
+
+    The scan wrote three members; the run reads only the live ones
+    (:func:`verdicts._load_group`), so the preview must too.
+    """
+    ids = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
+            {"pixel_sha": "aaa", "size_bytes": 100},
+            {"pixel_sha": "aaa", "size_bytes": 100, "tags": ["fake-portrait"]},
+        ],
+    )
+    _scan(server)
+
+    def scrapheap(session):
+        picture = session.get(Picture, ids[2])
+        picture.deleted = True
+        session.add(picture)
+        session.commit()
+
+    _run(server, scrapheap)
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)
+    summary = report["dry_run_summary"]
+    assert summary["groups"] == 1
+    assert summary["pictures"] == 2
+    assert summary["covers_gaining_tags"] == 0
+
+
+def test_the_dry_run_moves_a_frozen_cover_where_the_run_moves_it(server):
+    """The preview's fallback cover is the member the run makes the cover.
+
+    The stored preselection is frozen, so both fall back to the first stackable
+    member. The run reads a group in ``position`` (ranking) order; the preview
+    read it in whatever order its join produced, which for these ids put the
+    starred twin first and promised no score lift where the run makes one.
+    """
+    ids = _seed(
+        server,
+        [
+            # Ranked first, so the scan preselects it; then frozen.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.9},
+            # Ranked last on smart score, but the only one the owner starred.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0, "score": 5},
+            # Ranked second: the run's fallback cover, with nothing starred.
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 3.0},
+        ],
+    )
+    _lock_set(server, "Frozen", [ids[0]])
+    _scan(server)
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["pictures"] == 2
+    # The run's cover (ids[2]) gains the twin's star.
+    assert summary["covers_gaining_score"] == 1
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    assert report["dry_run"] is False
+    # The run did put ids[2] in front, so the preview described this run.
+    assert _picture(server, ids[2]).stack_position == 0
+    assert _picture(server, ids[1]).stack_position != 0
 
 
 # ── the batched lock lookup refuses to guess ──────────────────────────────────
@@ -2500,6 +3153,241 @@ def test_auto_stack_still_plans_a_group_that_folds_a_stack_in(server):
     assert {_picture(server, pid).stack_id for pid in ids} == {stack_id}
 
 
+def _seed_cascading_exact_groups(server) -> dict[str, int]:
+    """Exact groups A={a1,a2} and B={b1,b2} across two mixed stacks.
+
+    S1 holds a1 and b1, S2 holds a2 and b2 (each led by its A member), so both
+    groups span two stack units and both are live. Stacking either group folds
+    S1 and S2 together, which leaves the other group's members in one stack.
+    """
+    a1, a2, b1, b2 = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 4.0},
+            {"pixel_sha": "aaa", "size_bytes": 100, "smart_score": 1.0},
+            {"pixel_sha": "bbb", "size_bytes": 200, "smart_score": 1.0},
+            {"pixel_sha": "bbb", "size_bytes": 200, "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [a1, b1], name="first mixed")
+    _stack_pictures(server, [a2, b2], name="second mixed")
+    _scan(server)
+    return {"a1": a1, "a2": a2, "b1": b1, "b2": b2}
+
+
+def _planned_signatures(server) -> list[str]:
+    """The exact groups in the order the run applies them."""
+    return _run(
+        server,
+        lambda session: [
+            str(signature)
+            for signature in session.exec(
+                select(DedupGroup.signature)
+                .where(DedupGroup.tier == verdicts.TIER_EXACT)
+                .order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
+            ).all()
+        ],
+    )
+
+
+def test_auto_stack_skips_a_group_an_earlier_group_in_the_run_folded(server):
+    """Stacking the first group folds both mixed stacks into one, so the second
+    group's members share one stack and it has left the queue. The run skips
+    it, and the cover the first group kept stays in front.
+    """
+    ids = _seed_cascading_exact_groups(server)
+    first, second = _planned_signatures(server)
+    first_cover = _preselected_cover(server, first)
+    assert _preselected_cover(server, second) != first_cover
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    leaders = [pid for pid in ids.values() if _picture(server, pid).stack_position == 0]
+    assert leaders == [first_cover]
+    assert [item["signature"] for item in report["results"]] == [first]
+    assert [row.batch_id for row in _operations(server)] == [report["batch_id"]]
+
+
+def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_group_touched(server):
+    """The user's stack [stacked_a, stacked_b] is led by stacked_a, and copy_a
+    and copy_b are loose copies, copy_b outscoring stacked_b. Stacking the first
+    group brings copy_a into the stack, and copy_b is still outside it, so the
+    second group is applied, under the stack's leader rather than its own
+    preselection.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    stack_id = _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [stacked_a, copy_b]
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    assert {_picture(server, pid).stack_id for pid in members} == {stack_id}
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [stacked_a]
+
+
+def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_page_touched(server):
+    """The same shape as above, paged one group per request under one batch id,
+    as the dialog pages a long run: the second page applies the second group
+    under the leader the first page kept.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+
+    for _page in range(2):
+        _run(server, verdicts.bulk_auto_stack_in_session, None, "paged", False, 1)
+
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [stacked_a]
+
+
+def test_the_dry_run_leaves_out_a_group_an_earlier_group_will_fold(server):
+    """Each group's other member carries a tag its cover lacks, but the run
+    applies only the first group, so the preview counts one group and one cover
+    gaining a tag, and its group count is the run's.
+    """
+    ids = _seed_cascading_exact_groups(server)
+
+    def tag_the_other_members(session):
+        session.add(Tag(picture_id=ids["a2"], tag="only on a2"))
+        session.add(Tag(picture_id=ids["b1"], tag="only on b1"))
+        session.commit()
+
+    _run(server, tag_the_other_members)
+
+    preview = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)
+    summary = preview["dry_run_summary"]
+    assert summary["groups_by_tier"]["exact"] == 1
+    assert summary["covers_gaining_tags"] == 1
+
+    report = _run(server, verdicts.bulk_auto_stack_in_session, None, None, False, None)
+    assert preview["groups"] == summary["groups"] == len(report["results"])
+
+
+def test_the_dry_run_measures_a_partly_stacked_group_against_the_kept_leader(
+    server,
+):
+    """The second group is applied under the user's leader stacked_a, which is
+    not one of its members, so the tag stacked_b carries reaches copy_b but not
+    the cover, and the preview counts no cover gaining a tag.
+    """
+    stacked_a, stacked_b, _copy_a, _copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0, "tags": ["only on stacked_b"]},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["groups"] == 2
+    assert summary["covers_gaining_tags"] == 0
+
+
+def test_the_dry_run_counts_a_cover_gaining_a_tag_once_across_overlapping_groups(
+    server,
+):
+    """An earlier scan grouped {a, b}, and a later one {a, b, c}. The run stacks
+    {a, b} under a, which gains b's tag, then applies {a, b, c} under a, which
+    gains c's tag, so the preview counts one cover gaining tags.
+    """
+    a, b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "smart_score": 4.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0, "tags": ["only on b"]},
+        ],
+    )
+    _scan(server)
+    (c,) = _seed(
+        server, [{"pixel_sha": "aaa", "smart_score": 9.0, "tags": ["only on c"]}]
+    )
+    _scan(server)
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [a, c]
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["groups"] == 2
+    assert summary["covers_gaining_tags"] == 1
+
+
+def test_the_dry_run_measures_a_cover_against_what_earlier_unions_gave(server):
+    """Scans of three sets grouped {x, y}, {p, q, r} and {x, y, p, r}. The run
+    stacks the first under x and the second under p, whose union gives p and r
+    the tag q carries, then applies the third under x, which takes that tag from
+    them although q is not in the group. So two covers gain a tag.
+    """
+    x, y, p, q, r = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa", "smart_score": 9.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0},
+            {"pixel_sha": "aaa", "smart_score": 4.0},
+            {"pixel_sha": "aaa", "smart_score": 1.0, "tags": ["only on q"]},
+            {"pixel_sha": "aaa", "smart_score": 1.0},
+        ],
+    )
+
+    def scan_set(name, members):
+        def add_set(session):
+            picture_set = PictureSet(name=name)
+            session.add(picture_set)
+            session.commit()
+            session.refresh(picture_set)
+            for picture_id in members:
+                session.add(
+                    PictureSetMember(set_id=int(picture_set.id), picture_id=picture_id)
+                )
+            session.commit()
+            return int(picture_set.id)
+
+        scope = DedupScope(
+            scope_type=ScopeType.SET, scope_id=str(_run(server, add_set))
+        )
+        _run(server, tiers.run_scan_now_in_session, TierPolicy(), scope)
+
+    scan_set("first", [x, y])
+    scan_set("second", [p, q, r])
+    scan_set("third", [x, y, p, r])
+    planned = _planned_signatures(server)
+    assert [_preselected_cover(server, sig) for sig in planned] == [x, p, x]
+
+    summary = _run(server, verdicts.bulk_auto_stack_in_session, None, None, True, None)[
+        "dry_run_summary"
+    ]
+    assert summary["groups"] == 3
+    assert summary["covers_gaining_tags"] == 2
+
+
 def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 
@@ -2527,6 +3415,14 @@ def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
         "picture_ids": [1, 2, 3],
         "origin_client_id": "tab-1",
         "change_kind": "updated",
+        "source": "test",
+    }
+    # A stack verdict merges the members' sets, so the set tabs are named too.
+    assert notifications[1][1] == {
+        "picture_ids": [1, 2, 3],
+        "origin_client_id": "tab-1",
+        "change_kind": "updated",
+        "fields": ["set_ids"],
         "source": "test",
     }
 

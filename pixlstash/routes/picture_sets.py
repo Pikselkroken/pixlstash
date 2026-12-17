@@ -41,17 +41,36 @@ from pixlstash.services.project_membership_service import (
 from pixlstash.services.set_lock_service import (
     enforce_set_not_locked,
 )
+from pixlstash.services.smart_sets import (
+    SmartFilterError,
+    claim_rows_in_session,
+    custom_smart_set_ids_in_session,
+    new_smart,
+    record_hand_edit,
+    reset_to_automatic_in_session,
+)
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
-from pixlstash.routes.pictures._helpers import _enrich_stack_counts
+from pixlstash.routes.pictures import select_pictures_for_listing
+from pixlstash.routes.pictures._helpers import (
+    _enrich_stack_counts,
+    _get_hidden_tags_from_request,
+    _narrow_stack_fields,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
     fetch_scope_allowed_set_ids,
     filter_visible_project_ids,
+    narrow_cross_object_ids,
     narrow_picture_project_ids,
     narrow_project_fields,
     visible_project_ids,
+)
+from pixlstash.utils.field_allowlist import (
+    CHARACTER_CROSS_OBJECT_FIELDS,
+    PICTURE_SET_CROSS_OBJECT_FIELDS,
 )
 from pixlstash.scoring import (
     find_pictures_by_character_likeness,
@@ -59,12 +78,19 @@ from pixlstash.scoring import (
     get_smart_score_penalised_tags_from_request,
 )
 from pixlstash.utils.http_cache import conditional_file_response
-from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.service.smart_set_refresher import (
+    refresh_smart_sets,
+    refusal_reason,
+)
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.stack.stack_utils import deduplicate_by_stack
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    json_id,
+    numeric_id,
+)
 
 logger = get_logger(__name__)
 
@@ -112,6 +138,19 @@ class PictureSetResponse(BaseModel):
         description=(
             "A training set still being built: what its build screen holds. "
             "Null once the set is finished, and for every other set."
+        ),
+    )
+    smart: Optional[dict] = PydanticField(
+        default=None,
+        description=(
+            "A smart set's rule: ``filter`` (the ``GET /pictures`` query string "
+            "its members come from), ``summary`` (that filter in words), "
+            "``removed`` (pictures the owner took out, "
+            "which the filter does not put back) and, on the set list, "
+            "``custom`` (the owner has edited its members by hand) and "
+            "``refused`` (why the listing refused its filter on the last "
+            "refresh, so the set no longer changes; null otherwise). Null for "
+            "an ordinary set, and for a scoped caller."
         ),
     )
     picture_count: Optional[int] = None
@@ -288,6 +327,25 @@ def _in_scope_stack_mates(
 def create_router(server) -> APIRouter:
     router = APIRouter()
 
+    def _announce_set_ids(picture_ids, origin_client_id) -> None:
+        """Name the pictures whose sets changed.
+
+        A card's set tabs read ``set_ids``, a listing-only value that the
+        blanket ``updated`` event does not lead the grid to re-read.
+        """
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": list(picture_ids),
+                "source": "ui",
+                "origin_client_id": origin_client_id,
+                "change_kind": "updated",
+                "fields": ["set_ids"],
+            },
+        )
+
     def _ensure_unique_set_name(session, name: str, project_ids, exclude_set_id=None):
         """Raises 409 if a set with the same name (case-insensitive) already
         exists in **any** of the given projects.  Unscoped sets (no projects) are
@@ -377,18 +435,6 @@ def create_router(server) -> APIRouter:
                 PictureProjectMember.picture_id == Picture.id
             )
         )
-
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if request.query_params.get("apply_tag_filter", "").lower() != "true":
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
 
     def _hidden_tag_condition(hidden_tags: list[str]):
         """SQL predicate: the correlated ``Picture`` carries no hidden tag.
@@ -480,7 +526,7 @@ def create_router(server) -> APIRouter:
         # A scoped token may read the set but must not learn which *other*
         # projects it belongs to (issue #125 / R1).
         visible_projects = visible_project_ids(server, request)
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         project_filter = None
         set_project_id_filter = None  # filters which sets are returned
@@ -599,9 +645,23 @@ def create_router(server) -> APIRouter:
                         continue
                     top_ids_by_set.setdefault(int(set_id), []).append(int(picture_id))
 
+            custom_ids = custom_smart_set_ids_in_session(
+                session, [int(s.id) for s in sets if s.smart]
+            )
             result = []
             for s in sets:
                 set_dict = safe_model_dict(s)
+                if s.smart:
+                    # Custom: the owner's own rows or removals (#2148).
+                    set_dict["smart"] = {
+                        **s.smart,
+                        "custom": s.id in custom_ids,
+                        # A rule saved before a check was added (#3190,
+                        # #3240) fails every refresh: the owner sees why.
+                        "refused": refusal_reason(
+                            server.vault.library_uuid, int(s.id), s.smart.get("filter")
+                        ),
+                    }
                 narrow_project_fields(
                     set_dict, project_ids_by_set.get(int(s.id), []), visible_projects
                 )
@@ -612,6 +672,21 @@ def create_router(server) -> APIRouter:
             return result
 
         result = safe_model_dict(server.vault.db.run_immediate_read_task(fetch_sets))
+        # The reference character rides along whole: a scoped token sees it only
+        # when the character is in its scope, and then narrowed like any
+        # character payload.
+        narrow_cross_object_ids(
+            server, request, result, PICTURE_SET_CROSS_OBJECT_FIELDS
+        )
+        nested = [row.get("reference_character") for row in result]
+        nested = [character for character in nested if character]
+        narrow_cross_object_ids(server, request, nested, CHARACTER_CROSS_OBJECT_FIELDS)
+        if visible_projects is not None:
+            for character in nested:
+                primary = character.get("project_id")
+                narrow_project_fields(
+                    character, [primary] if primary else [], visible_projects
+                )
         logger.debug(f"Fetched picture set {result}")
         return result
 
@@ -650,19 +725,21 @@ def create_router(server) -> APIRouter:
             locked_sets = session.exec(
                 sets_query.order_by(func.lower(PictureSet.name))
             ).all()
+            scope_clause = _token_scope_clause(request)
             payload = []
             for s in locked_sets:
+                member_query = (
+                    select(PictureSetMember.picture_id)
+                    .join(Picture, Picture.id == PictureSetMember.picture_id)
+                    .where(
+                        PictureSetMember.set_id == s.id,
+                        Picture.deleted.is_(False),
+                    )
+                )
+                if scope_clause is not None:
+                    member_query = member_query.where(scope_clause)
                 member_ids = [
-                    int(m)
-                    for m in session.exec(
-                        select(PictureSetMember.picture_id)
-                        .join(Picture, Picture.id == PictureSetMember.picture_id)
-                        .where(
-                            PictureSetMember.set_id == s.id,
-                            Picture.deleted.is_(False),
-                        )
-                    ).all()
-                    if m is not None
+                    int(m) for m in session.exec(member_query).all() if m is not None
                 ]
                 payload.append(
                     {
@@ -908,11 +985,13 @@ def create_router(server) -> APIRouter:
             select(PictureSet.set_icon)
             .where(PictureSet.set_icon.in_(_SET_ICONS))
             .order_by(PictureSet.id.desc())
+            .limit(1)
         ).first()
         last_color = session.exec(
             select(PictureSet.set_color)
             .where(PictureSet.set_color.in_(_SET_COLORS))
             .order_by(PictureSet.id.desc())
+            .limit(1)
         ).first()
         icon = _next_from_palette(
             _SET_ICONS, last_icon, {row[0] for row in siblings if row[0]}
@@ -930,7 +1009,10 @@ def create_router(server) -> APIRouter:
             "``project_ids`` (a list of projects the set joins) or the legacy "
             "single ``project_id``, and at most one of ``parent_set_id`` and "
             "``parent_character_id`` to create it as a child set. ``building`` "
-            "creates it as a training set still being built."
+            "creates it as a training set still being built. ``smart_filter`` "
+            "(a ``GET /pictures`` query string) creates a smart set, whose "
+            "members come from that filter and follow the library; "
+            "``smart_summary`` is that filter in words, for display."
         ),
         response_model=PictureSetCreateResponse,
     )
@@ -945,6 +1027,12 @@ def create_router(server) -> APIRouter:
         building = _building_from(payload)
         if not name:
             raise HTTPException(status_code=400, detail="name is required")
+        smart = None
+        if payload.get("smart_filter") is not None:
+            try:
+                smart = new_smart(payload["smart_filter"], payload.get("smart_summary"))
+            except SmartFilterError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
         def create_set(session, name, description, project_ids, set_icon, set_color):
             _ensure_unique_set_name(session, name, project_ids)
@@ -958,6 +1046,7 @@ def create_router(server) -> APIRouter:
                 parent_set_id=parent_set_id,
                 parent_character_id=parent_character_id,
                 building=None if building is _UNSET else building,
+                smart=smart,
             )
             session.add(picture_set)
             session.commit()
@@ -982,6 +1071,8 @@ def create_router(server) -> APIRouter:
             set_color,
             priority=DBPriority.IMMEDIATE,
         )
+        if smart is not None:
+            refresh_smart_sets(server, [set_dict["id"]])
         return {"status": "success", "picture_set": set_dict}
 
     @router.post(
@@ -1048,13 +1139,21 @@ def create_router(server) -> APIRouter:
         responses={200: {"content": {"image/png": {}}}},
     )
     def get_picture_set_thumbnail(id: int, request: Request):
-        thumbnail_cache_version = 17
+        thumbnail_cache_version = 18
         cache_dir = os.path.join(server.vault.image_root, "tmp", "set_thumbnails")
         os.makedirs(cache_dir, exist_ok=True)
-        cache_path = resolve_path_within(cache_dir, f"picture_set_{id}.png")
-        meta_path = resolve_path_within(cache_dir, f"picture_set_{id}.json")
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_key = "|".join(sorted(tag for tag in hidden_tags if tag))
+        scope_clause = _token_scope_clause(request)
+        # The file is streamed after this handler returns, so a share link
+        # caches its collage apart from the owner's: a render landing on a
+        # shared file in between would be sent in place of the link's own.
+        cache_name = f"picture_set_{id}"
+        if scope_clause is not None:
+            token_scope = request.state.token_scope
+            cache_name += f"_{token_scope.resource_type}_{token_scope.resource_id}"
+        cache_path = resolve_path_within(cache_dir, f"{cache_name}.png")
+        meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
 
         def fetch_top_picture_ids(
             session: Session,
@@ -1072,6 +1171,8 @@ def create_router(server) -> APIRouter:
             hidden_condition = _hidden_tag_condition(active_hidden_tags)
             if hidden_condition is not None:
                 conditions.append(hidden_condition)
+            if scope_clause is not None:
+                conditions.append(scope_clause)
             rows = session.exec(
                 select(Picture.id)
                 .join(PictureSetMember, PictureSetMember.picture_id == Picture.id)
@@ -1163,15 +1264,13 @@ def create_router(server) -> APIRouter:
         for picture_id in top_ids:
             file_path = path_map.get(picture_id)
             resolved_path = (
-                ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-                if file_path
-                else None
+                server.vault.library_picture_path(file_path) if file_path else None
             )
             if not resolved_path:
                 cards.append(build_card(None))
                 continue
             try:
-                img = Image.open(resolved_path).convert("RGB")
+                img = exif_transposed(Image.open(resolved_path)).convert("RGB")
             except Exception:
                 img = None
             cards.append(build_card(img))
@@ -1303,6 +1402,9 @@ def create_router(server) -> APIRouter:
         _predicate_filter = PredicateFilter.from_query_params(request)
         unscored = _predicate_filter.unscored
         favourite_only = _predicate_filter.favourite_only
+        colour_filter = _predicate_filter.colour_filter
+        created_from = _predicate_filter.created_from
+        created_before = _predicate_filter.created_before
         tags_filter = _predicate_filter.tags_filter
         tags_rejected_filter = _predicate_filter.tags_rejected_filter
         tags_confidence_above_filter = _predicate_filter.tags_confidence_above_filter
@@ -1342,6 +1444,9 @@ def create_router(server) -> APIRouter:
         # projects it belongs to (issue #125 / R1). Both serialisation sites
         # below reuse the narrowed list returned here.
         visible_projects = visible_project_ids(server, request)
+        # A set filed under a share link's project can still hold pictures that
+        # have left the project.
+        scope_clause = _token_scope_clause(request)
 
         def fetch_set(session, id):
             picture_set = session.get(PictureSet, id)
@@ -1357,6 +1462,8 @@ def create_router(server) -> APIRouter:
             )
             if project_filter is not None:
                 members_query = members_query.where(project_filter)
+            if scope_clause is not None:
+                members_query = members_query.where(scope_clause)
             members = session.exec(members_query).all()
             seen = set()
             picture_ids = []
@@ -1380,7 +1487,7 @@ def create_router(server) -> APIRouter:
         )
         if not picture_set:
             raise HTTPException(status_code=404, detail="Picture set not found")
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
 
         def filter_hidden_ids(session, ids):
             return _filter_hidden_picture_ids(session, ids, hidden_tags)
@@ -1396,6 +1503,7 @@ def create_router(server) -> APIRouter:
 
         # A stack sibling can fall outside a share token's grant.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        stack_scope = _token_scope_clause(request)
 
         # If any picture in the set belongs to a stack, treat the entire stack
         # as part of the set - mirroring how stacks work in the regular view.
@@ -1410,6 +1518,46 @@ def create_router(server) -> APIRouter:
         picture_ids = server.vault.db.run_immediate_read_task(
             expand_with_stack_members, picture_ids
         )
+
+        # The grid's filters are the listing's: keep what it lists for the same
+        # query. The set is the path's and ``character_id`` is the likeness
+        # sort's subject, so the listing skips them. Collapsed, it picks each
+        # stack's leader as the grid does, inside ``project_id``; that filter
+        # alone is applied above, so a read with nothing else skips the listing,
+        # and so does one whose other keys filter nothing (a cache-buster): the
+        # key check names those, and refuses with 400 a key the listing refuses.
+        not_filters = {
+            "info",
+            "sort",
+            "descending",
+            "fields",
+            "expand_stacks",
+            "reference_character_id",
+            "set_id",
+            "set_ids",
+            "set_mode",
+            "base_set_id",
+            "character_id",
+        }
+        listing_args = dict(
+            server=server,
+            request=request,
+            sort=None,
+            descending=descending,
+            offset=0,
+            limit=sys.maxsize,
+            metadata_fields=["id"],
+            exclude_query_params=not_filters,
+            stack_leaders_only=deduplicate_stacks,
+        )
+        filter_keys = request.query_params.keys() - not_filters - {"project_id"}
+        if filter_keys and filter_keys - select_pictures_for_listing(
+            **listing_args, check_only=True
+        ):
+            listed_ids = set(
+                select_pictures_for_listing(**listing_args, return_ids_only=True)
+            )
+            picture_ids = [pid for pid in picture_ids if pid in listed_ids]
 
         if info:
             set_dict = picture_set.dict()
@@ -1434,6 +1582,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1447,10 +1596,16 @@ def create_router(server) -> APIRouter:
                     status_code=400,
                     detail="reference_character_id is required for CHARACTER_LIKENESS sort",
                 )
+            reference_id = numeric_id(reference_character_id)
+            if not reference_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id must be a person's id",
+                )
             pictures = find_pictures_by_character_likeness(
                 server,
                 character_id,
-                reference_character_id,
+                reference_id,
                 0,
                 sys.maxsize,
                 descending,
@@ -1460,6 +1615,7 @@ def create_router(server) -> APIRouter:
                 pictures = deduplicate_by_stack(pictures)
             pictures = _enrich_stack_counts(server, request, pictures)
             narrow_picture_project_ids(server, request, pictures)
+            _narrow_stack_fields(server, request, pictures)
             return {
                 "pictures": pictures,
                 "set": narrow_project_fields(
@@ -1480,12 +1636,16 @@ def create_router(server) -> APIRouter:
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 tags_filter=tags_filter,
                 tags_rejected_filter=tags_rejected_filter,
                 tags_confidence_above_filter=tags_confidence_above_filter,
                 tags_confidence_below_filter=tags_confidence_below_filter,
+                stack_scope=stack_scope,
             )
             return [
                 pic.dict(
@@ -1505,6 +1665,7 @@ def create_router(server) -> APIRouter:
         # raw `Picture.project_id` from `metadata_fields()` and need the same
         # treatment, one payload shape at a time (issue #719, §16.6).
         narrow_picture_project_ids(server, request, pictures)
+        _narrow_stack_fields(server, request, pictures)
         set_payload = safe_model_dict(picture_set)
         narrow_project_fields(set_payload, set_project_ids, visible_projects)
         return {"pictures": pictures, "set": set_payload}
@@ -1530,7 +1691,11 @@ def create_router(server) -> APIRouter:
             "so both null moves it to the top level. A set cannot sit under itself "
             "or one of its own child sets (400).\n\n"
             "**Building.** ``building`` replaces a training set's build state (a "
-            "JSON object, at most 256 KB); ``null`` marks the set finished."
+            "JSON object, at most 256 KB); ``null`` marks the set finished.\n\n"
+            "**Smart sets.** ``smart_reset: true`` forgets the owner's own "
+            "additions and removals on a smart set (Reset to automatic); a locked "
+            "set refuses it (423). A smart set's members are brought up to date "
+            "after every update, so an unlock or a project change shows at once."
         ),
         response_model=PictureSetUpdateResponse,
     )
@@ -1547,6 +1712,7 @@ def create_router(server) -> APIRouter:
         parent_set_id = payload.get("parent_set_id")
         parent_character_id = payload.get("parent_character_id")
         building = _building_from(payload)
+        smart_reset = payload.get("smart_reset") is True
 
         def update_set(session, id, name, description, set_icon, set_color, locked):
             picture_set = session.get(PictureSet, id)
@@ -1578,6 +1744,9 @@ def create_router(server) -> APIRouter:
             building_changing = (
                 building is not _UNSET and building != picture_set.building
             )
+            reset_changing = smart_reset and id in custom_smart_set_ids_in_session(
+                session, [id]
+            )
             name_effective_change = name is not None and name != picture_set.name
             project_effective_change = project_provided and sorted(
                 target_project_ids
@@ -1590,6 +1759,7 @@ def create_router(server) -> APIRouter:
                 or color_changing
                 or parent_changing
                 or building_changing
+                or reset_changing
             )
             if other_effective_change:
                 # Raises 423 iff the set is currently locked; passes through for an
@@ -1629,6 +1799,8 @@ def create_router(server) -> APIRouter:
                 picture_set.set_color = set_color
             if building_changing:
                 picture_set.building = building
+            if reset_changing:
+                reset_to_automatic_in_session(session, picture_set)
             if parent_changing:
                 validate_parent(session, id, parent_set_id, parent_character_id)
                 picture_set.parent_set_id = parent_set_id
@@ -1719,6 +1891,9 @@ def create_router(server) -> APIRouter:
         )
         if not success:
             raise HTTPException(status_code=404, detail="Picture set not found")
+        # A smart set's members follow its rule, edits, lock and projects; an
+        # ordinary set is not selected, so this is one cheap read for it.
+        refresh_smart_sets(server, [id])
         if project_changed:
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
@@ -1752,7 +1927,9 @@ def create_router(server) -> APIRouter:
         ),
         response_model=PictureSetDeleteResponse,
     )
-    def delete_picture_set(id: int):
+    def delete_picture_set(id: int, request: Request):
+        origin_client_id = getattr(request.state, "origin_client_id", None)
+
         def delete_set(session, id):
             picture_set = session.get(PictureSet, id)
             if not picture_set:
@@ -1761,16 +1938,21 @@ def create_router(server) -> APIRouter:
             # friction so a misclick can't destroy a frozen eval set).
             enforce_set_not_locked(session, picture_set, "delete a locked set")
             run_keys = _building_run_keys(picture_set.building)
+            member_ids = session.exec(
+                select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
+            ).all()
             lift_children(session, set_id=id)
             session.delete(picture_set)
             session.commit()
-            return run_keys
+            return run_keys, member_ids
 
-        run_keys = server.vault.db.run_task(
+        deleted = server.vault.db.run_task(
             delete_set, id, priority=DBPriority.IMMEDIATE
         )
-        if run_keys is None:
+        if deleted is None:
             raise HTTPException(status_code=404, detail="Picture set not found")
+        run_keys, member_ids = deleted
+        _announce_set_ids(member_ids, origin_client_id)
         server.vault.revoke_share_links("picture_set", [id])
         # A training set still being built takes its sheet runs with it. The
         # sheets they already drew stay in the Scrapheap, where they were filed.
@@ -1798,6 +1980,7 @@ def create_router(server) -> APIRouter:
     ):
         # A stack sibling can fall outside a share token's grant.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        scope_clause = _token_scope_clause(request)
 
         def fetch_members(session, id, include_deleted, expand_stacks):
             picture_set = session.get(PictureSet, id)
@@ -1808,6 +1991,8 @@ def create_router(server) -> APIRouter:
             ]
             if not include_deleted:
                 filters.append(Picture.deleted.is_(False))
+            if scope_clause is not None:
+                filters.append(scope_clause)
             members = session.exec(
                 select(PictureSetMember.picture_id)
                 .join(Picture, Picture.id == PictureSetMember.picture_id)
@@ -1873,6 +2058,11 @@ def create_router(server) -> APIRouter:
                 if exists is None:
                     session.add(PictureSetMember(set_id=id, picture_id=picture.id))
                     added_any = True
+            # A smart set keeps the owner's add over its filter (#2148).
+            record_hand_edit(picture_set, added=[picture.id for picture in pictures])
+            claim_rows_in_session(
+                session, picture_set, [picture.id for picture in pictures]
+            )
             # Issue #125: the set may belong to several projects, so the picture
             # joins *all* of them. Reading the primary FK here would leave the
             # picture out of every secondary project the set is shared with.
@@ -1888,7 +2078,7 @@ def create_router(server) -> APIRouter:
 
         # Set membership is stack-atomic, so the snapshot expands to the whole
         # stack - otherwise undo would leave the stack siblings in the set.
-        success, _operation = operation_log_service.run_recorded_metadata_task(
+        success, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             add_member,
             id,
@@ -1910,6 +2100,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -1957,12 +2149,16 @@ def create_router(server) -> APIRouter:
                 return False
             for m in members:
                 session.delete(m)
+            if picture_set is not None:
+                # A smart set keeps the owner's removal over its filter (#2148).
+                record_hand_edit(picture_set, removed=[m.picture_id for m in members])
+                session.add(picture_set)
             session.flush()
             return True
 
         # Stack-atomic like the add above: the removal takes the whole stack out,
         # so the snapshot has to cover the whole stack too.
-        success, _operation = operation_log_service.run_recorded_metadata_task(
+        success, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             remove_member,
             id,
@@ -1975,6 +2171,8 @@ def create_router(server) -> APIRouter:
             **operation_log_service.request_context(request),
         )
         if success:
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             if reference_character_id is not None:
                 server.vault.notify(
                     EventType.CHANGED_CHARACTERS,
@@ -1999,7 +2197,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
@@ -2034,6 +2232,11 @@ def create_router(server) -> APIRouter:
                 added_ids.append(pic_id)
                 existing.add(pic_id)
                 added += 1
+            # A smart set keeps the owner's adds over its filter (#2148),
+            # also of pictures its filter had already put in.
+            record_hand_edit(picture_set, added=added_ids)
+            claim_rows_in_session(session, picture_set, picture_ids)
+            session.add(picture_set)
             # Issue #125: propagate to every project the set belongs to, not just
             # the primary FK.
             reconcile_entity_projects_change(
@@ -2045,7 +2248,7 @@ def create_router(server) -> APIRouter:
             session.flush()
             return added
 
-        added, _operation = operation_log_service.run_recorded_metadata_task(
+        added, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             bulk_add,
             id,
@@ -2068,6 +2271,8 @@ def create_router(server) -> APIRouter:
                     "change_kind": "updated",
                 },
             )
+            if operation is not None:
+                _announce_set_ids(operation["target_ids"], origin_client_id)
             # Same as the single-picture add: a character's reference set
             # changing changes that character.
             if _find_reference_character_id_for_set(id) is not None:
@@ -2100,7 +2305,7 @@ def create_router(server) -> APIRouter:
         if not isinstance(raw_ids, list):
             raise HTTPException(status_code=400, detail="picture_ids must be a list")
         try:
-            picture_ids = [int(i) for i in raw_ids]
+            picture_ids = [json_id(i) for i in raw_ids]
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=400, detail="All picture ids must be integers"
@@ -2138,11 +2343,28 @@ def create_router(server) -> APIRouter:
                         "single pictures."
                     ),
                 )
+            # A smart set's rule rows that stay keep their flag (#2148): a
+            # replace that keeps a picture does not make it the owner's.
+            rule_rows = {m.picture_id for m in existing_members if m.smart_auto}
             for m in existing_members:
                 session.delete(m)
             for pic_id in member_ids:
-                session.add(PictureSetMember(set_id=set_id, picture_id=pic_id))
-            removed = len({m.picture_id for m in existing_members} - set(member_ids))
+                session.add(
+                    PictureSetMember(
+                        set_id=set_id,
+                        picture_id=pic_id,
+                        smart_auto=pic_id in rule_rows,
+                    )
+                )
+            old_ids = {m.picture_id for m in existing_members}
+            removed = len(old_ids - set(member_ids))
+            # A smart set keeps the owner's edits over its filter (#2148).
+            record_hand_edit(
+                picture_set,
+                added=set(member_ids) - old_ids,
+                removed=old_ids - set(member_ids),
+            )
+            session.add(picture_set)
             # Issue #125: propagate to every project the set belongs to, not just
             # the primary FK.
             reconcile_entity_projects_change(
@@ -2162,7 +2384,7 @@ def create_router(server) -> APIRouter:
                 select(PictureSetMember.picture_id).where(PictureSetMember.set_id == id)
             ).all()
 
-        result, _operation = operation_log_service.run_recorded_metadata_task(
+        result, operation = operation_log_service.run_recorded_metadata_task(
             server.vault,
             bulk_replace,
             id,
@@ -2185,6 +2407,8 @@ def create_router(server) -> APIRouter:
                 "change_kind": "updated",
             },
         )
+        if operation is not None:
+            _announce_set_ids(operation["target_ids"], origin_client_id)
         return {"status": "success", **result}
 
     return router

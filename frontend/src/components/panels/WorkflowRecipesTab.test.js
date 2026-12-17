@@ -245,6 +245,18 @@ describe("WorkflowRecipesTab", () => {
     expect(namesOf(wrapper)).toEqual(["Rainy tram platform", "Harbour fog"]);
   });
 
+  it("keeps renaming through an input method's Escape", async () => {
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.findAll(".ctx-item")[0].trigger("click");
+    await flushPromises();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await wrapper.find(".wfrt-card input").trigger("keydown", { key: "Escape", ...init });
+    }
+    await flushPromises();
+    expect(wrapper.find(".wfrt-card input").exists()).toBe(true);
+  });
+
   it("renames a recipe in place", async () => {
     editSavedRecipe.mockResolvedValue({ id: 1, name: "Tram, rewritten" });
     const wrapper = render();

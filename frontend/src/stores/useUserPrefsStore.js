@@ -1,7 +1,15 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { isReadOnly } from "../utils/apiClient";
 import { patchUserConfig } from "../api/config";
+import { useNoticeStore } from "./useNoticeStore";
+
+export const FONT_SIZES = ["small", "medium", "large"];
+// The root font size. The type ramp, the spacing steps and the control
+// heights are in rem, so they all follow it. Medium clears it, which leaves
+// the browser default the app always had. Small was 75%, which read as too
+// small; 82.5% is 10% more.
+const ROOT_FONT_SIZE = { small: "82.5%", medium: "", large: "125%" };
 
 export const useUserPrefsStore = defineStore("userPrefs", () => {
   const dateFormat = ref("locale");
@@ -12,6 +20,7 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   // zoom the viewer, "browse" steps pictures. Ctrl/Shift override either way.
   const gridOpenGesture = ref("double");
   const viewerWheelAction = ref("zoom");
+  const fontSize = ref("medium");
   const hiddenTags = ref([]);
   const applyTagFilter = ref(false);
   const penalisedTagWeights = ref({});
@@ -80,6 +89,37 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     return true;
   }
 
+  watch(
+    fontSize,
+    (size) => {
+      if (typeof document === "undefined") return;
+      document.documentElement.style.fontSize = ROOT_FONT_SIZE[size] ?? "";
+    },
+    { immediate: true },
+  );
+
+  function hydrateFontSize(cfg) {
+    fontSize.value = FONT_SIZES.includes(cfg?.font_size)
+      ? cfg.font_size
+      : "medium";
+  }
+
+  async function setFontSize(size) {
+    if (!FONT_SIZES.includes(size) || size === fontSize.value) return;
+    fontSize.value = size;
+    if (isReadOnly.value) return;
+    try {
+      await patchUserConfig({ font_size: size });
+    } catch (e) {
+      console.error("Failed to save the font size:", size, e);
+      useNoticeStore().push({
+        level: "error",
+        text: "Couldn't save the font size. It is kept until the app closes.",
+        key: "font-size-save",
+      });
+    }
+  }
+
   /** Hydrate the telemetry refs from a fetched user-config payload. */
   function hydrateTelemetry(cfg) {
     telemetrySendInstallId.value = Boolean(cfg?.telemetry_send_install_id);
@@ -126,6 +166,20 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     } catch (e) {
       console.error("Failed to persist hide_purge_snapshot_warning:", e);
     }
+  }
+
+  // The Smart score pane's reads and saves of the user config, one at a time
+  // and in order. Settings unmounts the pane after it closes, so the chain is
+  // kept here: a save still running then finishes before the next open reads.
+  let smartScoreTurns = Promise.resolve();
+
+  // A step that fails rejects only its own turn, which goes to the caller. The
+  // chain itself carries on, so one failed save does not block every later
+  // read and save until a reload.
+  function inSmartScoreTurn(step) {
+    const turn = smartScoreTurns.then(step);
+    smartScoreTurns = turn.catch(() => undefined);
+    return turn;
   }
 
   // Guarded setters. Each of these preferences drives a watcher (persisting to
@@ -186,6 +240,9 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     showKeyboardHint,
     gridOpenGesture,
     viewerWheelAction,
+    fontSize,
+    hydrateFontSize,
+    setFontSize,
     hiddenTags,
     applyTagFilter,
     penalisedTagWeights,
@@ -196,6 +253,7 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     embedWatermark,
     hidePurgeSnapshotWarning,
     setHidePurgeSnapshotWarning,
+    inSmartScoreTurn,
     keepWorkflowOnExport,
     saveKeepWorkflowOnExport,
     telemetrySendInstallId,

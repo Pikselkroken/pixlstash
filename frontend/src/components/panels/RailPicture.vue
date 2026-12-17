@@ -5,8 +5,10 @@
        Properties. The grid rail's one-picture view and the lightbox's Info
        tab are both this; `on-dark` is the lightbox's pane. -->
   <div
+    ref="rootRef"
     class="rail-picture"
     :class="onDark ? 'rail-picture--on-dark' : 'dark-inks-on-theme'"
+    :style="heldHeight ? { minHeight: `${heldHeight}px` } : null"
   >
     <!-- In the lightbox (`pinnable`) the faces stand beside the title and
          stars, as tall as them, with no thumbnail: the picture is beside the
@@ -194,6 +196,56 @@
       />
     </slot>
 
+    <!-- Colours (#2151): one bar, each swatch as wide as its share, and a
+         legend of the shares worth naming. A segment adds that swatch to
+         the filters at the slider's amount, never at this picture's share,
+         so the bar and the search list cannot disagree on what a colour
+         filter means. Absent until the picture has been counted. -->
+    <section
+      v-if="colourSegments.length"
+      class="rail-picture__section"
+      aria-label="Colours"
+    >
+      <SectionHeader
+        v-model:collapsed="coloursCollapsed"
+        label="Colours"
+        on-dark
+      />
+      <template v-if="!coloursCollapsed">
+        <div class="rail-picture__colours" role="group" aria-label="Colours">
+          <button
+            v-for="seg in colourSegments"
+            :key="seg.id"
+            type="button"
+            class="rail-picture__colour"
+            :style="{ width: `${seg.share}%`, '--swatch': seg.fill }"
+            :tabindex="seg.legend ? undefined : -1"
+            :aria-label="`${seg.label} ${Math.round(seg.share)}%: show pictures with ${seg.label} at least ${filters.colourAmountFilter}%`"
+            @click="filterByColour(seg.id)"
+          >
+            <Tooltip
+              :text="`Show pictures with ${seg.label} ≥ ${filters.colourAmountFilter}%`"
+              activator="parent"
+              :describe="false"
+            />
+          </button>
+        </div>
+        <ul class="rail-picture__legend">
+          <li
+            v-for="seg in colourSegments.filter((s) => s.legend)"
+            :key="seg.id"
+          >
+            <span
+              class="colour-mark"
+              :style="{ '--swatch': seg.fill }"
+              aria-hidden="true"
+            ></span
+            >{{ seg.label }} <b>{{ Math.round(seg.share) }}%</b>
+          </li>
+        </ul>
+      </template>
+    </section>
+
     <section class="rail-picture__section" aria-label="Properties">
       <SectionHeader
         v-model:collapsed="propertiesCollapsed"
@@ -242,6 +294,8 @@ import { formatModelSize } from "../../utils/modelShelf.js";
 import { errorDetail } from "../../utils/apiError";
 import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
+import { useFilterStore } from "../../stores/useFilterStore";
+import { colourShareSegments } from "../../utils/colourSwatches";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
@@ -305,6 +359,7 @@ const emit = defineEmits([
   "create-person",
   "hover-tag",
   "pick-title",
+  "colour-filter",
 ]);
 
 const titleHovered = ref(false);
@@ -324,6 +379,20 @@ const userPrefsStore = useUserPrefsStore();
 const propertiesCollapsed = useSectionCollapse("properties", {
   defaultCollapsed: true,
 });
+const coloursCollapsed = useSectionCollapse("colours");
+
+const filters = useFilterStore();
+const colourSegments = computed(() =>
+  colourShareSegments(props.image?.colour_shares),
+);
+
+/** Add one swatch to the colour filter, at the shared amount. */
+function filterByColour(id) {
+  if (!filters.colourFilter.includes(id)) {
+    filters.colourFilter = [...filters.colourFilter, id];
+  }
+  emit("colour-filter", id);
+}
 
 const locked = computed(() => lockedSetsStore.isLocked(props.pictureId));
 const lockNote = computed(() => lockedSetsStore.lockReason(props.pictureId));
@@ -445,13 +514,37 @@ watch(
   },
 );
 
-function replaceFace(faceId, patch) {
-  emit(
-    "update:faces",
-    props.faces.map((f) => (f.id === faceId ? { ...f, ...patch } : f)),
-  );
+// A step to another picture keeps the pane where it was scrolled (#3341). The
+// next picture's details and tags are cleared while they are read, and the
+// shorter column would pull the scroll back to the top, so the column keeps
+// its height until both have landed.
+// ponytail: a failed details read keeps the hold until the next picture; it is
+// only blank room below Properties.
+const rootRef = ref(null);
+const heldHeight = ref(0);
+watch(
+  () => props.pictureId,
+  () => {
+    heldHeight.value = rootRef.value?.offsetHeight ?? 0;
+  },
+  { flush: "pre" },
+);
+watch(
+  () => Boolean(props.image) && !tagsRef.value?.loading,
+  (settled) => {
+    if (settled) heldHeight.value = 0;
+  },
+);
+
+function replaceFace(pictureId, faceId, patch) {
+  if (pictureId === props.pictureId) {
+    emit(
+      "update:faces",
+      props.faces.map((f) => (f.id === faceId ? { ...f, ...patch } : f)),
+    );
+  }
   emit("lightbox-change", {
-    imageId: Number(props.pictureId),
+    imageId: Number(pictureId),
     fields: { faces: true },
   });
 }
@@ -459,9 +552,12 @@ function replaceFace(faceId, patch) {
 async function assignFace(face, payload) {
   const characterId = payload?.characterId;
   if (!face?.id || characterId == null) return;
+  // The rail outlives a step to the next picture, so the picture changed is
+  // the one the face was on when the save began.
+  const pictureId = props.pictureId;
   try {
     await addCharacterFacesByFaceId(characterId, [face.id]);
-    replaceFace(face.id, {
+    replaceFace(pictureId, face.id, {
       character_id: characterId,
       character_name: payload?.characterName ?? null,
     });
@@ -476,9 +572,13 @@ async function assignFace(face, payload) {
 
 async function unassignFace(face) {
   if (!face?.id || face.character_id == null) return;
+  const pictureId = props.pictureId;
   try {
     await removeCharacterFacesByFaceId(face.character_id, [face.id]);
-    replaceFace(face.id, { character_id: null, character_name: null });
+    replaceFace(pictureId, face.id, {
+      character_id: null,
+      character_name: null,
+    });
   } catch (e) {
     console.error("Failed to unassign a face from the rail", face.id, e);
     noticeStore.error(
@@ -917,7 +1017,8 @@ button.rail-face-edit:hover,
   width: 100%;
   height: auto;
   padding: var(--space-1);
-  font-size: var(--text-2xs);
+  /* A caption, not a section label: 11px is for uppercase labels and counts. */
+  font-size: var(--text-xs);
   line-height: 1;
 }
 
@@ -952,6 +1053,48 @@ button.rail-face-edit:hover,
   flex-direction: column;
 }
 
+.rail-picture__colours {
+  display: flex;
+  height: var(--space-5);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(var(--v-theme-on-surface), 0.12);
+}
+.rail-picture__colour {
+  flex: none;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  background: var(--swatch);
+  border: 0;
+  cursor: pointer;
+}
+/* Pointing outlines a segment in ink; keyboard focus keeps the app's one
+   blue ring, which draws inside the edge and so survives the bar's clip. */
+.rail-picture__colour:hover {
+  outline: 2px solid rgb(var(--v-theme-on-surface));
+  outline-offset: -2px;
+}
+.rail-picture__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+}
+.rail-picture__legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.rail-picture__legend b {
+  color: rgb(var(--v-theme-on-surface));
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
 .rail-picture__props {
   display: grid;
   grid-template-columns: minmax(0, 96px) minmax(0, 1fr);
@@ -965,6 +1108,9 @@ button.rail-face-edit:hover,
 
 .rail-picture__props dd {
   margin: 0;
+  /* The value is what you came to read; its name stays at the rail's caption
+     size. */
+  font-size: var(--text-sm);
   min-width: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;

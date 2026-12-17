@@ -19,10 +19,11 @@ wants the same defects penalised.
 from typing import Optional
 
 from sqlalchemy import Boolean, Column, Integer, String
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class LibrarySettings(SQLModel, table=True):
+class LibrarySettings(LibraryScoped, table=True):
     """The single settings row for the library this vault is.
 
     Attributes:

@@ -969,7 +969,7 @@ describe("the offer to save what a run changed", () => {
 
     // The server says what it dropped once, in this answer. A tab closed
     // while the save was out has no line to say it on.
-    it("says what was lost on a notice that stays when the tab closed before the save landed", async () => {
+    it("says what was lost on a notice when the tab closed before the save landed", async () => {
       const land = holdNextSave();
       ranAndFinished();
       const wrapper = await mountPanel();
@@ -978,7 +978,7 @@ describe("the offer to save what a run changed", () => {
       land({ workflow_id: WF, version: 4, still_waiting: 1, not_kept: NOT_KEPT });
       await flushPromises();
       expect(useNoticeStore().notices).toMatchObject([
-        { level: "warning", text: `${RECEIPT} ${LOST}`, timeout: 0 },
+        { level: "warning", text: `${RECEIPT} ${LOST}` },
       ]);
     });
 
@@ -1380,6 +1380,26 @@ describe("the GPU queue in the task manager", () => {
     await flushPromises();
     const tagRow = fold.findAll('[data-testid="tm-pixl-child"]')[1];
     expect(tagRow.find(".visually-hidden").text()).toBe(", 2.0/s · 8 to go");
+  });
+
+  it("shows no figure by a task that reports no count", () => {
+    // The file cleanup has nothing of its own to count and reports 0 of 0.
+    const tasksStore = setGpu(gpuAnswer({ leases: [] }));
+    tasksStore.workerSnapshots = {
+      MissingFilePurgeTask: {
+        label: "missing_file_purge",
+        current: 0,
+        total: 0,
+        running: true,
+        active: true,
+      },
+    };
+    localStorage.setItem("pixlstash:tasks:pixlstash-fold", "1");
+    const wrapper = mount(TasksPanel, globalOpts);
+    const rows = wrapper.findAll('[data-testid="tm-pixl-child"]');
+    expect(rows.map((row) => row.find(".tm-child-name").text())).toEqual([
+      "File cleanup",
+    ]);
   });
 
   it("checks off a worker that has finished, with no chart and no figure", () => {

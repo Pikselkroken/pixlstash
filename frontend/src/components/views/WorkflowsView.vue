@@ -231,17 +231,6 @@
         <WorkflowFilterMenu v-else :open="filterMenuOpen" />
       </v-menu>
 
-      <!-- The active filters, one chip each with its own ×, in the bar rather
-           than on a row under it. Templates keep their own chips in the
-           templates store. -->
-      <FilterStrip
-        inline
-        class="wfv-strip"
-        :chips="onTemplates ? templates.filterChips : store.filterChips"
-        :of-label="onTemplates ? templates.filterOfLabel : store.filterOfLabel"
-        :on-clear-all="onTemplates ? templates.clearFilters : store.clearFilters"
-      />
-
       <span class="wfv-spacer"></span>
 
       <!-- The name filter, bound to the same text as the Filters menu's own
@@ -281,12 +270,32 @@
       </span>
     </div>
 
+    <!-- The active filters, one chip each with its own ×, on their own row
+         under the bar as on the picture grid: in the bar they crowded out
+         Search. Only there while a filter is on. Templates keep their own
+         chips in the templates store. -->
+    <FilterStrip
+      inline
+      class="wfv-strip"
+      :chips="onTemplates ? templates.filterChips : store.filterChips"
+      :of-label="onTemplates ? templates.filterOfLabel : store.filterOfLabel"
+      :on-clear-all="onTemplates ? templates.clearFilters : store.clearFilters"
+    />
+
     <WorkflowTemplatesPanel
       v-if="onTemplates"
       :column-min="COLUMN_MIN"
       :column-gap="COLUMN_GAP"
       @add="addSelectedTemplates"
       @open-settings="(section) => emit('open-settings', section)"
+    />
+
+    <!-- An operation's page (the sidebar's Operations): which workflows its
+         menu lists. -->
+    <OperationWorkflowsPanel
+      v-else-if="onOperation"
+      :key="onOperation"
+      :operation="onOperation"
     />
 
     <template v-else>
@@ -534,6 +543,7 @@
         @export="exportSelected"
         @duplicate="duplicateSelected"
         @inpaint-copy="inpaintCopySelected"
+        @outpaint-copy="outpaintCopySelected"
         @use-set="useSetOnSelected"
         @download-missing="downloadMissingSelected"
         @favourite="toggleFavourites([...store.selectedKeys])"
@@ -636,6 +646,7 @@ import { errorMessage } from "../../utils/apiError";
 import { saveJsonAs } from "../../utils/downloadFile";
 import { isInternalImageDrag, isWorkflowFile } from "../../utils/media";
 import { outputNoun } from "../../utils/workflowCard";
+import { operationById } from "../../utils/workflowOperations";
 import FilterStrip from "../panels/FilterStrip.vue";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
 import TbOverflowMenu from "../panels/TbOverflowMenu.vue";
@@ -644,6 +655,8 @@ import WorkflowRecipesTab from "../panels/WorkflowRecipesTab.vue";
 import WorkflowSelectionBar from "../panels/WorkflowSelectionBar.vue";
 import WorkflowTemplateFilterMenu from "../panels/WorkflowTemplateFilterMenu.vue";
 import WorkflowTemplatesPanel from "../panels/WorkflowTemplatesPanel.vue";
+import OperationWorkflowsPanel from "../panels/OperationWorkflowsPanel.vue";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import ActionReceipt from "../widgets/ActionReceipt.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -756,6 +769,12 @@ const sortOptions = SORT_KEYS.map((key) => ({
 // The left sidebar chooses it (`shown`); this view only reads it.
 const templates = useWorkflowTemplatesStore();
 const onTemplates = computed(() => templates.shown);
+// An operation's page shows in place of the grid, chosen in the sidebar or
+// by a dialog's "Choose workflows for …" (`?operation=`).
+const operations = useWorkflowOperationsStore();
+const onOperation = computed(() =>
+  onTemplates.value ? null : operations.shown,
+);
 const templateSortOptions = TEMPLATE_SORT_KEYS.map((key) => ({
   id: key,
   label: TEMPLATE_SORT_LABELS[key].label,
@@ -842,9 +861,52 @@ function setSearchName(name) {
 watch(
   () => route.query?.workflow || route.query?.topology,
   (linked) => {
-    if (linked) templates.shown = false;
+    if (linked) {
+      templates.shown = false;
+      operations.shown = null;
+    }
   },
   { immediate: true },
+);
+// A link names a page; taking the link away (the title bar's Workflows from
+// `?operation=`) goes back to the grid. A page picked in the sidebar has no
+// link and stays across visits, as Templates does.
+watch(
+  () => route.query?.operation,
+  (operation, was) => {
+    if (operationById(operation)) {
+      templates.shown = false;
+      operations.shown = operation;
+    } else if (operationById(was)) {
+      operations.shown = null;
+    }
+  },
+  { immediate: true },
+);
+// An operation's page lists every workflow, so the sidebar's Type and Base
+// model facets do not apply there. Clear them, or their chips stay over the
+// page and come back on the grid. However the page was opened: the sidebar,
+// a link, or another screen's button. The place (Favourites) is kept.
+watch(
+  () => operations.shown,
+  (shown) => {
+    if (shown) {
+      store.setFilters({ type: null, checkpoint: null, baseModel: null });
+    }
+  },
+  { immediate: true },
+);
+// The other way round: leaving the linked page from the sidebar changes the
+// link too, or a reload, a copied link or Back would open the page that was
+// left. Another operation takes the link over; a place, a facet or Templates
+// drops it.
+watch(
+  () => operations.shown,
+  (shown) => {
+    const { operation, ...query } = route.query ?? {};
+    if (!operation || shown === operation) return;
+    router.replace({ query: shown ? { ...query, operation: shown } : query });
+  },
 );
 if (templates.shown) templates.fetchTemplates();
 watch(
@@ -1278,12 +1340,19 @@ function openWatchedFolder() {
 
 // ── Selection ─────────────────────────────────────────────────────────────
 
+// The Shift anchor is the row clicked last, as the photo grid's is.
+let anchorKey = null;
+
 function onRowClick(index, event) {
   const entry = flatRows.value[index];
   if (!entry) return;
   cursorId.value = entry.id;
-  if (event?.shiftKey) selectToCursor(index);
-  else store.select(entry.key, { additive: event?.ctrlKey || event?.metaKey });
+  if (event?.shiftKey) {
+    selectToCursor(index);
+    return;
+  }
+  anchorKey = entry.key;
+  store.select(entry.key, { additive: event?.ctrlKey || event?.metaKey });
 }
 
 /**
@@ -1325,9 +1394,7 @@ function onBackgroundClick(event) {
  * after a Ctrl-click extends from the topmost of them.
  */
 function selectToCursor(index) {
-  const anchor = flatRows.value.findIndex((entry) =>
-    store.selectedKeys.includes(entry.key),
-  );
+  const anchor = flatRows.value.findIndex((entry) => entry.key === anchorKey);
   const from = anchor < 0 ? index : anchor;
   const [start, end] = from <= index ? [from, index] : [index, from];
   store.selectRange(
@@ -1803,6 +1870,15 @@ async function inpaintCopySelected() {
   landOn(body.workflow_id);
 }
 
+async function outpaintCopySelected() {
+  const card = onlyCard.value;
+  if (!card) return;
+  const body = await store.outpaintCopyCard(card.id);
+  if (!body) return;
+  notices.push({ level: "success", text: `Converted as ${body.name}.` });
+  landOn(body.workflow_id);
+}
+
 /**
  * Select a workflow this view just made (a duplicate, an import) and put
  * the cursor on its card, so the reader's next look is at what they made.
@@ -2218,8 +2294,8 @@ onBeforeUnmount(() => {
 }
 
 /* The retired workflow shelf's box recipe, carried over so the screen that
-   replaced it sits at the same height beside the model shelf: a fixed 36
-   with the hairline INSIDE it and no vertical padding. `--bar-height` is 48
+   replaced it sits at the same height beside the model shelf:
+   `--toolbar-height` with the hairline INSIDE it and no vertical padding. `--bar-height` is 48
    and would not. `container-name` carries the names the shared chrome's own
    `@container` rules are written against — the class attribute alone does
    nothing, they are container names and not classes. */
@@ -2237,7 +2313,7 @@ onBeforeUnmount(() => {
   z-index: var(--z-sticky);
   box-sizing: border-box;
   flex: none;
-  height: 36px;
+  height: var(--toolbar-height);
   padding: 0 var(--space-3) 0 var(--space-5);
   background: rgb(var(--v-theme-toolbar));
   border-bottom: 1px solid rgb(var(--v-theme-divider));
@@ -2247,16 +2323,12 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-/* The chips in the bar: the strip's own row chrome dropped, so each chip sits
-   on the 36px band. The strip shrinks (its chips scroll) rather than pushing
-   the Search field off the right edge. */
-.wfv-toolbar .wfv-strip {
-  flex: 0 1 auto;
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  background: none;
-  border-bottom: 0;
+/* The chips' row under the bar: the strip's own 36px row chrome, never
+   squeezed by the column, and inset like the bar so the first chip lines up
+   under Sort. */
+.wfv .wfv-strip {
+  flex: none;
+  padding-left: var(--space-5);
 }
 
 /* The Search field: 260px, and it gives room to the toolbar's other controls
@@ -2298,10 +2370,9 @@ onBeforeUnmount(() => {
 
 /* ── The ladder (#2629) ─────────────────────────────────────────────────────
 
-   Every member of this bar is `nowrap`, and with a filter or two on it ran
-   out of room well before the window got small: the chips scrolled inside a
-   sliver and the tail was pushed at the edge. So it gives in steps, cheapest
-   first, and never touches the app-wide tail (undo, the rail toggle).
+   Every member of this bar is `nowrap`, so it gives in steps, cheapest
+   first, and never touches the app-wide tail (undo, the rail toggle). The
+   active filters are not in it: they have their own row under the bar.
 
    The queries are 24px under the bar's outer width: `container-type:
    inline-size` queries the CONTENT box, and the inset is `0 --space-3 0
@@ -2312,16 +2383,7 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-/* Rung 1. The active filters leave the bar and are left to the Filter menu,
-   which carries the same "N of M" and Clear all in its header; the button
-   keeps its badge and its lit state, so a filter in force is still said. */
-@container wfvbar (max-width: 960px) {
-  .wfv-toolbar .wfv-strip {
-    display: none;
-  }
-}
-
-/* Rung 2. Sort folds into the ⋯, which takes its place at the left edge:
+/* Rung 1. Sort folds into the ⋯, which takes its place at the left edge:
    the biggest single bite on the bar. 700 leaves room for the longest
    sort label ("Recently changed") beside a lit Filter and the tail. */
 @container wfvbar (max-width: 700px) {
@@ -2333,7 +2395,7 @@ onBeforeUnmount(() => {
   }
 }
 
-/* Rung 3. Filter keeps its funnel and badge and drops its word; its name
+/* Rung 2. Filter keeps its funnel and badge and drops its word; its name
    stays in its `aria-label`. */
 @container wfvbar (max-width: 480px) {
   .wfv-filter-label {

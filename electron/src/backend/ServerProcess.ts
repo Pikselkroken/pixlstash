@@ -1,12 +1,13 @@
-import { spawn, ChildProcess, execFile } from 'node:child_process';
+import { spawn, ChildProcess, execFile, IOType } from 'node:child_process';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
-import { createWriteStream, WriteStream } from 'node:fs';
+import { createWriteStream, renameSync, statSync, WriteStream } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, dirname, delimiter } from 'node:path';
+import { Writable } from 'node:stream';
 import { existsSync } from 'node:fs';
-import { bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
+import { bundledFfmpeg, bundledInterpreter, isDevBackend, serverConfigPath, serverLogPath } from '../config';
 import {
   parsePermissionRepairRequest,
   PermissionRepairRequiredError,
@@ -72,6 +73,53 @@ export function devPythonPath(
 ): string {
   const rest = (existing ?? '').split(separator).filter((entry) => entry && entry !== repoRoot);
   return [repoRoot, ...rest].join(separator);
+}
+
+/**
+ * The backend's stdio, and the values that tell the backend how to see this
+ * process die. Nothing else tells it: a crash or kill skips the quit handlers,
+ * a detached backend is not in our process group, and Windows does not end a
+ * child with its parent. On macOS and Linux PIXLSTASH_DESKTOP_SHELL_FD names a
+ * pipe whose end the kernel closes however we end; on Windows, which gets no
+ * pipe, PIXLSTASH_DESKTOP_SHELL_PID names this process for the backend to wait
+ * on. The backend stops itself when either says we are gone (listeners.py).
+ * The value not in use is explicitly empty, so a parent-shell value never names
+ * a descriptor or process the backend was not given.
+ */
+export function backendStdio(platform: NodeJS.Platform): {
+  stdio: IOType[];
+  shellFd: string;
+  shellPid: string;
+} {
+  return platform === 'win32'
+    ? { stdio: ['ignore', 'pipe', 'pipe'], shellFd: '', shellPid: String(process.pid) }
+    : { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], shellFd: '3', shellPid: '' };
+}
+
+/**
+ * Spawn the backend with the shell pipe where {@link backendStdio} puts it, and
+ * tell the backend how to see this process die.
+ */
+export function spawnBackend(
+  python: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  detached: boolean,
+): ChildProcess {
+  const { stdio, shellFd, shellPid } = backendStdio(process.platform);
+  const child = spawn(python, args, {
+    env: { ...env, PIXLSTASH_DESKTOP_SHELL_FD: shellFd, PIXLSTASH_DESKTOP_SHELL_PID: shellPid },
+    detached,
+    stdio,
+  });
+  // Nothing is sent over the shell pipe, but an 'error' on its socket with no
+  // listener would throw in the main process.
+  if (shellFd) {
+    child.stdio[Number(shellFd)]?.on('error', (e) =>
+      console.warn(`[backend] shell pipe: ${e.message}`),
+    );
+  }
+  return child;
 }
 
 /** True if *port* can be bound on loopback right now. */
@@ -208,6 +256,81 @@ class OutputTail {
   }
 }
 
+/** Size at which the server log is rolled over to `<log>.1`. */
+const SERVER_LOG_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * An append-only log file that keeps one older file beside it: once it holds
+ * `maxBytes`, the next write renames it to `<path>.1` (replacing the previous
+ * one) and starts a new file, so the two take at most about twice `maxBytes`.
+ * The size it opens with counts, so a file left large by earlier launches is
+ * rolled over too.
+ *
+ * Once the file cannot be written (a full disk, a log that cannot be opened)
+ * it drops the output and never emits 'error'. The backend's output is piped
+ * here, and an unhandled 'error' would throw in the main process.
+ */
+export class RotatingLogFile extends Writable {
+  private file: WriteStream;
+  private size: number;
+  private failed = false;
+
+  constructor(
+    private readonly path: string,
+    private readonly maxBytes = SERVER_LOG_MAX_BYTES,
+  ) {
+    super();
+    this.size = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+    this.file = this.open();
+  }
+
+  _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+    // ponytail: dropped until the next backend start opens the log again; reopen here if a freed disk should resume it.
+    if (this.failed) return done();
+    if (this.size >= this.maxBytes) this.rollOver();
+    this.size += chunk.length;
+    this.file.write(chunk, () => done()); // a failed write is reported by open()'s listener
+  }
+
+  _final(done: (error?: Error | null) => void): void {
+    if (this.failed) return done();
+    this.file.end(() => done());
+  }
+
+  private open(): WriteStream {
+    const file = createWriteStream(this.path, { flags: 'a' });
+    file.on('error', (e) => {
+      if (this.failed) return;
+      if (file !== this.file) {
+        // The rolled-over file lost its last writes; the current one still works.
+        console.warn(`[backend] server log ${this.path}.1 lost its last output: ${e.message}`);
+        return;
+      }
+      this.failed = true;
+      console.error(`[backend] cannot write the server log, dropping its output: ${e.message}`);
+    });
+    return file;
+  }
+
+  private rollOver(): void {
+    try {
+      // Renaming the open file works on Windows too: Node opens files there with
+      // FILE_SHARE_DELETE. Another program holding it open can still refuse it.
+      renameSync(this.path, `${this.path}.1`);
+    } catch (e) {
+      // Into the log itself, the file someone reads when it keeps growing.
+      this.file.write(
+        `\n=== could not roll over this log, still appending to it: ${(e as Error).message} ===\n`,
+      );
+      this.size = 0; // try again after another maxBytes, not on every write
+      return;
+    }
+    this.file.end();
+    this.file = this.open();
+    this.size = 0;
+  }
+}
+
 /** Human-readable reason a backend process died before it became healthy. */
 function startupFailureMessage(
   code: number | null,
@@ -310,7 +433,7 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
  */
 export class ServerProcess {
   private child: ChildProcess | null = null;
-  private logStream: WriteStream | null = null;
+  private logStream: RotatingLogFile | null = null;
   private running: RunningServer | null = null;
   private exited = false;
   /** Set by stop() so the exit handler treats the death as intentional (e.g. a
@@ -347,7 +470,7 @@ export class ServerProcess {
     const url = `http://127.0.0.1:${port}`;
 
     await mkdir(dirname(serverLogPath()), { recursive: true });
-    this.logStream = createWriteStream(serverLogPath(), { flags: 'a' });
+    this.logStream = new RotatingLogFile(serverLogPath());
     this.logStream.write(`\n=== ${new Date().toISOString()} starting ${python}${overlayDir ? ` (overlay ${overlayDir})` : ''} ===\n`);
 
     const pythonPath = isDevBackend()
@@ -356,10 +479,13 @@ export class ServerProcess {
         ? [overlayDir, process.env.PYTHONPATH].filter(Boolean).join(delimiter)
         : process.env.PYTHONPATH;
 
+    const ffmpeg = bundledFfmpeg();
     const env = {
       ...process.env,
       PYTHONPATH: pythonPath,
       PIXLSTASH_HOST: '127.0.0.1',
+      // The installer's own LGPL ffmpeg, unless the user pointed at another.
+      ...(ffmpeg && !process.env.PIXLSTASH_FFMPEG ? { PIXLSTASH_FFMPEG: ffmpeg } : {}),
       PIXLSTASH_PORT: String(port),
       // Stays 'electron' even on a developer's machine: the backend reads this
       // exact value as a runtime switch, not just a telemetry label - it gates
@@ -407,11 +533,7 @@ export class ServerProcess {
     this.detached =
       process.platform !== 'win32' && process.env.PIXLSTASH_DESKTOP_SUPERVISED !== '1';
 
-    this.child = spawn(python, args, {
-      env,
-      detached: this.detached,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    this.child = spawnBackend(python, args, env, this.detached);
     this.exited = false;
     this.child.stdout?.pipe(this.logStream, { end: false });
     this.child.stderr?.pipe(this.logStream, { end: false });
@@ -487,6 +609,10 @@ export class ServerProcess {
         );
       }
     } finally {
+      // Output still in the pipes after the exit would be a write after end,
+      // an unhandled 'error' in the main process. It is dropped instead.
+      child?.stdout?.unpipe();
+      child?.stderr?.unpipe();
       stream?.end();
     }
   }

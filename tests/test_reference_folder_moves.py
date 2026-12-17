@@ -13,6 +13,7 @@ work onto another picture's file.
 
 import os
 import tempfile
+import threading
 import time
 
 import pytest
@@ -21,6 +22,7 @@ from PIL import Image
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    DeletedFileLog,
     Picture,
     PictureProjectMember,
     PictureSet,
@@ -32,11 +34,17 @@ from pixlstash.db_models import (
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.operation import Operation
 from pixlstash.server import Server
+from pixlstash.services.scrapheap_service import file_location_is_unreachable
 from pixlstash.services import move_reconciliation_service
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.tasks import TaskType
+from pixlstash.tasks.missing_file_purge_task import MissingFilePurgeTask
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from tests.utils import let_next_insert_reuse_id, named_pipe
 
 # ``Server.__init__`` calls ``vault.start()``, so the planner is live for the
 # whole life of a module-scoped server and its sweeps land *inside* these tests
@@ -131,9 +139,9 @@ def _make_image(path, color, size=8):
     return path
 
 
-def _run_scan(server, folder_id, folder_dir):
+def _run_scan(server, folder_id, folder_dir, database=None):
     task = ReferenceFolderScanTask(
-        database=server.vault.db,
+        database=database or server.vault.db,
         folder_id=folder_id,
         folder_path=folder_dir,
         resolved_path=folder_dir,
@@ -192,6 +200,107 @@ def _tags(server, picture_id):
         lambda s: s.exec(select(Tag).where(Tag.picture_id == picture_id)).all()
     )
     return sorted(t.tag for t in rows if not t.tag.startswith("__"))
+
+
+def _curate(server, picture_id, set_name):
+    """Give a picture what losing its row would cost: a tag, a score, a set."""
+    _tag(server, picture_id, "mira")
+    _mark(server, picture_id, "keepme")
+
+    def _add(session: Session):
+        pic = session.get(Picture, picture_id)
+        pic.score = 4
+        session.add(pic)
+        picture_set = PictureSet(name=set_name)
+        session.add(picture_set)
+        session.commit()
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
+        session.commit()
+        return picture_set.id
+
+    return server.vault.db.run_task(_add)
+
+
+def _curation(server, picture_id):
+    """The row's path and what ``_curate`` gave it; ``None`` once the row is gone."""
+
+    def _read(session: Session):
+        pic = session.get(Picture, picture_id)
+        if pic is None:
+            return None
+        members = session.exec(
+            select(PictureSetMember).where(PictureSetMember.picture_id == picture_id)
+        ).all()
+        return {
+            "file_path": pic.file_path,
+            "reference_folder_id": pic.reference_folder_id,
+            "description": pic.description,
+            "score": pic.score,
+            "set_ids": sorted(m.set_id for m in members),
+        }
+
+    state = server.vault.db.run_task(_read)
+    if state is not None:
+        state["tags"] = _tags(server, picture_id)
+    return state
+
+
+def _repoint(server, picture_id, file_path, folder_id):
+    """Write what the move-pictures route writes once it has moved the file."""
+
+    def _update(session: Session):
+        pic = session.get(Picture, picture_id)
+        pic.file_path = file_path
+        pic.reference_folder_id = folder_id
+        pic.original_file_name = os.path.basename(file_path)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_update)
+
+
+def _ledger_rows(server, file_path):
+    """Deletion-ledger rows recorded for ``file_path``."""
+    path_sha = DeletedFileLog.hash_path(file_path)
+    return server.vault.db.run_task(
+        lambda s: s.exec(
+            select(DeletedFileLog).where(DeletedFileLog.path_sha == path_sha)
+        ).all()
+    )
+
+
+class _WriteBetween:
+    """Lands another write between a sweep's read and its own write.
+
+    The scan and the purge sweep both read rows, judge them against the disk,
+    and only then queue the write that acts on the judgement. Whatever the
+    library commits in between, such as the move-pictures route, lands on a
+    row that has already been judged. Handed to the task as its database, this
+    makes that window deterministic: when the task submits the database
+    callback named ``callback_name``, a write or a read, ``before`` runs first.
+    """
+
+    def __init__(self, db, callback_name, before):
+        self._db = db
+        self._callback_name = callback_name
+        self._before = before
+        self.fired = False
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def _run_before(self, func):
+        if not self.fired and getattr(func, "__name__", None) == self._callback_name:
+            self.fired = True
+            self._before()
+
+    def run_task(self, func, *args, **kwargs):
+        self._run_before(func)
+        return self._db.run_task(func, *args, **kwargs)
+
+    def run_immediate_read_task(self, func, *args, **kwargs):
+        self._run_before(func)
+        return self._db.run_immediate_read_task(func, *args, **kwargs)
 
 
 def test_moved_file_keeps_its_picture(server, tmp_path):
@@ -269,6 +378,188 @@ def test_deleted_file_is_still_removed(server, tmp_path):
     ]
 
 
+def test_a_removal_overtaken_by_a_move_keeps_the_picture(server, tmp_path):
+    """A row the move route repointed after the scan read it is not deleted.
+
+    The move-pictures route moves the file first and repoints the row after.
+    A scan of the source folder that walks after the file left, reads the row
+    before the repoint, and deletes after it, would delete a row that now
+    names a live file in the destination folder. Its tags, score and sets go
+    with it.
+    """
+    source_dir = str(tmp_path / "refs")
+    source_id = _make_folder(server, source_dir)
+    destination_dir = str(tmp_path / "dest")
+    destination_id = _make_folder(server, destination_dir)
+    original = _make_image(os.path.join(source_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(source_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, source_id, source_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, source_dir) if p.file_path == original
+    )
+    set_id = _curate(server, picture_id, "Moved during a scan")
+
+    # The route's file move, then its row update inside the window.
+    landed = os.path.join(destination_dir, "mira_042.png")
+    os.rename(original, landed)
+    database = _WriteBetween(
+        server.vault.db,
+        "delete_removed",
+        lambda: _repoint(server, picture_id, landed, destination_id),
+    )
+    result = _run_scan(server, source_id, source_dir, database=database)
+
+    assert database.fired, "the repoint must land inside the window under test"
+    expected = {
+        "file_path": landed,
+        "reference_folder_id": destination_id,
+        "description": "keepme",
+        "score": 4,
+        "set_ids": [set_id],
+        "tags": ["mira"],
+    }
+    assert _curation(server, picture_id) == expected, (
+        "a row pointed at a live file after the scan read it must not be deleted"
+    )
+    assert result["removed_count"] == 0, result
+
+    # The destination's scan finds the row already there: nothing to import.
+    assert _run_scan(server, destination_id, destination_dir)["new_count"] == 0
+    assert _curation(server, picture_id) == expected
+
+
+def test_a_removal_is_not_made_on_a_file_that_came_back(server, tmp_path):
+    """A row whose file is back at its path by the time the delete is queued
+    is kept.
+
+    The removal rests on the file being absent. A file put back at the same
+    path leaves the row exactly as the scan read it, so only a fresh look at
+    the disk shows the decision no longer holds. The file comes back while the
+    scan reads the move journal, after the walk and before that look.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, folder_dir) if p.file_path == original
+    )
+    set_id = _curate(server, picture_id, "Returned during a scan")
+
+    # Out of the folder, so the scan sees a removal with nothing to pair it with.
+    parked = str(tmp_path / "parked" / "mira_042.png")
+    os.makedirs(os.path.dirname(parked))
+    os.rename(original, parked)
+    database = _WriteBetween(
+        server.vault.db, "_load_move_journal", lambda: os.rename(parked, original)
+    )
+    result = _run_scan(server, folder_id, folder_dir, database=database)
+
+    assert database.fired, "the file must come back inside the window under test"
+    assert _curation(server, picture_id) == {
+        "file_path": original,
+        "reference_folder_id": folder_id,
+        "description": "keepme",
+        "score": 4,
+        "set_ids": [set_id],
+        "tags": ["mira"],
+    }, "a row whose file is back must not be deleted"
+    assert result["removed_count"] == 0, result
+
+    rescan = _run_scan(server, folder_id, folder_dir)
+    assert rescan["new_count"] == 0, rescan
+    assert rescan["removed_count"] == 0, rescan
+
+
+def test_a_removal_is_not_made_in_a_folder_that_dropped_after_the_walk(
+    server, tmp_path
+):
+    """A share that drops after the walk keeps the rows of the files it did
+    not list.
+
+    A share can list a folder short without an error, so a file on it is
+    missing from the walk. When the share then drops before the delete, the
+    fresh look at the path finds nothing either; only the folder being
+    unreachable shows that the absence says nothing about the file.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, folder_dir) if p.file_path == original
+    )
+
+    # Out of the folder for the walk: the listing that came back short.
+    parked = str(tmp_path / "parked" / "mira_042.png")
+    os.makedirs(os.path.dirname(parked))
+    os.rename(original, parked)
+    away = str(tmp_path / "away")
+
+    def share_drops():
+        os.rename(parked, original)
+        os.rename(folder_dir, away)
+
+    database = _WriteBetween(server.vault.db, "_load_move_journal", share_drops)
+    try:
+        result = _run_scan(server, folder_id, folder_dir, database=database)
+    finally:
+        os.rename(away, folder_dir)
+
+    assert database.fired, "the share must drop inside the window under test"
+    assert result["removed_count"] == 0, result
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)), (
+        "a row in a folder that dropped before the delete must be kept"
+    )
+
+
+def test_a_dangling_folder_link_keeps_its_pictures(server, tmp_path):
+    """A folder link whose drive is unplugged keeps its rows; a deleted folder does not."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _make_image(os.path.join(folder_dir, "ext", "away.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "gone", "deleted.png"), (7, 200, 90))
+    _run_scan(server, folder_id, folder_dir)
+    assert len(_pictures(server, folder_dir)) == 3
+
+    # `ext` becomes a link to a drive that is then unplugged.
+    drive = str(tmp_path / "drive" / "ext")
+    os.renames(os.path.join(folder_dir, "ext"), drive)
+    os.symlink(drive, os.path.join(folder_dir, "ext"))
+    os.rename(str(tmp_path / "drive"), str(tmp_path / "unplugged"))
+    os.remove(os.path.join(folder_dir, "gone", "deleted.png"))
+    os.rmdir(os.path.join(folder_dir, "gone"))
+    _run_scan(server, folder_id, folder_dir)
+
+    assert sorted(
+        os.path.relpath(p.file_path, folder_dir) for p in _pictures(server, folder_dir)
+    ) == [os.path.join("ext", "away.png"), "kept.png"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_does_not_hold_up_the_scan(server, tmp_path):
+    """A named pipe named like a picture is not read: opening one waits for a
+    writer. A removal rides along so the move matcher, which hashes the new
+    files too, is entered."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    os.remove(gone)
+    _make_image(os.path.join(folder_dir, "new.png"), (7, 200, 90))
+
+    with named_pipe(os.path.join(folder_dir, "pipe.png")) as freed:
+        _run_scan(server, folder_id, folder_dir)
+
+    assert freed == [], "the scan opened the named pipe"
+    assert [os.path.basename(p.file_path) for p in _pictures(server, folder_dir)] == [
+        "new.png"
+    ]
+
+
 def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_path):
     """The size is part of the key, so an equal digest alone cannot pair two files.
 
@@ -306,6 +597,51 @@ def test_a_sampled_hash_collision_of_a_different_size_is_not_a_move(server, tmp_
         "the same digest at a different size is a different file; pairing them "
         "would rebind one picture's tags and memberships onto another's file"
     )
+
+
+def test_a_removal_keeps_a_picture_a_locked_set_holds(server, tmp_path):
+    """A locked set's membership cannot change, so a vanished file leaves its
+    picture's row; one in an unlocked set beside it is still removed."""
+    folder_dir = str(tmp_path / "refs-locked-removal")
+    folder_id = _make_folder(server, folder_dir)
+    frozen = _make_image(os.path.join(folder_dir, "frozen.png"), (10, 20, 30))
+    loose = _make_image(os.path.join(folder_dir, "loose.png"), (90, 160, 40))
+    # A folder left with no files at all reads as unmounted and keeps its rows.
+    kept = _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {os.path.basename(p.file_path): p.id for p in _pictures(server, folder_dir)}
+
+    def _add_sets(session: Session):
+        frozen_set = PictureSet(name="Frozen removal set", locked=True)
+        open_set = PictureSet(name="Open removal set")
+        session.add_all([frozen_set, open_set])
+        session.commit()
+        session.add(
+            PictureSetMember(set_id=frozen_set.id, picture_id=ids["frozen.png"])
+        )
+        session.add(PictureSetMember(set_id=open_set.id, picture_id=ids["loose.png"]))
+        session.commit()
+        return frozen_set.id
+
+    frozen_set = server.vault.db.run_task(_add_sets)
+
+    os.remove(frozen)
+    os.remove(loose)
+    result = _run_scan(server, folder_id, folder_dir)
+
+    assert {p.id: p.file_path for p in _pictures(server, folder_dir)} == {
+        ids["frozen.png"]: frozen,
+        ids["kept.png"]: kept,
+    }
+    set_ids = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == ids["frozen.png"]
+            )
+        ).all()
+    )
+    assert set_ids == [frozen_set]
+    assert result["removed_count"] == 1
 
 
 def test_a_scrapheap_row_does_not_swallow_an_unrelated_new_file(server, tmp_path):
@@ -663,6 +999,7 @@ def test_the_http_routes_round_trip_an_unambiguous_move(server, tmp_path):
     applied = client.post("/api/v1/moves/apply", json={"review_ids": review_ids})
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied_picture_ids"] == [picture_id]
+    assert applied.json()["skipped_moves"] == []
 
     picture = server.vault.db.run_task(lambda s: s.get(Picture, picture_id))
     assert picture.project_id == new_project
@@ -714,6 +1051,14 @@ def test_applying_a_move_to_a_non_unique_set_name_is_skipped_not_guessed(
     result = move_reconciliation_service.apply_reviews(server.vault, [review.id])
     assert result["applied_picture_ids"] == []
     assert result["skipped_review_ids"] == [review.id]
+    assert result["skipped_moves"] == [
+        {
+            "review_id": review.id,
+            "reasons": [
+                'Set "Summer (skip)" was not added: more than one set has that name.'
+            ],
+        }
+    ]
 
     members = server.vault.db.run_task(
         lambda s: s.exec(
@@ -722,6 +1067,106 @@ def test_applying_a_move_to_a_non_unique_set_name_is_skipped_not_guessed(
     )
     assert members == [], "a non-unique name must never be guessed"
     assert _pending_review(server, picture_id) is None, "the row must clear either way"
+
+
+def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_path):
+    """Moving a file into or out of a locked set's folder changes no membership
+    at all, not even of an unlocked set at the other end; a move into an
+    unlocked set's folder from no set still applies."""
+
+    def _make_sets(session):
+        frozen = PictureSet(name="Frozen (lock)")
+        open_set = PictureSet(name="Open (lock)")
+        session.add_all([frozen, open_set])
+        session.commit()
+        return int(frozen.id), int(open_set.id)
+
+    frozen_id, open_id = server.vault.db.run_task(_make_sets)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, layout=format_layout(DEFAULT_LAYOUT))
+    project_id = _make_project(server, "Shoots (lock)")
+    shoots = os.path.join(folder_dir, "Shoots (lock)")
+    _make_image(os.path.join(shoots, "into-frozen.png"), (10, 20, 30))
+    _make_image(os.path.join(shoots, "into-open.png"), (40, 50, 60))
+    _make_image(
+        os.path.join(shoots, "Frozen (lock)", "out-of-frozen.png"), (70, 80, 90)
+    )
+    _make_image(
+        os.path.join(shoots, "Frozen (lock)", "frozen-to-open.png"), (15, 25, 35)
+    )
+    _make_image(os.path.join(shoots, "Open (lock)", "open-to-frozen.png"), (45, 55, 65))
+    _run_scan(server, folder_id, folder_dir)
+    ids = {
+        os.path.basename(p.file_path): int(p.id) for p in _pictures(server, folder_dir)
+    }
+    for picture_id in ids.values():
+        _assign_project(server, picture_id, project_id)
+
+    def _lock_with_member(session):
+        session.add_all(
+            [
+                PictureSetMember(set_id=frozen_id, picture_id=ids["out-of-frozen.png"]),
+                PictureSetMember(
+                    set_id=frozen_id, picture_id=ids["frozen-to-open.png"]
+                ),
+                PictureSetMember(set_id=open_id, picture_id=ids["open-to-frozen.png"]),
+            ]
+        )
+        frozen = session.get(PictureSet, frozen_id)
+        frozen.locked = True
+        session.add(frozen)
+        session.commit()
+
+    server.vault.db.run_task(_lock_with_member)
+
+    for old, new in (
+        ("into-frozen.png", os.path.join("Frozen (lock)", "into-frozen.png")),
+        ("into-open.png", os.path.join("Open (lock)", "into-open.png")),
+        (os.path.join("Frozen (lock)", "out-of-frozen.png"), "out-of-frozen.png"),
+        (
+            os.path.join("Frozen (lock)", "frozen-to-open.png"),
+            os.path.join("Open (lock)", "frozen-to-open.png"),
+        ),
+        (
+            os.path.join("Open (lock)", "open-to-frozen.png"),
+            os.path.join("Frozen (lock)", "open-to-frozen.png"),
+        ),
+    ):
+        os.makedirs(os.path.dirname(os.path.join(shoots, new)), exist_ok=True)
+        os.rename(os.path.join(shoots, old), os.path.join(shoots, new))
+    _run_scan(server, folder_id, folder_dir)
+    reviews = {name: _pending_review(server, pid) for name, pid in ids.items()}
+    assert all(reviews.values()), reviews
+
+    result = move_reconciliation_service.apply_reviews(
+        server.vault, [review.id for review in reviews.values()]
+    )
+
+    def members(set_id):
+        return server.vault.db.run_task(
+            lambda s: sorted(
+                int(m.picture_id)
+                for m in s.exec(
+                    select(PictureSetMember).where(PictureSetMember.set_id == set_id)
+                ).all()
+            )
+        )
+
+    assert members(frozen_id) == sorted(
+        [ids["out-of-frozen.png"], ids["frozen-to-open.png"]]
+    )
+    assert members(open_id) == sorted([ids["into-open.png"], ids["open-to-frozen.png"]])
+    assert result["applied_picture_ids"] == [ids["into-open.png"]]
+    assert sorted(result["skipped_review_ids"]) == sorted(
+        review.id for name, review in reviews.items() if name != "into-open.png"
+    )
+    assert {
+        entry["review_id"]: entry["reasons"] for entry in result["skipped_moves"]
+    } == {
+        review.id: ['Nothing was changed: set "Frozen (lock)" is locked.']
+        for name, review in reviews.items()
+        if name != "into-open.png"
+    }
 
 
 def test_a_reference_folder_cannot_be_given_a_layout_over_http(server, tmp_path):
@@ -822,6 +1267,52 @@ def test_removing_a_folder_deletes_its_pictures_and_keeps_its_files(server, tmp_
     assert server.vault.db.run_task(lambda s: s.get(Picture, kept_id)) is not None
 
 
+def test_removing_a_folder_refuses_while_a_locked_set_freezes_its_pictures(
+    server, tmp_path
+):
+    """The removal deletes pictures for good, so a locked set's picture refuses
+    it as its soft delete does; once the set is unlocked the folder goes."""
+    folder_dir = str(tmp_path / "refs-locked")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "frozen.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = _pictures(server, folder_dir)[0].id
+
+    def _add_to_set(session: Session):
+        picture_set = PictureSet(name="Frozen folder set")
+        session.add(picture_set)
+        session.commit()
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture_id))
+        session.commit()
+        return picture_set.id
+
+    set_id = server.vault.db.run_task(_add_to_set)
+
+    def _set_locked(locked):
+        def _write(session: Session):
+            picture_set = session.get(PictureSet, set_id)
+            picture_set.locked = locked
+            session.add(picture_set)
+            session.commit()
+
+        server.vault.db.run_task(_write)
+
+    _set_locked(True)
+    client = _owner(server)
+
+    refused = client.delete(f"/api/v1/reference-folders/{folder_id}")
+    assert refused.status_code == 423, refused.text
+    assert refused.json()["detail"]["code"] == "pictures_locked"
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)) is not None
+    assert server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id))
+
+    _set_locked(False)
+    removed = client.delete(f"/api/v1/reference-folders/{folder_id}")
+    assert removed.status_code == 200, removed.text
+    assert server.vault.db.run_task(lambda s: s.get(Picture, picture_id)) is None
+    assert server.vault.db.run_task(lambda s: s.get(ReferenceFolder, folder_id)) is None
+
+
 # ---------------------------------------------------------------------------
 # Share links die the moment a sweep deletes their picture
 # ---------------------------------------------------------------------------
@@ -889,6 +1380,7 @@ def test_a_scan_ends_a_deleted_pictures_link_before_it_imports_into_the_id(
     task = finder.find_task()
     assert isinstance(task, ReferenceFolderScanTask), task
     assert task.params["folder_id"] == folder_id
+    let_next_insert_reuse_id(server, Picture, old.id)
     task._run_task()
 
     [new] = _pictures(server, folder_dir)
@@ -906,6 +1398,10 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     doomed = _make_image(os.path.join(folder_dir, "gone.png"), (40, 50, 60))
     _run_scan(server, folder_id, folder_dir)
     [pic] = _pictures(server, folder_dir)
+    # The folder still lists something, so the picture was deleted rather than
+    # left behind on an unplugged drive.
+    with open(os.path.join(folder_dir, "notes.txt"), "w") as handle:
+        handle.write("kept")
     link = _share(owner, pic.id)
     assert _link_status(server, link, pic.id) == 200
 
@@ -921,3 +1417,445 @@ def test_the_missing_file_purge_ends_a_purged_pictures_link_at_once(server, tmp_
     assert _link_status(server, link, pic.id) in {401, 403}, (
         "the purged picture's link survived the purge"
     )
+
+
+def test_the_missing_file_purge_keeps_the_pictures_of_an_empty_mount_point(
+    server, tmp_path
+):
+    """An unplugged drive often leaves its mount point behind, empty: a
+    reference folder that lists nothing keeps its pictures."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    away = _make_image(os.path.join(folder_dir, "away.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = _pictures(server, folder_dir)
+
+    os.remove(away)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    task._run_task()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is not None
+
+
+def test_the_missing_file_purge_reaps_the_last_file_deleted_from_a_subfolder(
+    server, tmp_path
+):
+    """Below a reference folder that is there, a missing file was deleted,
+    even when it leaves its own folder empty."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
+    gone = _make_image(os.path.join(folder_dir, "sub", "gone.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+
+    os.remove(gone)
+    finder = server.detached_finders[TaskType.MISSING_FILE_PURGE]
+    finder._is_ready = lambda: True  # the root scan finder is detached here
+    finder._cooldown_start = 0.0
+    finder._cursor_id = pic.id - 1
+    task = finder.find_task()
+    assert task is not None
+    task._run_task()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+
+
+def test_the_missing_file_purge_removes_a_purged_pictures_thumbnail(server, tmp_path):
+    """Nothing collects a thumbnail that no row names. Nothing is cached beside
+    a reference-folder picture, so a file there with its render's name is the
+    owner's own and stays."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    owners = _make_image(
+        os.path.join(folder_dir, f"gone{ORIENTED_CACHE_SUFFIX}.png"), (10, 20, 30)
+    )
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (95, 1, 1))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    thumbnail = ImageUtils.get_thumbnail_path(server.vault.image_root, gone)
+    assert os.path.isfile(thumbnail)
+
+    os.remove(gone)
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+    assert not os.path.exists(thumbnail)
+    assert os.path.isfile(owners)
+
+
+# ---------------------------------------------------------------------------
+# A deleted picture's hold goes with it: the next picture can take its id
+# ---------------------------------------------------------------------------
+
+
+def test_removing_a_folder_drops_the_holds_on_its_pictures(server, tmp_path):
+    """The files stay on disk, so a hold on one of them would never lift."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    path = _make_image(os.path.join(folder_dir, "pic.png"), (10, 20, 30))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = _pictures(server, folder_dir)
+    holds = server.vault.db.unprocessable_images
+    holds.mark_unprocessable(pic.id, path)
+    assert holds.is_suppressed(pic.id)
+
+    removed = _owner(server).delete(f"/api/v1/reference-folders/{folder_id}")
+    assert removed.status_code == 200, removed.text
+    assert not holds.is_suppressed(pic.id)
+
+
+def _held_in_an_emptied_subfolder(server, folder_dir, monkeypatch):
+    """A picture whose file was the last in its subfolder, held as unreachable.
+
+    The hold judges by the library folders as it last read them, which can be
+    from before this reference folder was added. It then reads the empty
+    subfolder as an unplugged drive, while the scan, the purge and the
+    start-up cleanup judge the file deleted. The registry is pinned to that
+    stale read, so the hold lasts until something drops it.
+    """
+    holds = server.vault.db.unprocessable_images
+    monkeypatch.setattr(holds, "_read_library_locations", None)
+    monkeypatch.setattr(holds, "_library_locations", ((server.vault.image_root,), ()))
+    folder_id = _make_folder(server, folder_dir)
+    _make_image(os.path.join(folder_dir, "kept.png"), (10, 20, 30))
+    gone = _make_image(os.path.join(folder_dir, "sub", "gone.png"), (70, 80, 90))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    os.remove(gone)
+    holds.mark_unreachable(pic.id, gone)
+    assert holds.is_suppressed(pic.id)
+    return folder_id, pic
+
+
+def test_a_scan_drops_the_hold_on_a_picture_it_deletes(server, tmp_path, monkeypatch):
+    folder_dir = str(tmp_path / "refs")
+    folder_id, pic = _held_in_an_emptied_subfolder(server, folder_dir, monkeypatch)
+
+    _run_scan(server, folder_id, folder_dir)
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
+
+
+def test_the_missing_file_purge_drops_the_hold_on_a_picture_it_deletes(
+    server, tmp_path, monkeypatch
+):
+    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"), monkeypatch)
+
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+    assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
+
+
+def test_the_startup_cleanup_drops_the_hold_on_a_picture_it_deletes(
+    server, tmp_path, monkeypatch
+):
+    """The background jobs start before ``--cleanup-missing-pictures`` runs."""
+    _, pic = _held_in_an_emptied_subfolder(server, str(tmp_path / "refs"), monkeypatch)
+
+    server._cleanup_missing_pictures()
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)) is None
+    assert not server.vault.db.unprocessable_images.is_suppressed(pic.id)
+
+
+def _purge_with(server, database, snapshot):
+    """A purge task wired as the vault's finder wires it, on ``database``."""
+    return MissingFilePurgeTask(
+        database=database,
+        pictures=snapshot,
+        reference_folder_roots=lambda: server.vault.reference_folder_roots(
+            validated=False
+        ),
+        reference_folder_mount_points=server.vault.reference_folder_mount_points,
+    )._run_task()
+
+
+def test_the_purge_sweep_keeps_a_picture_moved_after_it_looked(server, tmp_path):
+    """The purge sweep reads a batch and deletes by id later: the same window.
+
+    The move-pictures route moves the file, so the sweep finds the old path
+    empty, and then repoints the row before the sweep's write runs. Deleting
+    then removes a row that names a live file, and also writes a
+    ``file_removed=True`` ledger row that stops the old path from being
+    imported again. A stale decision writes neither.
+    """
+    source_dir = str(tmp_path / "refs")
+    source_id = _make_folder(server, source_dir)
+    destination_dir = str(tmp_path / "dest")
+    destination_id = _make_folder(server, destination_dir)
+    original = _make_image(os.path.join(source_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(source_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, source_id, source_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, source_dir) if p.file_path == original
+    )
+    set_id = _curate(server, picture_id, "Moved during a purge")
+
+    snapshot = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, picture_id)]
+    )
+    landed = os.path.join(destination_dir, "mira_042.png")
+    os.rename(original, landed)
+    database = _WriteBetween(
+        server.vault.db,
+        "_purge_pictures",
+        lambda: _repoint(server, picture_id, landed, destination_id),
+    )
+    result = _purge_with(server, database, snapshot)
+
+    assert database.fired, "the repoint must land inside the window under test"
+    assert _curation(server, picture_id) == {
+        "file_path": landed,
+        "reference_folder_id": destination_id,
+        "description": "keepme",
+        "score": 4,
+        "set_ids": [set_id],
+        "tags": ["mira"],
+    }, "a row pointed at a live file after the sweep read it must not be purged"
+    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert _ledger_rows(server, original) == [], (
+        "a purge that did not happen must not bar the old path from import"
+    )
+
+
+def test_the_purge_sweep_keeps_a_row_whose_file_came_back(server, tmp_path):
+    """A file back at its path by the time the purge is queued keeps its row.
+
+    The row is untouched, so only a fresh look at the disk shows the purge no
+    longer holds. Purging anyway would also write a ``file_removed=True``
+    ledger row that keeps the live file out of the library for good. The file
+    comes back while the sweep reads the move journal, after its first look.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    original = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    picture_id = next(
+        p.id for p in _pictures(server, folder_dir) if p.file_path == original
+    )
+    set_id = _curate(server, picture_id, "Returned during a purge")
+
+    snapshot = server.vault.db.run_immediate_read_task(
+        lambda s: [s.get(Picture, picture_id)]
+    )
+    parked = str(tmp_path / "parked" / "mira_042.png")
+    os.makedirs(os.path.dirname(parked))
+    os.rename(original, parked)
+    database = _WriteBetween(
+        server.vault.db, "_load_move_journal", lambda: os.rename(parked, original)
+    )
+    result = _purge_with(server, database, snapshot)
+
+    assert database.fired, "the file must come back inside the window under test"
+    assert _curation(server, picture_id) == {
+        "file_path": original,
+        "reference_folder_id": folder_id,
+        "description": "keepme",
+        "score": 4,
+        "set_ids": [set_id],
+        "tags": ["mira"],
+    }, "a row whose file is back must not be purged"
+    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert _ledger_rows(server, original) == [], (
+        "a purge that did not happen must not bar the path from import"
+    )
+
+
+def test_the_purge_sweep_keeps_the_rows_of_a_folder_that_dropped_before_its_write(
+    server, tmp_path, monkeypatch
+):
+    """A share that drops after the location check keeps its rows.
+
+    The sweep looks at the file, then at its folder, then queues the purge. A
+    share that is away for the first look, answers the location check and
+    drops again makes every file on it read as deleted. Purging would also
+    write a ``file_removed=True`` ledger row that keeps the file out of the
+    library once the share is back.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = _make_image(os.path.join(folder_dir, "mira_042.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == on_share]
+
+    away = str(tmp_path / "away")
+    os.rename(folder_dir, away)
+    answers = []
+
+    def share_answers_once(file_path, roots, mount_points=()):
+        if answers:
+            return file_location_is_unreachable(file_path, roots, mount_points)
+        os.rename(away, folder_dir)
+        try:
+            answers.append(file_location_is_unreachable(file_path, roots, mount_points))
+        finally:
+            os.rename(folder_dir, away)
+        return answers[0]
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.missing_file_purge_task.file_location_is_unreachable",
+        share_answers_once,
+    )
+    try:
+        result = _purge_with(server, server.vault.db, [pic])
+    finally:
+        os.rename(away, folder_dir)
+
+    assert answers == [False], "the share must answer the location check"
+    assert result == {"purged": 0, "repaired": 0, "deferred": 0}, result
+    assert server.vault.db.run_task(lambda s: s.get(Picture, pic.id)), (
+        "a row in a folder that dropped before the purge must be kept"
+    )
+    assert _ledger_rows(server, on_share) == [], (
+        "a purge that did not happen must not bar the path from import"
+    )
+
+
+def _looked_from(monkeypatch, check, path):
+    """Record the thread each ``os.path.<check>`` call on *path* runs on."""
+    threads = []
+    real = getattr(os.path, check)
+
+    def recording(candidate):
+        if candidate == path:
+            threads.append(threading.current_thread())
+        return real(candidate)
+
+    monkeypatch.setattr(os.path, check, recording)
+    return threads
+
+
+def test_the_scan_looks_at_the_disk_before_its_write_not_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A stat inside the write would hold up every write while a share hangs."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    os.remove(gone)
+    writer = server.vault.db.run_task(lambda _session: threading.current_thread())
+
+    looked_from = _looked_from(monkeypatch, "lexists", gone)
+    assert _run_scan(server, folder_id, folder_dir)["removed_count"] == 1
+
+    assert looked_from, "no look at the path was recorded"
+    assert writer not in looked_from, "the scan looked at the disk inside its write"
+
+
+def test_the_scan_asks_about_each_folder_once_before_its_write(
+    server, tmp_path, monkeypatch
+):
+    """On a share each location check lists the folder over the network."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = [
+        _make_image(os.path.join(folder_dir, f"gone_{n}.png"), (10 * n, 20, 30))
+        for n in range(1, 4)
+    ]
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    for path in gone:
+        os.remove(path)
+    asked = []
+
+    def recording(file_path, roots, mount_points=()):
+        asked.append(file_path)
+        return file_location_is_unreachable(file_path, roots, mount_points)
+
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.file_location_is_unreachable",
+        recording,
+    )
+    assert _run_scan(server, folder_id, folder_dir)["removed_count"] == 3
+
+    assert len(asked) == 1, asked
+
+
+def test_the_scan_asks_about_a_folder_after_its_last_look_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A folder's location check comes after the last look at a file in it.
+
+    A share lists a folder short, so two files on it are missing from the
+    walk: one was deleted meanwhile, the other is still there. A share that
+    drops after answering for the deleted file makes a later look at the
+    other find nothing, and the earlier answer says nothing about that look.
+    """
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    on_share = [
+        _make_image(os.path.join(folder_dir, f"mira_{n}.png"), (10 * n, 20, 30))
+        for n in (1, 2)
+    ]
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+
+    # Out of the folder for the walk: the listing that came back short.
+    os.makedirs(tmp_path / "parked")
+    parked = {
+        path: str(tmp_path / "parked" / os.path.basename(path)) for path in on_share
+    }
+    for path, aside in parked.items():
+        os.rename(path, aside)
+    deleted = []
+    real_lexists = os.path.lexists
+
+    def first_look_finds_it_deleted(path):
+        # The scan looks at the files in a set's order, so whichever it looks
+        # at first is the deleted one; the other is back on the share by then.
+        if path in parked and not deleted:
+            deleted.append(path)
+            [other] = set(parked) - {path}
+            os.rename(parked[other], other)
+        return real_lexists(path)
+
+    away = str(tmp_path / "away")
+    answers = []
+
+    def share_drops_after_answering(file_path, roots, mount_points=()):
+        answers.append(file_location_is_unreachable(file_path, roots, mount_points))
+        if len(answers) == 1:
+            os.rename(folder_dir, away)
+        return answers[-1]
+
+    monkeypatch.setattr(os.path, "lexists", first_look_finds_it_deleted)
+    monkeypatch.setattr(
+        "pixlstash.tasks.reference_folder_scan_task.file_location_is_unreachable",
+        share_drops_after_answering,
+    )
+    try:
+        _run_scan(server, folder_id, folder_dir)
+    finally:
+        os.rename(away, folder_dir)
+
+    assert answers == [False], "the share must answer the location check"
+    [back] = set(parked) - set(deleted)
+    assert sorted(
+        os.path.basename(p.file_path) for p in _pictures(server, folder_dir)
+    ) == sorted(["kept.png", os.path.basename(back)]), (
+        "a file still on the share must keep its row"
+    )
+
+
+def test_the_purge_sweep_looks_at_the_disk_before_its_write_not_in_it(
+    server, tmp_path, monkeypatch
+):
+    """A stat inside the write would hold up every write while a share hangs."""
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir)
+    gone = _make_image(os.path.join(folder_dir, "gone.png"), (10, 20, 30))
+    _make_image(os.path.join(folder_dir, "kept.png"), (200, 100, 50))
+    _run_scan(server, folder_id, folder_dir)
+    [pic] = [p for p in _pictures(server, folder_dir) if p.file_path == gone]
+    os.remove(gone)
+    writer = server.vault.db.run_task(lambda _session: threading.current_thread())
+
+    looked_from = _looked_from(monkeypatch, "isfile", gone)
+    assert _purge_with(server, server.vault.db, [pic])["purged"] == 1
+
+    assert looked_from, "no look at the path was recorded"
+    assert writer not in looked_from, "the sweep looked at the disk inside its write"

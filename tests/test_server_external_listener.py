@@ -3,17 +3,30 @@
 The desktop shell runs the backend as a private loopback service on an ephemeral
 HTTP port, and can *optionally* expose a second, external listener (fixed port,
 optional HTTPS) for remote devices. These tests cover the config defaulting and
-the listener-config construction without binding any sockets.
+the listener-config construction without binding any sockets, except one that
+runs a loopback listener in a child process to see it stop with the shell.
 """
 
+import asyncio
 import json
+import logging
 import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
 
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin
 from pixlstash.server import Server
-from pixlstash.startup_checks import StartupChecks
+from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _write_config(tmp_path, **overrides):
@@ -87,6 +100,9 @@ def test_external_http_listener_added_when_enabled():
     # Only the loopback runs the lifespan; the external listener must not.
     assert external.lifespan == "off"
     assert ("Remote", "http://0.0.0.0:9537") in banner
+    # Neither waits for open requests without limit when the server stops.
+    timeouts = [config.timeout_graceful_shutdown for config in configs]
+    assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S] * 2
 
 
 def test_external_https_listener_uses_ssl_paths(tmp_path):
@@ -163,12 +179,11 @@ def _fake_lifespan_server(config, password_set=True):
         # tests only exercise the ready/remote-access logging, so the ping is a
         # no-op here - consent and payload are covered by the telemetry suite.
         _maybe_send_telemetry_ping=lambda: None,
+        _sweep_video_copies=lambda: None,
     )
 
 
 def _drive_lifespan(server):
-    import asyncio
-
     async def _run():
         async with Server.lifespan(server, app=object()):
             pass
@@ -178,14 +193,12 @@ def _drive_lifespan(server):
 
 def test_lifespan_reports_remote_access_active_with_password(monkeypatch, caplog):
     """With an owner password set, the ready log reports remote access active."""
-    import logging
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
     server = _fake_lifespan_server(
         {
             "external_server_enabled": True,
             "port": 9537,
-            "generate_thumbnails_on_startup": False,
         },
         password_set=True,
     )
@@ -205,14 +218,12 @@ def test_lifespan_warns_remote_access_inactive_without_password(monkeypatch, cap
     startup log previously printed "Remote access enabled", which read as working
     while the host was unreachable from the LAN.
     """
-    import logging
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
     server = _fake_lifespan_server(
         {
             "external_server_enabled": True,
             "port": 9537,
-            "generate_thumbnails_on_startup": False,
         },
         password_set=False,
     )
@@ -229,7 +240,6 @@ def _run_startup_port_check(server_config, server_config_path, logger):
         server_config_path=server_config_path,
         logger=logger,
     )
-    from pixlstash.startup_checks import StartupCheckOutcome
 
     outcome = StartupCheckOutcome()
     checks._check_port_bindable(outcome)
@@ -242,8 +252,6 @@ def test_port_check_skipped_for_disabled_electron_external(tmp_path, monkeypatch
     The loopback uses an ephemeral port, so a busy configured port must not fail
     startup. We bind the configured port first, then assert the check passes.
     """
-    import logging
-    import socket
 
     monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -281,7 +289,6 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     The ``finally`` cleanup still has to run: an interrupted server closes its
     vault and hub like any other exit.
     """
-    import uvicorn
 
     monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
     monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
@@ -315,3 +322,193 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     assert closed == ["vault", "hub"], (
         "an interrupted server must still close the vault and the hub"
     )
+
+
+def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
+    """A stopping server cancels requests still open after a bound."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+    configs = []
+
+    class _Listener:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(uvicorn, "Server", _Listener)
+    monkeypatch.setattr(
+        uvicorn, "Config", lambda _app, **kwargs: configs.append(kwargs)
+    )
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={},
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    Server.run(server)
+
+    timeouts = [config.get("timeout_graceful_shutdown") for config in configs]
+    assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S]
+
+
+_DESKTOP_LISTENER = """
+import uvicorn
+from types import SimpleNamespace
+from pixlstash.listeners import ListenersMixin
+
+async def app(scope, receive, send):
+    pass
+
+stand_in = SimpleNamespace(
+    _build_electron_configs=lambda host, port: (
+        [uvicorn.Config(app, host=host, port=port, lifespan="off")],
+        [("Window", "test")],
+    ),
+    _print_banner=lambda *args: None,
+)
+ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
+def test_the_desktop_backend_stops_when_the_shell_is_gone():
+    """A shell killed outright runs no quit handler; its pipe closing is the signal."""
+    read_end, write_end = os.pipe()
+    backend = subprocess.Popen(
+        # With -c the child puts its cwd first on sys.path, so it imports this
+        # checkout's pixlstash rather than whichever one is installed.
+        [sys.executable, "-c", _DESKTOP_LISTENER],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_FD": str(read_end)},
+        pass_fds=(read_end,),
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    os.close(read_end)
+    os.close(write_end)
+    try:
+        # It stops in under a second here; the rest is margin for a slow runner.
+        _, stderr = backend.communicate(timeout=15)
+    finally:
+        backend.kill()
+        backend.wait()
+    assert "Uvicorn running on" in stderr
+    assert backend.returncode == 0, stderr
+
+
+def test_the_desktop_backend_stops_when_the_shell_process_exits():
+    """On Windows the shell passes no pipe; the backend watches its process id."""
+    shell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    backend = subprocess.Popen(
+        [sys.executable, "-c", _DESKTOP_LISTENER],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_PID": str(shell.pid)},
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    output = []
+    serving = threading.Event()
+
+    def read_stderr():
+        for line in backend.stderr:
+            output.append(line)
+            if "Uvicorn running on" in line:
+                serving.set()
+
+    reader = threading.Thread(target=read_stderr, daemon=True)
+    reader.start()
+    try:
+        assert serving.wait(30), "".join(output)
+        # A wait that returned at once would stop the backend of every desktop
+        # start, and the stop below would still pass.
+        time.sleep(2)
+        assert backend.poll() is None, "".join(output)
+        assert "The desktop shell has gone" not in "".join(output)
+        shell.kill()
+        shell.wait()
+        backend.wait(timeout=15)
+        reader.join(5)
+    finally:
+        shell.kill()
+        shell.wait()
+        backend.kill()
+        backend.wait()
+    assert backend.returncode == 0, "".join(output)
+
+
+class _ListenerUntilTheWatchEnds:
+    """Stands in for ``uvicorn.Server``: serves until the shell-pipe watch ends."""
+
+    def __init__(self, config):
+        self.config = config
+        self.should_exit = False
+
+    async def serve(self):
+        for thread in threading.enumerate():
+            if thread.name == "desktop-shell-watch":
+                await asyncio.to_thread(thread.join, 10)
+
+
+def _run_desktop_listeners(monkeypatch):
+    monkeypatch.setattr(uvicorn, "Server", _ListenerUntilTheWatchEnds)
+    stand_in = SimpleNamespace(
+        _build_electron_configs=lambda host, port: (
+            [SimpleNamespace(host=host, port=port)],
+            [("Window", "test")],
+        ),
+        _print_banner=lambda *args: None,
+    )
+    ListenersMixin._run_electron_listeners(stand_in, "0.0.0-test", "127.0.0.1", 0)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the shell passes the pipe on POSIX only")
+def test_a_shell_pipe_the_backend_cannot_read_is_logged(monkeypatch, tmp_path, caplog):
+    """Without the watch the backend outlives the shell, so the log must say why."""
+    not_a_pipe = os.open(tmp_path, os.O_RDONLY)  # read() on a folder fails
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", str(not_a_pipe))
+    try:
+        with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+            _run_desktop_listeners(monkeypatch)
+    finally:
+        os.close(not_a_pipe)
+    assert f"(fd {not_a_pipe})" in caplog.text
+
+
+def test_a_shell_pipe_number_the_backend_cannot_parse_is_logged(monkeypatch, caplog):
+    """A malformed value leaves the backend serving, and the log says what it was."""
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_FD", "three")
+    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        _run_desktop_listeners(monkeypatch)
+    assert "PIXLSTASH_DESKTOP_SHELL_FD='three'" in caplog.text
+
+
+def test_a_process_started_after_the_backend_is_not_taken_for_the_shell(
+    monkeypatch, caplog
+):
+    """Windows reuses process ids: a later process with the shell's id means it went."""
+    later = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(later.pid))
+    try:
+        with caplog.at_level(logging.INFO, logger="pixlstash.listeners"):
+            _run_desktop_listeners(monkeypatch)
+    finally:
+        later.kill()
+        later.wait()
+    assert f"process id {later.pid} now belongs to a newer process" in caplog.text
+    assert "The desktop shell has gone" in caplog.text
+
+
+def test_a_shell_gone_before_the_backend_serves_stops_it(monkeypatch, caplog):
+    """The shell crashed while the backend was still starting."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(gone.pid))
+    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        _run_desktop_listeners(monkeypatch)
+    assert "The desktop shell has gone" in caplog.text

@@ -13,7 +13,7 @@ never be reached through an override, because :func:`validate_tunables` refuses
 any key outside the allow-list before the merge happens.
 
 No trainer-specific behaviour beyond the placeholder names lives here; the
-adapter (:mod:`pixlstash.training.local_ai_toolkit`) is responsible for
+adapter (:mod:`pixlstash.training_plugins.ai_toolkit.adapter`) is responsible for
 injecting the resolved per-job paths via these arguments and for writing the
 result to disk.
 """
@@ -118,12 +118,18 @@ TUNABLE_KEYS: dict[str, _Rule] = {
     "model.quantize": _flag(),
     "model.qtype": _one_of("qfloat8", "qint8", "qint4", "convrot8"),
     "model.quantize_te": _flag(),
-    "model.qtype_te": _one_of("qfloat8", "qint8", "qint4", "nvfp4"),
+    "model.qtype_te": _one_of("qfloat8", "qint8", "qint4", "nvfp4", "convrot8"),
     "model.low_vram": _flag(),
     "model.layer_offloading": _flag(),
     "model.layer_offloading_text_encoder_percent": _floats(0, 1),
     "model.layer_offloading_transformer_percent": _floats(0, 1),
 }
+
+# A Prodigy run's learning rate, whatever the recipe or the request asks.
+# Prodigy estimates its own step size and the lr only scales it (its authors
+# recommend 1.0), and ai-toolkit gives every LoRA parameter group the
+# configured lr, so the config has to carry this one.
+PRODIGY_LR = 1.0
 
 _PROCESS_PREFIX = ("config", "process", 0)
 _ANY_INDEX = "*"
@@ -442,7 +448,8 @@ def render_job_config(
     Loads the JSON template at *template_path*, deep-merges *overrides* and then
     *locked* on top, and substitutes the five PixlStash placeholders last, so a
     placeholder in an override is filled too. A sample prompt takes only
-    ``{{TRIGGER_WORD}}``; the host-path placeholders stay literal in it.
+    ``{{TRIGGER_WORD}}``; the host-path placeholders stay literal in it. A
+    Prodigy run's ``train.lr`` is :data:`PRODIGY_LR`.
 
     The substituted placeholders are:
 
@@ -501,5 +508,8 @@ def render_job_config(
         template = deep_merge(template, validate_tunables(overrides))
     if locked:
         template = deep_merge(template, locked)
+    train = template["config"]["process"][0]["train"]
+    if train.get("optimizer") == "prodigy":
+        train["lr"] = PRODIGY_LR
 
     return _substitute_placeholders(template, replacements, prompt_replacements)

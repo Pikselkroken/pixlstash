@@ -85,6 +85,7 @@ def create_session(
     *,
     library_uuid: str | None,
     app_name: str | None,
+    resolve_source: Callable[[str | None], str | None],
 ) -> dict:
     """Copy *picture* into a new session folder and record the session.
 
@@ -103,12 +104,18 @@ def create_session(
         FileNotFoundError: The picture's file is missing or unreadable.
     """
     sweep_edit_sessions(root)
-    result = make_share_copies([picture], image_root, root, keep_generation_data=True)
+    result = make_share_copies(
+        [picture],
+        image_root,
+        root,
+        keep_generation_data=True,
+        resolve_source=resolve_source,
+    )
     if not result["files"]:
         raise FileNotFoundError(f"No copy could be made of picture {picture['id']}")
     entry = result["files"][0]
     with open(entry["path"], "rb") as handle:
-        seen = ImageUtils.calculate_hash_from_bytes(handle.read())
+        seen = ImageUtils.calculate_full_hash_from_bytes(handle.read())
     write_session(
         result["directory"],
         {
@@ -173,8 +180,12 @@ def changed_file(path: str, seen_sha: str | None) -> tuple[bytes, str, str] | No
     except OSError as exc:
         logger.debug("Edit copy %s not readable yet: %s", path, exc)
         return None
-    sha = ImageUtils.calculate_hash_from_bytes(data)
-    if sha == seen_sha:
+    # Every byte, not the sampled import hash: a same-size save that changes
+    # only bytes between the samples would read as unchanged.
+    sha = ImageUtils.calculate_full_hash_from_bytes(data)
+    # A session from an older build holds the sampled hash instead, and an
+    # unchanged copy in it must still read as unchanged.
+    if seen_sha == sha or seen_sha == ImageUtils.calculate_hash_from_bytes(data):
         return None
     try:
         # load(), not verify(): verify() reads headers and trailers only, and a
@@ -224,7 +235,7 @@ def process_session(server, session_dir: str) -> list[int]:
                 continue
             data, ext, sha = found
             created += _import_edit(
-                _PinnedVaultServer(server, vault), session, data, ext, name
+                PinnedVaultServer(server, vault), session, data, ext, name
             )
             session["seen"][name] = sha
             write_session(session_dir, session)
@@ -272,7 +283,7 @@ def sweep_edit_sessions(
     return removed
 
 
-class _PinnedVaultServer:
+class PinnedVaultServer:
     """The server, with ``vault`` fixed to one vault across a library switch."""
 
     def __init__(self, server, vault):
@@ -341,7 +352,11 @@ def _import_edit(server, session: dict, data: bytes, ext: str, name: str) -> lis
                 session.get("app"),
             )
         new_ids, _dupes, output_ids = import_derived_outputs(
-            server, [original], [(data, ext)], stack=not original.deleted
+            server,
+            [original],
+            [(data, ext)],
+            stack=not original.deleted,
+            keep_skin_detail=True,
         )
         touched = [picture_id, *output_ids]
     logger.info(

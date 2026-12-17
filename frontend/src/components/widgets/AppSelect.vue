@@ -169,14 +169,29 @@
         :aria-label="label || undefined"
         @change="emit('update:modelValue', $event.target.value)"
       >
-        <option
-          v-for="opt in normalizedOptions"
-          :key="String(opt.value)"
-          :value="opt.value"
-          :disabled="opt.disabled"
-        >
-          {{ opt.label }}
-        </option>
+        <!-- A run of options sharing a `group` sits under its heading. -->
+        <template v-for="(section, s) in sections" :key="s">
+          <optgroup v-if="section.group" :label="section.group">
+            <option
+              v-for="{ opt } in section.rows"
+              :key="String(opt.value)"
+              :value="opt.value"
+              :disabled="opt.disabled"
+            >
+              {{ opt.label }}
+            </option>
+          </optgroup>
+          <template v-else>
+            <option
+              v-for="{ opt } in section.rows"
+              :key="String(opt.value)"
+              :value="opt.value"
+              :disabled="opt.disabled"
+            >
+              {{ opt.label }}
+            </option>
+          </template>
+        </template>
       </select>
       <v-icon size="18" class="app-select__chevron">mdi-chevron-down</v-icon>
     </div>

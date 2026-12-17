@@ -1027,6 +1027,12 @@ def _cmd_backup(registry: LibraryRegistry, args: argparse.Namespace) -> int:
             f"have no PixlStash record; they are {verb} in the archive.",
             file=sys.stderr,
         )
+    if result.renders_left_out:
+        print(
+            f"note: {result.renders_left_out} file(s) named like a picture's cached "
+            "render are NOT in the archive.",
+            file=sys.stderr,
+        )
     if result.has_external_folders:
         # Said at the top of the output, with the count, because users assume
         # otherwise: reference folders live outside the library by definition.
@@ -1076,9 +1082,9 @@ def _cmd_restore(args: argparse.Namespace) -> int:
         )
         if plan.other_libraries:
             print(
-                f"  - bring back {plan.other_libraries} other library "
-                "registration(s) from the archive; any whose folder is not on "
-                "this machine will show as (not found)"
+                f"  - leave out {plan.other_libraries} other library "
+                "registration(s) the archive carries; your current libraries stay "
+                "registered as they are"
             )
         print()
         print("Your current library folder is NOT touched, and nothing is deleted.")

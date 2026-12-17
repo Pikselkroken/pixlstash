@@ -299,8 +299,19 @@
             <div class="trl-lab" :style="{ gridRow: 2 }">
               <span class="section-label">Loss</span>
               <span class="trl-loss">
-                <span class="trl-lv">{{ lossValue }}</span>
-                <span v-if="lossValue !== 'Unknown'" class="trl-muted">smoothed</span>
+                <span
+                  class="trl-lv"
+                  :class="{ 'trl-nonfinite': nonFiniteSince !== null }"
+                  >{{ lossValue }}</span
+                >
+                <span
+                  v-if="nonFiniteSince !== null"
+                  class="trl-muted trl-nonfinite"
+                  >since step {{ nonFiniteSince }}</span
+                >
+                <span v-else-if="lossValue !== 'Unknown'" class="trl-muted"
+                  >smoothed</span
+                >
                 <Provenance :kind="live.loss_curve.length ? 'measured' : 'none'" />
               </span>
             </div>
@@ -678,7 +689,9 @@ import { runSampleUrl } from "../../api/modelImports";
 import SampleMedia from "../widgets/SampleMedia.vue";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { errorDetail } from "../../utils/apiError";
+import { formatUserClock } from "../../utils/utils";
 import { copyText } from "../../utils/clipboard";
 import { isTypingTarget } from "../../utils/dom.js";
 import { gbTenths, pronounOf, roleText } from "../../utils/trainingPlan.js";
@@ -702,6 +715,7 @@ const props = defineProps({
   folderId: { type: Number, default: null },
 });
 const emit = defineEmits(["close"]);
+const userPrefs = useUserPrefsStore();
 
 const POLL_MS = 2000;
 
@@ -1135,11 +1149,8 @@ const subline = computed(() => {
   const on = run.continued;
   if (on && LIVE_STATUSES.includes(run.status)) {
     if (on.take) return `from step ${on.from_step.toLocaleString()} · first take kept`;
-    const at = new Date(on.at);
-    if (!Number.isNaN(at.getTime())) {
-      const clockTime = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      return `trained longer at ${clockTime}`;
-    }
+    const clockTime = formatUserClock(new Date(on.at), userPrefs.dateFormat);
+    if (clockTime) return `trained longer at ${clockTime}`;
   }
   return "";
 });
@@ -1290,7 +1301,12 @@ function dueMinutes(column) {
   return minutes(((low + high) / 2) * ((column - run.step) / left));
 }
 
+// Where the newest steps' loss stopped being finite, from the chart as the rail
+// says it: the smoothed figure is the last finite loss, so it would hide that.
+const nonFiniteSince = computed(() => chartRef.value?.nonFiniteSince ?? null);
+
 const lossValue = computed(() => {
+  if (nonFiniteSince.value !== null) return "Not finite";
   const value = chartRef.value?.latestSmoothed;
   if (value == null || !Number.isFinite(value)) return "Unknown";
   return value < 0.01 ? value.toExponential(2) : value.toFixed(3);
@@ -1366,7 +1382,7 @@ function span(low, high) {
 
 function timeOfDay(iso) {
   if (!iso) return "";
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatUserClock(new Date(iso), userPrefs.dateFormat);
 }
 
 /** The prompt split around its trigger word, which is drawn as a token. */
@@ -2214,6 +2230,11 @@ onBeforeUnmount(() => {
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
+}
+
+/* Outranks `.trl-muted`, whose colour comes later, on "since step N". */
+.trl-loss .trl-nonfinite {
+  color: rgb(var(--v-theme-surface-error));
 }
 
 /* Exactly the chart's height, so fit() can tell the chart from the rest. */

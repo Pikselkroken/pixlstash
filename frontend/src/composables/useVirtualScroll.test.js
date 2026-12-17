@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ref, reactive, computed, nextTick } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { useGridStore } from "../stores/useGridStore.js";
@@ -112,6 +112,37 @@ describe("useVirtualScroll justified layout", () => {
     expect(autoEnd).not.toBe(squareEnd);
   });
 
+  it("moves the visible range while a scroll is still going", async () => {
+    // A wheel or trackpad scroll fires an event every frame for as long as it
+    // lasts, with no quiet gap until it stops.
+    const { vs, aspectRatios, onVisibleRangeChange, scrollWrapper } =
+      makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 2000 }, () => 1.5);
+    await nextTick();
+    const startBefore = vs.visibleStart.value;
+    onVisibleRangeChange.mockClear();
+
+    vi.useFakeTimers();
+    try {
+      for (let frame = 1; frame <= 20; frame++) {
+        scrollWrapper.value.scrollTop = frame * 100;
+        vs.onGridScroll();
+        vi.advanceTimersByTime(16);
+      }
+      expect(onVisibleRangeChange).toHaveBeenCalled();
+      expect(vs.visibleStart.value).toBeGreaterThan(startBefore);
+
+      // Once it stops, the range is the one for where it stopped.
+      vi.advanceTimersByTime(100);
+      const settled = [vs.visibleStart.value, vs.visibleEnd.value];
+      vs.recalculateVisibleRange();
+      expect(settled).toEqual([vs.visibleStart.value, vs.visibleEnd.value]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("packs full rows inside the edge gutter on both sides", async () => {
     const { vs, aspectRatios } = makeHarness();
     vs.updateRowHeightFromGrid();
@@ -144,6 +175,35 @@ describe("useVirtualScroll justified layout", () => {
       layout.rowOffsets[row] + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
     expect(scrollWrapper.value.scrollTop + VIEWPORT_H).toBe(ringBottom);
   });
+
+  // #3321: back from the lightbox the picture is centred, not left flush
+  // against an edge where it reads as "somewhere off screen".
+  it("centres the cursor row when asked to", async () => {
+    const { vs, aspectRatios, scrollWrapper } = makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 120 }, () => 1.5);
+    await nextTick();
+
+    const layout = vs.justifiedLayout.value;
+    const row = 8;
+    vs.scrollCursorIntoView(layout.rowStarts[row], { center: true });
+    const top = layout.rowOffsets[row];
+    const bottom = top + layout.rowHeights[row] + 2 * JUSTIFIED_ROW_GAP;
+    const above = top - scrollWrapper.value.scrollTop;
+    const below = scrollWrapper.value.scrollTop + VIEWPORT_H - bottom;
+    expect(above).toBeGreaterThan(0);
+    expect(above).toBeCloseTo(below, 6);
+  });
+
+  it("does not scroll above the top to centre the first row", async () => {
+    const { vs, aspectRatios, scrollWrapper } = makeHarness();
+    vs.updateRowHeightFromGrid();
+    aspectRatios.value = Array.from({ length: 120 }, () => 1.5);
+    await nextTick();
+
+    vs.scrollCursorIntoView(0, { center: true });
+    expect(scrollWrapper.value.scrollTop).toBe(0);
+  });
 });
 
 // The grid geometry now comes from the store rather than from props, and the
@@ -171,7 +231,7 @@ describe("useVirtualScroll render window (square mode)", () => {
       getBoundingClientRect: () => ({ width: CONTAINER_W }),
     });
     const length = computed(() => itemCount);
-    return useVirtualScroll(
+    const vs = useVirtualScroll(
       scrollWrapper,
       gridContainer,
       reactive({}),
@@ -182,6 +242,7 @@ describe("useVirtualScroll render window (square mode)", () => {
         getAspectRatios: () => [],
       },
     );
+    return Object.assign(vs, { scrollWrapper });
   }
 
   it("renders a non-empty window for a non-empty grid", () => {
@@ -204,11 +265,310 @@ describe("useVirtualScroll render window (square mode)", () => {
     expect(Number.isFinite(vs.bottomSpacerHeight.value)).toBe(true);
   });
 
+  it("centres an off-screen cursor row on request, and scrolls minimally by default", () => {
+    // #3321. Arrow keys keep the minimal scroll: centring on every step
+    // would move the whole grid under the reader.
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    expect(rowH).toBeGreaterThan(0);
+    const cols = useGridStore().columns;
+    const idx = 30 * cols;
+    const top = 30 * rowH;
+
+    vs.scrollCursorIntoView(idx);
+    expect(vs.scrollWrapper.value.scrollTop).toBe(top + rowH - VIEWPORT_H);
+
+    // Already fully on screen after the minimal scroll: left alone.
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(top + rowH - VIEWPORT_H);
+
+    vs.scrollWrapper.value.scrollTop = 0;
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(
+      top - (VIEWPORT_H - rowH) / 2,
+    );
+  });
+
+  it("shows a row taller than the viewport from its top when centring", () => {
+    const vs = squareHarness(600);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    vs.scrollWrapper.value.clientHeight = Math.floor(rowH / 2);
+    const idx = 30 * useGridStore().columns;
+
+    vs.scrollCursorIntoView(idx, { center: true });
+    expect(vs.scrollWrapper.value.scrollTop).toBe(30 * rowH);
+  });
+
   it("still yields an empty window for an empty grid", () => {
     const vs = squareHarness(0);
     vs.visibleStart.value = 0;
     vs.visibleEnd.value = 0;
 
     expect(vs.renderEnd.value).toBe(0);
+  });
+});
+
+// #3333: with a row only just showing at the top, the square grid shook up and
+// down for as long as it was left there. The top spacer must change by exactly
+// the height of the rows a window shift removes, or every card on screen moves
+// when the window moves, and the browser's scroll anchoring answers by moving
+// scrollTop back across the row boundary, which moves the window back.
+describe("useVirtualScroll square row pitch", () => {
+  // A row of 1000px / 6 columns: card, padding, info row and gap together.
+  // Fractional on purpose, as the real pitch usually is.
+  const REAL_PITCH = 197.328125;
+
+  function measuredHarness() {
+    const gridStore = useGridStore();
+    gridStore.sizeLevel = 3; // the 6-column step
+    gridStore.thumbnailMode = "square";
+    gridStore.thumbnailSize = 256;
+    gridStore.compactMode = false;
+    const cols = gridStore.columns;
+    // Rendered cards, laid out REAL_PITCH px apart row to row.
+    const cards = Array.from({ length: cols * 4 }, (_, i) => ({
+      getBoundingClientRect: () => ({ top: Math.floor(i / cols) * REAL_PITCH }),
+    }));
+    const scrollWrapper = ref({
+      scrollTop: 0,
+      clientHeight: VIEWPORT_H,
+      clientWidth: CONTAINER_W,
+    });
+    const gridContainer = ref({
+      clientWidth: CONTAINER_W,
+      getBoundingClientRect: () => ({ width: CONTAINER_W }),
+      querySelectorAll: (selector) => (selector === ".image-card" ? cards : []),
+    });
+    const vs = useVirtualScroll(
+      scrollWrapper,
+      gridContainer,
+      reactive({}),
+      computed(() => 600),
+      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+    );
+    return { vs, cols };
+  }
+
+  it("takes the row height from the rendered grid, not from an estimate", async () => {
+    const { vs } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    expect(vs.rowHeight.value).toBe(REAL_PITCH);
+  });
+
+  it("moves the top spacer by exactly the rows a window shift removes", async () => {
+    const { vs, cols } = measuredHarness();
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    // initialRender keeps the buffer at 0, so renderStart is visibleStart.
+    vs.visibleStart.value = 0;
+    vs.visibleEnd.value = cols * 4;
+    const spacerAtTop = vs.topSpacerHeight.value;
+    // The spacer is a grid item with a gap after it. Dropped at the top, it
+    // takes that gap with it, and every row moves on the first window shift.
+    expect(spacerAtTop).toBeGreaterThan(0);
+
+    for (const rowsAbove of [1, 2, 37]) {
+      vs.visibleStart.value = rowsAbove * cols;
+      vs.visibleEnd.value = (rowsAbove + 4) * cols;
+      expect(
+        vs.topSpacerHeight.value - spacerAtTop,
+        `spacer for ${rowsAbove} rows above`,
+      ).toBe(rowsAbove * REAL_PITCH);
+    }
+  });
+});
+
+// #3688: on a large library, moving the window to a monitor with another scale
+// (or any resize) put the reader thousands of pictures away. The range was
+// recomputed from a scrollTop that still described the old geometry, so the top
+// card left the render window and the browser's scroll anchoring lost it.
+describe("useVirtualScroll square resize keeps the top picture", () => {
+  const ITEMS = 50000;
+
+  function resizableHarness() {
+    const gridStore = useGridStore();
+    gridStore.sizeLevel = 3; // the 6-column step
+    gridStore.thumbnailMode = "square";
+    gridStore.thumbnailSize = 256;
+    gridStore.compactMode = false;
+    // What the rendered grid measures: changed by a test to model a resize.
+    const geometry = { pitch: 197.328125 };
+    const scrollWrapper = ref({
+      scrollTop: 0,
+      clientHeight: VIEWPORT_H,
+      clientWidth: CONTAINER_W,
+    });
+    const gridContainer = ref({
+      clientWidth: CONTAINER_W,
+      getBoundingClientRect: () => ({ width: CONTAINER_W }),
+      querySelectorAll: (selector) => {
+        if (selector !== ".image-card") return [];
+        const cols = gridStore.columns;
+        return Array.from({ length: cols * 4 }, (_, i) => ({
+          getBoundingClientRect: () => ({
+            top: Math.floor(i / cols) * geometry.pitch,
+          }),
+        }));
+      },
+    });
+    const vs = useVirtualScroll(
+      scrollWrapper,
+      gridContainer,
+      reactive({}),
+      computed(() => ITEMS),
+      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+    );
+    return { vs, gridStore, geometry, scrollWrapper };
+  }
+
+  // Scrolled to `row` with the measured pitch, and the hold of the first
+  // measure already over.
+  async function settleAt(vs, scrollWrapper, row) {
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+    scrollWrapper.value.scrollTop = (row + 0.25) * vs.rowHeight.value;
+    vs.recalculateVisibleRange();
+  }
+
+  function expectRendered(vs, index, message) {
+    expect(vs.renderStart.value, message).toBeLessThanOrEqual(index);
+    expect(vs.renderEnd.value, message).toBeGreaterThan(index);
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps the top picture rendered when the column count changes", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    const colsBefore = gridStore.columns;
+    await settleAt(vs, scrollWrapper, 5000);
+    const topPicture = vs.visibleStart.value;
+    expect(topPicture).toBe(5000 * colsBefore);
+
+    // The window narrows: fewer columns, taller rows. The columns watcher
+    // re-measures and recomputes the range before the grid re-renders, while
+    // scrollTop still describes the old geometry.
+    gridStore.maxColumns = colsBefore - 2;
+    geometry.pitch = 241.5;
+    vs.updateRowHeightFromGrid();
+    vs.recalculateVisibleRange();
+    expectRendered(vs, topPicture, "right after the column change");
+    await nextTick();
+    expect(vs.rowHeight.value).toBe(241.5);
+    expectRendered(vs, topPicture, "after the re-measure");
+    const cols = gridStore.columns;
+    expect(vs.visibleStart.value).toBe(Math.floor(topPicture / cols) * cols);
+
+    // The browser's anchoring then moves scrollTop to keep that card in place,
+    // and once the hold ends the range follows scrollTop again.
+    const row = Math.floor(topPicture / cols);
+    scrollWrapper.value.scrollTop = (row + 0.25) * 241.5;
+    vs.onGridScroll();
+    vi.advanceTimersByTime(200);
+    expect(vs.visibleStart.value).toBe(row * cols);
+  });
+
+  it("keeps the top picture rendered when only the row height changes", async () => {
+    const { vs, geometry, scrollWrapper } = resizableHarness();
+    await settleAt(vs, scrollWrapper, 5000);
+    const topPicture = vs.visibleStart.value;
+
+    // The ResizeObserver path: an estimate first, then the measured pitch.
+    // Measured from the old scrollTop, either one points far from the top
+    // picture this deep into the grid.
+    geometry.pitch = 205.5;
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+    expectRendered(vs, topPicture, "after the re-measure");
+  });
+
+  it("keeps the first anchor through a drag of many resizes", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    await settleAt(vs, scrollWrapper, 5000);
+    const topPicture = vs.visibleStart.value;
+
+    for (const [maxColumns, pitch] of [
+      [5, 210],
+      [4, 241.5],
+      [5, 220],
+    ]) {
+      gridStore.maxColumns = maxColumns;
+      geometry.pitch = pitch;
+      vs.updateRowHeightFromGrid();
+      await nextTick();
+      // scrollTop moves mid-drag as the grid re-renders; the anchor does not.
+      scrollWrapper.value.scrollTop += 3000;
+      vi.advanceTimersByTime(50);
+      expectRendered(vs, topPicture, `during the drag at ${maxColumns} columns`);
+    }
+  });
+
+  // A jump the grid makes itself is where the reader is, hold or not.
+  async function holding() {
+    const h = resizableHarness();
+    await settleAt(h.vs, h.scrollWrapper, 5000);
+    h.topPicture = h.vs.visibleStart.value;
+    h.gridStore.maxColumns = h.gridStore.columns - 2;
+    h.geometry.pitch = 241.5;
+    h.vs.updateRowHeightFromGrid();
+    await nextTick();
+    expectRendered(h.vs, h.topPicture, "the hold is on");
+    return h;
+  }
+
+  it("ends the hold when the grid scrolls to the cursor", async () => {
+    const { vs, gridStore } = await holding();
+    const cursor = 100 * gridStore.columns;
+    vs.scrollCursorIntoView(cursor, { center: true });
+    vs.recalculateVisibleRange();
+    expectRendered(vs, cursor, "the cursor the lightbox returned to");
+  });
+
+  it("ends the hold when a new view resets the grid to the top", async () => {
+    const { vs, scrollWrapper } = await holding();
+    scrollWrapper.value.scrollTop = 0;
+    vs.recalculateVisibleRange();
+    expect(vs.visibleStart.value).toBe(0);
+  });
+
+  it("keeps the held window inside a list that shrank", async () => {
+    const h = resizableHarness();
+    const length = ref(50000);
+    const vs = useVirtualScroll(
+      h.scrollWrapper,
+      ref({
+        clientWidth: CONTAINER_W,
+        getBoundingClientRect: () => ({ width: CONTAINER_W }),
+      }),
+      reactive({}),
+      computed(() => length.value),
+      { onVisibleRangeChange: vi.fn(), afterRowHeightUpdate: vi.fn() },
+    );
+    await settleAt(vs, h.scrollWrapper, 5000);
+    h.gridStore.maxColumns = h.gridStore.columns - 2;
+    vs.updateRowHeightFromGrid();
+    length.value = 1000;
+    vs.recalculateVisibleRange();
+    expect(vs.visibleStart.value).toBeLessThan(1000);
+    expect(vs.renderEnd.value).toBeGreaterThan(vs.renderStart.value);
+  });
+
+  it("follows scrollTop at the very top, where there is nothing to hold", async () => {
+    const { vs, gridStore, geometry, scrollWrapper } = resizableHarness();
+    await settleAt(vs, scrollWrapper, 0);
+    scrollWrapper.value.scrollTop = 0;
+    gridStore.maxColumns = gridStore.columns - 1;
+    geometry.pitch = 230;
+    vs.updateRowHeightFromGrid();
+    await nextTick();
+
+    scrollWrapper.value.scrollTop = 10 * 230;
+    vs.recalculateVisibleRange();
+    expect(vs.visibleStart.value).toBe(10 * gridStore.columns);
   });
 });

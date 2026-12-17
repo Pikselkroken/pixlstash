@@ -11,7 +11,9 @@ from pixlstash.db_models import Picture
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.tagger_plugins.registry import plugin_allows_cpu_spillover
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
 if TYPE_CHECKING:
@@ -68,7 +70,12 @@ class DescriptionTask(BaseTask):
         return QueueType.GPU
 
     def allow_cpu_spillover(self) -> bool:
-        return True
+        plugin_name = self._engine_override
+        if plugin_name is None:
+            plugin_name = self._workflow.tagger_settings.get(
+                "active_description_plugin", "florence2"
+            )
+        return plugin_allows_cpu_spillover(plugin_name, self._workflow.tagger_settings)
 
     def enable_cpu_spillover(self) -> None:
         self._cpu_spillover_enabled = True
@@ -128,6 +135,9 @@ class DescriptionTask(BaseTask):
         if not self._pictures:
             return {"changed_count": 0, "changed": []}
 
+        # The description each picture was handed with, taken before the batch
+        # overwrites ``pic.description`` with what it generated.
+        read = {pic.id: pic.description for pic in self._pictures}
         descriptions_generated = self._generate_descriptions_batch(self._pictures)
         if not descriptions_generated:
             return {"changed_count": 0, "changed": []}
@@ -138,15 +148,30 @@ class DescriptionTask(BaseTask):
             # onto it, even if one was generated for an in-flight task.
             locked = locked_picture_ids(session, [pic.id for pic in pics])
             changed = []
+            kept = []
             for pic in pics:
                 if pic.id in locked:
                     continue
                 db_pic = session.get(Picture, pic.id)
-                if db_pic is not None:
-                    db_pic.description = pic.description
-                    session.add(db_pic)
-                    changed.append((Picture, pic.id, "description", pic.description))
+                if db_pic is None:
+                    continue
+                # Written only over the description the batch read. A batch can
+                # run for minutes, and a caption a person types meanwhile, or a
+                # request for another engine's caption, is a write on this same
+                # writer thread: it is already in the row here, or lands after.
+                if db_pic.description != read[pic.id]:
+                    kept.append(pic.id)
+                    continue
+                db_pic.description = pic.description
+                session.add(db_pic)
+                changed.append((Picture, pic.id, "description", pic.description))
             session.commit()
+            if kept:
+                logger.info(
+                    "DescriptionTask: ids=%s were given a description while the "
+                    "batch ran; theirs is kept",
+                    kept,
+                )
             return changed
 
         changed = self._db.run_task(
@@ -241,7 +266,8 @@ class DescriptionTask(BaseTask):
         # or a ``__description::`` sentinel, so an empty string is a permanent
         # exclusion. A cancel is not a failure: it says nothing about these
         # pictures, so leave them exactly as they were and let the finder pick
-        # them up on the next run.
+        # them up on the next run. Nor is an unplugged drive: such a picture is
+        # held until its folder is back, and the finder leaves it out meanwhile.
         cancelled = self._cancel_event.is_set()
 
         if not batch_results:
@@ -255,6 +281,8 @@ class DescriptionTask(BaseTask):
                     picture_ids,
                 )
             for pic in pictures:
+                if self._hold_if_unreachable(pic):
+                    continue
                 pic.description = ""
                 descriptions_generated.append(pic)
             return descriptions_generated
@@ -263,11 +291,22 @@ class DescriptionTask(BaseTask):
             description = batch_results.get(pic.id)
             if description:
                 pic.description = description
-            elif cancelled:
-                # Skipped by the cancel, never attempted. Persist nothing.
+            elif cancelled or self._hold_if_unreachable(pic):
+                # Skipped by the cancel, never attempted, or on an unplugged
+                # drive. Persist nothing.
                 continue
             else:
                 logger.error("Failed to generate description for picture %s", pic.id)
                 pic.description = ""
             descriptions_generated.append(pic)
         return descriptions_generated
+
+    def _hold_if_unreachable(self, pic: Picture) -> bool:
+        """Hold *pic* when its drive is unplugged; ``True`` if it is held.
+
+        Another stage may have held it first, so an existing hold counts too.
+        """
+        file_path = ImageUtils.resolve_picture_path(self._db.image_root, pic.file_path)
+        if file_path is None:
+            return False
+        return self._db.unprocessable_images.hold_if_unreachable(pic.id, file_path)

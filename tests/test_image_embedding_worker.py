@@ -1,15 +1,31 @@
+import functools
+import hashlib
+import io
+import logging
 import os
 import shutil
+import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
+from huggingface_hub.errors import LocalEntryNotFoundError
+from PIL import Image as PILImage
 
 from sqlmodel import Session, text
 
 from pixlstash.db_models import Picture
+from pixlstash.tagger_plugins.clip_service import (
+    CLIP_HF_REVISION,
+    CLIP_MODEL_NAME,
+    CLIP_MODEL_WEIGHTS,
+    ClipService,
+)
 from pixlstash.tasks.image_embedding_task import ImageEmbeddingTask
 from pixlstash.vault import Vault
+from tests.utils import serve_bytes
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -227,8 +243,6 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
     64 large photos, three batches preloading at once. An image CLIP would
     enlarge is held as it is, never upscaled.
     """
-    from types import SimpleNamespace
-
     import open_clip
     import torch
     from PIL import Image as PILImage
@@ -284,6 +298,104 @@ def test_the_embedding_preload_keeps_only_what_clip_reads(tmp_path, clip_loaded)
             assert torch.equal(tensor, preprocess(original)), name
         else:
             assert tensor is None
+
+
+_CLIP_REPO = "laion/CLIP-ViT-B-32-laion2B-s34B-b79K"
+
+
+@pytest.fixture
+def clip_hub(tmp_path, monkeypatch):
+    """Hugging Face as a CLIP load sees it, with every model built unweighted.
+
+    Records each ``hf_hub_download`` as ``(repo, file, revision,
+    local_files_only)``. A
+    local lookup raises ``lookup_error`` when one is set; anything else
+    answers with a checkpoint file that is never read.
+    """
+    import huggingface_hub
+    import open_clip
+
+    weights = tmp_path / "open_clip_model.safetensors"
+    weights.write_bytes(b"")
+    hub = SimpleNamespace(asked=[], lookup_error=None)
+
+    def _download(
+        *, repo_id, filename, revision=None, local_files_only=False, **_kwargs
+    ):
+        hub.asked.append((repo_id, filename, revision, local_files_only))
+        if local_files_only and hub.lookup_error is not None:
+            raise hub.lookup_error
+        return str(weights)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+    monkeypatch.setattr(open_clip.pretrained, "hf_hub_download", _download)
+    monkeypatch.setattr(
+        open_clip,
+        "create_model_and_transforms",
+        functools.partial(open_clip.create_model_and_transforms, load_weights=False),
+    )
+    return hub
+
+
+def test_a_cached_clip_checkpoint_loads_without_asking_the_hub(clip_hub):
+    """Given the tag, open_clip asks the hub on every load, cached or not.
+
+    A cached checkpoint is loaded by its path instead, and must still be
+    preprocessed exactly as a load by the tag is.
+    """
+    import open_clip
+
+    service = ClipService(device="cpu")
+    service._load()
+
+    assert clip_hub.asked == [
+        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, True)
+    ]
+    _model, _, by_tag = open_clip.create_model_and_transforms(
+        CLIP_MODEL_NAME, pretrained=CLIP_MODEL_WEIGHTS
+    )
+    assert repr(service._preprocess) == repr(by_tag)
+
+
+@pytest.mark.parametrize(
+    "lookup_error",
+    [
+        LocalEntryNotFoundError("example: not cached"),
+        # Any OSError is a miss, as for every other local-first load here.
+        PermissionError("example: the cache is not readable"),
+    ],
+    ids=["not-cached", "unreadable"],
+)
+def test_a_clip_checkpoint_not_cached_is_downloaded_at_the_pin(clip_hub, lookup_error):
+    clip_hub.lookup_error = lookup_error
+
+    ClipService(device="cpu")._load()
+
+    assert clip_hub.asked == [
+        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, True),
+        (_CLIP_REPO, "open_clip_pytorch_model.bin", CLIP_HF_REVISION, True),
+        (_CLIP_REPO, "open_clip_model.safetensors", CLIP_HF_REVISION, False),
+    ]
+
+
+def test_a_clip_tag_that_names_its_checkpoint_is_looked_up_in_its_repo(
+    clip_hub, monkeypatch
+):
+    """Some open_clip tags name their checkpoint: ``"org/repo/file"``."""
+    import open_clip
+
+    tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
+    monkeypatch.setattr(
+        open_clip,
+        "get_pretrained_cfg",
+        lambda *_args: {**tag, "hf_hub": "example/repo/model.safetensors"},
+    )
+
+    ClipService(device="cpu")._load()
+
+    assert clip_hub.asked == [
+        ("example/repo", "model.safetensors", CLIP_HF_REVISION, True)
+    ]
 
 
 def test_an_animated_gif_preloads_three_frames_and_a_still_gif_one(tmp_path):
@@ -343,3 +455,233 @@ def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch)
             [(1, "a.png", img, "aa" * 8, "t1"), (2, "b.png", img, "bb" * 8, None)]
         )
         assert workflow.calls == [{"n": 2, "tensors": None}]
+
+
+def test_a_scorer_download_past_its_cap_is_refused(monkeypatch, tmp_path):
+    """Wrong if a body past the cap is saved for the next load to read."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "AESTHETIC_MAX_BYTES", 1024)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    # The refused download starts the retry wait; undo it with the rest.
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    with serve_bytes(b"\0" * 4096, length=-1) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert not path.exists()
+
+
+def test_a_scorer_download_that_cannot_be_saved_leaves_no_partial_file(
+    monkeypatch, tmp_path
+):
+    """Wrong if a write that fails, as on a full disk, keeps the cut-off file."""
+    path = tmp_path / "scorer.pth"
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    real_replace = os.replace
+
+    def full_disk(src, dst, *args, **kwargs):
+        if str(src).endswith(".partial"):
+            raise OSError(28, "No space left on device")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", full_disk)
+    with serve_bytes(b"\0" * 64) as url:
+        monkeypatch.setattr(
+            ImageEmbeddingTask,
+            "_aesthetic_config",
+            classmethod(lambda cls: {"url": url, "path": str(path), "dim": 4}),
+        )
+        ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+    assert ImageEmbeddingTask._aesthetic_model is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_scorer_that_failed_to_download_is_loaded_again_after_a_wait(
+    monkeypatch, tmp_path
+):
+    """Wrong if one failed download leaves pictures unscored until a restart."""
+    path = tmp_path / "scorer.pth"
+    weights = io.BytesIO()
+    torch.save(torch.nn.Linear(4, 1).state_dict(), weights)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+    pin = hashlib.sha256(weights.getvalue()).hexdigest()
+
+    def load_from(body, status=200):
+        with serve_bytes(body, status=status) as url:
+            config = {"url": url, "path": str(path), "dim": 4, "sha256": pin}
+            monkeypatch.setattr(
+                ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
+            )
+            task._ensure_model()
+
+    load_from(b"", status=503)
+    assert ImageEmbeddingTask._is_aesthetic_disabled(), "unscored while it waits"
+    load_from(weights.getvalue())
+    assert ImageEmbeddingTask._aesthetic_model is None, "not tried inside the wait"
+
+    ImageEmbeddingTask._aesthetic_retry_at -= (
+        ImageEmbeddingTask.AESTHETIC_RETRY_AFTER_FAILURE_S + 1
+    )
+    assert not ImageEmbeddingTask._is_aesthetic_disabled(), "a score is work again"
+    load_from(weights.getvalue())
+    assert ImageEmbeddingTask._aesthetic_model is not None, "loaded after the wait"
+
+
+_CALLS_FROM_SCORER_FILE = []
+
+
+def _call_from_scorer_file():
+    _CALLS_FROM_SCORER_FILE.append(True)
+    return torch.nn.Linear(4, 1).state_dict()
+
+
+class _ScorerFileThatCalls:
+    def __reduce__(self):
+        return (_call_from_scorer_file, ())
+
+
+def test_a_scorer_file_cannot_call_code_when_it_is_loaded(monkeypatch, tmp_path):
+    """Wrong if loading the scorer file can call any function it names."""
+    # This variable turns weights-only loading off for every torch.load call
+    # that does not pass weights_only itself.
+    monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    path = tmp_path / "scorer.pth"
+    torch.save(_ScorerFileThatCalls(), path)
+    _CALLS_FROM_SCORER_FILE.clear()
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    # Pinned to the file's own hash, so the load is what refuses it.
+    config = {
+        "url": "http://unused",
+        "path": str(path),
+        "dim": 4,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    monkeypatch.setattr(
+        ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
+    )
+
+    ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])._ensure_model()
+
+    assert _CALLS_FROM_SCORER_FILE == []
+    assert ImageEmbeddingTask._aesthetic_model is None
+
+
+def test_a_scorer_file_with_the_wrong_hash_is_refused_and_replaced(
+    monkeypatch, tmp_path, caplog
+):
+    """Wrong if a scorer file that does not match its pin is loaded or kept."""
+    path = tmp_path / "scorer.pth"
+    pinned, wrong = io.BytesIO(), io.BytesIO()
+    torch.save(torch.nn.Linear(4, 1).state_dict(), pinned)
+    torch.save(torch.nn.Linear(4, 1).state_dict(), wrong)
+    pin = hashlib.sha256(pinned.getvalue()).hexdigest()
+    path.write_bytes(wrong.getvalue())
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_model", None)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_retry_at", 0.0)
+    task = ImageEmbeddingTask(database=None, clip_workflow=None, batch=[])
+
+    with serve_bytes(pinned.getvalue()) as url:
+        config = {"url": url, "path": str(path), "dim": 4, "sha256": pin}
+        monkeypatch.setattr(
+            ImageEmbeddingTask, "_aesthetic_config", classmethod(lambda cls: config)
+        )
+        with caplog.at_level(logging.ERROR):
+            task._ensure_model()
+        assert ImageEmbeddingTask._aesthetic_model is None, "the wrong file is loaded"
+        assert not path.exists(), "the wrong file is kept"
+        assert pin in caplog.text
+        assert hashlib.sha256(wrong.getvalue()).hexdigest() in caplog.text
+
+        ImageEmbeddingTask._aesthetic_retry_at = 0.0
+        task._ensure_model()
+    assert ImageEmbeddingTask._aesthetic_model is not None, "the pinned file is not"
+    assert path.read_bytes() == pinned.getvalue()
+
+
+@pytest.mark.parametrize("scorer_loaded", [False, True], ids=["waiting", "loaded"])
+def test_a_picture_with_an_embedding_is_embedded_again_only_to_be_scored(
+    monkeypatch, tmp_path, scorer_loaded
+):
+    """Wrong if a scorer that keeps failing to load makes every retry embed
+    the same pictures again, clearing their prompt match each time."""
+    for name in ("a.png", "b.png"):
+        PILImage.new("RGB", (32, 24), "blue").save(tmp_path / name)
+    monkeypatch.setattr(ImageEmbeddingTask, "_aesthetic_disabled", False)
+    monkeypatch.setattr(
+        ImageEmbeddingTask,
+        "_aesthetic_model",
+        torch.nn.Linear(4, 1) if scorer_loaded else None,
+    )
+    monkeypatch.setattr(
+        ImageEmbeddingTask,
+        "_aesthetic_retry_at",
+        0.0 if scorer_loaded else time.monotonic() + 300,
+    )
+    old_embedding = np.arange(4, dtype=np.float32).tobytes()
+    with Vault(image_root=str(tmp_path)) as vault:
+        now = datetime.now(timezone.utc)
+
+        def seed(session: Session):
+            scored_only = Picture(
+                file_path="a.png",
+                format="png",
+                width=32,
+                height=24,
+                imported_at=now,
+                created_at=now,
+                image_embedding=old_embedding,
+                prompt_match=0.25,
+            )
+            unembedded = Picture(
+                file_path="b.png",
+                format="png",
+                width=32,
+                height=24,
+                imported_at=now,
+                created_at=now,
+            )
+            session.add(scored_only)
+            session.add(unembedded)
+            session.commit()
+            return scored_only.id, unembedded.id
+
+        a_id, b_id = vault.db.run_task(seed)
+        workflow = _RecordingWorkflow()
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=workflow,
+            batch=[(a_id, "a.png"), (b_id, "b.png")],
+        )
+        task._preload_images_task()
+        task._run_task()
+
+        def read(session: Session):
+            a, b = session.get(Picture, a_id), session.get(Picture, b_id)
+            return (
+                a.image_embedding,
+                a.prompt_match,
+                a.aesthetic_score,
+                b.image_embedding,
+            )
+
+        a_embedding, a_prompt_match, a_score, b_embedding = vault.db.run_task(read)
+
+    assert b_embedding is not None, "the unembedded picture is embedded"
+    if scorer_loaded:
+        assert [call["n"] for call in workflow.calls] == [2]
+        assert a_score is not None, "embedded again to be scored"
+    else:
+        assert (a_embedding, a_prompt_match) == (old_embedding, 0.25), "kept"
+        assert [call["n"] for call in workflow.calls] == [1]

@@ -366,6 +366,44 @@ describe("LightboxRecipePanel", () => {
     );
   });
 
+  // The panel outlives a filmstrip step, and the Lightbox clears the recipe
+  // before the next picture's arrives, so one picture's slow read can land
+  // after the step.
+  it.each([
+    [
+      "answers",
+      (read) => read.resolve({ workflow: GRAPH, is_api_format: false }),
+    ],
+    ["fails", (read) => read.reject({ response: { status: 404 } })],
+  ])(
+    "never shows the previous picture's read when it %s late",
+    async (_, settle) => {
+      const GRAPH_B = { 9: { class_type: "KSampler" } };
+      let firstRead;
+      getPictureWorkflow.mockImplementation((id) =>
+        id === 7
+          ? new Promise((resolve, reject) => {
+              firstRead = { resolve, reject };
+            })
+          : Promise.resolve({ workflow: GRAPH_B, is_api_format: false }),
+      );
+      const wrapper = render();
+      const box = wrapper.find(".recipe-details");
+      box.element.open = true;
+      await box.trigger("toggle");
+      await wrapper.setProps({ pictureId: 8, recipe: null });
+      settle(firstRead);
+      await flushPromises();
+      await wrapper.setProps({ recipe: { ...RECIPE, positive_prompt: "b" } });
+
+      await openGraph(wrapper);
+      expect(getPictureWorkflow).toHaveBeenLastCalledWith(8);
+      expect(wrapper.find(".recipe-details textarea").element.value).toBe(
+        JSON.stringify(GRAPH_B, null, 2),
+      );
+    },
+  );
+
   // An API graph is not what the ComfyUI editor opens, so copying one to paste
   // back offers something that cannot work. The Metadata panel this box came
   // from guarded it the same way.

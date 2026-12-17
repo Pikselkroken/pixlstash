@@ -89,6 +89,7 @@ from pixlstash.services.comfyui_recipe_service import (
 from pixlstash.services.managed_model_store import (
     deletes_unclaimed_files,
     find_default_folder,
+    refused_by_path_rules,
 )
 from pixlstash.services.model_dir_mover import (
     model_folder_row,
@@ -130,7 +131,7 @@ from pixlstash.services.trash_undo import (
     take,
 )
 from pixlstash.utils.adapter_header import FILE_ENGINE
-from pixlstash.utils.aitoolkit_run import is_sample_filename
+from pixlstash.utils.training_run_folder import is_sample_filename
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.system_utils import TRASH_NAME
 from pixlstash.utils.trash_restore import NotInTrash, fingerprint, restore_from_trash
@@ -1269,6 +1270,15 @@ def create_router(server) -> APIRouter:
                     detail=(
                         "The managed model store is not registered, so there is "
                         "no default destination. Add a model folder and name it."
+                    ),
+                )
+            refusal = refused_by_path_rules(row)
+            if refusal is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"{row['path']} is not allowed now ({refusal}), so "
+                        "nothing was added."
                     ),
                 )
         else:

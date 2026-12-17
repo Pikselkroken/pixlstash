@@ -562,7 +562,10 @@ server so its length is not knowable from the source.
 - **`Segmented`** for two to five short options, which is fifteen of the
   sixteen. Four icon variants: label only, icon plus label, icon only at
   32 x 24px, and **stacked**, a 40px media box above the label at 76px in an
-  84px track, for a picker whose icon draws the shape of the outcome. It
+  84px track, for a picker whose icon draws the shape of the outcome. A fifth,
+  **media**, is a 28px picture alone in a 32px segment on a 40px track, named
+  "<track>: <value>" in its tooltip and to a screen reader (the Studio's
+  camera band). It
   absorbs both sets of bespoke option cards, `.folder-type-option`,
   `.rs-dialog-order-btn`, `.remix-seg-btn`, `.dc-zv`, `.shelf-viewseg`, the
   `v-btn-toggle`, and the shelf's folder-layout and group-by rows.
@@ -875,7 +878,7 @@ name loses its own name to the ellipsis and the user reads "Settings".
 **One dialog has no visible way out.** `ShortcutsDialog` is 480px of `v-card`
 holding a table: no close button, no footer, no button of any kind, no key
 handler of its own. Escape and a scrim click work and its own content lists
-`?` / `F1` as the toggle, so a keyboard user is told; a pointer user is given
+`?` as the toggle, so a keyboard user is told; a pointer user is given
 nothing to aim at. Six of the 18 have no action bar; this is one of the two
 with no button anywhere.
 
@@ -1143,6 +1146,18 @@ glyph renders as drawn.
 
 Every other size lands the stroke on a fraction and the browser softens the
 edge. 22px is the fallback if 24 reads too large; it is at least on the ramp.
+
+#### Carve-out: the title bar takes one glyph size (approved 2026-12-08)
+
+The title bar is one short row of bar buttons, most of them labelled: the
+library picker, Tasks, Guide. Beside their 18px glyphs, Settings' 24px cog
+read as a bigger, different kind of icon (the owner's report, a follow-up to
+#3357 and #3360). So **in the title bar, every bar button's glyph is 18px,**
+the labelled size. Settings, the update alert's dismiss, and every button that
+folds to its glyph in a narrow window (Tasks, Guide, the Lightbox's) pass
+`iconSize` 18. Rule three still holds everywhere else: a toolbar has
+its icon-only buttons in groups of their own, so they do not sit glyph to
+glyph with a labelled one.
 
 #### Nothing gets taller
 

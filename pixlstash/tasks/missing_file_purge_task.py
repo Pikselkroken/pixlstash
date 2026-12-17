@@ -10,6 +10,7 @@ from pixlstash.services.move_reconciliation_service import (
     record_pending_reviews_in_laid_out_roots,
 )
 from pixlstash.services.scrapheap_service import file_location_is_unreachable
+from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.sql_chunking import chunked
@@ -32,7 +33,14 @@ class MissingFilePurgeTask(BaseTask):
 
     BATCH_SIZE = 250
 
-    def __init__(self, database, pictures: list, revoke_removed=None):
+    def __init__(
+        self,
+        database,
+        pictures: list,
+        revoke_removed=None,
+        reference_folder_roots=None,
+        reference_folder_mount_points=None,
+    ):
         """Initialise the task.
 
         Args:
@@ -41,6 +49,14 @@ class MissingFilePurgeTask(BaseTask):
                 expose ``id``, ``file_path``, and ``pixel_sha`` attributes).
             revoke_removed: ``Vault.revoke_share_links``, called the moment
                 pictures are purged, before anything can take their ids.
+            reference_folder_roots: ``Vault.reference_folder_roots``, read when
+                a file is missing to judge its location (see
+                ``file_location_is_unreachable``). Without it only the image
+                root counts as a library folder.
+            reference_folder_mount_points: ``Vault.reference_folder_mount_points``,
+                read with the roots, so a drive mounted below a reference
+                folder and unplugged keeps its pictures. Without it no mount
+                point is known.
         """
         picture_ids = [p.id for p in (pictures or []) if getattr(p, "id", None)]
         super().__init__(
@@ -50,6 +66,8 @@ class MissingFilePurgeTask(BaseTask):
         self._db = database
         self._pictures = pictures or []
         self._revoke_removed = revoke_removed
+        self._reference_folder_roots = reference_folder_roots
+        self._reference_folder_mount_points = reference_folder_mount_points
 
     @property
     def priority(self) -> TaskPriority:
@@ -58,7 +76,7 @@ class MissingFilePurgeTask(BaseTask):
     def _run_task(self):
         image_root = self._db.image_root
         missing = []
-        unreachable = 0
+        resolved_paths = {}
         for pic in self._pictures:
             if not pic.file_path:
                 continue
@@ -66,24 +84,7 @@ class MissingFilePurgeTask(BaseTask):
                 resolved = ImageUtils.resolve_picture_path(image_root, pic.file_path)
                 if os.path.isfile(resolved):
                     continue
-                if file_location_is_unreachable(resolved):
-                    # The file is absent because its LOCATION is absent - an
-                    # unmounted reference folder or a dropped network share -
-                    # not because it was deleted. Purging here would delete a
-                    # live picture's row AND write file_removed=True, so a later
-                    # restore would refuse to bring it back: permanent loss of a
-                    # file that never went anywhere. Skip until the volume is
-                    # back; the next pass will re-examine it.
-                    unreachable += 1
-                    logger.warning(
-                        "MissingFilePurgeTask: SKIPPING picture %s - its "
-                        "location is unreachable (parent directory missing at "
-                        "%s; unmounted reference folder or network vault?). Not "
-                        "purging, because the file may still exist.",
-                        pic.id,
-                        resolved,
-                    )
-                    continue
+                resolved_paths[pic.id] = resolved
                 missing.append(pic)
             except Exception as exc:
                 logger.debug(
@@ -92,17 +93,53 @@ class MissingFilePurgeTask(BaseTask):
                     exc,
                 )
 
+        if not missing:
+            return {"purged": 0, "repaired": 0, "deferred": 0}
+
+        # PixlStash's own recorded moves come before the location check:
+        # moving a reference folder's last file out leaves it empty, which
+        # reads as unreachable.
+        repairs, deferred, missing = self._separate_our_own_moves(missing)
+
+        roots = (image_root,)
+        if self._reference_folder_roots is not None:
+            roots += self._reference_folder_roots()
+        mounts = ()
+        if self._reference_folder_mount_points is not None:
+            mounts = self._reference_folder_mount_points()
+        unreachable = 0
+        reachable = []
+        for pic in missing:
+            resolved = resolved_paths[pic.id]
+            if file_location_is_unreachable(resolved, roots, mounts):
+                # The file is absent because its LOCATION is absent - an
+                # unmounted reference folder or a dropped network share -
+                # not because it was deleted. Purging here would delete a
+                # live picture's row AND write file_removed=True, so a later
+                # restore would refuse to bring it back: permanent loss of a
+                # file that never went anywhere. Skip until the volume is
+                # back; the next pass will re-examine it.
+                unreachable += 1
+                logger.warning(
+                    "MissingFilePurgeTask: SKIPPING picture %s - its "
+                    "location is unreachable (the library folder holding %s, "
+                    "or a link target's folder, is missing or empty, or a "
+                    "folder on its path cannot be read; unplugged drive, "
+                    "network share or permissions?). Not purging, because the "
+                    "file may still exist.",
+                    pic.id,
+                    resolved,
+                )
+                continue
+            reachable.append(pic)
+        missing = reachable
+
         if unreachable:
             logger.warning(
                 "MissingFilePurgeTask: %s picture(s) in this batch live at "
                 "unreachable locations and were left untouched.",
                 unreachable,
             )
-
-        if not missing:
-            return {"purged": 0, "repaired": 0, "deferred": 0}
-
-        repairs, deferred, missing = self._separate_our_own_moves(missing)
 
         repaired = 0
         if repairs:
@@ -113,6 +150,36 @@ class MissingFilePurgeTask(BaseTask):
                 "MissingFilePurgeTask: repaired %s picture(s) the layout engine "
                 "had moved but not finished recording; none were purged.",
                 repaired,
+            )
+
+        # The purge rests on the file being absent and its location reachable,
+        # and either can change after the looks above: a file put back at its
+        # path leaves the row unchanged, and a folder unplugged since the
+        # location check makes every file in it read as deleted. Both are
+        # looked at again just before the write is queued. Here rather than
+        # inside the write: a stat on a hung share would hold up every write.
+        still_missing = []
+        unplugged = 0
+        for pic in missing:
+            resolved = resolved_paths[pic.id]
+            if os.path.isfile(resolved):
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - its file is "
+                    "back at %s.",
+                    pic.id,
+                    pic.file_path,
+                )
+                continue
+            if file_location_is_unreachable(resolved, roots, mounts):
+                unplugged += 1
+                continue
+            still_missing.append(pic)
+        missing = still_missing
+        if unplugged:
+            logger.warning(
+                "MissingFilePurgeTask: %s picture(s) in this batch became "
+                "unreachable before the purge and were left untouched.",
+                unplugged,
             )
 
         if not missing:
@@ -127,6 +194,14 @@ class MissingFilePurgeTask(BaseTask):
         purged_ids = self._db.run_task(self._purge_pictures, missing)
         if self._revoke_removed is not None:
             self._revoke_removed("picture", purged_ids)
+        for picture_id in purged_ids:
+            self._db.unprocessable_images.discard(picture_id)
+        # Nothing else removes a thumbnail once no row names it. A file at the
+        # old sibling thumbnail's name stays: it may be another tool's.
+        deleted = set(purged_ids)
+        for pic in missing:
+            if pic.id in deleted:
+                ImageUtils.remove_thumbnail(image_root, pic.file_path, sibling=False)
         purged = len(purged_ids)
         logger.info("MissingFilePurgeTask: purged %s picture record(s).", purged)
         return {"purged": purged, "repaired": repaired, "deferred": deferred}
@@ -158,7 +233,8 @@ class MissingFilePurgeTask(BaseTask):
           because an operation still in flight must not be read as a deletion.
           The journal expires after ``RETENTION_S``, so this defers rather than
           exempts;
-        * no journal row at all - a genuine deletion, purged as before.
+        * no journal row at all - handed back, and purged unless its location
+          is unreachable.
 
         Returns ``(repairs, deferred_count, still_missing)``, each repair a
         ``(picture_id, landed_path, came_back_to_our_source)`` triple - the flag
@@ -318,13 +394,39 @@ class MissingFilePurgeTask(BaseTask):
     def _purge_pictures(session: Session, pictures: list) -> list[int]:
         """Delete picture rows and log them to deleted_file_log.
 
+        *pictures* are the rows as the batch read them, before this write was
+        queued. A row another writer has since repointed, such as the
+        move-pictures route, may name a live file now, so it is neither deleted
+        nor logged: the ledger entry would bar its old path from being imported
+        again. The next pass judges it as it is.
+
         Returns:
             The ids of the rows deleted.
         """
         purged: list[int] = []
         now = datetime.now(timezone.utc)
+        locked = locked_picture_ids(session, [pic.id for pic in pictures])
+        if locked:
+            logger.info(
+                "MissingFilePurgeTask: keeping %d vanished picture(s) a locked "
+                "set holds %s",
+                len(locked),
+                sorted(locked),
+            )
 
         for pic in pictures:
+            if pic.id in locked:
+                continue
+            db_pic = session.get(Picture, pic.id)
+            if db_pic is not None and db_pic.file_path != pic.file_path:
+                logger.info(
+                    "MissingFilePurgeTask: not purging picture %s - it moved "
+                    "from %s to %s after this pass read it.",
+                    pic.id,
+                    pic.file_path,
+                    db_pic.file_path,
+                )
+                continue
             # Log the deletion only if not already recorded. The path is stored
             # as an opaque hash (path_sha), never in cleartext.
             if pic.file_path:
@@ -354,7 +456,6 @@ class MissingFilePurgeTask(BaseTask):
                     already_logged.file_removed = True
                     session.add(already_logged)
 
-            db_pic = session.get(Picture, pic.id)
             if db_pic is not None:
                 session.delete(db_pic)
                 purged.append(int(pic.id))

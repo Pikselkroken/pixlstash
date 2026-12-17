@@ -15,10 +15,14 @@ import json
 import os
 import tempfile
 import time
+from types import SimpleNamespace
 
 import pytest
+from sqlmodel import select
 
+from pixlstash.db_models import Picture
 from pixlstash.server import Server
+from tests.utils import named_pipe
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 
 API = "/api/v1"
@@ -329,6 +333,40 @@ def test_a_second_commit_while_one_runs_is_a_409(owner_env, monkeypatch):
         _drain_commit(owner, first.json()["task_id"], timeout_s=60.0)
 
 
+def test_a_commit_whose_worker_cannot_start_is_not_left_running(owner_env, monkeypatch):
+    """A switch refused for another reason must not name this commit."""
+    import pixlstash.services.folder_structure_commit_service as svc
+    from pixlstash.routes import folder_structure as folder_routes
+
+    class _Unstartable:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    server = owner_env["server"]
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "unstartable-commit")
+    _make_tree(root, {"": ["a.jpg"]})
+    started = owner.post(_READ, json={"path": root})
+    read_task_id = started.json()["task_id"]
+    _drain_read(owner, read_task_id)
+
+    monkeypatch.setattr(
+        folder_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+    )
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        owner.post(_COMMIT, json={"task_id": read_task_id, "assignments": []})
+    task_id = server.folder_structure_commit["task_id"]
+    try:
+        status = owner.get(_COMMIT_STATUS, params={"task_id": task_id})
+        assert status.json()["status"] == "failed", status.json()
+        assert server.library_switch._what_is_holding_the_library() is None
+    finally:
+        svc.settle_pending_commit(server, task_id, "abandoned")
+
+
 def test_a_commit_can_be_given_the_read_s_own_result(owner_env):
     """The desktop's first run reads the folder on one server process and
     restarts the backend onto the GPU runtime before the owner answers the
@@ -390,6 +428,25 @@ def test_a_handed_back_result_without_a_root_is_refused(owner_env):
 
     assert response.status_code == 400, response.text
     assert "root" in response.json()["detail"].lower()
+
+
+def test_a_handed_back_result_without_a_usable_picture_count_is_refused(owner_env):
+    """Missing, text, or past SQLite's integer range: each is a 400, before
+    the commit slot is taken. A count SQLite cannot store would otherwise
+    fail after the slot is set, and every later commit would get a 409."""
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "no-usable-count")
+    _make_tree(root, {"": ["a.jpg"]})
+
+    for picture_count in (None, "abc", 2**63):
+        read_result = {"root": {"path": root}}
+        if picture_count is not None:
+            read_result["picture_count"] = picture_count
+        response = owner.post(
+            _COMMIT, json={"read_result": read_result, "assignments": []}
+        )
+        assert response.status_code == 400, (picture_count, response.text)
+        assert "picture count" in response.json()["detail"].lower()
 
 
 def test_an_unknown_read_task_id_is_a_404(owner_env):
@@ -568,6 +625,52 @@ def test_local_import_reads_the_confirmed_caption_files(owner_env):
     assert pics["b.jpg"].description == "A woman by a window."
 
 
+def test_local_import_does_not_read_a_caption_linked_out_of_the_library(
+    owner_env, tmp_path
+):
+    """A caption file that is a link to a file outside the library is not
+    read into the picture; a caption file in the library still is."""
+    server = owner_env["server"]
+    owner = owner_env["owner"]
+    secret = str(tmp_path / "secret.txt")
+    with open(secret, "w") as fh:
+        fh.write("test-hunter2 is the password\n")
+    root = os.path.join(server.vault.image_root, "linked-caption-library")
+    _make_tree(root, {"": ["a.jpg", "b.jpg", "b_caption.txt"]})
+    os.symlink(secret, os.path.join(root, "a_caption.txt"))
+    with open(os.path.join(root, "b_caption.txt"), "w") as fh:
+        fh.write("A woman by a window.\n")
+
+    started = owner.post(_READ, json={"path": root})
+    read_task_id = started.json()["task_id"]
+    _drain_read(owner, read_task_id)
+    commit_started = owner.post(
+        _COMMIT,
+        json={
+            "task_id": read_task_id,
+            "mode": "local_import",
+            "assignments": [],
+            "captions": [{"suffix": "_caption.txt", "kind": "description"}],
+        },
+    )
+    assert commit_started.status_code == 200, commit_started.text
+    body = _drain_commit(owner, commit_started.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+
+    pics = server.vault.db.run_task(
+        lambda session: {
+            os.path.basename(p.file_path): p
+            for p in session.exec(
+                select(Picture).where(
+                    Picture.file_path.startswith("linked-caption-library/")
+                )
+            )
+        }
+    )
+    assert (pics["a.jpg"].description, pics["a.jpg"].description_file) == (None, None)
+    assert pics["b.jpg"].description == "A woman by a window."
+
+
 def test_captions_are_refused_in_reference_mode_and_validated(owner_env):
     from pixlstash.services import folder_structure_commit_service as commit_service
 
@@ -624,6 +727,23 @@ def test_local_import_wakes_the_planner_as_each_chunk_lands(
         r.getMessage() for r in caplog.records if "[IMPORT_PASS]" in r.getMessage()
     ]
     assert summary and "pictures=2 reused=0" in summary[-1], summary
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_local_import_does_not_read_a_named_pipe(owner_env):
+    """Opening a named pipe to read waits for a writer, so one named like a
+    picture would hold the import at its hash."""
+    from pixlstash.services import folder_structure_commit_service as commit_service
+
+    server = owner_env["server"]
+    root = os.path.join(server.vault.image_root, "local-import-pipe")
+    _make_tree(root, {"": ["a.jpg"]})
+
+    with named_pipe(os.path.join(root, "pipe.jpg")) as freed:
+        ids = commit_service.local_import_pictures(server, root, expected_pictures=1)
+
+    assert freed == [], "the import opened the named pipe"
+    assert len(ids) == 1
 
 
 def test_local_import_skips_dot_folders(owner_env):
@@ -708,6 +828,42 @@ def test_local_import_skips_the_librarys_own_folders(owner_env):
     assert not any(p.startswith(("tmp/", "snapshots/")) for p in paths), [
         p for p in paths if p.startswith(("tmp/", "snapshots/"))
     ]
+
+
+def test_the_read_and_the_local_import_agree_about_cached_renders(owner_env):
+    """The read's count is the commit's total, and a local import does not
+    index the renders the picture route caches beside the library's pictures."""
+    from sqlmodel import select
+
+    from pixlstash.db_models.picture import Picture
+
+    owner, server = owner_env["owner"], owner_env["server"]
+    root = os.path.join(server.vault.image_root, "render-parity")
+    _make_tree(root, {"Trip": ["a.jpg", "a_oriented-v2.jpg", "a_watermarked-v3.jpg"]})
+
+    started = owner.post(_READ, json={"path": root})
+    assert started.status_code == 200, started.text
+    read_task_id = started.json()["task_id"]
+    read = _drain_read(owner, read_task_id)
+    assert read["status"] == "completed", read
+
+    commit_started = owner.post(
+        _COMMIT,
+        json={"task_id": read_task_id, "assignments": [], "mode": "local_import"},
+    )
+    assert commit_started.status_code == 200, commit_started.text
+    body = _drain_commit(owner, commit_started.json()["task_id"], timeout_s=60.0)
+    assert body["status"] == "completed", body
+
+    indexed = server.vault.db.run_immediate_read_task(
+        lambda s: [
+            p
+            for p in s.exec(select(Picture.file_path)).all()
+            if p and p.startswith("render-parity/")
+        ]
+    )
+    assert indexed == ["render-parity/Trip/a.jpg"], indexed
+    assert read["result"]["picture_count"] == len(indexed)
 
 
 def test_local_import_mode_refuses_a_root_outside_image_root(owner_env):
@@ -819,6 +975,67 @@ def test_a_picture_frozen_by_a_locked_set_is_skipped_not_filed(owner_env):
     frozen_id, free_id, tagged = server.vault.db.run_task(scenario)
     assert free_id in tagged, "an unlocked picture must still be filed"
     assert frozen_id not in tagged, "a picture frozen by a locked set must be skipped"
+
+
+def test_a_folder_matched_to_a_locked_set_adds_no_member(owner_env):
+    """A folder accepted as an existing set that is locked files its pictures
+    into no set; a folder matched to an unlocked set still does."""
+    from pixlstash.db_models.picture import Picture
+    from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+    from pixlstash.services.folder_structure_commit_service import (
+        Assignment,
+        CommitResult,
+        _link_pictures,
+    )
+    from sqlmodel import select
+
+    server = owner_env["server"]
+    image_root = server.vault.image_root
+
+    def scenario(session):
+        into_locked = Picture(file_path="locked-target/frozen/a.jpg")
+        into_open = Picture(file_path="locked-target/open/b.jpg")
+        locked_set = PictureSet(name="locked-target-frozen", locked=True)
+        open_set = PictureSet(name="locked-target-open")
+        session.add_all([into_locked, into_open, locked_set, open_set])
+        session.flush()
+
+        _link_pictures(
+            session,
+            [into_locked, into_open],
+            [
+                Assignment(relative_path="frozen", kind="set", match_id=locked_set.id),
+                Assignment(relative_path="open", kind="set", match_id=open_set.id),
+            ],
+            os.path.join(image_root, "locked-target"),
+            image_root,
+            result,
+        )
+        session.commit()
+
+        def members(set_id):
+            return session.exec(
+                select(PictureSetMember.picture_id).where(
+                    PictureSetMember.set_id == set_id
+                )
+            ).all()
+
+        return (
+            members(locked_set.id),
+            members(open_set.id),
+            into_open.id,
+            locked_set.id,
+        )
+
+    result = CommitResult()
+    locked_members, open_members, into_open_id, locked_set_id = (
+        server.vault.db.run_task(scenario)
+    )
+    assert locked_members == [], "a locked set's membership cannot change"
+    assert open_members == [into_open_id], "an unlocked set must still be filed"
+    assert result.as_dict()["skipped_locked_set_ids"] == [locked_set_id], (
+        "the result must say which matched set was locked"
+    )
 
 
 def test_a_folder_tag_survives_the_tagger_reaching_the_picture(owner_env):
@@ -938,6 +1155,88 @@ def test_a_person_lands_on_faces_extracted_before_the_mapping(owner_env):
     assert face_character == character_id, "the face that already existed is assigned"
     assert early_pending is None
     assert late_pending == character_id, "a picture not yet extracted stays pending"
+
+
+def test_a_mapped_person_never_takes_a_face_that_names_someone(owner_env, caplog):
+    """A picture the library already had may have its faces named. The mapped
+    person goes to its largest unnamed face, and a picture with a face already
+    naming the person is left as it is. A picture whose every face names
+    someone else keeps its faces, and the dropped person is logged."""
+    from pixlstash.db_models.character import Character
+    from pixlstash.db_models.face import Face
+    from pixlstash.db_models.picture import Picture
+    from pixlstash.services.folder_structure_commit_service import (
+        Assignment,
+        apply_local_mapping,
+    )
+    from sqlmodel import select
+
+    server = owner_env["server"]
+    root = os.path.join(server.vault.image_root, "named-faces")
+
+    def seed(session):
+        bob = Character(name="Bob")
+        mira = Character(name="Mira")
+        group = Picture(file_path="named-faces/mira/group.jpg")
+        already = Picture(file_path="named-faces/mira/already.jpg")
+        taken = Picture(file_path="named-faces/mira/taken.jpg")
+        session.add_all([bob, mira, group, already, taken])
+        session.flush()
+        session.add_all(
+            [
+                Face(
+                    picture_id=group.id,
+                    face_index=0,
+                    character_id=bob.id,
+                    bbox=[0, 0, 60, 60],
+                ),
+                Face(picture_id=group.id, face_index=1, bbox=[0, 0, 20, 20]),
+                Face(picture_id=already.id, face_index=0, bbox=[0, 0, 60, 60]),
+                Face(
+                    picture_id=already.id,
+                    face_index=1,
+                    character_id=mira.id,
+                    bbox=[0, 0, 20, 20],
+                ),
+                Face(
+                    picture_id=taken.id,
+                    face_index=0,
+                    character_id=bob.id,
+                    bbox=[0, 0, 60, 60],
+                ),
+            ]
+        )
+        session.commit()
+        return bob.id, mira.id, group.id, already.id, taken.id
+
+    bob_id, mira_id, group_id, already_id, taken_id = server.vault.db.run_task(seed)
+
+    with caplog.at_level("INFO", logger="pixlstash.vault"):
+        apply_local_mapping(
+            server,
+            [group_id, already_id, taken_id],
+            [Assignment(relative_path="mira", kind="person", match_id=mira_id)],
+            root,
+        )
+
+    def names(session, picture_id):
+        faces = session.exec(
+            select(Face).where(Face.picture_id == picture_id).order_by(Face.face_index)
+        ).all()
+        return [face.character_id for face in faces]
+
+    assert server.vault.db.run_task(names, group_id) == [bob_id, mira_id]
+    assert server.vault.db.run_task(names, already_id) == [None, mira_id]
+    assert server.vault.db.run_task(names, taken_id) == [bob_id]
+    dropped = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "pixlstash.vault" and "is dropped" in r.getMessage()
+    ]
+    assert dropped == [
+        f"Picture {taken_id}: every face already names someone, so "
+        f"pending person {mira_id} is dropped."
+    ]
 
 
 # ===========================================================================
@@ -1444,10 +1743,14 @@ def test_a_switch_refused_by_a_running_commit_says_why(owner_env):
 
 
 def test_a_switch_refused_by_a_one_shot_import_says_why(owner_env):
-    """A one-shot import is marked ``in_progress`` until it ends."""
+    """A one-shot import is marked ``in_progress`` until it ends. It holds the
+    library only once it has its read lease, which records the library."""
     server = owner_env["server"]
-    server.import_tasks["pretend-import"] = {"status": "in_progress", "stage": "queued"}
+    task = {"status": "in_progress", "stage": "queued"}
+    server.import_tasks["pretend-import"] = task
     try:
+        assert server.library_switch._what_is_holding_the_library() is None
+        task["library_uuid"] = server.library_registry.active_library().uuid
         assert (
             server.library_switch._what_is_holding_the_library()
             == "an import is still running"

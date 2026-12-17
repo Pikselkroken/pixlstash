@@ -30,16 +30,22 @@ from types import SimpleNamespace
 
 import pytest
 
+from pixlstash import vault as vault_module
 from pixlstash.event_types import EventType
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.hub.db import now_iso
 from pixlstash.resources.aitoolkit_tenant import AiToolkitProbe
 from pixlstash.services import training_service as training_service_module
+from pixlstash.services.model_mover import MoveRefused
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training import measurements, presets
 from pixlstash.training.backend import TrainingProgress
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit
+from pixlstash.training_plugins.ai_toolkit import adapter as ai_toolkit_adapter
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
+from pixlstash.utils import reference_folder_validator
 from pixlstash.vault import Vault
+from tests.arbiter_fakes import StubLease
+from tests.training.fake_run import _init_loss_db, _log_step
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _FAST_TEMPLATE_PATH = os.path.join(_THIS_DIR, "fast_template.json")
@@ -81,57 +87,6 @@ def _write_template(dest_dir, *, steps: int, save_every: int) -> str:
     return path
 
 
-class _StubLease:
-    """Stub arbiter and its lease, recording request/release order.
-
-    ``request`` stands in for ``request_gpu`` and answers this object as the
-    lease; ``wait`` answers whether it was granted.
-    """
-
-    device = None
-    #: Set on a lease the arbiter has already granted to the worker.
-    held = False
-
-    def __init__(self, grant: bool = True):
-        self.events: list[str] = []
-        self.grant = grant
-        self.acquire_count = 0
-        self.release_count = 0
-        self.progress_calls: list[dict] = []
-        # The arbiter's warnings on the lease, e.g. that ComfyUI was quit.
-        self.warnings: list[dict] = []
-
-    def request(
-        self, label: str, job_uuid: str, vram_mb: int, ram_mb: int
-    ) -> "_StubLease":
-        self.acquire_count += 1
-        self.events.append("acquire")
-        self.need = (vram_mb, ram_mb)
-        return self
-
-    def wait(self, cancel_event=None, timeout=None) -> bool:
-        return self.grant
-
-    def release(self, *, only_waiting: bool = False) -> None:
-        if only_waiting and self.held:
-            return  # the arbiter's only_waiting: a granted lease stays put
-        self.release_count += 1
-        self.events.append("release")
-
-    def set_progress(self, **fields) -> None:
-        self.progress_calls.append(fields)
-
-    def shrink(self, need_mb: int) -> bool:
-        self.events.append(f"shrink {need_mb}")
-        return True
-
-    def warn(self, code: str, text: str, **payload) -> None:
-        self.events.append(f"warn {code}")
-
-    def allow_comfyui_quit(self) -> None:
-        self.events.append("allow_comfyui_quit")
-
-
 class _RecordingImport:
     """Stands in for the vault's run importer: records each call, lands nothing.
 
@@ -148,6 +103,10 @@ class _RecordingImport:
         if self.error is not None:
             raise self.error
         return {"stack_id": 7, "imported": 1, "cover_sha256": "a" * 64}
+
+
+def _no_settle(info: dict, stack_id: int) -> None:
+    """Stands in for the vault's cover step on a run completed from the shelf."""
 
 
 class _CapturingNotify:
@@ -244,8 +203,9 @@ def _make_service(
         os.path.dirname(hub.path),
         request_gpu=lease.request,
         import_run=importer or _RecordingImport(),
+        settle_cover=_no_settle,
         notify=notify,
-        config_provider=lambda: {
+        config_provider=lambda *_: {
             "repo_path": repo_dir,
             "python": sys.executable,
             "models_dir": "",
@@ -307,7 +267,7 @@ def _fast_step_delay(monkeypatch):
 
 def test_a_run_without_a_memory_profile_errors_instead_of_training(hub, repo_dir):
     """A row queued before recipes existed has no profile to lease against."""
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
@@ -342,7 +302,7 @@ def test_only_a_clip_recipe_builds_its_dataset_with_the_clips(hub, repo_dir):
         asked.append((kwargs["clips"], kwargs["caption_mode"]))
         return empty(**kwargs)
 
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub, repo_dir, lease=lease, notify=notify, dataset_builder=builder
     )
@@ -387,7 +347,7 @@ def test_a_motion_run_whose_clips_went_while_queued_does_not_train(hub, repo_dir
         return manifest
 
     gone = "The video clips this run learns motion from are gone."
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     template = _write_template(repo_dir, steps=4, save_every=2)
     locked = presets.to_patch(presets.get_preset("minimax-h3-motion")["locked"])
     for with_clip in (False, True, None):
@@ -425,7 +385,7 @@ def test_a_motion_run_whose_clips_went_while_queued_does_not_train(hub, repo_dir
 
 
 def test_enqueue_needs_a_scope(hub, repo_dir):
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
@@ -467,7 +427,7 @@ def test_enqueue_needs_a_scope(hub, repo_dir):
 
 def test_full_lifecycle_queued_to_completed_lora(hub, repo_dir):
     """enqueue → worker runs → running → completed → run handed to the shelf."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     importer = _RecordingImport()
     service = _make_service(
@@ -600,7 +560,7 @@ def test_full_lifecycle_queued_to_completed_lora(hub, repo_dir):
 def test_cancel_midrun_ends_stopped_and_releases_lease(hub, repo_dir, monkeypatch):
     """cancel() mid-run leaves the job 'stopped' and releases the GPU lease."""
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.02")
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     service = _make_service(
         hub,
@@ -650,9 +610,9 @@ def test_a_cancel_while_the_model_loads_ends_stopped(hub, repo_dir, monkeypatch)
     ends in a signal; the run still ends ``stopped``, not ``error``."""
     monkeypatch.setenv("FAKE_RUN_LOAD_SECONDS", "15")
     monkeypatch.setattr(
-        "pixlstash.training.local_ai_toolkit._CANCEL_GRACE_SECONDS", 0.2
+        "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -688,7 +648,7 @@ def test_a_cancel_after_the_memory_check_is_not_overwritten(hub, repo_dir):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
         importer=importer,
@@ -724,7 +684,7 @@ def test_a_cancel_that_read_queued_stops_a_run_launched_meanwhile(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -759,6 +719,93 @@ def test_a_cancel_that_read_queued_stops_a_run_launched_meanwhile(
     assert cancelled == [4242]
 
 
+def test_a_cancel_that_read_running_leaves_a_run_that_ended_meanwhile(
+    hub, repo_dir, monkeypatch
+):
+    """cancel() reads the run before taking the lock; if the run ended in
+    between, nothing is left to stop, and ``stopping`` must not be written
+    over its end state, where no poll would ever clear it."""
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="ended",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+    )
+    training_runs.update_run(hub, job["uuid"], status="running", pid=4242)
+    stale = training_runs.get_run(hub, _LIBRARY_UUID, job["id"])
+    training_runs.update_run(
+        hub, job["uuid"], status="completed", completed_at=now_iso()
+    )
+    cancelled = []
+
+    class _Backend:
+        def cancel(self, handle):
+            cancelled.append(handle.pid)
+
+    service._active_backend = _Backend()
+    service._active_job_uuid = job["uuid"]
+    reads = iter([stale])
+    real_get_run = training_runs.get_run
+    monkeypatch.setattr(
+        training_service_module.training_runs,
+        "get_run",
+        lambda *args: next(reads, None) or real_get_run(*args),
+    )
+
+    assert service.cancel(job["id"]) is False
+
+    assert _job_status(hub, job["uuid"]).status == "completed"
+    assert cancelled == []
+
+
+def test_a_stop_whose_flag_meets_a_busy_hub_still_stops_the_trainer(
+    hub, repo_dir, monkeypatch
+):
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="busy",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+    )
+    training_runs.update_run(hub, job["uuid"], status="running", pid=4242)
+    cancelled = []
+
+    class _Backend:
+        def cancel(self, handle):
+            cancelled.append(handle.pid)
+
+    service._active_backend = _Backend()
+    service._active_job_uuid = job["uuid"]
+    real_update_run = training_runs.update_run
+
+    def update_run(hub_, run_uuid, **fields):
+        if fields.get("status") == "stopping":
+            raise sqlite3.OperationalError("database is locked")
+        return real_update_run(hub_, run_uuid, **fields)
+
+    monkeypatch.setattr(training_service_module.training_runs, "update_run", update_run)
+
+    assert service.cancel(job["id"]) is True
+
+    assert cancelled == [4242]
+
+
 def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch):
     """Stopping the service while a trainer runs must not mark it errored.
 
@@ -767,7 +814,7 @@ def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch
     error with a completed_at.
     """
     monkeypatch.setenv("FAKE_RUN_STEP_DELAY", "0.02")
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -804,19 +851,19 @@ def test_shutdown_mid_run_leaves_the_live_job_running(hub, repo_dir, monkeypatch
     cleanup = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
     assert cleanup.cancel(job["id"]) is True
-    assert _poll_until(lambda: not LocalAiToolkit._pid_alive(final.pid)), (
+    assert _poll_until(lambda: not AiToolkitPlugin._pid_alive(final.pid)), (
         f"trainer pid {final.pid} still alive after cancel"
     )
 
 
 def test_zero_image_dataset_marks_error_no_lease_leak(hub, repo_dir):
     """A zero-image dataset marks the job error and never touches the GPU lease."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     service = _make_service(
         hub,
@@ -852,12 +899,79 @@ def test_zero_image_dataset_marks_error_no_lease_leak(hub, repo_dir):
     assert lease.release_count == 0
 
 
+def test_a_stop_while_the_dataset_builds_is_not_overwritten_by_its_failure(
+    hub, repo_dir
+):
+    """A run stopped while its dataset is built, which then fails, stays
+    stopped, not error."""
+    stopped = []
+
+    def builder(**_):
+        stopped.append(service.cancel(job["id"]))
+        raise OSError("the set's pictures could not be read")
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=builder,
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="stopped while building",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert stopped == [True]
+    assert _job_status(hub, job["uuid"]).status == "stopped"
+
+
+def test_a_stop_before_launch_is_not_overwritten_by_an_unexpected_failure(
+    hub, repo_dir
+):
+    """A run stopped after it got the GPU, which then fails with an error
+    nothing expected, stays stopped, not error."""
+    stopped = []
+
+    def make_backend(_info):
+        stopped.append(service.cancel(job["id"]))
+        raise RuntimeError("the trainer could not be set up")
+
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(image_count=1),
+    )
+    service._make_backend = make_backend
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="stopped before launch",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert stopped == [True]
+    assert _job_status(hub, job["uuid"]).status == "stopped"
+
+
 def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
     """A leftover from an earlier build would train without being recorded."""
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(image_count=1),
     )
@@ -876,7 +990,7 @@ def test_a_rebuilt_dataset_starts_from_an_empty_folder(hub, repo_dir, tmp_path):
 
 def test_a_run_whose_snapshot_cannot_be_recorded_does_not_train(hub, repo_dir):
     """Lineage is a record: a run that cannot freeze its dataset never starts."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     build = _make_dataset_builder()
 
     def builder(**kwargs):
@@ -912,7 +1026,7 @@ def test_a_run_whose_snapshot_cannot_be_recorded_does_not_train(hub, repo_dir):
     assert lease.acquire_count == 0
 
 
-class _WaitingLease(_StubLease):
+class _WaitingLease(StubLease):
     """A lease the arbiter never grants: ``wait`` blocks until it is released."""
 
     def wait(self, cancel_event=None, timeout=None) -> bool:
@@ -927,7 +1041,7 @@ def test_the_owners_yes_to_quitting_comfyui_reaches_the_lease_and_a_quit_is_kept
     """#2558: a run queued with quit allowed tells its lease, and a lease the
     arbiter quit ComfyUI for leaves `quit` on the row for the after-run notice.
     A run queued without it never allows the quit."""
-    asked = _StubLease(grant=False)
+    asked = StubLease(grant=False)
     asked.warnings = [{"code": "comfyui_quit", "text": "ComfyUI was quit"}]
     service = _make_service(
         hub,
@@ -964,7 +1078,7 @@ def test_the_owners_yes_to_quitting_comfyui_reaches_the_lease_and_a_quit_is_kept
 
 def test_lease_cancelled_while_waiting_stops_the_job_unlaunched(hub, repo_dir):
     """A waiting lease cancelled from the Tasks tab ends the job, never trained."""
-    lease = _StubLease(grant=False)
+    lease = StubLease(grant=False)
     service = _make_service(
         hub,
         repo_dir,
@@ -1002,7 +1116,7 @@ def test_cancel_queued_job_never_frees_a_lease_already_granted(hub, repo_dir):
     The worker is about to train on that card; freeing it would let the arbiter
     hand the GPU to another tenant while the run is on it.
     """
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -1019,7 +1133,7 @@ def test_cancel_queued_job_never_frees_a_lease_already_granted(hub, repo_dir):
         trigger_word="t",
         template_path=template,
     )
-    granted = _StubLease()
+    granted = StubLease()
     granted.held = True
     service._waiting = (job["uuid"], granted)
 
@@ -1029,7 +1143,7 @@ def test_cancel_queued_job_never_frees_a_lease_already_granted(hub, repo_dir):
     assert _job_status(hub, job["uuid"]).status == "stopped"
 
 
-class _ShutdownLease(_StubLease):
+class _ShutdownLease(StubLease):
     """A lease that is never granted and gives up only when the service stops."""
 
     def wait(self, cancel_event=None, timeout=None) -> bool:
@@ -1069,7 +1183,7 @@ def test_shutdown_while_queued_keeps_the_spec_for_the_next_start(hub, repo_dir):
     restarted = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1125,7 +1239,7 @@ def _run_to_terminal(hub, service, job, *, expect: str) -> None:
 def test_completed_run_is_handed_to_the_importer_and_the_job_completes(hub, repo_dir):
     """A finished run calls the importer with its run folder; the job completes."""
     importer = _RecordingImport()
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -1165,7 +1279,7 @@ def test_completed_run_is_handed_to_the_importer_and_the_job_completes(hub, repo
 def test_an_importer_failure_marks_the_completed_job_error(hub, repo_dir):
     """The run finished but the shelf refused it: the job is an error, not done."""
     importer = _RecordingImport(error=RuntimeError("no room on the shelf"))
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -1200,7 +1314,7 @@ def test_a_failed_run_stores_a_summary_and_keeps_the_trainers_words(hub, repo_di
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1236,7 +1350,7 @@ def test_reconcile_on_startup_dead_running_job_finalizes(hub, repo_dir):
     contains a final checkpoint, so reconcile must finalize it to 'completed'
     and import the LoRA without re-acquiring/holding the GPU lease.
     """
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     notify = _CapturingNotify()
     importer = _RecordingImport()
     service = _make_service(
@@ -1355,7 +1469,7 @@ def test_a_polling_run_keeps_its_lease_step_total_and_loss_live(hub, repo_dir):
         def is_alive(self, handle):
             return self.calls == 1
 
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -1385,7 +1499,7 @@ def test_the_worker_leaves_another_librarys_runs_alone(hub, repo_dir):
     service's to train or finalize: its set and character ids are vault ids of
     that library, and a second worker would run them against the wrong vault.
     """
-    lease, notify = _StubLease(), _CapturingNotify()
+    lease, notify = StubLease(), _CapturingNotify()
     service = _make_service(
         hub,
         repo_dir,
@@ -1435,7 +1549,7 @@ def test_first_job_registers_the_checkouts_output_as_the_shelf_source_folder(
     """With no source folder on the shelf, the first job registers <repo>/output
     through the registrar and writes its run there; the dataset goes under
     <repo>/datasets/pixlstash-<uuid>, not the vault's training root."""
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     importer = _RecordingImport()
     registrar = _shelf_registrar(hub)
     service = _make_service(
@@ -1494,7 +1608,7 @@ def test_a_later_job_uses_the_registered_source_folder_and_does_not_register_aga
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(image_count=2),
         importer=importer,
@@ -1522,6 +1636,64 @@ def test_a_later_job_uses_the_registered_source_folder_and_does_not_register_aga
     assert os.path.dirname(run_dir) == shelf
 
 
+def test_a_job_does_not_train_into_a_source_folder_the_path_rules_now_refuse(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """While the path rules refuse the shelf's source folder, a job is an error
+    with a message that names no host path, and no run is written there. Once
+    they allow it, the next job trains into it."""
+    shelf = str(tmp_path / "my-shelf-ai-toolkit")
+    os.makedirs(shelf)
+    _add_source_folder(hub, shelf)
+    blocked = frozenset({os.path.realpath(shelf)})
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", lambda: blocked)
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    importer = _RecordingImport()
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(image_count=2),
+        importer=importer,
+    )
+    template = _write_template(repo_dir, steps=4, save_every=4)
+
+    def enqueue(name):
+        return service.enqueue(
+            set_id=_SET_ID,
+            name=name,
+            base_model="Z-Image",
+            trigger_word="ohwx_style",
+            template_path=template,
+            resolution=_RESOLUTION,
+        )
+
+    service.start()
+    try:
+        refused = enqueue("refused")
+        _run_to_terminal(hub, service, refused, expect="error")
+        error = _job_status(hub, refused["uuid"]).error
+        assert error == (
+            "The model shelf's ai-toolkit folder is not allowed now; the server "
+            "log says why."
+        )
+        assert os.listdir(shelf) == []
+        assert importer.calls == []
+
+        monkeypatch.setattr(
+            reference_folder_validator, "_get_blocklist", lambda: frozenset()
+        )
+        allowed = enqueue("allowed")
+        _run_to_terminal(hub, service, allowed, expect="completed")
+    finally:
+        service.stop()
+
+    run_dir, _info = importer.calls[0]
+    assert os.path.dirname(run_dir) == shelf
+
+
 def test_a_job_with_no_shelf_folder_and_no_registrar_fails_without_training(
     hub, repo_dir
 ):
@@ -1536,7 +1708,7 @@ def test_a_job_with_no_shelf_folder_and_no_registrar_fails_without_training(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=builder,
         register_source_folder=None,
@@ -1571,6 +1743,7 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
     GPU workers start, so none of them loads a model under it.
     """
     order: list[str] = []
+    suspenders: list = []
 
     def noop(*_args, **_kwargs):
         return None
@@ -1580,9 +1753,12 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
         _started=False,
         _task_runner=SimpleNamespace(start=lambda: order.append("tasks")),
         _work_planner=SimpleNamespace(start=noop),
-        _arbiter=SimpleNamespace(add_yielder=noop, add_listener=noop),
+        _arbiter=SimpleNamespace(
+            add_yielder=noop, add_listener=noop, set_suspender=suspenders.append
+        ),
         _yield_gpu=noop,
         _on_resource_lease=noop,
+        _queue_cuda_suspend=noop,
         _ref_folder_watcher=SimpleNamespace(start=noop),
         _model_folder_watcher=SimpleNamespace(start=noop),
         _start_existing_folder_watches=noop,
@@ -1596,6 +1772,8 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
     Vault.start(stand_in)
 
     assert order == ["adopt", "tasks", "reconcile", "start"]
+    # The arbiter can then suspend PixlStash's CUDA context for that run (#2557).
+    assert suspenders == [stand_in._queue_cuda_suspend]
 
 
 def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_dir):
@@ -1604,7 +1782,7 @@ def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_di
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1637,6 +1815,67 @@ def test_a_poll_does_not_undo_a_cancel_the_trainer_has_not_seen_yet(hub, repo_di
     training_runs.update_run(hub, "cancelled-job", status="running")
     service._persist_progress("cancelled-job", running, handle)
     assert _job_status(hub, "cancelled-job").status == "running"
+
+
+def test_a_loss_log_that_cannot_be_read_keeps_the_stored_curve(
+    hub, repo_dir, tmp_path, monkeypatch, caplog
+):
+    """A poll that could not read the loss log leaves the stored curve alone.
+
+    A log the trainer holds locked, or one that is gone, does not mean the run
+    has no loss. The poll that meets it can be the last one before the run
+    ends, and nothing writes the curve after that.
+    """
+    monkeypatch.setattr(ai_toolkit_adapter, "_SQLITE_BUSY_TIMEOUT_MS", 1)
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(grant=True),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    training_runs.create_run(
+        hub,
+        library_uuid=_LIBRARY_UUID,
+        uuid="unread-loss",
+        name="unread",
+        set_id=None,
+        character_id=_CHARACTER_ID,
+        base_model="m",
+        trigger_word="t",
+    )
+    backend = AiToolkitPlugin(str(tmp_path), sys.executable)
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "unread-loss", "unread")
+    os.makedirs(handle.save_root)
+
+    def stored_steps():
+        stored = _job_status(hub, "unread-loss").loss_curve
+        return None if stored is None else [p["step"] for p in json.loads(stored)]
+
+    writer = _init_loss_db(handle.loss_db_path)
+    for step, loss in ((1, 0.9), (2, 0.7), (3, 0.6)):
+        _log_step(writer, step, loss)
+    service._persist_progress("unread-loss", backend.progress(handle), handle)
+    assert stored_steps() == [1, 2, 3]
+
+    # Locked: the trainer holds the log for the whole poll.
+    writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+    _log_step(writer, 4, 0.5)
+    with caplog.at_level("WARNING"):
+        service._persist_progress("unread-loss", backend.progress(handle), handle)
+    writer.close()
+    assert "Could not read loss DB" in caplog.text
+    assert stored_steps() == [1, 2, 3]
+
+    # Gone: the run's folder is not there to read.
+    os.replace(handle.loss_db_path, str(tmp_path / "moved-loss_log.db"))
+    service._persist_progress("unread-loss", backend.progress(handle), handle)
+    assert stored_steps() == [1, 2, 3]
+
+    # A log that is there and holds no points is read, and stored as none.
+    _init_loss_db(handle.loss_db_path).close()
+    service._persist_progress("unread-loss", backend.progress(handle), handle)
+    assert stored_steps() is None
 
 
 # ---------------------------------------------------------------------------
@@ -1742,7 +1981,7 @@ def test_an_unmeasured_setup_is_checked_then_learned_from(
     """The first run of a setup probes it, trains on what the probe measured,
     and leaves its own measurement for the next run."""
     seen = _spy_pass_pids(hub, monkeypatch)
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -1805,7 +2044,7 @@ def test_running_out_of_memory_steps_to_more_offloading(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1833,7 +2072,7 @@ def test_previews_that_do_not_fit_step_to_the_next_profile(hub, repo_dir, watche
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1870,7 +2109,7 @@ def test_a_failed_check_of_the_next_profile_keeps_the_one_that_trains(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1904,7 +2143,7 @@ def test_out_of_probes_a_measured_profile_further_on_still_counts(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1927,7 +2166,7 @@ def test_a_loader_error_stops_the_search(hub, repo_dir, watched, monkeypatch):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -1942,13 +2181,43 @@ def test_a_loader_error_stops_the_search(hub, repo_dir, watched, monkeypatch):
     assert len(watched()) == 1
 
 
+def test_a_stop_as_the_memory_check_fails_is_not_overwritten(
+    hub, repo_dir, watched, monkeypatch
+):
+    """A Stop that lands after the probe's trainer failed, before the failure
+    is written, is the run's end: the run stays stopped, not error."""
+    monkeypatch.setenv("FAKE_RUN_FAIL", "Error loading model: unexpected tensor")
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=_CapturingNotify(),
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = _enqueue_resolved(
+        service, _resolve_small(hub), _write_template(repo_dir, steps=4, save_every=2)
+    )
+    watch_pass = service._watch_pass
+
+    def stopped_as_it_ended(*args):
+        ended = watch_pass(*args)
+        assert service.cancel(job["id"]) is True
+        return ended
+
+    service._watch_pass = stopped_as_it_ended
+
+    service._run_job(training_runs.get_run(hub, _LIBRARY_UUID, job["id"]))
+
+    assert _job_status(hub, job["uuid"]).status == "stopped"
+
+
 def test_the_ram_guard_stops_a_probe(hub, repo_dir, watched, monkeypatch):
     monkeypatch.setattr(
         training_service_module,
         "read_ram",
         lambda: {"total_mb": 64_000, "available_mb": 500},
     )
-    lease = _StubLease()
+    lease = StubLease()
     service = _make_service(
         hub,
         repo_dir,
@@ -1992,7 +2261,7 @@ def test_deferred_previews_are_drawn_from_each_checkpoint_after_training(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
         importer=importer,
@@ -2039,11 +2308,11 @@ def test_the_lease_shrinks_to_the_peak_once_the_first_checkpoint_is_saved(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
-    lease = _StubLease()
+    lease = StubLease()
     watch = training_service_module._Watch()
     measurements.note_peak(watch.peaks, "training", 10_000, None)
     saved = TrainingProgress(
@@ -2088,14 +2357,15 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=_StubLease().request,
+        request_gpu=StubLease().request,
         import_run=_RecordingImport(),
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
-        config_provider=lambda: {},
+        config_provider=lambda *_: {},
         dataset_builder=_make_dataset_builder(),
         tenant=tenant,
     )
-    lease = _StubLease()
+    lease = StubLease()
     lease.device = "GPU-test"
     watch = training_service_module._Watch(pids={4242, 4243})
 
@@ -2105,7 +2375,7 @@ def test_memory_a_dead_trainer_kept_is_named_not_released(hub, repo_dir, monkeyp
     assert tenant.holder_label() == "AI Toolkit · memory not released"
     # Given back in time: nothing to say.
     monkeypatch.setattr(measurements, "gpu_mb", lambda pids, device: None)
-    quiet = _StubLease()
+    quiet = StubLease()
     quiet.device = "GPU-test"
     service._check_released("job", quiet, watch)
     assert quiet.events == []
@@ -2116,14 +2386,14 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
     """adopt_live_runs grants the surviving run its lease before anything else
     starts; reconcile_on_startup resumes watching it on that lease instead of
     asking again."""
-    adopted = _StubLease()
+    adopted = StubLease()
     adopted.held = True
-    asked = _StubLease()
+    asked = StubLease()
     alive = {"value": True}
 
     class _Backend:
         def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
-            return LocalAiToolkit.handle_for(
+            return AiToolkitPlugin.handle_for(
                 work_dir, job_id, name, pid, training_folder=training_folder
             )
 
@@ -2146,8 +2416,9 @@ def test_a_live_run_is_adopted_at_start_up_and_reconciled_on_that_lease(hub, rep
         request_gpu=asked.request,
         adopt_gpu=adopted.request,
         import_run=_RecordingImport(),
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
-        config_provider=lambda: {"repo_path": repo_dir, "python": sys.executable},
+        config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
         backend_factory=lambda repo_path, python: _Backend(),
         poll_interval_s=0.02,
@@ -2184,7 +2455,7 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
 
     class _Backend:
         def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
-            return LocalAiToolkit.handle_for(
+            return AiToolkitPlugin.handle_for(
                 work_dir, job_id, name, pid, training_folder=training_folder
             )
 
@@ -2205,10 +2476,11 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
         hub,
         _LIBRARY_UUID,
         os.path.dirname(hub.path),
-        request_gpu=_StubLease().request,
+        request_gpu=StubLease().request,
         import_run=importer,
+        settle_cover=_no_settle,
         notify=_CapturingNotify(),
-        config_provider=lambda: {"repo_path": repo_dir, "python": sys.executable},
+        config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
         dataset_builder=_make_dataset_builder(),
         backend_factory=lambda repo_path, python: _Backend(),
     )
@@ -2238,11 +2510,11 @@ def test_a_run_trained_but_not_imported_before_a_restart_is_imported(hub, repo_d
 def test_a_lease_adopted_for_a_run_reconcile_cannot_take_is_released(
     hub, repo_dir, monkeypatch
 ):
-    adopted = _StubLease()
+    adopted = StubLease()
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2267,7 +2539,7 @@ def test_a_run_finishing_at_shutdown_still_records_its_measurement(hub, repo_dir
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2281,7 +2553,7 @@ def test_a_run_finishing_at_shutdown_still_records_its_measurement(hub, repo_dir
     handle = SimpleNamespace(loss_db_path=os.path.join(repo_dir, "missing.db"))
     service._stop.set()
 
-    service._after_training(None, handle, job, done, _StubLease(), watch)
+    service._after_training(None, handle, job, done, StubLease(), watch)
 
     measured = measurements.read(hub, resolution["fingerprint"])
     assert measured["phase_peaks"]["training"]["vram_mb"] == 9000
@@ -2296,7 +2568,7 @@ def _spy_pass_pids(hub, monkeypatch):
     """Record, on each poll of a probe or a preview pass, the pass's pid and
     the pid the run's own row holds at that moment."""
     seen = {"probe": [], "preview": []}
-    real_progress = LocalAiToolkit.progress
+    real_progress = AiToolkitPlugin.progress
 
     def progress(self, handle):
         if handle.work_dir.endswith(os.sep + "probe"):
@@ -2310,7 +2582,7 @@ def _spy_pass_pids(hub, monkeypatch):
             seen[kind].append((handle.pid, row["pid"]))
         return real_progress(self, handle)
 
-    monkeypatch.setattr(LocalAiToolkit, "progress", progress)
+    monkeypatch.setattr(AiToolkitPlugin, "progress", progress)
     checked = seen["checked"] = []
     real_stop_orphaned = TrainingService._stop_orphaned_pass
 
@@ -2330,12 +2602,12 @@ def test_a_trainer_a_crashed_pass_left_running_is_stopped_before_a_new_pass(
     directory and launches. The orphan may be a preview pass at another step
     than the one about to run; a process that is no pass of the run survives."""
     monkeypatch.setattr(
-        "pixlstash.training.local_ai_toolkit._CANCEL_GRACE_SECONDS", 0.2
+        "pixlstash.training_plugins.ai_toolkit.adapter._CANCEL_GRACE_SECONDS", 0.2
     )
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2354,7 +2626,7 @@ def test_a_trainer_a_crashed_pass_left_running_is_stopped_before_a_new_pass(
     pass_dir = str(tmp_path / "after" / "1000")
     os.makedirs(pass_dir)
     os.makedirs(tmp_path / "after" / "250")
-    pass_handle = LocalAiToolkit.handle_for(pass_dir, "orphaned-job", "orphaned")
+    pass_handle = AiToolkitPlugin.handle_for(pass_dir, "orphaned-job", "orphaned")
     stranger = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)", backend.run_script],
         start_new_session=True,
@@ -2393,7 +2665,7 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2412,22 +2684,71 @@ def test_a_re_attached_run_leaves_a_later_runs_backend_in_the_slot(
 
     monkeypatch.setattr(service, "_poll_until_done", take_over_while_polling)
     service._poll_and_finalize_reattached(
-        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, _StubLease()
+        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, StubLease()
     )
     assert service._active_backend is later
     assert service._active_job_uuid == "later-job"
 
     monkeypatch.setattr(service, "_poll_until_done", lambda *args, **kwargs: ended)
     service._poll_and_finalize_reattached(
-        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, _StubLease()
+        mine, SimpleNamespace(work_dir=repo_dir), {"uuid": "old-job"}, StubLease()
     )
     assert service._active_backend is None and service._active_job_uuid is None
+
+
+@pytest.mark.parametrize(
+    "status_at_failure, expected",
+    [
+        ("running", "error"),
+        ("stopping", "error"),
+        ("completed", "error"),
+        ("stopped", "stopped"),
+    ],
+)
+def test_a_re_attached_runs_failed_poll_keeps_a_stop(
+    hub, repo_dir, monkeypatch, status_at_failure, expected
+):
+    """A re-attached run whose poll fails ends in error and sends an error
+    event, unless a Stop ended it first."""
+    notify = _CapturingNotify()
+    service = _make_service(
+        hub,
+        repo_dir,
+        lease=StubLease(),
+        notify=notify,
+        dataset_builder=_make_dataset_builder(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="re-attached",
+        base_model="m",
+        trigger_word="t",
+        template_path=_write_template(repo_dir, steps=4, save_every=2),
+        resolution=_RESOLUTION,
+    )
+    monkeypatch.setattr(service, "_check_released", lambda *args, **kwargs: None)
+
+    def poll_then_fail(*args, **kwargs):
+        service._update_job(job["uuid"], status=status_at_failure)
+        raise RuntimeError("the trainer's log could not be read")
+
+    monkeypatch.setattr(service, "_poll_until_done", poll_then_fail)
+    service._poll_and_finalize_reattached(
+        service._make_backend(),
+        SimpleNamespace(work_dir=repo_dir),
+        training_runs.get_run(hub, _LIBRARY_UUID, job["id"]),
+        StubLease(),
+    )
+
+    assert _job_status(hub, job["uuid"]).status == expected
+    errors = [p["run_id"] for p in notify.plugin_progress() if p["status"] == "error"]
+    assert errors == ([job["uuid"]] if expected == "error" else [])
 
 
 def test_a_finished_run_leaves_the_slot_to_a_later_run(hub, repo_dir, monkeypatch):
     """The worker's end clears the slot only if it still holds its own backend."""
     importer = _RecordingImport()
-    lease = _StubLease(grant=True)
+    lease = StubLease(grant=True)
     service = _make_service(
         hub,
         repo_dir,
@@ -2471,7 +2792,7 @@ def test_progress_and_cancel_write_the_stopping_flag_under_the_active_lock(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2542,7 +2863,7 @@ def _run_to_finished(hub, service, job_uuid, *, total):
 
 
 def _recorded_step(path):
-    return LocalAiToolkit._recorded_step(path)
+    return AiToolkitPlugin._recorded_step(path)
 
 
 def test_a_finished_run_trains_longer_from_its_final_keeping_the_optimizer(
@@ -2554,7 +2875,7 @@ def test_a_finished_run_trains_longer_from_its_final_keeping_the_optimizer(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
         importer=importer,
@@ -2603,7 +2924,7 @@ def test_training_longer_from_an_earlier_step_sets_the_later_ones_aside(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2637,7 +2958,7 @@ def test_a_run_is_not_trained_longer_from_a_step_it_did_not_keep_or_while_busy(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2657,7 +2978,7 @@ def test_a_cut_off_checkpoint_is_not_offered(hub, repo_dir):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2677,7 +2998,7 @@ def test_every_schedule_is_trained_longer(hub, repo_dir, schedule):
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(grant=True),
+        lease=StubLease(grant=True),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2704,7 +3025,7 @@ def test_a_run_trained_longer_draws_deferred_previews_only_for_its_new_steps(
     service = _make_service(
         hub,
         repo_dir,
-        lease=_StubLease(),
+        lease=StubLease(),
         notify=_CapturingNotify(),
         dataset_builder=_make_dataset_builder(),
     )
@@ -2747,7 +3068,7 @@ def test_a_run_trained_longer_waits_behind_the_runs_queued_before_it(hub):
 
 def test_a_stamped_file_at_the_finals_step_is_set_aside_too(tmp_path):
     """ai-toolkit never writes one, but if it is there it must not be resumed."""
-    handle = LocalAiToolkit.handle_for(str(tmp_path / "work"), "abcdef12", "twice")
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "abcdef12", "twice")
     os.makedirs(handle.save_root)
     stem = os.path.basename(handle.save_root)
 
@@ -2763,8 +3084,8 @@ def test_a_stamped_file_at_the_finals_step_is_set_aside_too(tmp_path):
     save(f"{stem}.safetensors", 4)
 
     with pytest.raises(FileExistsError, match="kept twice"):
-        LocalAiToolkit.carry_on_from(handle, 4)
-    assert LocalAiToolkit.carry_on_from(handle, 2) == "take-1"
+        AiToolkitPlugin.carry_on_from(handle, 4)
+    assert AiToolkitPlugin.carry_on_from(handle, 2) == "take-1"
     assert set(os.listdir(handle.save_root)) == {
         f"{stem}_000000002.safetensors",
         "take-1",
@@ -2775,8 +3096,8 @@ def test_training_on_from_an_earlier_step_keeps_the_later_loss_with_the_take(
     tmp_path,
 ):
     """The abandoned take keeps its loss; the run's log ends at the step."""
-    backend = LocalAiToolkit(str(tmp_path), sys.executable)
-    handle = LocalAiToolkit.handle_for(str(tmp_path / "work"), "abcdef12", "loss")
+    backend = AiToolkitPlugin(str(tmp_path), sys.executable)
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "abcdef12", "loss")
     os.makedirs(handle.save_root)
     stem = os.path.basename(handle.save_root)
     for step in (2, 4):
@@ -2806,7 +3127,7 @@ def test_training_on_from_an_earlier_step_keeps_the_later_loss_with_the_take(
         )
         return [point["step"] for point in curve], max_step
 
-    assert LocalAiToolkit.carry_on_from(handle, 2) == "take-1"
+    assert AiToolkitPlugin.carry_on_from(handle, 2) == "take-1"
     assert logged(handle.loss_db_path) == ([1, 2], 2)
     kept = os.path.join(handle.save_root, "take-1", "loss_log.db")
     assert logged(kept) == ([1, 2, 3, 4], 4)
@@ -2814,7 +3135,7 @@ def test_training_on_from_an_earlier_step_keeps_the_later_loss_with_the_take(
 
 def test_a_failed_rename_of_the_final_puts_the_set_aside_back(tmp_path, monkeypatch):
     """The final's rename comes after the set-aside; failing, it undoes it."""
-    handle = LocalAiToolkit.handle_for(str(tmp_path / "work"), "abcdef12", "late")
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "abcdef12", "late")
     os.makedirs(handle.save_root)
     stem = os.path.basename(handle.save_root)
     final = os.path.join(handle.save_root, f"{stem}.safetensors")
@@ -2840,7 +3161,7 @@ def test_a_failed_rename_of_the_final_puts_the_set_aside_back(tmp_path, monkeypa
 
     monkeypatch.setattr(os, "rename", final_locked)
     with pytest.raises(PermissionError):
-        LocalAiToolkit.carry_on_from(handle, 4)
+        AiToolkitPlugin.carry_on_from(handle, 4)
     monkeypatch.setattr(os, "rename", real_rename)
 
     assert sorted(os.listdir(handle.save_root)) == before
@@ -2849,7 +3170,7 @@ def test_a_failed_rename_of_the_final_puts_the_set_aside_back(tmp_path, monkeypa
 def test_a_set_aside_that_fails_midway_leaves_the_folder_as_it_was(
     tmp_path, monkeypatch
 ):
-    handle = LocalAiToolkit.handle_for(str(tmp_path / "work"), "abcdef12", "midway")
+    handle = AiToolkitPlugin.handle_for(str(tmp_path / "work"), "abcdef12", "midway")
     os.makedirs(handle.save_root)
     stem = os.path.basename(handle.save_root)
     for name, step in (
@@ -2877,7 +3198,385 @@ def test_a_set_aside_that_fails_midway_leaves_the_folder_as_it_was(
 
     monkeypatch.setattr(os, "rename", flaky_rename)
     with pytest.raises(PermissionError):
-        LocalAiToolkit.carry_on_from(handle, 2)
+        AiToolkitPlugin.carry_on_from(handle, 2)
     monkeypatch.setattr(os, "rename", real_rename)
 
     assert sorted(os.listdir(handle.save_root)) == before
+
+
+def _a_finished_run_left_running(hub, repo_dir, tmp_path, settle_cover=_no_settle):
+    """A run left ``running`` whose trainer finished, saving two checkpoints.
+
+    Its importer is refused, as the shelf refuses a file it already holds.
+    Returns the service, the run, its checkpoints in the order the importer
+    takes them (the final first) and the importer.
+    """
+    importer = _RecordingImport(
+        error=MoveRefused("run.safetensors already exists in the destination folder.")
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    final = run_dir / "run.safetensors"
+    final.write_bytes(b"the final")
+    stepped = run_dir / "run_000000002.safetensors"
+    stepped.write_bytes(b"step 2")
+
+    class _Backend:
+        def handle_for(self, work_dir, job_id, name, pid, training_folder=None):
+            handle = AiToolkitPlugin.handle_for(
+                work_dir, job_id, name, pid, training_folder=training_folder
+            )
+            return dataclasses.replace(handle, save_root=str(run_dir))
+
+        def is_alive(self, handle):
+            return False
+
+        def reconcile(self, handle):
+            return TrainingProgress(
+                status="completed",
+                info="Training completed",
+                step=4,
+                total_steps=4,
+                speed="",
+                final_checkpoint=str(final) if final.exists() else None,
+            )
+
+    service = TrainingService(
+        hub,
+        _LIBRARY_UUID,
+        os.path.dirname(hub.path),
+        request_gpu=StubLease().request,
+        import_run=importer,
+        settle_cover=settle_cover,
+        notify=_CapturingNotify(),
+        config_provider=lambda *_: {"repo_path": repo_dir, "python": sys.executable},
+        dataset_builder=_make_dataset_builder(),
+        backend_factory=lambda repo_path, python: _Backend(),
+    )
+    job = service.enqueue(
+        set_id=_SET_ID,
+        name="landed",
+        base_model="m",
+        trigger_word="t",
+        template_path="unused.json",
+        resolution=_RESOLUTION,
+    )
+    training_runs.update_run(
+        hub, job["uuid"], status="running", training_folder=str(tmp_path)
+    )
+    return service, job, [final, stepped], importer
+
+
+def _shelve(hub, run_id, *files):
+    """Register each file as a model the run made, as the vault's importer does."""
+    with hub.transaction() as conn:
+        for path in files:
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id) VALUES ('adapter', 'lora', ?, 'trained', ?)",
+                (hashlib.sha256(path.read_bytes()).hexdigest(), run_id),
+            )
+
+
+def test_a_run_imported_before_its_end_was_written_is_not_imported_again(
+    hub, repo_dir, tmp_path
+):
+    """The import landed, then ``completed`` was lost (a busy hub, a crash),
+    so the next start-up finalizes the run again. Imported again, the shelf
+    would refuse its files and the run would end ``error``."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def test_a_run_whose_import_stopped_after_its_first_file_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """The importer registers one file at a time, so a crash can leave only the
+    first file it takes on the shelf. The run has not landed: it is imported
+    again, which the shelf refuses, rather than reported completed with its
+    other files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], checkpoints[0])
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+    assert len(importer.calls) == 1
+
+
+def test_a_run_whose_import_took_its_files_off_is_completed_from_the_shelf(
+    hub, repo_dir, tmp_path
+):
+    """With ``delete_after_import`` the import takes each file off the run
+    folder once it is on the shelf. When ``completed`` was then lost, the next
+    start-up finds no final in the folder, which is not a failed run."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    _shelve(hub, job["id"], *checkpoints)
+    for path in checkpoints:
+        path.unlink()
+
+    service.reconcile_on_startup()
+
+    final = _job_status(hub, job["uuid"])
+    assert (final.status, final.error) == ("completed", None)
+    assert importer.calls == []
+
+
+def _stack_the_run(hub, run_id, *files):
+    """Register *files* as one stack the run made, the first as its cover, as
+    the vault's importer does. Each is ``(path, step)``; returns the stack id."""
+    now = now_iso()
+    with hub.transaction() as conn:
+        stack_id = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('landed', ?, ?)",
+            (now, now),
+        ).lastrowid
+        for position, (path, step) in enumerate(files):
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                "training_run_id, training_step, stack_id, stack_position, "
+                "created_at) VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?, ?)",
+                (
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                    run_id,
+                    step,
+                    stack_id,
+                    position,
+                    now,
+                ),
+            )
+    return stack_id
+
+
+def test_a_run_completed_from_the_shelf_gets_its_chosen_cover_and_attachment(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """The import's last steps make the step chosen while the run trained its
+    cover and attach that cover to the job's set, so a crash can land the files
+    without them. The run completed from the shelf gets both."""
+    held: dict[str, list] = {}
+
+    def fetch(vault, *, sha256=None):
+        return {
+            sha256: [
+                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
+            ]
+        }
+
+    def replace(vault, sha256, wanted):
+        held[sha256] = list(wanted)
+        return []
+
+    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
+    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: vault_module._settle_trained_cover(
+            SimpleNamespace(_hub=hub), info, stack_id
+        ),
+    )
+    final, stepped = checkpoints
+    stack_id = _stack_the_run(hub, job["id"], (final, None), (stepped, 2))
+    training_runs.update_run(hub, job["uuid"], cover_step=2)
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "completed"
+    cover = hub.fetchone(
+        "SELECT sha256 FROM model WHERE stack_id = ? AND stack_position = 0",
+        (stack_id,),
+    )
+    stepped_sha = hashlib.sha256(stepped.read_bytes()).hexdigest()
+    assert cover["sha256"] == stepped_sha
+    assert held == {stepped_sha: [("set", _SET_ID)]}
+
+
+def test_a_run_trained_longer_completed_from_the_shelf_keeps_its_cover(
+    hub, repo_dir, tmp_path
+):
+    """The import of a run trained longer leaves the cover and its attachment
+    where the owner put them and counts this stretch's files, and so does
+    completing it from the shelf."""
+    settled = []
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: settled.append(stack_id),
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (stepped, 2), (final, None))
+    # Step 2 is the earlier stretch's final, shelved before the run went on.
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET created_at = '2026-01-01T00:00:00+00:00' "
+            "WHERE training_step = 2"
+        )
+    training_runs.update_run(
+        hub,
+        job["uuid"],
+        continued_from_step=2,
+        continued_at="2026-01-02T00:00:00+00:00",
+    )
+
+    service.reconcile_on_startup()
+
+    run = _job_status(hub, job["uuid"])
+    assert run.status == "completed"
+    assert "; 1 file(s) on the shelf" in run.report
+    assert settled == []
+
+
+def test_a_run_trained_longer_is_imported_without_hashing_its_files_first(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """Nothing of the new stretch is on the shelf before its import, so its
+    end goes straight to the import, which reads the files itself."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (stepped, 2))
+    with hub.transaction() as conn:
+        conn.execute("UPDATE model SET created_at = '2026-01-01T00:00:00+00:00'")
+    training_runs.update_run(
+        hub,
+        job["uuid"],
+        continued_from_step=2,
+        continued_at="2026-01-02T00:00:00+00:00",
+    )
+    hashed = []
+
+    def file_digest(path):
+        hashed.append(os.path.basename(path))
+        return "0" * 64
+
+    monkeypatch.setattr(training_service_module, "file_digest", file_digest)
+
+    service.reconcile_on_startup()
+
+    assert hashed == []
+    assert len(importer.calls) == 1
+
+
+def test_a_run_completed_from_the_shelf_reports_the_stack_its_import_made(
+    hub, repo_dir, tmp_path
+):
+    """A final whose bytes were already on the shelf keeps its stack when the
+    import stamps it with the run, so the run's models are in two stacks. The
+    run completed from the shelf reports and settles the one its import made."""
+    settled = []
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub,
+        repo_dir,
+        tmp_path,
+        settle_cover=lambda info, stack_id: settled.append(stack_id),
+    )
+    final, stepped = checkpoints
+    _stack_the_run(hub, job["id"], (final, None))
+    own = _stack_the_run(hub, job["id"], (stepped, 2))
+
+    service.reconcile_on_startup()
+
+    run = _job_status(hub, job["uuid"])
+    assert run.status == "completed"
+    assert f"(stack {own})" in run.report
+    assert settled == [own]
+
+
+def test_a_run_trained_longer_that_ends_without_a_final_is_not_completed(
+    hub, repo_dir, tmp_path
+):
+    """Train longer gives the earlier stretch's models their steps. A new
+    stretch that ends with no final has not landed, though every file left in
+    its folder is on the shelf."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    final.unlink()
+    _shelve(hub, job["id"], stepped)
+    with hub.transaction() as conn:
+        conn.execute(
+            "UPDATE model SET training_step = 2 WHERE training_run_id = ?",
+            (job["id"],),
+        )
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_whose_folder_cannot_be_listed_is_not_counted_as_landed(
+    hub, repo_dir, tmp_path, monkeypatch
+):
+    """A run trained longer has models from its earlier stretch. A folder that
+    cannot be listed at its end shows no checkpoint missing from the shelf, but
+    that does not mean the new stretch landed: it is imported, not reported
+    completed with its new files never imported."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    earlier = tmp_path / "earlier_stretch.safetensors"
+    earlier.write_bytes(b"the earlier stretch")
+    _shelve(hub, job["id"], earlier)
+    run_dir = str(checkpoints[0].parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert len(importer.calls) == 1
+    assert _job_status(hub, job["uuid"]).status == "error"
+
+
+def test_a_run_whose_final_was_taken_off_is_not_completed_from_an_unlistable_folder(
+    hub, repo_dir, tmp_path, monkeypatch, caplog
+):
+    """The import takes the final first, and ``delete_after_import`` takes it off
+    the folder, so a crash can leave the other files neither on the shelf nor
+    gone. A folder that cannot be listed then shows none of them: that is not
+    the folder the import emptied, and the log names the folder rather than a
+    failed import."""
+    service, job, checkpoints, importer = _a_finished_run_left_running(
+        hub, repo_dir, tmp_path
+    )
+    final, stepped = checkpoints
+    _shelve(hub, job["id"], final)
+    final.unlink()
+    run_dir = str(stepped.parent)
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path) == run_dir:
+            raise PermissionError(13, "Permission denied", run_dir)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    service.reconcile_on_startup()
+
+    assert _job_status(hub, job["uuid"]).status == "error"
+    assert f"run folder {run_dir} could not be listed" in caplog.text
+    assert "importing the run to the shelf failed" not in caplog.text

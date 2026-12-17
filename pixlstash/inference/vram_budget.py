@@ -35,6 +35,9 @@ ORT_ARENA_SHARE = {
     # 98 MB request found 42 MB free. Its arena never ballooned (recognition
     # is chunked, detection is per image); WD14's did, and WD14 keeps its cap.
     "insightface_session": None,
+    # None: the drawn-face detector is a 12 MB YOLOv8 nano run one picture at
+    # a time at 640 px, so its arena stays small - InsightFace's case.
+    "anime_face": None,
 }
 
 #: WD14's **process** VRAM in MiB: everything the tagger costs the card once

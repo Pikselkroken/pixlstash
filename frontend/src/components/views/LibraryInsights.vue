@@ -5,7 +5,7 @@
     aria-label="About your library"
     data-testid="library-insights"
   >
-    <!-- The shell's top band, same 36px recipe as the grid, Duplicates and the
+    <!-- The shell's top band, same --toolbar-height recipe as the grid, Duplicates and the
          model shelf (Toolbar.test.js pins the four together). -->
     <div class="ins-toolbar">
       <!-- An `h2`, not a span: the findings below are `h3`, and without a
@@ -218,14 +218,14 @@ onMounted(load);
 
 /* The shell's top band. Copied declaration-for-declaration from
    `.selection-bar-overlay` (Toolbar.vue), which is the point of truth for the
-   36px recipe: `height` + `box-sizing: border-box` + zero vertical padding,
+   band recipe: `height` + `box-sizing: border-box` + zero vertical padding,
    never `min-height` + vertical padding. Toolbar.test.js pins this bar to the
    other three, so a fourth view cannot step the content area on a switch. */
 .ins-toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  height: 36px;
+  height: var(--toolbar-height);
   box-sizing: border-box;
   /* Right inset matches the grid bar's (the app-wide tail must land at the
      same distance from the edge in every view); left is this view's own

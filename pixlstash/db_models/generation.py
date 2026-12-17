@@ -22,10 +22,11 @@ the covered-ghost triggers watch. A copy here could only drift from it.
 from typing import Optional
 
 from sqlalchemy import Column, ForeignKey, Integer, String
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class Generation(SQLModel, table=True):
+class Generation(LibraryScoped, table=True):
     """One picture's run: the seed its instance was sampled at.
 
     Written by the workflow scan for every picture whose embedded graph it
@@ -56,7 +57,7 @@ class Generation(SQLModel, table=True):
     )
 
 
-class GenerationInput(SQLModel, table=True):
+class GenerationInput(LibraryScoped, table=True):
     """The resolution lock: which picture one input of a run actually loaded.
 
     A workflow holds the intent (a picker, a search, a fixed file); this holds

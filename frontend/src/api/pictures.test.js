@@ -22,6 +22,7 @@ import {
   getPictureStats,
   clearGuestScoreSession,
   getPictureMetadata,
+  listPictureFaces,
   getThumbnails,
   deletePictures,
   movePicturesToLibrary,
@@ -139,11 +140,11 @@ describe("api/pictures", () => {
     );
   });
 
-  it("searchPictures encodes the text and appends the scope filter", async () => {
+  it("searchPictures encodes the text and appends the scope filter, leaving the floor to the server", async () => {
     apiClient.get.mockResolvedValue({ data: [] });
     await searchPictures("red car", { query: "character_id=2" });
     expect(apiClient.get).toHaveBeenCalledWith(
-      "/pictures/search?query=red%20car&threshold=0.1&top_n=10000&character_id=2",
+      "/pictures/search?query=red%20car&top_n=10000&character_id=2",
     );
   });
 
@@ -182,6 +183,17 @@ describe("api/pictures", () => {
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/42/metadata?smart_score=true&cb=99",
     );
+  });
+
+  it("getPictureMetadata and listPictureFaces let a read be cancelled", async () => {
+    apiClient.get.mockResolvedValue({ data: {} });
+    const controller = new AbortController();
+    await getPictureMetadata(42, { signal: controller.signal });
+    await listPictureFaces(42, { signal: controller.signal });
+    expect(apiClient.get.mock.calls).toEqual([
+      ["/pictures/42/metadata", { signal: controller.signal }],
+      ["/pictures/42/faces", { signal: controller.signal }],
+    ]);
   });
 
   it("getThumbnails POSTs the id batch", async () => {
@@ -228,6 +240,7 @@ describe("api/pictures", () => {
     await purgeScrapheap({ includeProtected: true, confirmToken: "tok-a" });
     expect(apiClient.delete).toHaveBeenCalledWith("/pictures/scrapheap", {
       data: { include_protected: true, confirm_token: "tok-a" },
+      timeout: 0,
     });
   });
 
@@ -240,6 +253,7 @@ describe("api/pictures", () => {
         confirm_token: "tok-b",
         picture_ids: [3],
       },
+      timeout: 0,
     });
   });
 
@@ -251,6 +265,7 @@ describe("api/pictures", () => {
     await purgeScrapheap({});
     expect(apiClient.delete).toHaveBeenCalledWith("/pictures/scrapheap", {
       data: { include_protected: false, confirm_token: undefined },
+      timeout: 0,
     });
   });
 
@@ -260,15 +275,18 @@ describe("api/pictures", () => {
     expect(apiClient.post).toHaveBeenCalledWith(
       "/pictures/scrapheap/restore",
       undefined,
+      { timeout: 0 },
     );
   });
 
   it("restoreScrapheap scopes to the given ids", async () => {
     apiClient.post.mockResolvedValue({ data: {} });
     await restoreScrapheap([3]);
-    expect(apiClient.post).toHaveBeenCalledWith("/pictures/scrapheap/restore", {
-      picture_ids: [3],
-    });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/scrapheap/restore",
+      { picture_ids: [3] },
+      { timeout: 0 },
+    );
   });
 
   it("startExport appends the selection query", async () => {
@@ -302,6 +320,19 @@ describe("api/pictures", () => {
       { responseType: "blob" },
     );
     expect(result).toEqual({ blob, filename: "trip.zip" });
+  });
+
+  it("downloadExport decodes a name the server percent-encoded", async () => {
+    const blob = new Blob(["zip"]);
+    apiClient.get.mockResolvedValue({
+      data: blob,
+      headers: {
+        "content-disposition":
+          "attachment; filename*=utf-8''Caf%C3%A9_3_images.zip",
+      },
+    });
+    const result = await downloadExport("/dl");
+    expect(result.filename).toBe("Café_3_images.zip");
   });
 
   it("downloadExport falls back to a default name without the header", async () => {

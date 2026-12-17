@@ -9,15 +9,17 @@ drops what they deleted - the same code path a reference folder gets, with
 """
 
 import os
+import shutil
 import tempfile
 import time
 from datetime import datetime, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
-from pixlstash.db_models import Character, Picture, Tag
+from pixlstash.db_models import Character, Picture, ReferenceFolder, Tag
 from pixlstash.db_models.external_move_review import ExternalMoveReview
 from pixlstash.db_models.folder_mapping_commit import (
     STATE_DEFERRED,
@@ -26,12 +28,19 @@ from pixlstash.db_models.folder_mapping_commit import (
 from pixlstash.db_models.library_settings import LibrarySettings
 from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.server import Server
+from pixlstash.services import folder_structure_commit_service as commit_service
 from pixlstash.services import move_reconciliation_service
+from pixlstash.services.scrapheap_service import purge_scrapheap_pictures
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.missing_file_purge_finder import MissingFilePurgeFinder
 from pixlstash.tasks.reference_folder_scan_finder import ReferenceFolderScanFinder
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    RENDER_CACHE_SUFFIXES,
+    WATERMARK_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.library_layout import DEFAULT_LAYOUT, format_layout
 from pixlstash.utils.path_mapper import PathMapper
 
@@ -164,6 +173,143 @@ def test_a_rename_in_the_root_keeps_the_row_and_carries_the_thumbnail(server):
     assert after.thumbnail_width is not None, "carried, so nothing to re-render"
 
 
+def test_a_move_keeps_the_pictures_at_its_old_render_names(server):
+    """A file at one of a moved picture's old render names may be a picture:
+    the moved one itself, or another renamed in the same scan."""
+    root = server.vault.image_root
+    suffix = ORIENTED_CACHE_SUFFIX
+    folder = os.path.join(root, "rnd")
+    a = _make_image(os.path.join(folder, "a.png"), (150, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (150, 2, 2))
+    d = _make_image(os.path.join(folder, "d.png"), (150, 3, 3))
+    _run_root_scan(server)
+    ids = {p.file_path: p.id for p in _managed(server, "rnd/")}
+
+    os.rename(a, os.path.join(folder, f"a{suffix}.png"))
+    os.rename(c, os.path.join(folder, "b.png"))
+    os.rename(d, os.path.join(folder, f"c{suffix}.png"))
+    _run_root_scan(server)
+
+    after = {p.id: p.file_path for p in _managed(server, "rnd/")}
+    assert after == {
+        ids["rnd/a.png"]: f"rnd/a{suffix}.png",
+        ids["rnd/c.png"]: "rnd/b.png",
+        ids["rnd/d.png"]: f"rnd/c{suffix}.png",
+    }
+    missing = [p for p in after.values() if not os.path.isfile(os.path.join(root, p))]
+    assert missing == []
+
+
+def test_a_move_keeps_a_picture_renamed_to_its_render_name_unfollowed(server):
+    """A rename the scan cannot follow, because the file has an identical
+    copy, still leaves the owner's file at the render name it was given."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "unfollowed")
+    a = _make_image(os.path.join(folder, "a.png"), (175, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (175, 2, 2))
+    _make_image(os.path.join(folder, "d.png"), (175, 2, 2))
+    _run_root_scan(server)
+    moved_id = {p.file_path: p.id for p in _managed(server, "unfollowed/")}[
+        "unfollowed/a.png"
+    ]
+    with open(c, "rb") as fh:
+        owners_bytes = fh.read()
+
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+    os.rename(a, os.path.join(folder, "b.png"))
+    os.rename(c, renamed)
+    result = _run_root_scan(server)
+
+    assert moved_id in result["moved_picture_ids"]
+    assert os.path.isfile(renamed)
+    with open(renamed, "rb") as fh:
+        assert fh.read() == owners_bytes
+
+
+@pytest.mark.parametrize("vanish, red", [("moved", 160), ("deleted", 165)])
+def test_a_vanished_pictures_renders_are_not_served_for_the_next_file_there(
+    server, vanish, red
+):
+    """A cached render is used while it is not older than the picture, so one
+    left at a moved or deleted picture's old name is served for an older file
+    put there."""
+    root = server.vault.image_root
+    folder = os.path.join(root, f"rehome-{vanish}")
+    old = _make_image(os.path.join(folder, "a.png"), (red, 1, 1))
+    # A file that stays, as in test_a_file_deleted_from_the_root_drops_its_row.
+    _make_image(os.path.join(folder, "keep.png"), (red, 2, 2))
+    _run_root_scan(server)
+    known = {p.id for p in _managed(server, f"rehome-{vanish}/")}
+    renders = []
+    for shade, suffix in enumerate((ORIENTED_CACHE_SUFFIX, WATERMARK_CACHE_SUFFIX)):
+        render = ImageUtils.render_cache_path(root, f"rehome-{vanish}/a.png", suffix)
+        _make_image(render, (red, 9, shade))
+        recent = time.time() - 120  # settled, and newer than the file below
+        os.utime(render, (recent, recent))
+        renders.append(render)
+    with open(renders[0], "rb") as fh:
+        stale = fh.read()
+
+    if vanish == "moved":
+        os.rename(old, os.path.join(folder, "b.png"))
+    else:
+        os.remove(old)
+    _run_root_scan(server)
+    left_behind = [r for r in renders if os.path.exists(r)]
+    _make_image(old, (red, 5, 5))
+    _run_root_scan(server)
+    (newcomer,) = [
+        p for p in _managed(server, f"rehome-{vanish}/") if p.id not in known
+    ]
+    assert newcomer.file_path == f"rehome-{vanish}/a.png"
+
+    def _turn(session: Session):
+        pic = session.get(Picture, newcomer.id)
+        pic.orientation = 6
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_turn)
+    client = TestClient(server.api)
+    try:
+        login = client.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        served = client.get(f"/pictures/{newcomer.id}.png")
+    finally:
+        client.close()
+        # The route caches a render as it serves: a young file, and while one
+        # settles the root scan keeps every vanished row, in later tests too.
+        if os.path.exists(renders[0]):
+            settled = time.time() - 600
+            os.utime(renders[0], (settled, settled))
+
+    assert served.status_code == 200, served.text
+    assert served.content != stale
+    assert left_behind == []
+
+
+def test_a_move_keeps_files_that_only_look_like_its_renders(server):
+    """Only the names the picture route caches this picture's renders under
+    go; an owner's file with a retired or another picture's render name stays."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "lookalike")
+    old = _make_image(os.path.join(folder, "a.png"), (170, 1, 1))
+    names = ("a_oriented.png", "a_watermarked.png", f"a{ORIENTED_CACHE_SUFFIX}.jpg")
+    owners = [
+        _make_image(os.path.join(folder, name), (170, 2, shade))
+        for shade, name in enumerate(names)
+    ]
+    _run_root_scan(server)
+
+    os.rename(old, os.path.join(folder, "b.png"))
+    _run_root_scan(server)
+
+    assert "lookalike/b.png" in [p.file_path for p in _managed(server, "lookalike/")]
+    assert [p for p in owners if not os.path.isfile(p)] == []
+
+
 def test_a_file_deleted_from_the_root_drops_its_row(server):
     root = server.vault.image_root
     path = _make_image(os.path.join(root, "gone", "b.png"), (4, 5, 6))
@@ -178,6 +324,140 @@ def test_a_file_deleted_from_the_root_drops_its_row(server):
 
     assert [p.file_path for p in _managed(server, "gone/")] == ["gone/keep.png"]
     assert os.path.isfile(keeper)
+
+
+def test_a_deletion_keeps_a_picture_renamed_to_its_render_name(server):
+    """A file at a deleted picture's render name may be another picture,
+    renamed there in the same pass."""
+    folder = os.path.join(server.vault.image_root, "rnd-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (155, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (155, 2, 2))
+    _run_root_scan(server)
+    (c_id,) = [
+        p.id for p in _managed(server, "rnd-gone/") if p.file_path.endswith("c.png")
+    ]
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.remove(a)
+    os.rename(c, renamed)
+    _run_root_scan(server)
+
+    after = {p.id: p.file_path for p in _managed(server, "rnd-gone/")}
+    assert after == {c_id: f"rnd-gone/a{ORIENTED_CACHE_SUFFIX}.png"}
+    assert os.path.isfile(renamed)
+
+
+def test_a_deletion_keeps_a_picture_renamed_to_its_render_name_unfollowed(server):
+    """A rename the scan cannot follow, because an identical copy vanished in
+    the same pass, still leaves the owner's file at the render name."""
+    folder = os.path.join(server.vault.image_root, "unfollowed-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (185, 1, 1))
+    copy = _make_image(os.path.join(folder, "b.png"), (185, 1, 1))
+    _make_image(os.path.join(folder, "keep.png"), (185, 2, 2))
+    _run_root_scan(server)
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.rename(a, renamed)
+    os.remove(copy)
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "unfollowed-gone/")] == [
+        "unfollowed-gone/keep.png"
+    ]
+    assert os.path.isfile(renamed)
+
+
+def test_a_deletion_keeps_a_picture_renamed_to_its_legacy_thumbnail_name(server):
+    """The scan never indexes a legacy thumbnail's name, so a picture renamed
+    there is not followed, and its file stays. A file at a deleted picture's
+    legacy thumbnail name stays too: it may be another tool's. Its cached
+    thumbnail goes."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "legacy-thumb-gone")
+    a = _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
+    b = _make_image(os.path.join(folder, "b.png"), (195, 2, 2))
+    c = os.path.join(folder, "c.webp")
+    Image.new("RGB", (8, 8), color=(195, 3, 3)).save(c, format="WEBP")
+    os.utime(c, (time.time() - 600, time.time() - 600))
+    _make_image(os.path.join(folder, "keep.png"), (195, 4, 4))
+    _run_root_scan(server)
+    (renamed,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/a.png")
+    (sibling,) = ImageUtils.legacy_thumbnail_paths(root, "legacy-thumb-gone/b.png")
+    _make_image(sibling, (195, 5, 5))
+    thumbnail = ImageUtils.get_thumbnail_path(root, "legacy-thumb-gone/b.png")
+    _make_image(thumbnail, (195, 6, 6))
+
+    os.remove(a)
+    os.remove(b)
+    os.rename(c, renamed)
+    _run_root_scan(server)
+    assert os.path.isfile(sibling)
+
+    assert [p.file_path for p in _managed(server, "legacy-thumb-gone/")] == [
+        "legacy-thumb-gone/keep.png"
+    ]
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(thumbnail)
+
+
+def test_delete_forever_keeps_a_picture_renamed_to_its_render_name(server):
+    """A file at a destroyed picture's render name may be another picture the
+    owner renamed there; the picture's ordinary render still goes."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "rnd-purged")
+    _make_image(os.path.join(folder, "a.png"), (195, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (195, 2, 2))
+    _run_root_scan(server)
+    a_id = {p.file_path: p.id for p in _managed(server, "rnd-purged/")}[
+        "rnd-purged/a.png"
+    ]
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+    os.rename(c, renamed)
+    _run_root_scan(server)
+    render = ImageUtils.render_cache_path(
+        root, "rnd-purged/a.png", WATERMARK_CACHE_SUFFIX
+    )
+    _make_image(render, (195, 9, 9))
+
+    def _bin(session: Session):
+        pic = session.get(Picture, a_id)
+        pic.deleted = True
+        pic.deleted_at = datetime.now(timezone.utc)
+        session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_bin)
+    purge_scrapheap_pictures(server.vault, [a_id], include_protected=False)
+
+    assert [p.file_path for p in _managed(server, "rnd-purged/")] == [
+        f"rnd-purged/a{ORIENTED_CACHE_SUFFIX}.png"
+    ]
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(render)
+
+
+def test_the_startup_cleanup_keeps_a_picture_renamed_to_its_render_name(server):
+    """The owner deletes one picture and renames another to its render name
+    while the server is stopped; the start-up cleanup drops both rows and
+    keeps the renamed file."""
+    root = server.vault.image_root
+    folder = os.path.join(root, "rnd-startup")
+    a = _make_image(os.path.join(folder, "a.png"), (200, 1, 1))
+    c = _make_image(os.path.join(folder, "c.png"), (200, 2, 2))
+    _run_root_scan(server)
+    render = ImageUtils.render_cache_path(
+        root, "rnd-startup/a.png", WATERMARK_CACHE_SUFFIX
+    )
+    _make_image(render, (200, 9, 9))
+    renamed = os.path.join(folder, f"a{ORIENTED_CACHE_SUFFIX}.png")
+
+    os.remove(a)
+    os.rename(c, renamed)
+    server._cleanup_missing_pictures()
+
+    assert _managed(server, "rnd-startup/") == []
+    assert os.path.isfile(renamed)
+    assert not os.path.exists(render)
 
 
 def test_a_freshly_written_file_is_left_to_its_writer(server):
@@ -222,6 +502,124 @@ def test_the_root_scan_never_indexes_what_pixlstash_writes_itself(server):
 
     for folder in (".pixlstash-thumbnails", ".staging", "snapshots", "tmp"):
         assert _managed(server, f"{folder}/") == [], folder
+
+
+def test_the_root_scan_skips_the_picture_routes_cached_renders(server):
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "renders", "a.png"), (90, 10, 10))
+    # Distinct pixels, so no render can be taken for a copy of another file.
+    for shade, suffix in enumerate(RENDER_CACHE_SUFFIXES):
+        _make_image(os.path.join(root, "renders", f"a{suffix}.png"), (90, 20, shade))
+
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "renders/")] == ["renders/a.png"]
+
+
+def test_a_local_import_of_the_root_skips_the_cached_renders(server):
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "imported", "a.png"), (93, 10, 10))
+    _make_image(os.path.join(root, "imported", "a_oriented-v2.png"), (93, 20, 10))
+
+    commit_service.local_import_pictures(
+        server, os.path.join(root, "imported"), expected_pictures=1
+    )
+
+    assert [p.file_path for p in _managed(server, "imported/")] == ["imported/a.png"]
+
+
+def test_a_local_import_takes_a_render_name_with_no_picture_beside_it(server):
+    """An unversioned render suffix also ends ordinary names, so a file with
+    one is a render only beside the picture it renders."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "owners", "a.png"), (95, 10, 10))
+    _make_image(os.path.join(root, "owners", "a_oriented.png"), (95, 20, 10))
+    _make_image(os.path.join(root, "owners", "beach_oriented.png"), (95, 30, 10))
+
+    commit_service.local_import_pictures(
+        server, os.path.join(root, "owners"), expected_pictures=2
+    )
+
+    assert sorted(p.file_path for p in _managed(server, "owners/")) == [
+        "owners/a.png",
+        "owners/beach_oriented.png",
+    ]
+
+
+def test_a_render_named_file_in_a_reference_folder_is_indexed(server):
+    """Renders are cached in the library's own folder only, so in a reference
+    folder a file with a render's name is the owner's."""
+    folder_dir = os.path.join(os.path.dirname(server.vault.image_root), "refs")
+    path = _make_image(os.path.join(folder_dir, "b_watermarked.png"), (91, 10, 10))
+
+    def _add(session: Session):
+        folder = ReferenceFolder(folder=folder_dir, label="refs", status="active")
+        session.add(folder)
+        session.commit()
+        return folder.id
+
+    def _drop(session: Session):
+        session.exec(delete(Picture).where(Picture.reference_folder_id == folder_id))
+        session.exec(delete(ReferenceFolder).where(ReferenceFolder.id == folder_id))
+        session.commit()
+
+    folder_id = server.vault.db.run_task(_add)
+    try:
+        ReferenceFolderScanTask(
+            database=server.vault.db,
+            folder_id=folder_id,
+            folder_path=folder_dir,
+            resolved_path=folder_dir,
+        )._run_task()
+
+        indexed = server.vault.db.run_task(
+            lambda s: s.exec(
+                select(Picture.file_path).where(
+                    Picture.reference_folder_id == folder_id
+                )
+            ).all()
+        )
+    finally:
+        # The module shares one server, and its purge-sweep test needs every
+        # picture to be root-owned.
+        server.vault.db.run_task(_drop)
+    assert indexed == [path]
+
+
+def test_a_cached_render_indexed_as_a_picture_keeps_its_row(server):
+    """A row at a render's name is a picture: the scan skips only renders
+    nobody indexed, so the row and its tags stay."""
+    root = server.vault.image_root
+    _make_image(os.path.join(root, "kept", "c.png"), (92, 10, 10))
+    _make_image(os.path.join(root, "kept", "c_watermarked.png"), (92, 20, 10))
+    render_id = _insert_managed(
+        server, "kept/c_watermarked.png", pixel_sha="kept-render", size_bytes=1
+    )
+
+    _run_root_scan(server)
+
+    assert [p.file_path for p in _managed(server, "kept/")] == [
+        "kept/c_watermarked.png",
+        "kept/c.png",
+    ]
+    assert _managed(server, "kept/")[0].id == render_id
+
+
+def test_a_picture_renamed_to_a_render_name_keeps_its_row(server):
+    root = server.vault.image_root
+    original = _make_image(os.path.join(root, "rnr", "a.png"), (94, 10, 10))
+    _run_root_scan(server)
+    (pic,) = _managed(server, "rnr/")
+    _tag(server, pic.id, "portrait")
+
+    os.rename(original, os.path.join(root, "rnr", "a_watermarked.png"))
+    result = _run_root_scan(server)
+
+    assert pic.id in result["moved_picture_ids"]
+    (after,) = _managed(server, "rnr/")
+    assert after.id == pic.id
+    assert after.file_path == "rnr/a_watermarked.png"
+    assert _tags(server, pic.id) == ["portrait"]
 
 
 def test_an_owner_move_in_a_laid_out_root_is_queued_for_review(server):
@@ -389,6 +787,25 @@ def test_rows_under_a_folder_the_scan_never_entered_are_kept(server):
 
     for relative, picture_id in kept.items():
         assert [p.id for p in _managed(server, relative)] == [picture_id], relative
+
+
+def test_a_link_in_the_root_whose_target_is_outside_is_indexed_as_before(
+    server, tmp_path
+):
+    """The owner's own on-disk links are indexed, as on HEAD: a link inside the
+    library folder whose target is elsewhere is a picture of this folder."""
+    root = server.vault.image_root
+    outside = _make_image(str(tmp_path / "elsewhere" / "private.png"), (1, 2, 3))
+    link_dir = os.path.join(root, "fs4-link")
+    _make_image(os.path.join(link_dir, "ordinary.png"), (10, 20, 30))
+    os.symlink(outside, os.path.join(link_dir, "linked.png"))
+    try:
+        _run_root_scan(server)
+        indexed = sorted(p.file_path for p in _managed(server, "fs4-link/"))
+    finally:
+        shutil.rmtree(link_dir, ignore_errors=True)
+
+    assert indexed == ["fs4-link/linked.png", "fs4-link/ordinary.png"]
 
 
 def test_a_gif_in_the_root_is_indexed_and_kept(server):

@@ -10,7 +10,9 @@ every picture, and covers the documented tricky cases.
 import json
 
 import pytest
-from sqlalchemy import event
+from fastapi import HTTPException
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import event, func, or_
 from sqlalchemy.pool import NullPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -24,7 +26,7 @@ from pixlstash.db_models import (  # noqa: F401
     Tag,
     TagPrediction,
 )
-from pixlstash.utils.query.predicate_filter import PredicateFilter
+from pixlstash.utils.query.predicate_filter import PredicateFilter, is_truthy_flag
 
 
 @pytest.fixture
@@ -169,6 +171,19 @@ def test_score_range(session):
     _assert_matches_agrees(session, flt, {mid.id})
 
 
+def test_a_score_bound_past_64_bits_filters_without_overflowing(session):
+    """The routes take any integer, but SQLite's INTEGER is 64-bit."""
+    low = _add_picture(session, file_path="a.jpg", score=1)
+    high = _add_picture(session, file_path="b.jpg", score=9)
+
+    _assert_matches_agrees(session, PredicateFilter(min_score=2**63), set())
+    _assert_matches_agrees(
+        session,
+        PredicateFilter(min_score=-(2**63) - 1, max_score=2**63),
+        {low.id, high.id},
+    )
+
+
 def test_unscored_covers_null_and_zero(session):
     """Never-rated is both states, because both are reachable in production.
 
@@ -183,6 +198,27 @@ def test_unscored_covers_null_and_zero(session):
 
     flt = PredicateFilter(unscored=True)
     _assert_matches_agrees(session, flt, {never.id, cleared.id})
+
+
+@pytest.mark.parametrize("count_only", [False, True])
+@pytest.mark.parametrize("grid", [False, True])
+def test_unscored_uses_partial_index(session, count_only, grid):
+    # Keep bound parameters as the driver sees them. Inlining them for EXPLAIN
+    # can make a partial index look usable when the actual query cannot use it.
+    flt = PredicateFilter(unscored=True, include_unimported=grid)
+    if count_only:
+        stmt = flt.apply(select(func.count(Picture.id)))
+    else:
+        stmt = flt.apply(select(Picture.id)).order_by(
+            Picture.created_at.desc(), Picture.id.desc()
+        )
+    if grid:
+        stmt = stmt.where(or_(Picture.stack_id.is_(None), Picture.stack_position == 0))
+    conn = session.connection()
+    compiled = stmt.compile(dialect=conn.dialect)
+    params = tuple(compiled.params[key] for key in compiled.positiontup)
+    plan = conn.exec_driver_sql(f"EXPLAIN QUERY PLAN {compiled}", params).all()
+    assert any("ix_picture_unscored" in row[3] for row in plan), plan
 
 
 def test_unscored_off_by_default_filters_nothing(session):
@@ -366,6 +402,29 @@ def test_confidence_below(session):
 
     flt = PredicateFilter(tags_confidence_below_filter=["sunset:0.5"])
     _assert_matches_agrees(session, flt, {a.id})
+
+
+@pytest.mark.parametrize(
+    ("field", "entry"),
+    [
+        ("tags_confidence_above_filter", "sunset"),
+        ("tags_confidence_above_filter", "0.5"),
+        ("tags_confidence_below_filter", "sunset:high"),
+        ("tags_confidence_above_filter", "sunset:nan"),
+        ("tags_confidence_above_filter", "sunset:-0.1"),
+        ("tags_confidence_below_filter", "sunset:inf"),
+        ("tags_confidence_below_filter", "sunset:1.5"),
+    ],
+)
+def test_a_malformed_confidence_entry_is_a_422(field, entry):
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter(**{field: [entry]}).apply(select(Picture.id))
+    assert caught.value.status_code == 422
+
+
+def test_a_confidence_of_1_is_kept():
+    """The range is inclusive at the top, as 0 is at the bottom."""
+    PredicateFilter(tags_confidence_below_filter=["sunset:1"]).apply(select(Picture.id))
 
 
 # --------------------------------------------------------------------------- #
@@ -597,6 +656,22 @@ def test_file_path_prefix_subtree_matches_an_underscore_literally(session):
     _assert_matches_agrees(session, flt, {inside.id})
 
 
+def test_file_path_prefix_with_the_subtree_suffix_takes_sub_folders(session):
+    # The Folders tree's click (#3830): a root-relative folder and everything
+    # below it, even on the children-only default every listing uses.
+    direct = _add_picture(session, file_path="Aphrodite/a.jpg")
+    nested = _add_picture(session, file_path="Aphrodite/10_anime/b.jpg")
+    # A row written by older code on Windows, `\` between its levels.
+    windows = _add_picture(session, file_path="Aphrodite\\10_anime\\w\\e.jpg")
+    _add_picture(session, file_path="Aphrodite2/c.jpg")  # sibling prefix excluded
+    _add_picture(session, file_path="d.jpg")
+
+    flt = PredicateFilter(file_path_prefix="Aphrodite/**")
+    _assert_matches_agrees(session, flt, {direct.id, nested.id, windows.id})
+    flt = PredicateFilter(file_path_prefix="Aphrodite/10_anime/**")
+    _assert_matches_agrees(session, flt, {nested.id, windows.id})
+
+
 def test_import_source_folder(session):
     a = _add_picture(session, file_path="a.jpg", import_source_folder="/inbox")
     _add_picture(session, file_path="b.jpg", import_source_folder="/elsewhere")
@@ -678,6 +753,16 @@ def test_from_query_params_full_vocabulary():
     assert flt.file_path_prefix_children_only is True
 
 
+@pytest.mark.parametrize(
+    "item", [("tag_confidence_above", "sunset"), ("tag_confidence_below", "sunset:2")]
+)
+def test_from_query_params_refuses_a_malformed_tag_confidence(item):
+    """Refused here, not by an export task that has already started."""
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter.from_query_params(_FakeRequest([item]))
+    assert caught.value.status_code == 422
+
+
 def test_from_query_params_empty_leaves_defaults():
     flt = PredicateFilter.from_query_params(_FakeRequest([]))
     assert flt.format is None
@@ -691,12 +776,44 @@ def test_from_query_params_empty_leaves_defaults():
 
 @pytest.mark.parametrize(
     "raw,expected",
-    [("1", True), ("true", True), ("True", True), ("0", False), ("false", False)],
+    [
+        ("1", True),
+        ("true", True),
+        ("True", True),
+        ("t", True),
+        ("y", True),
+        ("0", False),
+        ("false", False),
+    ],
 )
 def test_from_query_params_unscored_flag_spellings(raw, expected):
     """``unscored=1`` is the contract; ``0``/``false`` must not switch it on."""
     flt = PredicateFilter.from_query_params(_FakeRequest([("unscored", raw)]))
     assert flt.unscored is expected
+
+
+@pytest.mark.parametrize("raw", ["", "maybe"])
+def test_from_query_params_refuses_a_flag_no_declared_bool_accepts(raw):
+    with pytest.raises(HTTPException) as caught:
+        PredicateFilter.from_query_params(_FakeRequest([("unscored", raw)]))
+    assert caught.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["1", "0", "TRUE", "false", "t", "f", "Y", "n", "yes", "no", "on", "off"]
+    + ["", " 1", "true ", "maybe", "2"],
+)
+def test_a_flag_reads_as_a_declared_bool_reads_it(raw):
+    """The spellings a route's declared ``bool`` takes, and no others."""
+    try:
+        declared = TypeAdapter(bool).validate_python(raw)
+    except ValidationError:
+        with pytest.raises(HTTPException) as caught:
+            is_truthy_flag(raw)
+        assert caught.value.status_code == 422
+    else:
+        assert is_truthy_flag(raw) is declared
 
 
 def test_from_query_params_children_only_override():
@@ -726,8 +843,6 @@ def test_from_query_params_malformed_score_raises_422_not_500(param):
     raised an unhandled ValueError and the route returned 500. It must raise an
     HTTPException with a 4xx status and a clear message instead.
     """
-    from fastapi import HTTPException
-
     req = _FakeRequest([(param, "abc")])
     with pytest.raises(HTTPException) as excinfo:
         PredicateFilter.from_query_params(req)

@@ -233,7 +233,7 @@
             v-else-if="tierMenuOpen"
             class="dq-tier-menu"
             :tiers="store.tierRows"
-            :group-count="store.openCount"
+            :group-count="store.reviewCount"
             :threshold="store.threshold"
             :min-threshold="store.bounds?.min_threshold ?? null"
             :max-threshold="store.bounds?.max_threshold ?? null"
@@ -550,6 +550,7 @@
           :decided-at="entry.group.decided_at || ''"
           :collapse-stacks="!store.showingDecided"
           :cover-id="store.coverIdFor(entry.group)"
+          :cursor-id="store.cursorIdFor(entry.group)"
           :excluded-ids="store.excludedFor(entry.group.signature)"
           :load-thumbnails="entry.loadThumbnails"
           :thumb-height="store.thumbHeight"
@@ -568,6 +569,7 @@
           @keep-separate="onKeepSeparate(entry.group)"
           @compare="onCompare(entry.index)"
           @set-cover="store.setCover(entry.group.signature, $event)"
+          @set-cursor="store.setCursor(entry.group.signature, $event)"
           @toggle-excluded="onToggleExcluded(entry.group, $event)"
           @clear-decision="onClearDecision(entry.group)"
           @toggle-expansion="onToggleExpansion(entry.group, $event)"
@@ -721,10 +723,13 @@
       @close="closeCompare"
       @set-cover="
         store.focusedGroup &&
-        store.setCover(store.focusedGroup.signature, $event)
+        (store.setCursor(store.focusedGroup.signature, $event),
+        store.setCover(store.focusedGroup.signature, $event))
       "
       @toggle-excluded="
-        store.focusedGroup && onToggleExcluded(store.focusedGroup, $event)
+        store.focusedGroup &&
+        (store.setCursor(store.focusedGroup.signature, $event),
+        onToggleExcluded(store.focusedGroup, $event))
       "
       @stack="onCompareStack"
       @keep-separate="onCompareKeepSeparate"
@@ -739,6 +744,7 @@
       :loading="autoStackLoading"
       :preview-failed="autoStackPreviewFailed"
       :busy="store.busy"
+      :progress="store.autoStackProgress"
       :queue-remaining="store.queueOnlyCount"
       @close="autoStackOpen = false"
       @confirm="confirmAutoStack"
@@ -852,6 +858,13 @@ const ROW_CHROME_PX = 28;
  * and only buys back horizontal space.
  */
 const MIN_ROW_CONTENT_PX = 89;
+
+/**
+ * What the open queue's lanes add above and below the pictures: the lane
+ * label and its gap, the lane's padding and border, and the cursor rail's
+ * room. The Decided page draws no lanes.
+ */
+const LANE_CHROME_PX = 50;
 
 /**
  * What the queue says when `X` is refused at the stack floor.
@@ -1089,6 +1102,12 @@ const autoStackOpen = ref(false);
 const autoStackLoading = ref(false);
 const autoStackPreview = ref(null);
 const autoStackPreviewFailed = ref(false);
+/**
+ * Bumped per opening of the Auto-stack dialog, so a dry run asked for by an
+ * earlier opening never fills the one on screen: Stack runs over the scope the
+ * queue shows now, which the earlier dry run may not have described.
+ */
+let autoStackPreviewSeq = 0;
 const announcement = ref("");
 
 // Which thumbnails are currently flashing their lock chip, and on which row.
@@ -1205,7 +1224,7 @@ const headline = computed(() => {
   }
   return store.showingDecided
     ? `${store.total.toLocaleString()} decided ${store.total === 1 ? "group" : "groups"}`
-    : `${store.openCount.toLocaleString()} ${store.openCount === 1 ? "group" : "groups"} to review`;
+    : `${store.reviewCount.toLocaleString()} ${store.reviewCount === 1 ? "group" : "groups"} to review`;
 });
 
 // ── The Mixed stacks queue (design D5) ────────────────────────────────────
@@ -1346,7 +1365,8 @@ const mixedToggleTitle = computed(() => {
 
 /** The row pitch a given picture height implies, before anything is measured. */
 function estimatedPitch() {
-  return Math.max(store.thumbHeight, MIN_ROW_CONTENT_PX) + ROW_CHROME_PX;
+  const strip = store.thumbHeight + (store.showingDecided ? 0 : LANE_CHROME_PX);
+  return Math.max(strip, MIN_ROW_CONTENT_PX) + ROW_CHROME_PX;
 }
 
 /** The real row pitch, measured once two rows exist; the estimate until then. */
@@ -1787,9 +1807,10 @@ async function onStack(group) {
     const pictures = targets.reduce((n, g) => n + store.stackSizeFor(g), 0);
     const result = await store.stack(group);
     if (result?.failed) {
+      const because = serverReason(store.error);
       const sentence = result.uncertain
         ? `The server outcome became uncertain after ${result.completed} of ${result.requested} confirmed stacks. The queue was reloaded from the server before you retry.`
-        : `Stacked ${result.completed} of ${result.requested} groups. The remaining groups stayed in the queue.`;
+        : `Stacked ${result.completed} of ${result.requested} groups.${because} The remaining groups stayed in the queue.`;
       announcement.value = sentence;
       noticeStore.error(sentence);
       return;
@@ -1804,8 +1825,7 @@ async function onStack(group) {
     );
     const completed = targets.length - unresolved.length;
     if (completed > 0) {
-      const detail = serverDetail(store.error);
-      const because = detail ? ` ${detail}` : "";
+      const because = serverReason(store.error);
       const sentence = `Stacked ${completed} of ${targets.length} groups.${because} The remaining ${unresolved.length} ${unresolved.length === 1 ? "group is" : "groups are"} still selected, and one undo reverses the completed ${completed === 1 ? "stack" : "stacks"}.`;
       announcement.value = sentence;
       noticeStore.error(sentence);
@@ -1895,9 +1915,10 @@ async function onKeepSeparate(group) {
     return;
   }
   if (result.failed) {
+    const because = serverReason(store.error);
     const sentence = result.uncertain
       ? `The server outcome became uncertain after ${result.completed} of ${result.requested} confirmed decisions. The queue was reloaded from the server before you retry.`
-      : `Kept ${result.completed} of ${result.requested} groups separate. The remaining groups stayed selected in the queue.`;
+      : `Kept ${result.completed} of ${result.requested} groups separate.${because} The remaining groups stayed selected in the queue.`;
     announcement.value = sentence;
     noticeStore.error(sentence);
     return;
@@ -1933,8 +1954,9 @@ async function onClearDecision(group) {
     return;
   }
   if (cleared < signatures.length) {
+    const because = serverReason(store.error);
     noticeStore.error(
-      `Cleared ${cleared} of ${signatures.length} decisions; the rest kept theirs.`,
+      `Cleared ${cleared} of ${signatures.length} decisions; the rest kept theirs.${because}`,
     );
   }
   if (signatures.length > 1) {
@@ -1946,6 +1968,12 @@ async function onClearDecision(group) {
   announcement.value = returned
     ? "Decision cleared. The group is back in the review queue."
     : "Decision cleared. The group returns to the queue after the next scan.";
+}
+
+/** The server's reason as a sentence to follow another, or "". */
+function serverReason(err) {
+  const detail = serverDetail(err);
+  return detail ? ` ${detail}` : "";
 }
 
 /**
@@ -1968,8 +1996,7 @@ function reportVerdictFailure(what, err, group = null) {
     );
     return;
   }
-  const detail = serverDetail(err);
-  const because = detail ? ` ${detail}` : "";
+  const because = serverReason(err);
   announcement.value = `Could not ${what}.${because} The group is still in the queue, so nothing was lost.`;
   noticeStore.error(
     `Could not ${what}.${because} The group is still in the queue, so you can try again.`,
@@ -2576,10 +2603,15 @@ async function onKeepMixed(stack) {
 
 /** Open the bulk dialog on its dry run, so the preview is never stale. */
 async function openAutoStack() {
+  autoStackPreviewSeq += 1;
+  const seq = autoStackPreviewSeq;
   autoStackOpen.value = true;
   autoStackLoading.value = true;
   autoStackPreviewFailed.value = false;
   const preview = await store.previewAutoStack();
+  // The dialog was closed and opened again while this dry run was out, so
+  // the newer opening's own dry run owns the figures.
+  if (seq !== autoStackPreviewSeq) return;
   autoStackPreview.value = preview;
   // A failed dry run must not render as a confident row of zeroes: that reads
   // as "there is nothing to stack" when the truth is "nobody asked".
@@ -2587,10 +2619,17 @@ async function openAutoStack() {
   autoStackLoading.value = false;
 }
 
-async function confirmAutoStack() {
-  const result = await store.runAutoStack();
+async function confirmAutoStack(total) {
+  const result = await store.runAutoStack({ total: Number(total) || 0 });
   autoStackOpen.value = false;
-  if (result?.batch_id) {
+  if (result?.interrupted) {
+    const made = Number(result.groups ?? 0).toLocaleString();
+    const because = serverReason(store.error);
+    announcement.value = `Created ${made} stacks before an error stopped the run.${because} Undo reverses them in one step.`;
+    noticeStore.warning(
+      `Created ${made} stacks before an error stopped the run.${because} The rest stayed in the queue.`,
+    );
+  } else if (result?.batch_id) {
     const made = Number(result.groups ?? 0).toLocaleString();
     announcement.value = `Created ${made} stacks. Undo reverses the whole run in one step.`;
     // One unstackable group never aborts the run, so a partial result has to be
@@ -3034,18 +3073,19 @@ defineExpose({ windowedGroups, tierLabel });
   gap: var(--space-3);
   /* The shell's top band. The GRID toolbar (`.selection-bar-overlay` in
      Toolbar.vue) is the point of truth for the band's box recipe, and this
-     bar copies it exactly: `height: 36px` + `box-sizing: border-box` (the
-     1px bottom border sits INSIDE the 36) + zero vertical padding, with
+     bar copies it exactly: `height: var(--toolbar-height)` (36px at Medium) +
+     `box-sizing: border-box` (the 1px bottom border sits INSIDE it) + zero
+     vertical padding, with
      `align-items: center` doing the vertical work. The previous recipe here
      (`min-height: 36px` + `var(--space-2)` vertical padding, content-box)
      rendered 41px once the 32px app-wide tail buttons landed - the bars
      visibly stepped. Guardrail: Toolbar.test.js asserts both bars carry the
      same recipe. This is NOT `--bar-height` (48px): that token is the design
      manual's target for the band, and unifying the shipped 34/36/40/48/56
-     onto it (or tokenising the shipped 36) is the open, UI/UX-gated
+     onto it is the open, UI/UX-gated
      reconciliation item in visual-language.md §5 - a bar that jumped there
      alone would just be drift in the other direction. */
-  height: 36px;
+  height: var(--toolbar-height);
   box-sizing: border-box;
   /* Split inset, each side anchored to what it must align WITH. RIGHT is
      --space-3, the grid bar's inset: the app-wide tail ([sep][Undo][Global])

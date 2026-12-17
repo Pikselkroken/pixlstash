@@ -53,6 +53,7 @@ import importlib
 import json
 import os
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Union
 
@@ -67,6 +68,7 @@ from pixlstash.db_models import (
     Operation,
     Picture,
     PictureProjectMember,
+    PictureSet,
     PictureSetMember,
     PictureStack,
     Tag,
@@ -84,7 +86,11 @@ from pixlstash.services.layout_move_service import (
     restore_location,
     rollback_applied_moves,
 )
-from pixlstash.services.set_lock_service import enforce_pictures_not_locked
+from pixlstash.services.set_lock_service import (
+    enforce_pictures_not_locked,
+    enforce_set_not_locked,
+    locked_set_ids,
+)
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
@@ -97,6 +103,7 @@ from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.service.label_ledger import MANUAL_MODEL_VERSION, UNKNOWN
 from pixlstash.utils.service.smart_score_invalidation import (
     InteractiveRescoreRegistry,
+    invalidate_on_anchor_change,
     invalidate_on_anomaly_change,
 )
 from pixlstash.utils.service.picture_stats import clear_stats_cache
@@ -718,6 +725,62 @@ def record_operation_in_session(
     )
 
 
+def _latest_undoable(session: Session) -> Optional[Operation]:
+    """The newest applied undoable operation, or ``None`` when there is none."""
+    return session.exec(
+        select(Operation)
+        .where(Operation.status == STATUS_APPLIED)
+        .where(Operation.undoable.is_(True))
+        .order_by(Operation.id.desc())
+        .limit(1)
+    ).first()
+
+
+def enforce_batch_is_latest(session: Session, batch_id: Optional[str]) -> None:
+    """Refuse to add to a batch once another change is newer than it.
+
+    Undo takes a batch only while it is whole at the top of the applied history
+    (:func:`_enforce_latest_undo_unit`). A gesture sent as several requests
+    shares one batch id, so a request arriving after another undoable change
+    would split the batch around that change and leave neither undoable. A
+    batch with no applied rows yet is new and always accepted.
+
+    Args:
+        session: Pre-opened DB session, inside the writer task about to record.
+        batch_id: The batch the new row would join, or ``None``.
+
+    Raises:
+        HTTPException: ``409`` when the batch has applied rows but the newest
+            applied undoable operation is not one of them.
+    """
+    if batch_id is None:
+        return
+    latest = _latest_undoable(session)
+    if latest is None or latest.batch_id == batch_id:
+        return
+    joined = session.exec(
+        select(Operation.id)
+        .where(Operation.batch_id == batch_id)
+        .where(Operation.status == STATUS_APPLIED)
+        .where(Operation.undoable.is_(True))
+        .limit(1)
+    ).first()
+    if joined is None:
+        return
+    logger.info(
+        "operation_log: refused to add to batch %s; operation %s is newer",
+        batch_id,
+        latest.id,
+    )
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "Another change was saved while this action was running, so it "
+            "stopped here; what it already did can still be undone"
+        ),
+    )
+
+
 def _append_operation_row(
     session: Session,
     *,
@@ -738,7 +801,12 @@ def _append_operation_row(
 
     Shared by the picture-diff recorder and :func:`record_payload_operation_in_session`,
     so a non-picture operation invalidates redo exactly as a picture one does.
+
+    Raises:
+        HTTPException: ``409`` from :func:`enforce_batch_is_latest`.
     """
+    if undoable:
+        enforce_batch_is_latest(session, batch_id)
     # A new operation invalidates the redo stack: anything previously undone can
     # no longer be replayed onto a history that has moved on. The rows stay -
     # this is an append-only audit log - only their status marker advances.
@@ -892,6 +960,11 @@ def run_recorded_metadata_task(
             )
 
         try:
+            # Before ``work``: a callback may change files (a rotate turns the
+            # original), and the rollback after a refused append restores only
+            # the database.
+            if undoable:
+                enforce_batch_is_latest(session, batch_id)
             ids = _normalize_ids(picture_ids)
             if resolve_picture_ids is not None:
                 ids = _normalize_ids([*ids, *(resolve_picture_ids(session) or ())])
@@ -1275,6 +1348,9 @@ def _rotate_picture_boxes(
             if not box or len(box) != 4:
                 continue
             row.bbox = transform([int(value) for value in box])
+            # The detailer's box turns with it, so it is not detected again.
+            if model is Face and row.detail_bbox and len(row.detail_bbox) == 4:
+                row.detail_bbox = transform([int(v) for v in row.detail_bbox])
             session.add(row)
 
 
@@ -1584,11 +1660,12 @@ def apply_state_in_session(
 ) -> list[int]:
     """Write a recorded metadata state back onto its pictures.
 
-    A locked picture set is a hard freeze on its members' label data; undo/redo
-    must not become the one write path that walks around it. The guard runs here,
-    at the single sink every restore goes through, and covers every facet. The
-    purged-target guard (:func:`_enforce_scrapheap_targets_exist`) sits beside it
-    on the same fail-closed contract.
+    A locked picture set is a hard freeze on its members' label data and on its
+    membership; undo/redo must not become the one write path that walks around
+    it. The guards run here, at the single sink every restore goes through, and
+    cover every facet. The purged-target guard
+    (:func:`_enforce_scrapheap_targets_exist`) sits beside them on the same
+    fail-closed contract.
 
     **Derived data is re-derived, not restored.** ``Picture.anomaly_tag_uncertainty``
     is recomputed from the restored rows and the cached ``smart_score`` is dropped
@@ -1623,23 +1700,47 @@ def apply_state_in_session(
         The picture ids actually written.
 
     Raises:
-        HTTPException: ``423`` when a locked picture set freezes any target;
+        HTTPException: ``423`` when a locked picture set freezes any target or
+            the state would add a picture to, or take one out of, a locked set;
             ``410`` when a scrapheap target has since been permanently purged.
     """
     enforce_pictures_not_locked(session, [int(pid) for pid in (state or {})], action)
     _enforce_scrapheap_targets_exist(session, state, action)
     label_ids = _label_bearing_ids(state)
     touched: list[int] = []
+    # The picture guard sees only the sets a target is in now: a picture taken
+    # out of a set before the set was locked is in none of them.
+    changed_set_ids: set[int] = set()
+    for picture_id_raw, facets in (state or {}).items():
+        set_ids = (facets or {}).get(FACET_SETS)
+        if set_ids is None or session.get(Picture, int(picture_id_raw)) is None:
+            continue
+        current = session.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == int(picture_id_raw)
+            )
+        ).all()
+        changed_set_ids |= {int(sid) for sid in set_ids} ^ {int(sid) for sid in current}
+    for set_id in sorted(locked_set_ids(session, changed_set_ids)):
+        enforce_set_not_locked(session, session.get(PictureSet, set_id), action)
     # The dispatch loop stays inside this function on purpose: the lock guard
     # above is what makes every sink below safe, and extracting the loop would
     # move those sinks into a helper the locked-set guardrail can no longer see
     # as guarded (tests/test_architecture_guardrails.py, guardrail 7).
-    with invalidate_on_anomaly_change(
-        session,
-        label_ids,
-        context=action,
-        registry=registry,
-        origin_client_id=origin_client_id,
+    # A restored rating resets smart scores when it moves the scorer's anchor
+    # lists, exactly as the forward rating write does (#2875).
+    restores_a_rating = any(FACET_SCORE in (f or {}) for f in (state or {}).values())
+    with (
+        invalidate_on_anomaly_change(
+            session,
+            label_ids,
+            context=action,
+            registry=registry,
+            origin_client_id=origin_client_id,
+        ),
+        invalidate_on_anchor_change(session, context=action)
+        if restores_a_rating
+        else nullcontext(),
     ):
         for picture_id_raw, facets in (state or {}).items():
             picture_id = int(picture_id_raw)
@@ -2139,6 +2240,10 @@ def _emit(
             updated_fields.insert(0, "orientation")
     for event in events:
         _notify(event, updated, "updated", updated_fields)
+    # A card's set tabs read `set_ids`, which is listing-only like
+    # `stack_count` below, so a set change is named in an event of its own.
+    if FACET_SETS in facets:
+        _notify(EventType.CHANGED_PICTURES, updated, "updated", ["set_ids"])
     _notify(EventType.CHANGED_PICTURES, scrapheaped, "removed")
     _notify(EventType.CHANGED_PICTURES, restored, "restored")
     _notify(EventType.CHANGED_PICTURES, stack_siblings, "updated", ["stack_count"])
@@ -2160,12 +2265,7 @@ def _select_undo_target(session: Session, operation_id: Optional[int]) -> Operat
             )
         _enforce_latest_undo_unit(session, operation)
         return operation
-    operation = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-    ).first()
+    operation = _latest_undoable(session)
     if operation is None:
         raise OperationLogError("Nothing to undo")
     _enforce_latest_undo_unit(session, operation)
@@ -2179,12 +2279,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
     applied history. Otherwise restoring an older member can overwrite a newer,
     unrelated mutation while leaving that newer operation marked applied.
     """
-    latest = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-    ).first()
+    latest = _latest_undoable(session)
     if latest is None:
         raise OperationLogError("Nothing to undo")
 
@@ -2220,6 +2315,7 @@ def _enforce_latest_undo_unit(session: Session, operation: Operation) -> None:
             )
         )
         .order_by(Operation.id.desc())
+        .limit(1)
     ).first()
     if latest.batch_id != operation.batch_id or conflict is not None:
         blocker = conflict or latest
@@ -2318,6 +2414,24 @@ def undo_batch_in_session(
     return [serialize(member) for member in members], touched, sorted(facets), lifecycle
 
 
+def _next_redo_in_session(session: Session) -> Optional[Operation]:
+    """The operation Redo replays next: the one undone most recently.
+
+    Undo walks history newest-first and recording anything new supersedes every
+    undone row (:func:`_append_operation_row`), so the undone rows are always one
+    contiguous suffix of history and the most recently undone is the OLDEST of
+    them. Replaying a newer one first would lay its after-state over a history
+    that has not reached it, and the older redo after it would roll that back
+    while both rows read applied.
+    """
+    return session.exec(
+        select(Operation)
+        .where(Operation.status == STATUS_UNDONE)
+        .order_by(Operation.id.asc())
+        .limit(1)
+    ).first()
+
+
 def redo_in_session(
     session: Session,
     registry: Optional[InteractiveRescoreRegistry] = None,
@@ -2325,11 +2439,7 @@ def redo_in_session(
     image_root: Optional[str] = None,
 ) -> tuple[list[dict], list[int], list[str], dict[str, list[int]]]:
     """Re-apply the most recently undone operation (and its whole batch)."""
-    operation = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_UNDONE)
-        .order_by(Operation.id.desc())
-    ).first()
+    operation = _next_redo_in_session(session)
     if operation is None:
         raise OperationLogError("Nothing to redo")
     members = _batch_members_in_session(session, operation, STATUS_UNDONE)
@@ -2381,17 +2491,8 @@ def list_operations_in_session(
 
 def undo_state_in_session(session: Session) -> dict:
     """What the Ctrl+Z / Ctrl+Shift+Z affordances should show right now."""
-    next_undo = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_APPLIED)
-        .where(Operation.undoable.is_(True))
-        .order_by(Operation.id.desc())
-    ).first()
-    next_redo = session.exec(
-        select(Operation)
-        .where(Operation.status == STATUS_UNDONE)
-        .order_by(Operation.id.desc())
-    ).first()
+    next_undo = _latest_undoable(session)
+    next_redo = _next_redo_in_session(session)
     return {
         "can_undo": next_undo is not None,
         "can_redo": next_redo is not None,

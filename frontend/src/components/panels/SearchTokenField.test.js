@@ -8,10 +8,14 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 
+const { resetHandlers } = vi.hoisted(() => ({ resetHandlers: new Set() }));
 vi.mock("../../utils/apiClient", () => ({
   API_BASE_URL: "/api/v1",
   isReadOnly: ref(false),
-  onSessionReset: () => () => {},
+  onSessionReset: (handler) => {
+    resetHandlers.add(handler);
+    return () => resetHandlers.delete(handler);
+  },
   newOperationBatchId: () => "cli-test",
 }));
 vi.mock("../../api/config", () => ({ patchUserConfig: vi.fn() }));
@@ -65,6 +69,7 @@ let wrapper;
 let clock = 0;
 
 beforeEach(() => {
+  resetHandlers.clear();
   setActivePinia(createPinia());
   vi.mocked(listTags).mockResolvedValue(VOCABULARY);
   vi.mocked(listComfyuiModels).mockResolvedValue([
@@ -181,6 +186,68 @@ describe("SearchTokenField", () => {
     expect(search.searchQuery).toBe("look");
     expect(useFilterStore().tagFilter).toEqual([]);
     expect(wrapper.find("input.stf-input").exists()).toBe(false);
+  });
+
+  it("leaves an input method's Enter and Escape to it", async () => {
+    await mountField();
+    await type("look");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("Enter", init);
+      await press("Escape", init);
+    }
+    expect(useSearchStore().searchQuery).toBe("");
+    expect(wrapper.find(".stf-drop").exists()).toBe(true);
+  });
+
+  it("leaves an input method's Tab to it", async () => {
+    await mountField();
+    await type("look");
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("Tab", init);
+      expect(useFilterStore().tagFilter).toEqual([]);
+    }
+    expect(useSearchStore().searchInput).toBe("look");
+  });
+
+  it("leaves the arrows of a composition to the input method", async () => {
+    await mountField();
+    await type("look");
+    const active = () => wrapper.find(".stf-row--active").text();
+    const first = active();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      const down = await press("ArrowDown", init);
+      expect(active()).toBe(first);
+      expect(down.defaultPrevented).toBe(false);
+    }
+    await press("ArrowDown");
+    const second = active();
+    expect(second).not.toBe(first);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("ArrowUp", init);
+      expect(active()).toBe(second);
+    }
+    await press("ArrowUp");
+    expect(active()).toBe(first);
+  });
+
+  // `searchInput` waits for a composition to end, so during the first one the
+  // field reads empty: these are the keys that act on tokens only then.
+  it("never takes a token on a composition's Backspace or Shift+←, though the field reads empty", async () => {
+    await mountField();
+    const filters = useFilterStore();
+    filters.tagFilter = ["rain"];
+    await flushPromises();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await press("Backspace", init);
+      expect(filters.tagFilter).toEqual(["rain"]);
+      await press("ArrowLeft", { shiftKey: true, ...init });
+      expect(wrapper.findAll(".stf-token--selected")).toHaveLength(0);
+    }
+
+    await press("ArrowLeft", { shiftKey: true });
+    expect(wrapper.findAll(".stf-token--selected")).toHaveLength(1);
+    await press("Backspace");
+    expect(filters.tagFilter).toEqual([]);
   });
 
   it("Tab on the highlighted tag adds a Has filter and clears the text", async () => {
@@ -424,5 +491,122 @@ describe("SearchTokenField", () => {
     expect(useFilterStore().tagFilter).toEqual([]);
     expect(wrapper.find("input.stf-input").exists()).toBe(true);
     expect(wrapper.find("button.stf-clear").exists()).toBe(false);
+  });
+
+  it("picks a colour from the swatch row, as a token at the shared amount", async () => {
+    await mountField();
+    const filters = useFilterStore();
+    const blue = () => wrapper.find('[data-swatch="blue"]');
+    await blue().trigger("click");
+    expect(filters.colourFilter).toEqual(["blue"]);
+    expect(blue().attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find(".stf-token").text()).toContain("blue ≥10%");
+
+    const slider = wrapper.find('.csp input[type="range"]');
+    slider.element.value = "25";
+    await slider.trigger("input");
+    // The thumb moving is a draft; the grid's filter lands on release.
+    expect(filters.colourAmountFilter).toBe(10);
+    await slider.trigger("change");
+    expect(filters.colourAmountFilter).toBe(25);
+    expect(wrapper.find(".stf-token").text()).toContain("blue ≥25%");
+
+    await blue().trigger("click");
+    expect(filters.colourFilter).toEqual([]);
+    expect(wrapper.find(".stf-token").exists()).toBe(false);
+  });
+
+  it("picks the swatch a colour sampled from the screen counts toward", async () => {
+    window.EyeDropper = class {
+      open() {
+        return Promise.resolve({ sRGBHex: "#1e90ff" });
+      }
+    };
+    try {
+      await mountField();
+      const filters = useFilterStore();
+      await wrapper.find('[data-testid="csp-eyedropper"]').trigger("click");
+      await flushPromises();
+      expect(filters.colourFilter).toEqual(["blue"]);
+      // Sampling it again does not take it back off.
+      await wrapper.find('[data-testid="csp-eyedropper"]').trigger("click");
+      await flushPromises();
+      expect(filters.colourFilter).toEqual(["blue"]);
+    } finally {
+      delete window.EyeDropper;
+    }
+  });
+
+  it("in the desktop app, samples the next click in the window", async () => {
+    const samplePixel = vi.fn().mockResolvedValue("#1e90ff");
+    window.pixlstashDesktop = { samplePixel };
+    const opened = vi.fn();
+    try {
+      await mountField();
+      const filters = useFilterStore();
+      document.body.addEventListener("click", opened);
+      await wrapper.find('[data-testid="csp-eyedropper"]').trigger("click");
+      const root = document.documentElement;
+      expect(root.classList.contains("colour-picking")).toBe(true);
+      // Other keys reach nothing while picking, and do not end it.
+      const pressed = vi.fn();
+      document.body.addEventListener("keydown", pressed);
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+      document.body.removeEventListener("keydown", pressed);
+      expect(pressed).not.toHaveBeenCalled();
+      expect(root.classList.contains("colour-picking")).toBe(true);
+
+      // Esc leaves picking without a colour.
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      await flushPromises();
+      expect(root.classList.contains("colour-picking")).toBe(false);
+      expect(filters.colourFilter).toEqual([]);
+
+      await wrapper.find('[data-testid="csp-eyedropper"]').trigger("click");
+      const at = { clientX: 40, clientY: 30, bubbles: true, button: 0 };
+      document.body.dispatchEvent(new MouseEvent("pointerdown", at));
+      document.body.dispatchEvent(new MouseEvent("click", at));
+      await flushPromises();
+      expect(samplePixel).toHaveBeenCalledWith(40, 30);
+      expect(opened).not.toHaveBeenCalled();
+      expect(root.classList.contains("colour-picking")).toBe(false);
+      expect(filters.colourFilter).toEqual(["blue"]);
+      // The sampled colour shows in its own well while Blue stays picked.
+      const well = wrapper.find('[data-testid="csp-sample"]');
+      expect(well.attributes("aria-label")).toBe(
+        "Picked #1e90ff · searches as Blue",
+      );
+      await wrapper.find('[data-swatch="blue"]').trigger("click");
+      expect(wrapper.find('[data-testid="csp-sample"]').exists()).toBe(false);
+    } finally {
+      document.body.removeEventListener("click", opened);
+      delete window.pixlstashDesktop;
+    }
+  });
+
+  it("offers no screen picker where the browser has none", async () => {
+    await mountField();
+    expect(wrapper.find('[data-testid="csp-eyedropper"]').exists()).toBe(false);
+  });
+});
+
+describe("SearchTokenField across a session change", () => {
+  it("suggests none of the previous session's tags", async () => {
+    await mountField();
+    await type("rai");
+    expect(optionTexts()[1]).toContain("310 pictures");
+    wrapper.unmount();
+
+    // Logout, login or a share link, within the 30 s the lists are kept.
+    for (const handler of resetHandlers) handler("test");
+    vi.mocked(listTags).mockResolvedValue([{ tag: "railway", count: 3 }]);
+    await mountField();
+    await type("rai");
+
+    const tags = optionTexts().slice(1).join(" | ");
+    expect(tags).toContain("railway");
+    expect(tags).not.toContain("310 pictures");
   });
 });

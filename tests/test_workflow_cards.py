@@ -1,8 +1,8 @@
 """The hub's workflow cards: the tables, the filing hook and the backfill (B2).
 
 The graph fixture is the one the identity rules were written against
-(``tests/test_workflow_identity.py``), so a card asserted here and a key
-asserted there cannot drift apart.
+(``tests/workflow_graphs.py``, which ``tests/test_workflow_identity.py`` also
+uses), so a card asserted here and a key asserted there cannot drift apart.
 """
 
 import json
@@ -71,7 +71,7 @@ from pixlstash.tasks.workflow_card_backfill_task import (
     FamilyReidentifyTask,
     WorkflowCardBackfillTask,
 )
-from tests.test_workflow_identity import _graph, _node, _seedvr2
+from tests.workflow_graphs import make_graph, make_node, seedvr2_upscale
 
 CARD_TABLES = (
     "workflow_variant",
@@ -151,7 +151,7 @@ def test_the_card_tables_land_in_the_hub(hub):
 
 def test_filing_a_graph_gives_it_a_card(hub):
     """The hook, where every caller files: no card is a caller's own omission."""
-    keys = record_api_graph(hub, _graph())
+    keys = record_api_graph(hub, make_graph())
 
     assert card_of(hub, keys.structural_hash) is not None
     cached = hub.fetchone(
@@ -172,9 +172,9 @@ def test_filing_a_graph_gives_it_a_card(hub):
 
 def test_a_character_lora_does_not_fork_the_card(hub):
     """The whole point of a card: one workflow, not one per LoRA."""
-    plain = record_api_graph(hub, _graph())
-    with_lora = record_api_graph(hub, _graph(loras=(CHARACTER_LORA,)))
-    second_lora = record_api_graph(hub, _graph(loras=(OTHER_CHARACTER_LORA,)))
+    plain = record_api_graph(hub, make_graph())
+    with_lora = record_api_graph(hub, make_graph(loras=(CHARACTER_LORA,)))
+    second_lora = record_api_graph(hub, make_graph(loras=(OTHER_CHARACTER_LORA,)))
 
     assert with_lora.structural_hash != second_lora.structural_hash
     assert card_of(hub, with_lora.structural_hash) == card_of(
@@ -188,8 +188,8 @@ def test_a_character_lora_does_not_fork_the_card(hub):
 
 
 def test_a_different_checkpoint_is_a_different_card(hub):
-    first = record_api_graph(hub, _graph())
-    second = record_api_graph(hub, _graph(ckpt="dreamshaper.safetensors"))
+    first = record_api_graph(hub, make_graph())
+    second = record_api_graph(hub, make_graph(ckpt="dreamshaper.safetensors"))
 
     assert first.topology_hash == second.topology_hash
     assert card_of(hub, first.structural_hash) != card_of(hub, second.structural_hash)
@@ -206,8 +206,8 @@ def test_a_speed_lora_forks_the_card(hub):
     every filing - silently re-keys cards the owner has named, pinned and
     stacked, which is the worse failure.
     """
-    speed = record_api_graph(hub, _graph(loras=(SPEED_LORA,)))
-    character = record_api_graph(hub, _graph(loras=(CHARACTER_LORA,)))
+    speed = record_api_graph(hub, make_graph(loras=(SPEED_LORA,)))
+    character = record_api_graph(hub, make_graph(loras=(CHARACTER_LORA,)))
 
     assert card_of(hub, speed.structural_hash) != card_of(
         hub, character.structural_hash
@@ -226,8 +226,8 @@ def test_a_mark_is_frozen_on_first_sight(hub):
     LoRA now joins the character card rather than forking one. See that test for
     why the freeze is worth the order dependence.
     """
-    character = record_api_graph(hub, _graph(loras=(CHARACTER_LORA,)))
-    speed = record_api_graph(hub, _graph(loras=(SPEED_LORA,)))
+    character = record_api_graph(hub, make_graph(loras=(CHARACTER_LORA,)))
+    speed = record_api_graph(hub, make_graph(loras=(SPEED_LORA,)))
 
     marks = [tuple(row) for row in hub.fetchall("SELECT mark FROM workflow_slot_mark")]
     assert marks == [(RECIPE,)]
@@ -246,7 +246,7 @@ def test_a_forgotten_model_name_leaves_no_readable_copy(hub):
     speed LoRA, which is a classification and not the filename.
     """
     keys = record_api_graph(
-        hub, _graph(ckpt="test-private-name.safetensors", loras=(CHARACTER_LORA,))
+        hub, make_graph(ckpt="test-private-name.safetensors", loras=(CHARACTER_LORA,))
     )
     _legacy_file(hub, "portrait.json", keys.topology_hash, keys.structural_hash)
 
@@ -273,7 +273,7 @@ def test_a_slot_whose_name_was_forgotten_is_not_guessed_at(hub):
     guessed at. Precision beats recall: a wrong ``structural`` splits the card
     per LoRA, which is the failure the card exists to prevent.
     """
-    keys = record_api_graph(hub, _graph(loras=(SPEED_LORA,)))
+    keys = record_api_graph(hub, make_graph(loras=(SPEED_LORA,)))
     forget_asset_names(hub, SPEED_LORA)
     with hub.transaction() as conn:
         conn.execute("DELETE FROM workflow_slot_mark")
@@ -298,9 +298,9 @@ def test_the_backfill_keys_what_was_filed_before_it_and_runs_twice_the_same(hub)
     :func:`test_replacing_a_file_moves_it_to_the_new_card` owns it.
     """
     filed = [
-        record_api_graph(hub, _graph()),
-        record_api_graph(hub, _graph(ckpt="dreamshaper.safetensors")),
-        record_api_graph(hub, _graph(loras=(CHARACTER_LORA,), upscale=True)),
+        record_api_graph(hub, make_graph()),
+        record_api_graph(hub, make_graph(ckpt="dreamshaper.safetensors")),
+        record_api_graph(hub, make_graph(loras=(CHARACTER_LORA,), upscale=True)),
     ]
     wipe = (
         "DELETE FROM workflow_variant",
@@ -343,7 +343,7 @@ def test_a_superseded_key_rule_re_queues_the_variants_it_keyed(hub):
     hand them back, and the derivation has to rewrite them rather than read the
     stale card and return it.
     """
-    keys = record_api_graph(hub, _graph())
+    keys = record_api_graph(hub, make_graph())
     with hub.transaction() as conn:
         conn.execute(
             "UPDATE workflow_variant SET workflow_key = 'stale', key_version = 'v0'"
@@ -367,7 +367,7 @@ def test_a_superseded_core_rule_re_queues_the_topologies_it_cached(hub):
     the finder hand it back on every sweep forever, and would report a grouping
     under a rule this build does not apply.
     """
-    record_api_graph(hub, _graph())
+    record_api_graph(hub, make_graph())
     with hub.transaction() as conn:
         conn.execute(
             "UPDATE workflow_topology_core SET core_hash = 'stale', core_version = 'v0'"
@@ -394,8 +394,8 @@ def test_the_cache_records_what_post_processing_a_topology_carries(hub):
     every grid read; `workflow_type` and `core_hash` are cached on this row for
     exactly that reason, so this belongs beside them.
     """
-    plain = record_api_graph(hub, _graph())
-    fancy = record_api_graph(hub, _graph(upscale=True, face_detailer=True))
+    plain = record_api_graph(hub, make_graph())
+    fancy = record_api_graph(hub, make_graph(upscale=True, face_detailer=True))
 
     def specials_of(topology_hash):
         return hub.fetchone(
@@ -426,7 +426,7 @@ def test_a_topology_cached_before_the_specials_column_is_re_derived(hub):
     re-derives on the column rather than on a bumped `CORE_VERSION`, which
     would blank the grid while the pass ran.
     """
-    keys = record_api_graph(hub, _graph(face_detailer=True))
+    keys = record_api_graph(hub, make_graph(face_detailer=True))
     with hub.transaction() as conn:
         conn.execute("UPDATE workflow_topology_core SET specials = NULL")
     before = hub.fetchone("SELECT * FROM workflow_topology_core")
@@ -460,7 +460,7 @@ def test_a_topology_cached_before_the_traits_column_is_re_derived(hub, monkeypat
     """#1722's column fills the way `specials` did: re-queued on NULL, written
     by the same UPDATE, without re-running the refinement or moving the row's
     stack key."""
-    record_api_graph(hub, _graph())
+    record_api_graph(hub, make_graph())
     written = hub.fetchone("SELECT traits FROM workflow_topology_core")["traits"]
     # A fresh pass writes it; the plain graph's typed negative is its trait.
     assert written == "negative_prompt"
@@ -490,8 +490,8 @@ def test_data_step_20_re_reads_a_seedvr2_topology(tmp_path, monkeypatch):
     """A SeedVR2 graph cached before it was an upscale (#1939) is re-read by
     the specials pass, type included, and a graph without it is left alone."""
     hub = HubDatabase(str(tmp_path / "hub.db"))
-    seedvr2 = record_api_graph(hub, _seedvr2())
-    plain = record_api_graph(hub, _graph())
+    seedvr2 = record_api_graph(hub, seedvr2_upscale())
+    plain = record_api_graph(hub, make_graph())
     with hub.transaction() as conn:
         # As the build before wrote it.
         conn.execute(
@@ -539,7 +539,7 @@ def test_filling_specials_alone_does_not_rerun_the_refinement(hub, monkeypatch):
     Asserted by making `core_hash` fail: if the specials-only path calls it at
     all, this test raises rather than quietly costing more.
     """
-    record_api_graph(hub, _graph(face_detailer=True))
+    record_api_graph(hub, make_graph(face_detailer=True))
     with hub.transaction() as conn:
         conn.execute("UPDATE workflow_topology_core SET specials = NULL")
 
@@ -572,7 +572,7 @@ def test_a_core_row_restamped_under_another_rule_is_not_updated_by_this_branch(h
     immediately before the UPDATE. Without the guard the UPDATE lands, and this
     build's taxonomy is filed as the other rule's answer.
     """
-    keys = record_api_graph(hub, _graph(face_detailer=True))
+    keys = record_api_graph(hub, make_graph(face_detailer=True))
     with hub.transaction() as conn:
         conn.execute(
             "UPDATE workflow_topology_core SET specials = NULL, core_version = 'v0'"
@@ -615,7 +615,7 @@ def test_flipping_the_lora_strip_is_a_new_core_rule(hub):
     assert workflow_cards.STRIP_LORAS_FOR_STACKS is True
     assert "stripped" in workflow_cards.CORE_RULE_VERSION
 
-    record_api_graph(hub, _graph(loras=(CHARACTER_LORA,)))
+    record_api_graph(hub, make_graph(loras=(CHARACTER_LORA,)))
     stamped = hub.fetchone("SELECT core_version FROM workflow_topology_core")
     assert stamped["core_version"] == workflow_cards.CORE_RULE_VERSION
     assert stamped["core_version"] != CORE_VERSION
@@ -627,10 +627,10 @@ def test_the_grouping_the_owner_gate_reads(hub, caplog):
     Reported through the finder's own drain callback, which is the caller the
     owner gate actually reads - once per drain rather than once per batch.
     """
-    record_api_graph(hub, _graph())
-    record_api_graph(hub, _graph(ckpt="dreamshaper.safetensors"))
-    record_api_graph(hub, _graph(preview=True))
-    record_api_graph(hub, _graph(img2img=True))
+    record_api_graph(hub, make_graph())
+    record_api_graph(hub, make_graph(ckpt="dreamshaper.safetensors"))
+    record_api_graph(hub, make_graph(preview=True))
+    record_api_graph(hub, make_graph(img2img=True))
 
     grouping = workflow_cards.card_grouping(hub)
     assert grouping["variants"] == 4
@@ -698,7 +698,7 @@ def test_only_an_error_that_will_not_pass_retires_a_batch(hub):
     variants until the next restart - which is what this finder's model, the
     checkpoint hasher, does, because ITS retry is 24 GB of reading.
     """
-    keys = record_api_graph(hub, _graph())
+    keys = record_api_graph(hub, make_graph())
     with hub.transaction() as conn:
         conn.execute("DELETE FROM workflow_variant")
     finder = WorkflowCardBackfillFinder(hub=hub)
@@ -833,8 +833,8 @@ def test_a_replaced_model_keeps_the_card_and_its_pictures(hub):
     one filed afterwards lands there on its own, and undoing the fix sends both
     back to a card of their own - the original's pictures never move.
     """
-    old = record_api_graph(hub, _graph(ckpt="test-model-fp8.safetensors"))
-    early = record_api_graph(hub, _graph(ckpt="test-model-bf16.safetensors"))
+    old = record_api_graph(hub, make_graph(ckpt="test-model-fp8.safetensors"))
+    early = record_api_graph(hub, make_graph(ckpt="test-model-bf16.safetensors"))
     card = card_of(hub, old.structural_hash)
     apart = card_of(hub, early.structural_hash)
     assert apart != card
@@ -861,12 +861,12 @@ def test_a_replaced_model_keeps_the_card_and_its_pictures(hub):
         )
     ]
     later = record_api_graph(
-        hub, _graph(ckpt="test-model-bf16.safetensors", preview=False, extra=None)
+        hub, make_graph(ckpt="test-model-bf16.safetensors", preview=False, extra=None)
     )
     assert later.structural_hash == early.structural_hash
     # A second run of the replacement with a different graph value spelling
     # still files on the card: the key reads the file, not its folder.
-    folder = record_api_graph(hub, _graph(ckpt="sdxl/test-model-bf16.safetensors"))
+    folder = record_api_graph(hub, make_graph(ckpt="sdxl/test-model-bf16.safetensors"))
     assert card_of(hub, folder.structural_hash) == card
 
     set_model_fix(
@@ -891,8 +891,8 @@ def test_a_merge_carries_a_family_move_only_when_every_card_moved(hub, winner_mo
     its target. Only the losing one moved: a recipe from the card that stayed
     lands on the same key, so the key holds no move and nothing is re-filed.
     """
-    old = record_api_graph(hub, _graph(ckpt="test-model-fp8.safetensors"))
-    early = record_api_graph(hub, _graph(ckpt="test-model-bf16.safetensors"))
+    old = record_api_graph(hub, make_graph(ckpt="test-model-fp8.safetensors"))
+    early = record_api_graph(hub, make_graph(ckpt="test-model-bf16.safetensors"))
     card = card_of(hub, old.structural_hash)
     apart = card_of(hub, early.structural_hash)
     left, went = "auto:" + "a" * 64, "auto:" + "b" * 64
@@ -958,11 +958,11 @@ def test_a_fix_targets_checkpoint_slots_across_the_whole_topology(hub):
     missing = "test-model-fp8.safetensors"
 
     def with_vae(ckpt, vae):
-        return _graph(
+        return make_graph(
             ckpt=ckpt,
             extra={
-                "8": _node("VAELoader", vae_name=vae),
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "8": make_node("VAELoader", vae_name=vae),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
             },
         )
 
@@ -985,21 +985,21 @@ def test_a_vae_naming_the_replaced_file_does_not_flag_its_pictures(hub):
     replaced = "test-model-fp8.safetensors"
     fixed = record_api_graph(
         hub,
-        _graph(
+        make_graph(
             ckpt=replaced,
             extra={
-                "8": _node("VAELoader", vae_name="test-vae-a.safetensors"),
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "8": make_node("VAELoader", vae_name="test-vae-a.safetensors"),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
             },
         ),
     )
     vae_only = record_api_graph(
         hub,
-        _graph(
+        make_graph(
             ckpt="test-other.safetensors",
             extra={
-                "8": _node("VAELoader", vae_name=replaced),
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "8": make_node("VAELoader", vae_name=replaced),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
             },
         ),
     )
@@ -1024,11 +1024,11 @@ def test_a_vae_naming_the_replaced_file_does_not_flag_its_pictures(hub):
 
 
 def _with_vae(ckpt, vae):
-    return _graph(
+    return make_graph(
         ckpt=ckpt,
         extra={
-            "8": _node("VAELoader", vae_name=vae),
-            "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+            "8": make_node("VAELoader", vae_name=vae),
+            "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
         },
     )
 
@@ -1091,17 +1091,17 @@ def test_a_swapped_in_pixlstash_loader_keeps_the_card(hub):
     digest = "ab" * 32
 
     def with_vae(vae_node):
-        return _graph(
+        return make_graph(
             loras=(SPEED_LORA,),
             extra={
                 "8": vae_node,
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
             },
         )
 
-    original = with_vae(_node("VAELoader", vae_name=missing))
+    original = with_vae(make_node("VAELoader", vae_name=missing))
     old = record_api_graph(hub, original)
-    plain = record_api_graph(hub, with_vae(_node("VAELoader", vae_name=now)))
+    plain = record_api_graph(hub, with_vae(make_node("VAELoader", vae_name=now)))
     card = card_of(hub, old.structural_hash)
     set_model_fix(
         hub,
@@ -1114,7 +1114,7 @@ def test_a_swapped_in_pixlstash_loader_keeps_the_card(hub):
     )
     assert card_of(hub, plain.structural_hash) == card
 
-    swapped = with_vae(_node("PixlStashVAELoader", vae_sha256=digest))
+    swapped = with_vae(make_node("PixlStashVAELoader", vae_sha256=digest))
     swapped_topology, swaps = loader_swaps(
         original, swapped, {"8": {"vae_sha256": ("vae_name", now)}}
     )
@@ -1126,7 +1126,7 @@ def test_a_swapped_in_pixlstash_loader_keeps_the_card(hub):
     # topology is filed, whose cache would hide a lookup there.
     assert ran.structural_hash not in workflow_cards.unidentified_variants(hub, 100)
     by_hand = record_api_graph(
-        hub, with_vae(_node("PixlStashVAELoader", vae_sha256="cd" * 32))
+        hub, with_vae(make_node("PixlStashVAELoader", vae_sha256="cd" * 32))
     )
 
     assert card_of(hub, ran.structural_hash) == card
@@ -1160,12 +1160,14 @@ def test_an_unswap_matches_exactly_the_files_the_swap_recorded():
     x, z = "11" * 32, "22" * 32
 
     def with_clip(node):
-        return _graph(extra={"8": node, "9": _node("CLIPTextEncode", clip=["8", 0])})
+        return make_graph(
+            extra={"8": node, "9": make_node("CLIPTextEncode", clip=["8", 0])}
+        )
 
     original = with_clip(
-        _node("CLIPLoader", clip_name="test-t5-fp8.safetensors", type="flux")
+        make_node("CLIPLoader", clip_name="test-t5-fp8.safetensors", type="flux")
     )
-    one = with_clip(_node("PixlStashCLIPLoader", clip_sha256=x, type="flux"))
+    one = with_clip(make_node("PixlStashCLIPLoader", clip_sha256=x, type="flux"))
     topology, swaps = loader_swaps(
         original, one, {"8": {"clip_sha256": ("clip_name", "test-t5.safetensors")}}
     )
@@ -1174,7 +1176,7 @@ def test_an_unswap_matches_exactly_the_files_the_swap_recorded():
     assert restored["8"]["class_type"] == "CLIPLoader"
 
     two = with_clip(
-        _node("PixlStashCLIPLoader", clip_sha256=x, clip_sha256_2=z, type="flux")
+        make_node("PixlStashCLIPLoader", clip_sha256=x, clip_sha256_2=z, type="flux")
     )
     assert unswapped(structural_document(two), swaps)[0] is None
     # The same swap recorded from another loader class: which one it was is a
@@ -1188,22 +1190,22 @@ def test_an_unswap_puts_back_all_of_a_runs_swapped_loaders_or_none():
     x, y = "11" * 32, "22" * 32
 
     def graph(vae, clip):
-        return _graph(
+        return make_graph(
             extra={
                 "7": clip,
-                "9": _node("CLIPTextEncode", clip=["7", 0]),
+                "9": make_node("CLIPTextEncode", clip=["7", 0]),
                 "8": vae,
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
             }
         )
 
     original = graph(
-        _node("VAELoader", vae_name="test-vae-fp8.safetensors"),
-        _node("CLIPLoader", clip_name="test-t5-fp8.safetensors", type="flux"),
+        make_node("VAELoader", vae_name="test-vae-fp8.safetensors"),
+        make_node("CLIPLoader", clip_name="test-t5-fp8.safetensors", type="flux"),
     )
     both = graph(
-        _node("PixlStashVAELoader", vae_sha256=x),
-        _node("PixlStashCLIPLoader", clip_sha256=y, type="flux"),
+        make_node("PixlStashVAELoader", vae_sha256=x),
+        make_node("PixlStashCLIPLoader", clip_sha256=y, type="flux"),
     )
     _topology, swaps = loader_swaps(
         original,
@@ -1215,8 +1217,8 @@ def test_an_unswap_puts_back_all_of_a_runs_swapped_loaders_or_none():
     )
     assert unswapped(structural_document(both), swaps)[0] == topology_hash(original)
     one = graph(
-        _node("PixlStashVAELoader", vae_sha256=x),
-        _node("PixlStashCLIPLoader", clip_sha256="33" * 32, type="flux"),
+        make_node("PixlStashVAELoader", vae_sha256=x),
+        make_node("PixlStashCLIPLoader", clip_sha256="33" * 32, type="flux"),
     )
     assert unswapped(structural_document(one), swaps) == (
         None,
@@ -1229,14 +1231,14 @@ def test_a_text_encoder_fix_names_encoder_slots_and_never_a_vision_one(hub):
     missing = "test-t5-fp8.safetensors"
     keys = record_api_graph(
         hub,
-        _graph(
+        make_graph(
             extra={
-                "8": _node(
+                "8": make_node(
                     "DualCLIPLoader",
                     clip_name1="test-clip-l.safetensors",
                     clip_name2=missing,
                 ),
-                "9": _node("CLIPVisionLoader", clip_name=missing),
+                "9": make_node("CLIPVisionLoader", clip_name=missing),
             }
         ),
     )
@@ -1261,14 +1263,14 @@ def test_a_vision_encoder_of_a_replaced_text_encoders_name_is_not_flagged(hub):
     missing = "test-t5-fp8.safetensors"
 
     def encoders(text, vision):
-        return _graph(
+        return make_graph(
             extra={
-                "8": _node(
+                "8": make_node(
                     "DualCLIPLoader",
                     clip_name1="test-clip-l.safetensors",
                     clip_name2=text,
                 ),
-                "9": _node("CLIPVisionLoader", clip_name=vision),
+                "9": make_node("CLIPVisionLoader", clip_name=vision),
             }
         )
 
@@ -1317,8 +1319,8 @@ def test_a_hub_made_before_the_slot_kind_reads_its_fixes_as_checkpoints(tmp_path
 
 def test_the_fixed_card_keeps_its_own_name_whoever_has_more_pictures(hub):
     """The owner is fixing THIS card, not folding it into the replacement's."""
-    old = record_api_graph(hub, _graph(ckpt="test-model-fp8.safetensors"))
-    new = record_api_graph(hub, _graph(ckpt="test-model-bf16.safetensors"))
+    old = record_api_graph(hub, make_graph(ckpt="test-model-fp8.safetensors"))
+    new = record_api_graph(hub, make_graph(ckpt="test-model-bf16.safetensors"))
     card = card_of(hub, old.structural_hash)
     other = card_of(hub, new.structural_hash)
     # The card tables have no route writer since #1623; a model fix still
@@ -1349,7 +1351,7 @@ def test_the_fixed_card_keeps_its_own_name_whoever_has_more_pictures(hub):
 
 
 def test_forgetting_a_replaced_model_forgets_the_replacement(hub):
-    keys = record_api_graph(hub, _graph(ckpt="test-private-name.safetensors"))
+    keys = record_api_graph(hub, make_graph(ckpt="test-private-name.safetensors"))
     set_model_fix(
         hub,
         keys.topology_hash,
@@ -1366,7 +1368,7 @@ def test_forgetting_a_replaced_model_forgets_the_replacement(hub):
 
 def test_forgetting_model_ghosts_forgets_their_replacements(hub):
     """Settings › Recovery's purge: a replaced model is a ghost by definition."""
-    keys = record_api_graph(hub, _graph(ckpt="test-private-name.safetensors"))
+    keys = record_api_graph(hub, make_graph(ckpt="test-private-name.safetensors"))
     set_model_fix(
         hub,
         keys.topology_hash,
@@ -1382,8 +1384,8 @@ def test_forgetting_model_ghosts_forgets_their_replacements(hub):
 
 
 def test_covers_made_with_the_replaced_model_are_flagged_and_go_last(hub):
-    old = record_api_graph(hub, _graph(ckpt="test-model-fp8.safetensors"))
-    new = record_api_graph(hub, _graph(ckpt="test-model-bf16.safetensors"))
+    old = record_api_graph(hub, make_graph(ckpt="test-model-fp8.safetensors"))
+    new = record_api_graph(hub, make_graph(ckpt="test-model-bf16.safetensors"))
     set_model_fix(
         hub,
         old.topology_hash,
@@ -1425,8 +1427,8 @@ def test_covers_made_with_the_replaced_model_are_flagged_and_go_last(hub):
 
 
 def _file_run(hub, *, strength=None, steps=20, **graph_options):
-    """File one run of ``_graph(...)`` into a library; return its keys."""
-    graph = _graph(**graph_options)
+    """File one run of ``make_graph(...)`` into a library; return its keys."""
+    graph = make_graph(**graph_options)
     graph["5"]["inputs"]["steps"] = steps
     if strength is not None:
         graph["L0"]["inputs"]["strength_model"] = strength
@@ -1573,9 +1575,9 @@ def test_a_latent_sized_by_a_resolution_selector_offers_its_size(
     On an empty latent, or with none in the graph on the image-to-video node
     that sizes its own (#1833).
     """
-    graph = _graph()
+    graph = make_graph()
     graph["4"]["class_type"] = sized
-    graph["49"] = _node(
+    graph["49"] = make_node(
         "ResolutionSelector",
         aspect_ratio="16:9 (Widescreen)",
         megapixels=1.0,
@@ -1593,8 +1595,8 @@ def test_a_shelf_loader_s_default_model_names_the_file_its_id_names(hub, monkeyp
     """`filename` stays the id a run writes back; `shelf_filename` is the file
     (#1721), and an id the shelf lost says so rather than being a number."""
     model_id = _shelf_model(hub, "flux-2-klein-9b.safetensors", "Flux.2", "f" * 64)
-    graph = _graph()
-    graph["1"] = _node("PixlStashCheckpointLoader", checkpoint_id=str(model_id))
+    graph = make_graph()
+    graph["1"] = make_node("PixlStashCheckpointLoader", checkpoint_id=str(model_id))
     runs = [record_api_graph(hub, graph, library_uuid="test-library")]
 
     _, recipe = _defaults(hub, monkeypatch, runs)
@@ -1747,7 +1749,9 @@ def test_a_manual_workflow_is_its_own_record_and_never_an_automatic_ones(hub):
     """
     runs = _four_runs(hub)
     auto = workflow_of_variant(hub, runs[0].structural_hash)
-    manual = create_manual_workflow(hub, "Mine", _graph(ckpt="a.safetensors"), "import")
+    manual = create_manual_workflow(
+        hub, "Mine", make_graph(ckpt="a.safetensors"), "import"
+    )
     assert re.fullmatch(r"manual:[0-9a-f]{32}", manual)
 
     by_id = {entry.workflow_id: entry for entry in workflow_index(hub)}
@@ -1761,7 +1765,7 @@ def test_a_manual_workflow_is_its_own_record_and_never_an_automatic_ones(hub):
     (card,) = [card for card in card_index(hub) if card.manual]
     assert (card.workflow_key, card.topology_hash) == (manual, manual)
     assert (card.imported, card.variants) == (True, [])
-    assert manual_document(hub, manual) == _graph(ckpt="a.safetensors")
+    assert manual_document(hub, manual) == make_graph(ckpt="a.safetensors")
 
     with hub.transaction() as conn:
         conn.execute(
@@ -1796,8 +1800,8 @@ def test_a_manual_workflow_is_its_own_record_and_never_an_automatic_ones(hub):
 
 def test_a_pulled_manual_workflow_is_imported_like_any_other(hub):
     """One-offs are workflows known from pictures alone, so a pull is imported."""
-    pulled = create_manual_workflow(hub, "p", _graph(), "pull")
-    dropped = create_manual_workflow(hub, "d", _graph(), "inbox")
+    pulled = create_manual_workflow(hub, "p", make_graph(), "pull")
+    dropped = create_manual_workflow(hub, "d", make_graph(), "inbox")
     imported = {c.workflow_key: c.imported for c in card_index(hub) if c.manual}
     assert imported == {pulled: True, dropped: True}
 
@@ -1807,7 +1811,7 @@ def test_a_manual_default_recipe_is_its_own_graph_by_its_own_slot_labels(
 ):
     """Never a `core:` address: nothing keyed on the core can reach it."""
     _four_runs(hub)
-    graph = _graph(ckpt="a.safetensors", loras=("x.safetensors",))
+    graph = make_graph(ckpt="a.safetensors", loras=("x.safetensors",))
     graph["5"]["inputs"]["steps"] = 33
     manual = create_manual_workflow(hub, "Mine", graph, "import")
     monkeypatch.setattr(
@@ -1840,8 +1844,8 @@ def test_a_manual_default_recipe_is_its_own_graph_by_its_own_slot_labels(
 def _dead_branch() -> dict:
     """A second model loader and a LoRA on it that no node reads."""
     return {
-        "40": _node("UNETLoader", unet_name="old.safetensors"),
-        "41": _node(
+        "40": make_node("UNETLoader", unet_name="old.safetensors"),
+        "41": make_node(
             "LoraLoaderModelOnly",
             lora_name="dead.safetensors",
             strength_model=0.8,
@@ -1857,7 +1861,7 @@ def test_a_manual_default_recipe_leaves_out_a_lora_wired_into_nothing(hub, monke
     loader and its LoRA, read by nothing); the LoRA chain ignored it while the
     default recipe listed it, so Edit LoRAs could not remove what was shown.
     """
-    graph = _graph(loras=("x.safetensors",), extra=_dead_branch())
+    graph = make_graph(loras=("x.safetensors",), extra=_dead_branch())
     manual = create_manual_workflow(hub, "Leftover", graph, "clone")
     monkeypatch.setattr(
         workflow_card_service, "read_variant_picture_counts", lambda vault: {}
@@ -1909,30 +1913,30 @@ def test_a_swapped_run_votes_for_its_original_loader_s_file(hub, monkeypatch):
     missing, now = "test-vae-fp8.safetensors", "test-vae-bf16.safetensors"
 
     def with_vae(vae_node, steps=20):
-        graph = _graph(
+        graph = make_graph(
             extra={
                 "8": vae_node,
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
             },
         )
         graph["5"]["inputs"]["steps"] = steps
         return graph
 
-    original = with_vae(_node("VAELoader", vae_name=missing))
+    original = with_vae(make_node("VAELoader", vae_name=missing))
     old = record_api_graph(hub, original, library_uuid="test-library")
     plain = record_api_graph(
-        hub, with_vae(_node("VAELoader", vae_name=now)), library_uuid="test-library"
+        hub, with_vae(make_node("VAELoader", vae_name=now)), library_uuid="test-library"
     )
     swapped_topology, swaps = loader_swaps(
         original,
-        with_vae(_node("PixlStashVAELoader", vae_sha256="ab" * 32)),
+        with_vae(make_node("PixlStashVAELoader", vae_sha256="ab" * 32)),
         {"8": {"vae_sha256": ("vae_name", now)}},
     )
     record_loader_swaps(hub, swapped_topology, swaps)
     ran = [
         record_api_graph(
             hub,
-            with_vae(_node("PixlStashVAELoader", vae_sha256="ab" * 32), steps),
+            with_vae(make_node("PixlStashVAELoader", vae_sha256="ab" * 32), steps),
             library_uuid="test-library",
         )
         for steps in (21, 22)
@@ -1974,10 +1978,10 @@ def _workflow(hub, graph) -> str:
 
 def test_checkpoints_of_different_families_are_different_workflows(hub):
     """Qwen and Flux Krea share a topology and never a workflow."""
-    krea = _workflow(hub, _graph(ckpt="flux1-krea-dev.safetensors"))
-    assert _workflow(hub, _graph(ckpt="qwen_image_fp8.safetensors")) != krea
+    krea = _workflow(hub, make_graph(ckpt="flux1-krea-dev.safetensors"))
+    assert _workflow(hub, make_graph(ckpt="qwen_image_fp8.safetensors")) != krea
     # Two files of one family still combine.
-    assert _workflow(hub, _graph(ckpt="flux1-dev-fp8.safetensors")) == krea
+    assert _workflow(hub, make_graph(ckpt="flux1-dev-fp8.safetensors")) == krea
     rows = dict(
         hub.fetchall("SELECT structural_hash, families FROM workflow_variant_family")
     )
@@ -1985,9 +1989,11 @@ def test_checkpoints_of_different_families_are_different_workflows(hub):
 
 
 def test_a_unet_only_graph_reads_its_family_from_the_unet(hub):
-    unet = {"1": _node("UNETLoader", unet_name="flux1-krea-dev.safetensors")}
-    other = {"1": _node("UNETLoader", unet_name="qwen_image_fp8.safetensors")}
-    assert _workflow(hub, _graph(extra=unet)) != _workflow(hub, _graph(extra=other))
+    unet = {"1": make_node("UNETLoader", unet_name="flux1-krea-dev.safetensors")}
+    other = {"1": make_node("UNETLoader", unet_name="qwen_image_fp8.safetensors")}
+    assert _workflow(hub, make_graph(extra=unet)) != _workflow(
+        hub, make_graph(extra=other)
+    )
     assert set(
         dict(
             hub.fetchall(
@@ -1999,9 +2005,9 @@ def test_a_unet_only_graph_reads_its_family_from_the_unet(hub):
 
 def test_a_base_model_of_no_known_family_is_a_family_of_its_own(hub, caplog):
     caplog.set_level(logging.INFO)
-    first = _workflow(hub, _graph(ckpt="my-finetune.safetensors"))
-    assert _workflow(hub, _graph(ckpt="another-finetune.safetensors")) != first
-    assert _workflow(hub, _graph(ckpt="my-finetune.safetensors")) == first
+    first = _workflow(hub, make_graph(ckpt="my-finetune.safetensors"))
+    assert _workflow(hub, make_graph(ckpt="another-finetune.safetensors")) != first
+    assert _workflow(hub, make_graph(ckpt="my-finetune.safetensors")) == first
     families = {
         r[0] for r in hub.fetchall("SELECT families FROM workflow_variant_family")
     }
@@ -2013,14 +2019,14 @@ def test_a_base_model_of_no_known_family_is_a_family_of_its_own(hub, caplog):
 
 def _two_checkpoints(generate: str, refine: str) -> dict:
     """Generate on one checkpoint, refine on a second."""
-    return _graph(
+    return make_graph(
         ckpt=generate,
         extra={
-            "60": _node("CheckpointLoaderSimple", ckpt_name=refine),
-            "61": _node(
+            "60": make_node("CheckpointLoaderSimple", ckpt_name=refine),
+            "61": make_node(
                 "KSampler", model=["60", 0], positive=["2", 0], latent_image=["5", 0]
             ),
-            "6": _node("VAEDecode", samples=["61", 0], vae=["60", 2]),
+            "6": make_node("VAEDecode", samples=["61", 0], vae=["60", 2]),
         },
     )
 
@@ -2084,17 +2090,17 @@ def test_a_swapped_in_loader_of_a_repeated_widget_is_named_by_its_fix(hub):
     other = "test-vae-other.safetensors"
 
     def with_vaes(first):
-        return _graph(
+        return make_graph(
             extra={
                 "8": first,
-                "9": _node("VAELoader", vae_name=other),
-                "6": _node("VAEDecode", samples=["5", 0], vae=["8", 0]),
-                "62": _node("VAEDecode", samples=["5", 0], vae=["9", 0]),
-                "63": _node("PreviewImage", images=["62", 0]),
+                "9": make_node("VAELoader", vae_name=other),
+                "6": make_node("VAEDecode", samples=["5", 0], vae=["8", 0]),
+                "62": make_node("VAEDecode", samples=["5", 0], vae=["9", 0]),
+                "63": make_node("PreviewImage", images=["62", 0]),
             }
         )
 
-    original = with_vaes(_node("VAELoader", vae_name=missing))
+    original = with_vaes(make_node("VAELoader", vae_name=missing))
     old = record_api_graph(hub, original)
     set_model_fix(
         hub,
@@ -2105,7 +2111,7 @@ def test_a_swapped_in_loader_of_a_repeated_widget_is_named_by_its_fix(hub):
         {},
         kind="vae",
     )
-    swapped = with_vaes(_node("PixlStashVAELoader", vae_sha256="ab" * 32))
+    swapped = with_vaes(make_node("PixlStashVAELoader", vae_sha256="ab" * 32))
     swapped_topology, swaps = loader_swaps(
         original, swapped, {"8": {"vae_sha256": ("vae_name", now)}}
     )
@@ -2133,7 +2139,7 @@ def test_a_family_is_frozen_when_first_derived(hub):
     variant first seen after the shelf learned the file takes the shelf's.
     """
     keys = record_api_graph(
-        hub, _graph(ckpt="my-finetune.safetensors"), library_uuid="test-library"
+        hub, make_graph(ckpt="my-finetune.safetensors"), library_uuid="test-library"
     )
     before = workflow_of_variant(hub, keys.structural_hash)
     with hub.transaction() as conn:
@@ -2150,7 +2156,7 @@ def test_a_family_is_frozen_when_first_derived(hub):
         )
     record_identity(hub, keys.structural_hash)
     assert workflow_of_variant(hub, keys.structural_hash) == before
-    later = _workflow(hub, _graph(ckpt="my-finetune.safetensors", preview=True))
+    later = _workflow(hub, make_graph(ckpt="my-finetune.safetensors", preview=True))
     assert later != before
 
 
@@ -2177,9 +2183,11 @@ def test_a_shelf_loader_s_model_takes_its_family_from_the_shelf(hub):
     by_id = {
         model: record_api_graph(
             hub,
-            _graph(
+            make_graph(
                 extra={
-                    "1": _node("PixlStashCheckpointLoader", checkpoint_id=str(model))
+                    "1": make_node(
+                        "PixlStashCheckpointLoader", checkpoint_id=str(model)
+                    )
                 }
             ),
             library_uuid="test-library",
@@ -2189,7 +2197,9 @@ def test_a_shelf_loader_s_model_takes_its_family_from_the_shelf(hub):
     assert [_families(hub, keys) for keys in by_id.values()] == ["qwen", "flux1"]
     by_digest = record_api_graph(
         hub,
-        _graph(extra={"1": _node("CheckpointLoaderSimple", ckpt_sha256="b" * 10)}),
+        make_graph(
+            extra={"1": make_node("CheckpointLoaderSimple", ckpt_sha256="b" * 10)}
+        ),
         library_uuid="test-library",
     )
     assert _families(hub, by_digest) == "flux1"
@@ -2203,8 +2213,10 @@ def test_a_shelf_loader_s_model_takes_its_family_from_the_shelf(hub):
         ).lastrowid
     unidentified = record_api_graph(
         hub,
-        _graph(
-            extra={"1": _node("PixlStashCheckpointLoader", checkpoint_id=str(klein))}
+        make_graph(
+            extra={
+                "1": make_node("PixlStashCheckpointLoader", checkpoint_id=str(klein))
+            }
         ),
         library_uuid="test-library",
     )
@@ -2216,8 +2228,10 @@ def test_a_value_the_stored_document_lost_is_read_from_a_stored_run(hub):
     model = _shelf_model(hub, "house-model-c.safetensors", "Qwen-Image", "c" * 64)
     keys = record_api_graph(
         hub,
-        _graph(
-            extra={"1": _node("PixlStashCheckpointLoader", checkpoint_id=str(model))}
+        make_graph(
+            extra={
+                "1": make_node("PixlStashCheckpointLoader", checkpoint_id=str(model))
+            }
         ),
         library_uuid="test-library",
     )
@@ -2254,8 +2268,8 @@ def test_a_value_the_stored_document_lost_is_read_from_a_stored_run(hub):
 
 
 def _shelf_loader_graph(model_id, preview: bool = False) -> dict:
-    graph = _graph(preview=preview)
-    graph["1"] = _node("PixlStashCheckpointLoader", checkpoint_id=str(model_id))
+    graph = make_graph(preview=preview)
+    graph["1"] = make_node("PixlStashCheckpointLoader", checkpoint_id=str(model_id))
     return graph
 
 
@@ -2389,10 +2403,10 @@ def test_a_shelf_id_and_the_file_it_names_are_one_vote(hub):
     blank = record_api_graph(hub, _shelf_loader_graph(""), library_uuid="test-library")
     graphs = [
         _shelf_loader_graph(one),
-        _graph(ckpt="zzz-one.safetensors"),
-        _graph(ckpt="zzz-one.safetensors", preview=True),
-        _graph(ckpt="bbb-two.safetensors"),
-        _graph(ckpt="bbb-two.safetensors", preview=True),
+        make_graph(ckpt="zzz-one.safetensors"),
+        make_graph(ckpt="zzz-one.safetensors", preview=True),
+        make_graph(ckpt="bbb-two.safetensors"),
+        make_graph(ckpt="bbb-two.safetensors", preview=True),
     ]
     variants = [blank.structural_hash] + [
         record_api_graph(hub, g, library_uuid="test-library").structural_hash
@@ -2410,7 +2424,7 @@ def test_a_shelf_id_and_the_file_it_names_are_one_vote(hub):
 def test_a_retired_workflow_a_new_variant_lands_in_is_live_again(hub):
     """A family the shelf learned, then forgot (a checkpoint renamed back):
     the id comes back to life and leaves the retired list."""
-    first = _workflow(hub, _graph(ckpt="house-finetune.safetensors"))
+    first = _workflow(hub, make_graph(ckpt="house-finetune.safetensors"))
     with hub.transaction() as conn:
         conn.execute(
             "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
@@ -2418,7 +2432,8 @@ def test_a_retired_workflow_a_new_variant_lands_in_is_live_again(hub):
             (first, "auto:" + "f" * 64),
         )
     assert (
-        _workflow(hub, _graph(ckpt="house-finetune.safetensors", preview=True)) == first
+        _workflow(hub, make_graph(ckpt="house-finetune.safetensors", preview=True))
+        == first
     )
     assert (
         hub.fetchone(
@@ -2447,8 +2462,8 @@ def test_a_family_pass_that_retires_ids_tells_the_clients_where_they_went(hub):
 
     events = []
     vault = SimpleNamespace(notify=lambda kind, data: events.append((kind, data)))
-    known = _workflow(hub, _graph(ckpt="qwen_image_fp8.safetensors"))
-    unknown = _workflow(hub, _graph(ckpt="house-finetune-v8.safetensors"))
+    known = _workflow(hub, make_graph(ckpt="qwen_image_fp8.safetensors"))
+    unknown = _workflow(hub, make_graph(ckpt="house-finetune-v8.safetensors"))
     finder = WorkflowCardBackfillFinder(hub=hub, vault=vault)
     assert _family_pass(finder).result["moved"] == 0
     assert events == [], "a pass that moved nothing says nothing"
@@ -2470,7 +2485,7 @@ def test_a_family_pass_that_retires_ids_tells_the_clients_where_they_went(hub):
 
 def test_a_start_with_an_unchanged_shelf_runs_no_family_pass(hub):
     """The last pass's shelf signature is kept in the hub, not the process."""
-    _workflow(hub, _graph(ckpt="house-finetune-v9.safetensors"))
+    _workflow(hub, make_graph(ckpt="house-finetune-v9.safetensors"))
     assert isinstance(
         _family_pass(WorkflowCardBackfillFinder(hub=hub)), FamilyReidentifyTask
     )
@@ -2523,10 +2538,10 @@ def test_an_orphan_loader_the_core_pruned_adds_no_family(hub):
     """Families are read off the core, not the whole document (#1696)."""
     keys = record_api_graph(
         hub,
-        _graph(
+        make_graph(
             ckpt="flux1-krea-dev.safetensors",
             extra={
-                "98": _node(
+                "98": make_node(
                     "CheckpointLoaderSimple", ckpt_name="qwen_image_fp8.safetensors"
                 )
             },
@@ -2547,7 +2562,7 @@ def test_the_default_recipe_says_how_its_base_graph_upscales(hub, monkeypatch):
         "upscale": "Upscale model (4x_ultra)"
     }
 
-    manual = create_manual_workflow(hub, "Mine", _graph(upscale=True), "import")
+    manual = create_manual_workflow(hub, "Mine", make_graph(upscale=True), "import")
     recipe = workflow_card_service.workflow_defaults(
         hub, SimpleNamespace(library_uuid="test-library"), manual
     )

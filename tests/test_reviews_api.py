@@ -906,6 +906,42 @@ def test_preview_reports_scope_and_prev_reviewed(client, server):
     assert client.get(f"{API}/reviews/preview", params={"tag": " "}).status_code == 400
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_a_person_id_that_is_no_number_scopes_like_an_unknown_one(
+    client, server, person
+):
+    """The person scope turned each of these into a number, which was a 500."""
+    _make_pair(client, server)
+    answers = []
+    for character_id in (person, "987654321"):
+        scope = {"character_id": character_id}
+        answer = {}
+        for path, extra in (
+            ("/tag_suggestions", {}),
+            ("/tag_health", {}),
+            ("/reviews/preview", {"tag": TAG}),
+        ):
+            r = client.get(f"{API}{path}", params={**scope, **extra})
+            assert r.status_code == 200, (path, r.text)
+            answer[path] = r.json()
+        # A scoped tag health is computed for each request.
+        answer["/tag_health"].pop("computed_at")
+        r = client.post(
+            f"{API}/tag_suggestions/bulk-accept",
+            json={"tag": TAG, "dry_run": True, **scope},
+        )
+        assert r.status_code == 200, r.text
+        answer["bulk-accept"] = r.json()
+        r = client.post(f"{API}/reviews", json={"tag": TAG, **scope})
+        assert r.status_code == 200, r.text
+        answer["review"] = r.json()["stats"]
+        assert client.delete(f"{API}/reviews/{r.json()['id']}").status_code == 200
+        answers.append(answer)
+    assert answers[0] == answers[1]
+
+
 # ---------------------------------------------------------------------------
 # F4 (SKIPPED adopts, not prev_reviewed) / F9 (freeze-on-close + undo survives
 # re-parent) / F2 (soft-deleted card gone + unacceptable) / F5 (large-scope
@@ -1572,7 +1608,7 @@ def test_locking_a_set_after_the_scan_withdraws_its_cards(client, server):
     # The reported bug: the scan runs once at create time, so a set locked
     # afterwards left already-scanned rows being served as un-actionable cards.
     # Card serving must therefore filter at READ time, not rely on the scan.
-    a, b = _make_pair(client, server)
+    _, _ = _make_pair(client, server)
     rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
     rows = client.get(f"{API}/reviews/{rid}/suggestions").json()
     assert len(rows) == 1
@@ -1628,7 +1664,7 @@ def test_stack_sibling_of_a_locked_member_is_also_withheld(client, server):
     # Set membership is stack-atomic, so the write guards freeze a picture that
     # merely SHARES A STACK with a locked-set member. Candidate selection and
     # card serving must use the same rule or they hand out un-actionable cards.
-    a, b = _make_pair(client, server)
+    _, _ = _make_pair(client, server)
     rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
     suspect = client.get(f"{API}/reviews/{rid}/suggestions").json()[0]["picture_id"]
 
@@ -1660,8 +1696,8 @@ def test_stack_sibling_of_a_locked_member_is_also_withheld(client, server):
 def test_unlocked_picture_in_the_same_scope_is_still_served(client, server):
     # Over-blocking regression: locking ONE set must not withdraw cards for
     # pictures outside it. Two independent pairs, only one frozen.
-    a1, b1 = _make_pair(client, server, axis=0)
-    a2, b2 = _make_pair(client, server, axis=7)
+    _, _ = _make_pair(client, server, axis=0)
+    _, _ = _make_pair(client, server, axis=7)
     rid = client.post(f"{API}/reviews", json={"tag": TAG}).json()["id"]
     rows = client.get(f"{API}/reviews/{rid}/suggestions").json()
     assert len(rows) == 2

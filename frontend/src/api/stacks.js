@@ -21,7 +21,7 @@ function stacksUrl(path = "") {
  * Read one stack.
  * @param {number|string} id
  * @returns {Promise<Object>} the response body, whose `picture_ids` are the
- *   stack's members.
+ *   stack's live members in order (not its Scrapheap ones).
  */
 export async function getStack(id) {
   return unwrap(apiClient.get(stacksUrl(`/${id}`)));
@@ -76,6 +76,19 @@ export async function createStack(pictureIds) {
 export async function setStackOrder(id, pictureIds) {
   return unwrap(apiClient.patch(stacksUrl(`/${id}/order`), {
     picture_ids: pictureIds,
+  }));
+}
+
+/**
+ * Move one stack member to a 0-based position; 0 makes it the cover.
+ * @param {number|string} id - the stack.
+ * @param {number|string} pictureId
+ * @param {number} position
+ * @returns {Promise<Object>} `{stack_id, picture_ids}` in the new order.
+ */
+export async function setStackMemberPosition(id, pictureId, position) {
+  return unwrap(apiClient.patch(stacksUrl(`/${id}/members/${pictureId}`), {
+    position,
   }));
 }
 

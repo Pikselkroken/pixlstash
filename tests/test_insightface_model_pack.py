@@ -4,6 +4,7 @@ These tests never hit the network or load real models: ``FaceAnalysis`` and
 ``snapshot_download`` are mocked throughout.
 """
 
+import errno
 import os
 import time
 import types
@@ -20,6 +21,7 @@ from pixlstash.db_models.character import Character
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
 from pixlstash.event_types import EventType
+from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
 from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
 from pixlstash.tasks.face_model_refresh_task import FaceModelRefreshTask, _bbox_iou
@@ -27,6 +29,7 @@ from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 import pixlstash.utils.insightface_model_utils as model_utils
 from pixlstash.vault import Vault
 
@@ -628,7 +631,10 @@ def test_model_pack_set_on_written_faces_including_sentinel(tmp_path, monkeypatc
     assert all(f.model_pack == "auraface" for f in faces)
     # The no-face picture got a sentinel row (face_index == -1).
     assert any(f.face_index == -1 for f in by_pic.get(pic_none_id, []))
-    _ = pic_face_id  # used implicitly above
+    # The detected face keeps the face detailer's box: widened 1.25x about its
+    # centre, without the round-up, so Detail face need not detect again.
+    (found,) = by_pic[pic_face_id]
+    assert found.detail_bbox == [7.5, 7.5, 32.5, 32.5]
 
 
 # --------------------------------------------------------------------------- #
@@ -716,6 +722,7 @@ def test_refresh_updates_in_place_preserving_character(tmp_path):
         frame_index=0,
         face_index=0,
         bbox=[10, 10, 30, 30],
+        detail_bbox=[12.5, 12.5, 27.5, 27.5],
         features=np.ones(512, dtype="float32").tobytes(),
         model_pack="auraface",
     )
@@ -735,6 +742,7 @@ def test_refresh_updates_in_place_preserving_character(tmp_path):
     assert refreshed.model_pack == "auraface"
     assert refreshed.character_id == char_id
     assert refreshed.features == np.ones(512, dtype="float32").tobytes()
+    assert refreshed.detail_bbox == [12.5, 12.5, 27.5, 27.5]
 
 
 def test_refresh_handles_new_detection_and_removal(tmp_path):
@@ -1010,6 +1018,118 @@ def test_refresh_no_detection_preserves_manual_face(tmp_path):
     assert faces[0].bbox == [200, 200, 240, 240]
 
 
+def test_a_refresh_that_cannot_read_the_file_keeps_its_faces(tmp_path, monkeypatch):
+    """A file on an unplugged drive, or one in a folder that is there but that
+    cannot be opened, is not a picture with no faces: recording it as one would
+    delete its faces and the person on them. Both are held, so they cannot fill
+    the refresh's bounded window either."""
+    unplugged = str(tmp_path / "unplugged" / "p.jpg")
+    # A directory under a picture's name: its folder is there, but opening it
+    # fails on every platform.
+    unreadable = tmp_path / "reachable" / "q.jpg"
+    unreadable.mkdir(parents=True)
+    paths = [unplugged, str(unreadable)]
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            char = Character(name="Alice")
+            session.add(char)
+            pics = [Picture(file_path=path) for path in paths]
+            session.add_all(pics)
+            session.flush()
+            for pic in pics:
+                session.add(
+                    Face(
+                        picture_id=pic.id,
+                        frame_index=0,
+                        face_index=0,
+                        bbox=[10, 10, 30, 30],
+                        features=np.ones(512, dtype="float32").tobytes(),
+                        model_pack="buffalo_l",
+                        character_id=char.id,
+                    )
+                )
+            session.commit()
+            return [pic.id for pic in pics], char.id
+
+        pic_ids, char_id = vault.db.run_task(seed)
+        task = FaceModelRefreshTask(
+            vault.db,
+            _make_engine("auraface"),
+            [
+                types.SimpleNamespace(id=pid, file_path=path)
+                for pid, path in zip(pic_ids, paths)
+            ],
+        )
+        monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+        task._run_task()
+
+        for pic_id in pic_ids:
+            faces = vault.db.run_immediate_read_task(
+                lambda s: s.exec(select(Face).where(Face.picture_id == pic_id)).all()
+            )
+            assert [(f.character_id, f.model_pack) for f in faces] == [
+                (char_id, "buffalo_l")
+            ]
+            assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_refresh_that_runs_out_of_file_handles_does_not_hold_the_picture(
+    tmp_path, monkeypatch
+):
+    """EMFILE is the machine failing, not the file, so the picture is neither
+    held nor stripped of its faces."""
+    path = tmp_path / "a.jpg"
+    path.write_bytes(b"a")
+
+    def _no_handles(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    with Vault(image_root=str(tmp_path)) as vault:
+
+        def seed(session):
+            char = Character(name="Alice")
+            pic = Picture(file_path=str(path))
+            session.add(char)
+            session.add(pic)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=pic.id,
+                    frame_index=0,
+                    face_index=0,
+                    bbox=[10, 10, 30, 30],
+                    features=np.ones(512, dtype="float32").tobytes(),
+                    model_pack="buffalo_l",
+                    character_id=char.id,
+                )
+            )
+            session.commit()
+            return pic.id, char.id
+
+        pic_id, char_id = vault.db.run_task(seed)
+        task = FaceModelRefreshTask(
+            vault.db,
+            _make_engine("auraface"),
+            [types.SimpleNamespace(id=pic_id, file_path=str(path))],
+        )
+        monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
+        monkeypatch.setattr(
+            "pixlstash.utils.image_processing.image_utils.open",
+            _no_handles,
+            raising=False,
+        )
+        task._run_task()
+
+        faces = vault.db.run_immediate_read_task(
+            lambda s: s.exec(select(Face).where(Face.picture_id == pic_id)).all()
+        )
+        assert [(f.character_id, f.model_pack) for f in faces] == [
+            (char_id, "buffalo_l")
+        ]
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 # --------------------------------------------------------------------------- #
 # §5c - "Detect faces again" (redetect=True) never takes a person off a picture
 # --------------------------------------------------------------------------- #
@@ -1192,7 +1312,10 @@ def test_only_a_redetect_announces_its_faces(redetect):
     """The owner's redetect tells the grid its face boxes changed; the
     background pack sweep stays as quiet as it always was."""
     events = []
-    vault = types.SimpleNamespace(notify=lambda *args: events.append(args))
+    vault = types.SimpleNamespace(
+        notify=lambda *args: events.append(args),
+        likeness_rankings=LikenessRankingCache(),
+    )
     task = types.SimpleNamespace(
         type="FaceModelRefreshTask",
         status=TaskStatus.COMPLETED,
@@ -1250,6 +1373,7 @@ class _AsyncFakeDB:
         self.image_root = image_root
         self._commit_delay_s = commit_delay_s
         self._executor = ThreadPoolExecutor(max_workers=2)
+        self.unprocessable_images = UnprocessableImageRegistry()
 
     def submit_task(self, fn, *args, priority=None, **kwargs):
         def _work():

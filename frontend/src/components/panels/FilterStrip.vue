@@ -10,6 +10,12 @@
       <span v-for="chip in chips" :key="chip.key" class="filter-chip">
         <span class="filter-chip-text"
           ><span class="filter-chip-kind">{{ chip.kind }}</span>
+          <span
+            v-if="chip.swatch"
+            class="colour-mark filter-chip-swatch"
+            :style="{ '--swatch': chip.swatch.fill }"
+            aria-hidden="true"
+          ></span>
           {{ chip.value }}</span
         >
         <button
@@ -23,7 +29,27 @@
       </span>
     </div>
     <span class="filter-strip-tail">
-      <span class="filter-strip-count">{{ ofLabel }}</span>
+      <span class="filter-strip-count"
+        ><template v-if="countUnknown"
+          ><span aria-hidden="true">{{ UNKNOWN_FIGURE }}</span
+          ><span class="visually-hidden">unknown</span></template
+        >{{ ofLabel }}</span
+      >
+      <!-- Save these filters as a set that fills itself (#2148). -->
+      <button
+        v-if="onSaveSmartSet"
+        class="filter-strip-clear"
+        type="button"
+        data-testid="save-smart-set"
+        data-guide="filters-smart-sets.save-smart-set"
+        @click="onSaveSmartSet()"
+      >
+        Save as smart set…
+        <Tooltip
+          text="A set that fills itself with every picture these filters match, now and as the library changes"
+          activator="parent"
+        />
+      </button>
       <button
         class="filter-strip-clear"
         type="button"
@@ -59,6 +85,7 @@ import { useFilterCounts } from "../../composables/useFilterCounts";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useGridStore } from "../../stores/useGridStore";
 import { filterChips } from "../../utils/filterChips";
+import { UNKNOWN_FIGURE } from "../../utils/keepCoverOnly";
 import Tooltip from "../widgets/Tooltip.vue";
 
 const props = defineProps({
@@ -79,6 +106,9 @@ const props = defineProps({
   onClearAll: { type: Function, default: null },
   // Esc reaches Clear all: nothing selected and no search left to clear.
   ownsEscape: { type: Boolean, default: false },
+  // Save the view as a smart set (#2148). Null draws no button: the
+  // Workflows screen, a search, the Scrapheap, a share link.
+  onSaveSmartSet: { type: Function, default: null },
 });
 
 const store = useFilterStore();
@@ -94,9 +124,15 @@ const chips = computed(
 const { count } = useFilterCounts(() => props.countBaseQuery);
 const total = computed(() => (chips.value.length ? count("") : undefined));
 
+// Screen readers skip a bare dash or read it as punctuation, so the template
+// pairs the unknown count's dash with hidden text that says so.
+const countUnknown = computed(
+  () => props.ofLabel == null && gridStore.matchCount == null,
+);
+
 const ofLabel = computed(() => {
   if (props.ofLabel != null) return props.ofLabel;
-  const n = Number(gridStore.matchCount || 0).toLocaleString();
+  const n = countUnknown.value ? "" : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 
@@ -159,6 +195,9 @@ function clearAll() {
 }
 .filter-chip-text {
   padding-right: var(--space-1);
+}
+.filter-chip-swatch {
+  vertical-align: middle;
 }
 .filter-chip-kind {
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));

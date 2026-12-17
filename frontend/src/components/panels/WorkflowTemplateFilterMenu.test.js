@@ -55,6 +55,69 @@ describe("WorkflowTemplateFilterMenu", () => {
     wrapper.unmount();
   });
 
+  it("keeps Enter in a search that matches nothing from the menu", async () => {
+    // With no row under it the field is the menu's last control, where the
+    // menu reads Enter as "close".
+    const store = useWorkflowTemplatesStore();
+    store.templates = [
+      { key: "default/a", source: "builtin", categories: ["Image"] },
+    ];
+    const wrapper = mount(WorkflowTemplateFilterMenu, {
+      props: { open: true },
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+      attachTo: document.body,
+    });
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+    await wrapper.find('[data-kind="category"]').trigger("click");
+    await flushPromises();
+    const field = wrapper.find('[data-testid="wtf-sub-category"] input');
+    await field.setValue("nothing");
+    await field.trigger("keydown", { key: "Enter" });
+    expect(reached).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("leaves an input method's ↓ in the name and search fields to it", async () => {
+    const store = useWorkflowTemplatesStore();
+    store.templates = [
+      { key: "default/a", source: "builtin", categories: ["Image"] },
+    ];
+    const wrapper = mount(WorkflowTemplateFilterMenu, {
+      props: { open: true },
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+      attachTo: document.body,
+    });
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    const name = wrapper.find(
+      'input[aria-label="Filter templates by title, tag or model"]',
+    );
+    name.element.focus();
+    for (const init of composing) {
+      await name.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(document.activeElement).toBe(name.element);
+    }
+    await name.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      wrapper.find('[data-kind="category"]').element,
+    );
+
+    await wrapper.find('[data-kind="category"]').trigger("click");
+    await flushPromises();
+    const sub = wrapper.find('[data-testid="wtf-sub-category"]');
+    const field = sub.find("input");
+    field.element.focus();
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(document.activeElement).toBe(field.element);
+    }
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      sub.find('[data-testid="wtf-option"] input').element,
+    );
+    wrapper.unmount();
+  });
+
   it("draws the PixlStash mark on its own pack's row only", async () => {
     const store = useWorkflowTemplatesStore();
     store.templates = [

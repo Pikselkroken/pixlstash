@@ -23,20 +23,26 @@ from __future__ import annotations
 import datetime
 import os
 import shutil
+from collections.abc import Callable
 import time
 import uuid
 from io import BytesIO
 
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_directory
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import (
+    EXIF_WRITE_ERRORS,
+    exif_transposed,
+    png_text_after_turn,
+    readable_exif,
+)
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.service.export_utils import (
-    _safe_archive_stem,
+    safe_archive_stem,
     _unique_export_stem,
 )
 from pixlstash.utils.watermark import apply_watermark
@@ -101,9 +107,11 @@ def sweep_share_copies(
     cutoff = time.time() - max_age_seconds
     removed = 0
     for entry in entries:
-        if not _is_batch_name(entry.name) or entry.is_symlink() or not entry.is_dir():
+        if not _is_batch_name(entry.name):
             continue
         try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
             if entry.stat().st_mtime >= cutoff:
                 continue
             shutil.rmtree(entry.path)
@@ -124,6 +132,7 @@ def make_share_copies(
     file_names: str = FILE_NAMES_ORIGINAL,
     link_originals: bool = False,
     link_root: str | None = None,
+    resolve_source: Callable[[str | None], str | None],
 ) -> dict:
     """Write one share-ready copy of each picture into a new batch under *root*.
 
@@ -166,7 +175,7 @@ def make_share_copies(
     link_dirs = [os.path.join(link_root, batch)] if link_root else []
     link_dirs.append(directory)
     for pic in pictures:
-        source = ImageUtils.resolve_picture_path(image_root, pic.get("file_path"))
+        source = resolve_source(pic.get("file_path"))
         if not source or not os.path.isfile(source):
             skipped.append({"picture_id": pic["id"], "reason": "missing"})
             continue
@@ -241,7 +250,7 @@ def _copy_name(pic: dict, source: str, ext: str, file_names: str, claimed: dict)
     else:
         stem = os.path.splitext(os.path.basename(source))[0]
     # The extension is the copy's real format, never the stored name's.
-    return f"{_unique_export_stem(_safe_archive_stem(stem, fallback), claimed)}{ext}"
+    return f"{_unique_export_stem(safe_archive_stem(stem, fallback), claimed)}{ext}"
 
 
 def _copy_one(
@@ -334,12 +343,18 @@ def _finish(entry: dict, directory: str, name: str, metadata: str) -> dict:
     return entry
 
 
-def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
+def _reencode(
+    source, max_long_edge, watermark_bytes, keep_generation_data, keep_alpha=True
+):
     """Resize and/or watermark *source*; ``(bytes, format, resized)`` or ``None``.
 
     ``None`` means "copy it as it is instead": an animated image (re-encoding
     every frame is out of scope), or a picture already within *max_long_edge*
     with no watermark asked for, which a re-encode would only degrade.
+
+    *keep_alpha* false leaves a watermarked picture flat, as the picture route
+    serves it: the watermark is drawn into the colour channels only, so a
+    transparent corner would hide it.
     """
     with Image.open(source) as img:
         if getattr(img, "is_animated", False):
@@ -348,9 +363,12 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         if not resized and not watermark_bytes:
             return None
         fmt = img.format if img.format in _REENCODE_FORMATS else "PNG"
-        info = dict(img.info)
-        exif = img.getexif()
-        out = ImageOps.exif_transpose(img)
+        out = exif_transposed(img)
+        exif = readable_exif(img)
+        # The turned image's: the turn also takes the orientation out of its
+        # XMP and a PNG's ``Raw profile type exif`` chunk.
+        info = dict(out.info)
+        png_text = png_text_after_turn(img.info, out.info)
     if resized:
         out.thumbnail((max_long_edge, max_long_edge), Image.LANCZOS)
     if watermark_bytes:
@@ -358,7 +376,8 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         # transparent area stays transparent.
         alpha = (
             out.convert("RGBA").getchannel("A")
-            if out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info
+            if keep_alpha
+            and (out.mode in ("RGBA", "LA", "PA") or "transparency" in out.info)
             else None
         )
         out = apply_watermark(out, watermark_bytes)
@@ -373,12 +392,20 @@ def _reencode(source, max_long_edge, watermark_bytes, keep_generation_data):
         # a second time.
         exif.pop(0x0112, None)
         if len(exif):
-            save_kwargs["exif"] = exif.tobytes()
+            try:
+                save_kwargs["exif"] = exif.tobytes()
+            except EXIF_WRITE_ERRORS as exc:
+                png_text.pop("Raw profile type exif", None)
+                logger.warning(
+                    "EXIF in %s does not write back (%s: %s); copied without it",
+                    getattr(img, "filename", "") or "an in-memory image",
+                    type(exc).__name__,
+                    exc,
+                )
         if fmt == "PNG":
             pnginfo = PngImagePlugin.PngInfo()
-            for key, value in info.items():
-                if isinstance(value, str):
-                    pnginfo.add_text(key, value)
+            for key, value in png_text.items():
+                pnginfo.add_text(key, value)
             save_kwargs["pnginfo"] = pnginfo
         elif info.get("xmp"):
             save_kwargs["xmp"] = info["xmp"]

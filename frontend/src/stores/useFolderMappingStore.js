@@ -32,7 +32,7 @@ import { onSessionReset } from "../utils/apiClient";
  *
  * The wizard's open state lives here too (`wizardOpen`, `wizardResume`), so
  * the one mounted instance (in SideBar) can be opened from Settings, the empty
- * library's "Choose a folder…" and the sidebar alike.
+ * library's "Use existing folder…" and the sidebar alike.
  */
 const STORAGE_KEY = "pixlstash.pendingFolderMapping";
 
@@ -58,7 +58,7 @@ export const useFolderMappingStore = defineStore("folderMapping", () => {
   /**
    * How many pictures the open library's OWN folder holds on disk, as the
    * sidebar last asked the server; `null` until it has. The empty library
-   * reads it to offer "Import them…" instead of "Choose a folder…", so a
+   * reads it to offer "Import them…" instead of "Use existing folder…", so a
    * dismissed import offer still has a way back in. `capped` means the count
    * stopped at the inspect endpoint's cap and is a floor, not a total.
    */

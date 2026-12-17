@@ -131,11 +131,17 @@ from pixlstash.services import (
     model_shelf_service,
     vram_history,
     workflow_card_service,
+    workflow_declared_parameters,
+)
+from pixlstash.services.workflow_declared_parameters import (
+    DECLARATION_KEY,
+    DEFAULT_PINS,
 )
 from pixlstash.services.workflow_run_service import (
     MISSING_MODELS,
     MISSING_NODES,
     Reason,
+    apply_prompts,
     bypass_missing_loras,
     place_recipe_loras,
     repair,
@@ -213,6 +219,11 @@ from pixlstash.services.comfyui_service import (
     swap_pixlstash_savers,
 )
 from pixlstash.services.inpaint_conversion import convert_to_inpaint
+from pixlstash.services.outpaint_conversion import (
+    FILL_MODEL,
+    convert_to_outpaint,
+    fill_outpaint_graph,
+)
 from pixlstash.services.model_shelf_service import people_who_fit, shelf_uuid
 from pixlstash.hub import workflow_group_writes
 
@@ -291,6 +302,7 @@ _WORKFLOW_WRITE_ROUTES = (
     ("POST", "/api/v1/workflows/{workflow_id}/duplicate"),
     ("POST", "/api/v1/workflows/{workflow_id}/inpaint-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"),
+    ("POST", "/api/v1/workflows/{workflow_id}/outpaint-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/fixed-copy"),
     ("PUT", "/api/v1/workflows/{workflow_id}/lora-chain"),
     ("POST", "/api/v1/workflows/{workflow_id}/clone-with-models"),
@@ -1465,7 +1477,7 @@ def _extensions_answer(monkeypatch, answer, loader=None):
     ``GET /object_info/PixlStashCheckpointLoader`` (*loader*; ``{}``, no such
     class, by default)."""
 
-    def fake_get(url, timeout):
+    def fake_get(url, timeout, allow_redirects=True, proxies=None):
         got = answer
         if "/object_info/" in url:
             got = {} if loader is None else loader
@@ -1715,6 +1727,13 @@ def test_the_probe_recognises_comfyui_and_normalises_the_address(
         (
             {"name": "cuda:0 " + "G" * 100 + " " * 100_000 + ": x", "type": "cuda"},
             "G" * 100,
+            None,
+        ),
+        # ComfyUI's answer is not ours: a line break inside the name is read
+        # as a space, not a reason to answer 500.
+        (
+            {"name": "cuda:0 NVIDIA\nRTX 4090 : cudaMallocAsync", "type": "cuda"},
+            "NVIDIA RTX 4090",
             None,
         ),
     ],
@@ -2608,6 +2627,7 @@ _COMFYUI_SCOPE_REQUESTS = {
     ("GET", f"{API}/picture_sets"): (f"{API}/picture_sets", None),
     ("GET", f"{API}/characters"): (f"{API}/characters", None),
     ("GET", f"{API}/sort_mechanisms"): (f"{API}/sort_mechanisms", None),
+    ("GET", f"{API}/studio/overview"): (f"{API}/studio/overview", None),
     ("GET", f"{API}/pictures"): (f"{API}/pictures", None),
     ("GET", f"{API}/pictures/count"): (f"{API}/pictures/count", None),
     ("GET", f"{API}/pictures/comfyui_models"): (
@@ -2718,6 +2738,14 @@ _COMFYUI_SCOPE_REFUSED = (
     # A sibling of the admitted count, with its policy and its prefix: the
     # admission is that one route, not the listing family.
     ("GET", f"{API}/pictures/stats", f"{API}/pictures/stats", None),
+    # The Studio's overview is admitted, not the Studio: a scene is another
+    # route under the same prefix.
+    (
+        "GET",
+        f"{API}/studio/scenes/{{scene_id}}",
+        f"{API}/studio/scenes/{_NO_ROW}",
+        None,
+    ),
     # The shape of an admitted template (a character's field), another route.
     (
         "GET",
@@ -2739,7 +2767,7 @@ def _set_link_key(server, **values) -> None:
         session.add(row)
         session.commit()
 
-    (_only,) = _link_tokens(server)
+    (_,) = _link_tokens(server)
     server.auth._db.run_task(write, priority=DBPriority.IMMEDIATE)
     server.auth._flush_token_cache()
 
@@ -3717,6 +3745,76 @@ def test_reannounce_until_told_tries_again_until_comfyui_answers(monkeypatch):
     assert slept == [7, 7]
 
 
+def test_reannounce_until_told_survives_a_failed_record_write(
+    monkeypatch, tmp_path, caplog
+):
+    """A record that cannot be saved is logged, and the next pass still tells
+    the ComfyUI the failing pass never reached."""
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    monkeypatch.setenv("PIXLSTASH_PORT", "61002")
+    monkeypatch.setattr(comfyui_link_service, "_told_this_session", set())
+
+    def record(url: str, pixlstash_url: str) -> dict:
+        return {
+            "token_public_id": f"example-{url[-6:-1]}",
+            "comfyui_url": url,
+            "pixlstash_url": pixlstash_url,
+            "where": "this_computer",
+        }
+
+    server = SimpleNamespace(
+        _server_config={
+            comfyui_link_service.LINKS_CONFIG_KEY: {
+                # Names an old port, so telling it saves the record.
+                "a": record("http://127.0.0.1:8188/", "http://127.0.0.1:61001"),
+                "b": record("http://127.0.0.1:8189/", "http://127.0.0.1:61002"),
+            }
+        },
+        # The config folder is gone, so the save raises OSError.
+        _server_config_path=str(tmp_path / "gone" / "server-config.json"),
+    )
+    writes = []
+
+    def fake_post(url, json=None, **_kwargs):
+        writes.append(url)
+        return _http_answer(200, None)
+
+    monkeypatch.setattr(comfyui_link_service.requests, "post", fake_post)
+    slept = []
+    monkeypatch.setattr(comfyui_link_service.time, "sleep", slept.append)
+    with caplog.at_level(logging.ERROR, logger=comfyui_link_service.logger.name):
+        comfyui_link_service.reannounce_until_told(server, interval=7)
+    assert writes == [
+        "http://127.0.0.1:8188/settings",
+        "http://127.0.0.1:8189/settings",
+    ]
+    assert slept == [7]
+    (failure,) = [r for r in caplog.records if r.exc_info]
+    assert isinstance(failure.exc_info[1], OSError)
+
+
+def test_reannounce_until_told_traces_a_persistent_failure_once(monkeypatch, caplog):
+    """A run of failed passes logs its traceback on its first pass and one
+    line, naming the error, on each pass after it. A pass that runs clean but
+    leaves a ComfyUI untold ends the run."""
+    failure = OSError("config folder is gone")
+    passes = iter([failure, failure, False, failure, failure, True])
+
+    def reannounce(server, quiet=False):
+        answer = next(passes)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(comfyui_link_service, "reannounce", reannounce)
+    monkeypatch.setattr(comfyui_link_service.time, "sleep", lambda _s: None)
+    with caplog.at_level(logging.ERROR, logger=comfyui_link_service.logger.name):
+        comfyui_link_service.reannounce_until_told(SimpleNamespace(), interval=7)
+    failures = [r for r in caplog.records if r.name == comfyui_link_service.logger.name]
+    assert [bool(r.exc_info) for r in failures] == [True, False, True, False]
+    assert all("config folder is gone" in r.getMessage() for r in failures)
+
+
 # ===========================================================================
 # A link key per connection (#2194)
 # ===========================================================================
@@ -4115,9 +4213,14 @@ def _fake_pack(root: Path) -> Path:
     pack = root / "bundled" / "ComfyUI-PixlStash"
     (pack / "nodes").mkdir(parents=True)
     (pack / "tests").mkdir()
+    (pack / "examples").mkdir()
+    (pack / "screenshots").mkdir()
     (pack / "__init__.py").write_text("# the bundled nodes\n")
     (pack / "nodes" / "picture_saver.py").write_text("# saver\n")
     (pack / "tests" / "test_x.py").write_text("# not shipped\n")
+    (pack / "examples" / "Example.json").write_text("{}\n")
+    (pack / "examples" / "Example.jpg").write_bytes(b"\xff\xd8")
+    (pack / "screenshots" / "shot.png").write_bytes(b"\x89PNG")
     (pack / "pyproject.toml").write_text(
         '[project]\nname = "pixlstash"\nversion = "9.9.9"\n'
     )
@@ -4217,6 +4320,10 @@ def test_installing_copies_the_nodes_and_trashes_an_older_copy(install_env):
     assert install_env.trashed == [str(older)]
     assert (target / "nodes" / "picture_saver.py").is_file()
     assert not (target / "tests").exists(), "the pack's own tests are not installed"
+    assert not (target / "screenshots").exists()
+    # ComfyUI lists a pack's examples folder as templates (#2799).
+    assert (target / "examples" / "Example.json").is_file()
+    assert (target / "examples" / "Example.jpg").is_file()
     assert unrelated.is_dir(), "another node pack must never be touched"
     assert fake.asked[-1] == "POST v2/manager/reboot"
 
@@ -4665,6 +4772,7 @@ def test_a_card_is_served_in_the_shape_the_frontend_already_reads(workflow_env):
             # No file, so no shelf row to name or to read a family off.
             "sha256": None,
             "base_model_family": None,
+            "base_model_canonical": None,
             # Not on the shelf, so no known base model to name a tile after.
             "mark": None,
             "mark_tab": None,
@@ -5496,6 +5604,9 @@ def test_an_editor_format_cards_models_are_read_off_its_own_file(
             # without a second read.
             "sha256": _h("realvisxl-digest"),
             "base_model_family": _EDITOR_FAMILY,
+            # The base model the shelf's Base model column names it by, which
+            # the Workflows sidebar groups this fine-tune under.
+            "base_model_canonical": _EDITOR_BASE_MODEL_FOLDED,
             # The tile (#1951): a fine-tune of FLUX.1 dev, so its base's band
             # and glyph with its own initials on the tab, on Black Forest
             # Labs' graphite.
@@ -5538,6 +5649,7 @@ def test_an_editor_format_cards_models_are_read_off_its_own_file(
             "base_model_folded": None,
             "sha256": None,
             "base_model_family": None,
+            "base_model_canonical": None,
             "mark": None,
             "mark_tab": None,
             "mark_colors": None,
@@ -6157,6 +6269,192 @@ def test_built_ins_are_listed_once_and_a_removed_one_stays_off(
     assert relisted == []
 
 
+FACE_DETAILER_FILE = "Z-Image Face Detailer (PixlStash).json"
+
+
+def _face_detailer_graph() -> dict:
+    with open(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, FACE_DETAILER_FILE),
+        encoding="utf-8",
+    ) as handle:
+        return json.load(handle)
+
+
+def test_a_built_in_declares_its_run_form_rows_when_first_listed(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The face detailer's `pixlstash_parameters` put "Keep lowered eyes" and
+    the redraw strength on its Run form, named, beside the default pins.
+
+    Wrong if the rows are missing (nothing seeded), or if steps and cfg drop
+    off the form (only the declared rows pinned). The same file without the
+    declaration is the control: nothing exposed, pins left to the client."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    graph = _face_detailer_graph()
+    shutil.copy(
+        os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, FACE_DETAILER_FILE), builtin
+    )
+    bare = {k: v for k, v in graph.items() if k != DECLARATION_KEY}
+    (builtin / "Undeclared detailer.json").write_text(
+        json.dumps(bare), encoding="utf-8"
+    )
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    filed = comfyui_module.list_builtin_workflows(hub)
+    names = {card["name"]: key for key, card in _by_key(_cards(owner)).items()}
+    declared, undeclared = (
+        names["Z-Image Face Detailer (PixlStash)"],
+        names["Undeclared detailer"],
+    )
+    assert {declared, undeclared} <= set(filed)
+
+    def served(key):
+        r = owner.get(f"{API}/workflows/{key}")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        rows = {row["input_name"]: row for row in body["card"]["defaults"]}
+        return rows, body["pins"]
+
+    rows, pins = served(declared)
+    # The switch is no sampler setting, so only the declaration exposes it.
+    assert rows["switch"]["exposed"] is True
+    assert rows["switch"]["name"] == "Keep lowered eyes"
+    assert rows["switch"]["value"] is False
+    assert rows["denoise"]["name"] == "Redraw strength"
+    assert rows["denoise"]["value"] == 0.7
+    assert sorted(p["input_name"] for p in pins) == sorted(
+        ["steps", "cfg", "switch", "denoise"]
+    )
+    rows, pins = served(undeclared)
+    assert "switch" not in rows and not rows["denoise"].get("name")
+    assert pins is None
+
+
+def test_the_face_detailers_are_listed_as_detailers(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Both shipped face detailers say `"pixlstash_workflow_type": "detailer"`,
+    which Detail face lists them by; their nodes alone read as inpaint.
+
+    Wrong if a declared file lists as `inpaint` (the declaration unread), if
+    the copy without it lists as anything but `inpaint`, or if a type outside
+    the declarable list is taken."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    for name in (FACE_DETAILER_FILE, "Krea 2 Face Detailer (PixlStash).json"):
+        shutil.copy(os.path.join(comfyui_module.WORKFLOW_BUILTIN_DIR, name), builtin)
+    graph = _face_detailer_graph()
+    bare = {k: v for k, v in graph.items() if k != "pixlstash_workflow_type"}
+    (builtin / "Undeclared detailer.json").write_text(
+        json.dumps(bare), encoding="utf-8"
+    )
+    (builtin / "Odd declaration.json").write_text(
+        json.dumps({**bare, "pixlstash_workflow_type": "txt2img"}), encoding="utf-8"
+    )
+    (builtin / "List declaration.json").write_text(
+        json.dumps({**bare, "pixlstash_workflow_type": ["detailer"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    comfyui_module.list_builtin_workflows(workflow_env.server.hub)
+    cards = {card["name"]: card for card in _cards(workflow_env.owner)["cards"]}
+    for name in (
+        "Z-Image Face Detailer (PixlStash)",
+        "Krea 2 Face Detailer (PixlStash)",
+    ):
+        assert cards[name]["type"] == "detailer", name
+        assert cards[name]["type_label"] == "Face Detailer", name
+    assert cards["Undeclared detailer"]["type"] == "inpaint"
+    assert cards["Odd declaration"]["type"] == "inpaint"
+    # An unhashable value is ignored too, not a graph that will not reduce.
+    assert cards["List declaration"]["type"] == "inpaint"
+
+
+def test_a_bad_declaration_still_lists_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """A declaration naming no input costs that file its Run-form rows only:
+    the workflow is listed and reported as listed. Wrong if it is missing
+    from the answer, as an unreadable file is."""
+    _isolate_workflow_folders(tmp_path, monkeypatch)
+    builtin = tmp_path / "built-in"
+    builtin.mkdir()
+    graph = _face_detailer_graph()
+    graph[DECLARATION_KEY] = [{"node": "nope", "input": "x", "name": "Gone"}]
+    (builtin / "Bad declaration.json").write_text(json.dumps(graph), encoding="utf-8")
+    monkeypatch.setattr(comfyui_module, "WORKFLOW_BUILTIN_DIR", str(builtin))
+    monkeypatch.setattr(
+        comfyui_module,
+        "_workflow_dirs",
+        lambda: [("user", str(tmp_path)), ("built-in", str(builtin))],
+    )
+    (filed,) = comfyui_module.list_builtin_workflows(workflow_env.server.hub)
+    card = _by_key(_cards(workflow_env.owner))[filed]
+    assert card["name"] == "Bad declaration"
+
+
+def test_a_declaration_with_nothing_to_pin_leaves_the_clients_pins(monkeypatch):
+    """No `ask` row and no default-pin literal: nothing is pinned, so the
+    client's defaults stand. Wrong if `[]` is written, which reads as somebody
+    having unpinned everything."""
+    declared = workflow_declared_parameters
+    written = []
+    monkeypatch.setattr(declared, "group_pins", lambda hub, key: None)
+    monkeypatch.setattr(declared, "replace_parameter_defaults", lambda *a: None)
+    monkeypatch.setattr(
+        declared, "replace_group_pins", lambda hub, key, pins: written.append(pins)
+    )
+    graph = {
+        "s": {"class_type": "PrimitiveInt", "inputs": {"value": 9}},
+        "k": {"class_type": "KSampler", "inputs": {"steps": ["s", 0], "denoise": 0.5}},
+        DECLARATION_KEY: [{"node": "k", "input": "denoise", "name": "Strength"}],
+    }
+    assert declared.seed_declared_parameters(None, "manual:x", graph) == []
+    assert written == []
+
+
+def test_the_face_detailer_takes_the_runs_prompt_before_the_expression():
+    """A typed prompt names the person and keeps the described expression.
+
+    Wrong if the encoder's text becomes the literal: the describer and the
+    firm-eye switch would be cut out of the run."""
+    graph = _face_detailer_graph()
+    report = apply_prompts(graph, "thebaker, a woman in her thirties", None)
+    assert report["positive_settable"] and not report["unplaced"]
+    assert graph["join"]["inputs"]["string_a"] == "thebaker, a woman in her thirties"
+    assert graph["pos"]["inputs"]["text"] == ["join", 0]
+    assert graph["join"]["inputs"]["string_b"] == ["period", 0]
+    # Only because the file says so: the same graph without the marker keeps
+    # the rule every other built prompt gets, the link replaced.
+    graph = _face_detailer_graph()
+    del graph["pixlstash_prompt_input"]
+    apply_prompts(graph, "thebaker", None)
+    assert graph["pos"]["inputs"]["text"] == "thebaker"
+
+
+def test_declared_default_pins_match_the_clients():
+    """`DEFAULT_PINS` is what the Run form asks for with no pins stored; the
+    seeded pins must keep exactly those, or a built-in's form loses rows."""
+    source = (
+        Path(__file__).resolve().parents[1] / "frontend/src/utils/workflowPins.js"
+    ).read_text(encoding="utf-8")
+    block = re.search(r"DEFAULT_PINS = \[(.*?)\]", source, re.S).group(1)
+    assert tuple(re.findall(r'"([^"]+)"', block)) == DEFAULT_PINS
+
+
 def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     workflow_env, tmp_path, monkeypatch
 ):
@@ -6183,6 +6481,8 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     # The canvas and the conditioning, both the sheet's size: 4K for H3 Image.
     width, height = character_sheet.SIZES["4k"]
     assert sizes == {("width", width), ("height", height)}
+    # Listed as one PixlStash ships, so a sheet dialog can offer it first.
+    assert _by_key(_cards(owner))[r.json()["workflow_id"]]["built_in"] is True
 
 
 def test_an_unreadable_built_in_is_skipped_and_the_rest_still_listed(
@@ -6638,6 +6938,7 @@ def test_a_card_the_pull_made_is_an_ordinary_workflow_no_file_feeds(
     cards = _by_key(_cards(owner))
     assert (cards[key]["origin_category"], cards[key]["manual"]) == ("comfyui", True)
     assert cards[imported]["origin_category"] == "own"
+    assert cards[imported]["built_in"] is False
     assert {
         card["origin_category"]
         for wid, card in cards.items()
@@ -7236,6 +7537,26 @@ def test_a_cover_carries_the_stored_crop_rectangle_or_nothing(workflow_env):
             lambda session: write(session, dict.fromkeys(rectangle, None)),
             priority=DBPriority.IMMEDIATE,
         )
+
+
+def test_the_grid_names_the_workflow_each_retired_id_became(workflow_env):
+    """A tab whose socket was down missed the regroup's ``renamed`` map; the
+    grid it re-reads carries the same mapping, so its selection follows."""
+    hub = workflow_env.server.hub
+    with hub.transaction() as conn:
+        conn.execute(
+            "INSERT INTO workflow_id_successor (workflow_id, successor_id) "
+            "VALUES ('auto:test-retired', 'auto:test-heir')"
+        )
+    try:
+        grid = workflow_env.owner.get(f"{API}/workflows").json()
+        assert grid["successors"]["auto:test-retired"] == "auto:test-heir"
+    finally:
+        with hub.transaction() as conn:
+            conn.execute(
+                "DELETE FROM workflow_id_successor "
+                "WHERE workflow_id = 'auto:test-retired'"
+            )
 
 
 def test_a_hidden_card_is_counted_never_listed_and_still_opens(workflow_env):
@@ -7972,6 +8293,7 @@ def test_no_scoped_token_can_write_a_workflow_card(workflow_env):
         ("POST", f"{API}/workflows/{BUSY_WF}/duplicate", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/inpaint-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/sheet-copy", None),
+        ("POST", f"{API}/workflows/{BUSY_WF}/outpaint-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/fixed-copy", None),
         ("PUT", f"{API}/workflows/{BUSY_WF}/lora-chain", {"entries": []}),
         (
@@ -8112,6 +8434,12 @@ _EVERY_WORKFLOW_ROUTE = (
         "POST",
         "/workflows/{workflow_id}/sheet-copy",
         f"/workflows/{BUSY_WF}/sheet-copy",
+        None,
+    ),
+    (
+        "POST",
+        "/workflows/{workflow_id}/outpaint-copy",
+        f"/workflows/{BUSY_WF}/outpaint-copy",
         None,
     ),
     (
@@ -11729,8 +12057,11 @@ def test_an_unreachable_comfyui_is_reported_and_a_configured_one_says_so(runnabl
         _preflight(runnable.owner, workflow_id=RUN_WF)
     )
 
-    # `.test` is RFC 2606's reserved name; nothing resolves it and the fetch is
-    # patched out anyway. What matters is only that the user HAS an address.
+    # The fetch is patched out; what matters is only that the user HAS an
+    # address. The save's folder registration would look the address up.
+    runnable.monkeypatch.setattr(
+        config_routes, "register_comfyui_model_folders", lambda *a: []
+    )
     r = runnable.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfyui.test:8188"}
     )
@@ -12312,6 +12643,8 @@ I2I_OBJECT_INFO = {
     "LoadImage": {
         "input": {"required": {"image": [["subject.png", "reference.png"], {}]}}
     },
+    # An outpaint card's pad (`_padded`).
+    "ImagePadForOutpaint": {"input": {"required": {"image": ["IMAGE"]}}},
 }
 
 
@@ -12358,9 +12691,19 @@ def _label_of(graph: dict, node_id: str) -> str:
     return item.slot_label
 
 
+def _picture_file(server, tmp_path, name: str) -> Path:
+    """Where :func:`_add_picture` keeps the file of the picture called *name*.
+
+    In the library, as every picture row's file is: a stored path outside the
+    library and its reference folders is refused as not on disk.
+    """
+    return Path(server.vault.image_root) / tmp_path.name / name
+
+
 def _add_picture(server, tmp_path, name: str, pixel_sha: str | None = None) -> int:
     """A kept picture with a file on disk and, by default, its own content."""
-    path = tmp_path / name
+    path = _picture_file(server, tmp_path, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"\x89PNG not really " + name.encode())
     pixel_sha = pixel_sha or _h(f"pixels-{name}")
 
@@ -12707,7 +13050,7 @@ def test_a_lone_picture_input_takes_the_selection_with_nothing_in_the_body(i2i):
     assert r.json()["status"] == "success", r.json()
     [upload] = i2i.uploads
     assert upload["name"] == _upload_name(i2i.server, subject, _h("pixels-cat.png"))
-    assert upload["path"] == str(i2i.tmp_path / "cat.png")
+    assert upload["path"] == str(_picture_file(i2i.server, i2i.tmp_path, "cat.png"))
     assert i2i.submitted[0]["graph"]["5"]["inputs"]["image"] == upload["name"]
     assert _inputs_of(r.json())[_label_of(i2i.graph, "5")]["fill"] == "selection"
 
@@ -12903,7 +13246,7 @@ def test_a_replay_that_cannot_name_a_usable_original_runs_as_before(
     if gone == "binned":
         _bin_picture(i2i.server, original)
     elif gone == "file":
-        (i2i.tmp_path / "original.png").unlink()
+        (_picture_file(i2i.server, i2i.tmp_path, "original.png")).unlink()
     elif gone == "wired":
         made["5"]["inputs"]["image"] = ["1", 0]
         _embed_in(monkeypatch, {upscaled: made})
@@ -13237,6 +13580,936 @@ def test_a_binned_picture_cannot_fill_an_input(i2i):
     assert i2i.uploads == [] and i2i.submitted == []
 
 
+# --- fan-out: more pictures for one input (workflow_fan_out) ---------------
+
+
+def _fan_out_object_info(monkeypatch, *, limit: int = 100) -> None:
+    """The fake ComfyUI's object_info with an autogrow ReferenceMultiLatent.
+
+    ``limit`` is the autogrow template's ``max``: names ``image0..image<limit-1>``.
+    """
+    info = json.loads(json.dumps(I2I_OBJECT_INFO))
+    for node_class, prefix in (
+        ("ReferenceMultiLatent", "image"),
+        ("MiniMaxH3ImageConditioning", "image_"),
+    ):
+        info[node_class] = {
+            "input": {
+                "optional": {
+                    "images": [
+                        "COMFY_AUTOGROW_V3",
+                        {
+                            "template": {
+                                "input": {"optional": {"image": ["IMAGE", {}]}},
+                                "prefix": prefix,
+                                "min": 0,
+                                "max": limit,
+                            }
+                        },
+                    ]
+                }
+            }
+        }
+    monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url: (json.loads(json.dumps(info)), None),
+    )
+
+
+def _fan_out_graph(consumer: str = "ReferenceMultiLatent", key: str = "images.image1"):
+    """The i2i graph with the subject also fed into a numbered autogrow input."""
+    graph = _i2i_graph()
+    graph["7"] = {"class_type": consumer, "inputs": {key: ["5", 0]}}
+    return graph
+
+
+def _uploaded_ids(state) -> list[str]:
+    return [_uploaded_id(upload["name"]) for upload in state.uploads]
+
+
+def test_more_pictures_fan_out_into_the_submitted_graph(i2i, monkeypatch):
+    """Each extra picture is a clone of the loader, wired to the next slot.
+
+    Wrong if a picture is uploaded but not wired, if a clone takes the name of
+    the original's slot (overwriting it), or if the ordinary subject is changed.
+    """
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    subject = _add_picture(i2i.server, i2i.tmp_path, "f-subject.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "f-second.png")
+    third = _add_picture(i2i.server, i2i.tmp_path, "f-third.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [second, third],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    graph = i2i.submitted[0]["graph"]
+
+    assert sorted(_uploaded_ids(i2i)) == sorted(
+        str(p) for p in (subject, second, third)
+    )
+    assert graph["5"]["inputs"]["image"] == _upload_name(
+        i2i.server, subject, _h("pixels-f-subject.png")
+    ), graph["5"]
+    [clone_second] = [
+        node_id
+        for node_id, node in graph.items()
+        if node_id not in i2i.graph
+        and node.get("class_type") == "LoadImage"
+        and _uploaded_id(node["inputs"]["image"]) == str(second)
+    ]
+    [clone_third] = [
+        node_id
+        for node_id, node in graph.items()
+        if node_id not in i2i.graph
+        and node.get("class_type") == "LoadImage"
+        and _uploaded_id(node["inputs"]["image"]) == str(third)
+    ]
+    assert graph["7"]["inputs"] == {
+        "images.image1": ["5", 0],
+        "images.image2": [clone_second, 0],
+        "images.image3": [clone_third, 0],
+    }, graph["7"]
+
+
+def test_references_go_up_shrunk_and_the_first_picture_as_it_is(i2i, monkeypatch):
+    """A reference past 1 MP is uploaded at 1 MP, its shape kept; the input's
+    own picture, which the run edits and sizes its canvas by, is not touched.
+
+    Wrong if the subject is shrunk, if a reference keeps its full size, or if
+    a reference already under the cap is rewritten.
+    """
+    sizes = {}
+
+    def upload(base_url, path, upload_name=None):
+        with Image.open(path) as image:
+            sizes[_uploaded_id(upload_name)] = (image.size, path)
+        return upload_name
+
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    ids = []
+    for name, size in (
+        ("r-subject.png", (2400, 1600)),
+        ("r-big.png", (2400, 1600)),
+        ("r-small.png", (800, 600)),
+    ):
+        ids.append(_add_picture(i2i.server, i2i.tmp_path, name))
+        Image.new("RGB", size, "grey").save(
+            _picture_file(i2i.server, i2i.tmp_path, name)
+        )
+    subject, big, small = ids
+    monkeypatch.setattr(workflows_routes, "_upload_image_to_comfyui", upload)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [big, small],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert sizes[str(subject)] == (
+        (2400, 1600),
+        str(_picture_file(i2i.server, i2i.tmp_path, "r-subject.png")),
+    )
+    assert sizes[str(big)][0] == (1254, 836), sizes
+    assert sizes[str(small)] == (
+        (800, 600),
+        str(_picture_file(i2i.server, i2i.tmp_path, "r-small.png")),
+    )
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_lightning_toggle_reaches_the_runs_graph(i2i, asked):
+    """The request's `lightning` sets the speed LoRA's boolean in the run's
+    copy, and the group says the graph has one and how it runs."""
+    i2i.graph = _i2i_graph()
+    i2i.graph.update(
+        {
+            "20": {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {"model": ["1", 0], "lora_name": "x_4step.safetensors"},
+            },
+            "21": {
+                "class_type": "PrimitiveBoolean",
+                "inputs": {"value": not asked},
+                "_meta": {"title": "Boolean (Enable Lightning LoRA)"},
+            },
+            "22": {
+                "class_type": "ComfySwitchNode",
+                "inputs": {
+                    "switch": ["21", 0],
+                    "on_false": ["1", 0],
+                    "on_true": ["20", 0],
+                },
+            },
+        }
+    )
+    i2i.graph["3"]["inputs"]["model"] = ["22", 0]
+    subject = _add_picture(i2i.server, i2i.tmp_path, f"l-{asked}.png")
+    body = {
+        "workflow_id": RUN_WF,
+        "lightning": asked,
+        "inputs": [
+            {
+                "slot_label": _label_of(i2i.graph, "5"),
+                "input_name": "image",
+                "picture_id": subject,
+            }
+        ],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run/preflight", json=body)
+    assert r.status_code == 200, r.text
+    prompt = r.json()["groups"][0]["prompt"]
+    # Saved the other way: only the request's value makes these agree.
+    assert (prompt["lightning"], prompt["lightning_on"]) == (True, asked)
+
+
+def test_a_run_without_more_pictures_submits_no_clone(i2i, monkeypatch):
+    """The ordinary run is unchanged: no extra node, no extra input name."""
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    subject = _add_picture(i2i.server, i2i.tmp_path, "f-alone.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    graph = i2i.submitted[0]["graph"]
+    assert set(graph) == set(_fan_out_graph()), sorted(graph)
+    assert graph["7"]["inputs"] == {"images.image1": ["5", 0]}
+    assert len(i2i.uploads) == 1
+
+
+def test_more_pictures_past_the_capacity_are_refused_before_anything_uploads(
+    i2i, monkeypatch
+):
+    """Capacity 0 here (names stop at image1): two more is a 400, not a truncation."""
+    _fan_out_object_info(monkeypatch, limit=2)
+    i2i.graph = _fan_out_graph()
+    subject = _add_picture(i2i.server, i2i.tmp_path, "f-over.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "f-over-2.png")
+    third = _add_picture(i2i.server, i2i.tmp_path, "f-over-3.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [second, third],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "at most 0 more pictures; 2 were sent" in r.json()["detail"]
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_an_extra_picture_binned_since_is_a_404_before_anything_uploads(
+    i2i, monkeypatch
+):
+    """The extra pictures go through the path the first one does, and it refuses."""
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    subject = _add_picture(i2i.server, i2i.tmp_path, "f-bin-subject.png")
+    binned = _add_picture(i2i.server, i2i.tmp_path, "f-bin.png")
+    _bin_picture(i2i.server, binned)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [binned],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 404, r.text
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_more_pictures_need_a_picture_to_fan_out_from(i2i):
+    """A selection (`picture_id: null`) has no one picture to clone: a 422."""
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": None,
+                    "more_picture_ids": [1],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 422, r.text
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_the_pre_flight_reports_capacity_and_the_prompt_tag(i2i, monkeypatch):
+    """A MiniMax input names its pictures ``<Picture n>``; capacity is its slots.
+
+    ``images.image_1`` is the built-in shape: names image_0..image_99, so
+    image_2..image_99 are 98 more.
+    """
+    _fan_out_object_info(monkeypatch)
+    minimax = _i2i_graph()
+    minimax["7"] = {
+        "class_type": "MiniMaxH3ImageConditioning",
+        "inputs": {"images.image_1": ["5", 0]},
+    }
+    i2i.graph = minimax
+    payload = _preflight(i2i.owner, workflow_id=RUN_WF)
+    loader = _inputs_of(payload)[_label_of(i2i.graph, "5")]
+    assert loader["more_pictures"] == 98, loader
+    assert loader["picture_tag"] == "<Picture {n}>", loader
+
+
+def test_the_pre_flight_reports_the_autogrow_capacity(i2i, monkeypatch):
+    """ReferenceMultiLatent names image0..image99; image1 takes image2..image99."""
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    payload = _preflight(i2i.owner, workflow_id=RUN_WF)
+    loader = _inputs_of(payload)[_label_of(i2i.graph, "5")]
+    assert loader["more_pictures"] == 98, loader
+    assert loader["picture_tag"] == "picture {n}", loader
+
+
+BUILT_IN_SCENES = Path(__file__).resolve().parent.parent / (
+    "pixlstash/data/comfyui-workflows/built-in"
+)
+
+
+def _scene_object_info(monkeypatch, graph: dict) -> None:
+    """object_info for a built-in scene: the real autogrow and fixed-slot shapes,
+    and an empty declaration for every other class the file names."""
+    info = json.loads(json.dumps(I2I_OBJECT_INFO))
+    for node in graph.values():
+        cls = node.get("class_type")
+        if cls and cls not in info:
+            info[cls] = {"input": {"required": {}}, "output": []}
+    # MOSS scales each picture to 1 MP on its way in: a picture's own chain.
+    info["ImageScaleToTotalPixels"] = {"input": {"required": {}}, "output": ["IMAGE"]}
+    info["TextEncodeQwenImageEditPlus"] = {
+        "input": {
+            "optional": {
+                "image1": ["IMAGE", {}],
+                "image2": ["IMAGE", {}],
+                "image3": ["IMAGE", {}],
+            }
+        }
+    }
+    info["ReferenceMultiLatent"] = {
+        "input": {
+            "optional": {
+                "images": [
+                    "COMFY_AUTOGROW_V3",
+                    {
+                        "template": {
+                            "input": {},
+                            "prefix": "image",
+                            "min": 1,
+                            "max": 100,
+                        }
+                    },
+                ]
+            }
+        }
+    }
+    info["TextEncodeMOSSImageEdit"] = {
+        "input": {
+            "required": {
+                "images": [
+                    "COMFY_AUTOGROW_V3",
+                    {
+                        "template": {
+                            "input": {},
+                            "prefix": "image_",
+                            "min": 1,
+                            "max": 10,
+                        }
+                    },
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url: (json.loads(json.dumps(info)), None),
+    )
+
+
+def test_a_built_in_krea_scene_wires_a_second_reference_into_both_slots(
+    i2i, monkeypatch
+):
+    """Krea's loader feeds ``image1`` on the encoder and ``images.image0`` on the
+    autogrow: a second picture goes to ``image2`` and ``images.image1``."""
+    graph = json.loads((BUILT_IN_SCENES / "Krea 2 Scene (PixlStash).json").read_text())
+    _scene_object_info(monkeypatch, graph)
+    i2i.graph = graph
+    subject = _add_picture(i2i.server, i2i.tmp_path, "scene-krea-subject.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "scene-krea-second.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [second],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+    [clone] = [k for k in submitted if k not in graph]
+    assert _uploaded_id(submitted[clone]["inputs"]["image"]) == str(second)
+    images = lambda node: {  # noqa: E731
+        k: v for k, v in submitted[node]["inputs"].items() if k.startswith("image")
+    }
+    assert images("6") == {"image1": ["1", 0], "image2": [clone, 0]}
+    assert images("7") == {"images.image0": ["1", 0], "images.image1": [clone, 0]}
+
+
+def _set_shape(server, picture_id: int, width: int, height: int, orientation=None):
+    """Give a picture a stored size, which a crop or a collage reads."""
+
+    def write(session):
+        picture = session.get(Picture, picture_id)
+        picture.width = width
+        picture.height = height
+        picture.orientation = orientation
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(write, priority=DBPriority.IMMEDIATE)
+
+
+def _krea_scene(i2i, monkeypatch) -> dict:
+    graph = json.loads((BUILT_IN_SCENES / "Krea 2 Scene (PixlStash).json").read_text())
+    _scene_object_info(monkeypatch, graph)
+    i2i.graph = graph
+    return graph
+
+
+def test_a_scene_collage_stands_in_for_picture_1_before_the_fanned_ones(
+    i2i, monkeypatch
+):
+    """Krea's collage: drawn over picture 1, it is what both inputs read in
+    picture 1's slot, the fanned second keeps the next, its boxed picture is
+    uploaded once as a loader clone, and nothing is saved from it.
+
+    Wrong if the collage takes a slot of its own, if its picture is not
+    uploaded, if the collage's paste is sized off the wrong base, or if a
+    SaveImage appears for it (it must never be imported into the library).
+    """
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "scene-collage-subject.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "scene-collage-second.png")
+    third = _add_picture(i2i.server, i2i.tmp_path, "scene-collage-third.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "more_picture_ids": [second],
+                    "composition": [{"picture_id": third, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert sorted(_uploaded_ids(i2i)) == sorted(
+        str(p) for p in (subject, second, third)
+    )
+    new = [k for k in submitted if k not in graph]
+    [clone_second] = [
+        k
+        for k in new
+        if submitted[k].get("class_type") == "LoadImage"
+        and _uploaded_id(submitted[k]["inputs"]["image"]) == str(second)
+    ]
+    [clone_third] = [
+        k
+        for k in new
+        if submitted[k].get("class_type") == "LoadImage"
+        and _uploaded_id(submitted[k]["inputs"]["image"]) == str(third)
+    ]
+    images = lambda node: {  # noqa: E731
+        k: v for k, v in submitted[node]["inputs"].items() if k.startswith("image")
+    }
+    assert images("6") == {
+        "image1": ["composition", 0],
+        "image2": [clone_second, 0],
+    }
+    assert images("7") == {
+        "images.image0": ["composition", 0],
+        "images.image1": [clone_second, 0],
+    }
+    assert submitted["composition"]["class_type"] == "ImageCompositeMasked"
+    assert submitted["composition"]["inputs"]["destination"] == ["1", 0]
+    assert submitted["scale_composition1"]["inputs"]["image"] == [clone_third, 0]
+    assert submitted["scale_composition1"]["inputs"]["width"] == 300
+    assert submitted["scale_composition1"]["inputs"]["height"] == 200
+    assert submitted["composition"]["inputs"]["x"] == 100
+    assert submitted["composition"]["inputs"]["y"] == 100
+    saves = [k for k, n in submitted.items() if n.get("class_type") == "SaveImage"]
+    assert saves == ["17"], saves
+    assert not [k for k in new if k.startswith("canvas") and "_pic" in k]
+
+
+def test_a_collage_alone_stands_in_for_picture_1_on_each_input(i2i, monkeypatch):
+    """A scene with one reference and a collage, no fanned picture: both of
+    Krea's inputs read the collage where they read picture 1, and nothing more."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "collage-alone-subject.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "collage-alone-boxed.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert sorted(_uploaded_ids(i2i)) == sorted(str(p) for p in (subject, boxed))
+    assert {
+        k: v for k, v in submitted["6"]["inputs"].items() if k.startswith("image")
+    } == {"image1": ["composition", 0]}
+    assert {
+        k: v for k, v in submitted["7"]["inputs"].items() if k.startswith("images.")
+    } == {"images.image0": ["composition", 0]}
+    assert submitted["composition"]["class_type"] == "ImageCompositeMasked"
+
+
+def test_a_collage_needs_no_free_slot(i2i, monkeypatch):
+    """Capacity 0 (names stop at image1): the collage takes picture 1's slot,
+    so it still runs, the consumer reading the collage there."""
+    _fan_out_object_info(monkeypatch, limit=2)
+    i2i.graph = _fan_out_graph()
+    subject = _add_picture(i2i.server, i2i.tmp_path, "c-over-subject.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "c-over-boxed.png")
+    # Sized, so the capacity is what refuses (an unknown size is refused first).
+    _set_shape(i2i.server, subject, 1000, 1000)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "composition": [{"picture_id": boxed, "box": [0, 0, 1, 1]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert i2i.submitted[0]["graph"]["7"]["inputs"]["images.image1"] == [
+        "composition",
+        0,
+    ]
+
+
+def test_a_composition_needs_a_picture_and_boxes_inside_the_frame(i2i):
+    """A selection has no one picture to build on, and a box must lie in the frame."""
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-shape.png")
+    label = _label_of(i2i.graph, "5")
+
+    def post(entry):
+        return i2i.owner.post(
+            f"{API}/workflows/run",
+            json={
+                "workflow_id": RUN_WF,
+                "inputs": [{"slot_label": label, "input_name": "image", **entry}],
+            },
+        )
+
+    box = [0.1, 0.1, 0.2, 0.2]
+    one = {"picture_id": picture, "box": box}
+    assert post({"picture_id": None, "composition": [one]}).status_code == 422
+    assert (
+        post(
+            {"picture_id": picture, "composition": [{"picture_id": picture}]}
+        ).status_code
+        == 422
+    )
+    for bad in ([0.1, 0.1, 0, 0.2], [1.5, 0.1, 0.2, 0.2], [0.1, 0.1, 0.2]):
+        assert (
+            post(
+                {
+                    "picture_id": picture,
+                    "composition": [{"picture_id": picture, "box": bad}],
+                }
+            ).status_code
+            == 422
+        ), bad
+    assert post({"picture_id": picture, "composition": [one] * 17}).status_code == 422
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_a_person_s_figure_in_a_collage_uploads_nothing_and_is_one_or_the_other(
+    i2i, monkeypatch
+):
+    """A figure entry draws a grey figure in its box and names no picture; an
+    entry naming both a picture and a figure, or neither, is refused."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "figure-subject.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    label = _label_of(graph, "1")
+
+    def post(composition):
+        return i2i.owner.post(
+            f"{API}/workflows/run",
+            json={
+                "workflow_id": RUN_WF,
+                "inputs": [
+                    {
+                        "slot_label": label,
+                        "input_name": "image",
+                        "picture_id": subject,
+                        "composition": composition,
+                    }
+                ],
+            },
+        )
+
+    box = [0.1, 0.2, 0.3, 0.4]
+    assert (
+        post([{"figure": "person", "picture_id": subject, "box": box}]).status_code
+        == 422
+    )
+    assert post([{"box": box}]).status_code == 422
+    assert i2i.submitted == []
+    r = post([{"figure": "person", "box": box}])
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+    assert _uploaded_ids(i2i) == [str(subject)]
+    paste = submitted["composition"]["inputs"]
+    assert (paste["x"], paste["y"]) == (100, 100)
+    assert submitted[paste["source"][0]]["class_type"] == "EmptyImage"
+    assert submitted[paste["mask"][0]]["class_type"] == "MaskComposite"
+
+
+def test_a_composition_box_past_the_frame_and_a_repeated_extra_picture_are_refused(i2i):
+    """A box must lie wholly in the frame; an extra picture is named once, and
+    not as the request's own picture."""
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-past.png")
+    other = _add_picture(i2i.server, i2i.tmp_path, "c-other.png")
+    label = _label_of(i2i.graph, "5")
+
+    def post(entry):
+        return i2i.owner.post(
+            f"{API}/workflows/run",
+            json={
+                "workflow_id": RUN_WF,
+                "inputs": [{"slot_label": label, "input_name": "image", **entry}],
+            },
+        )
+
+    past = {"picture_id": other, "box": [0.8, 0.8, 0.5, 0.5]}
+    assert post({"picture_id": picture, "composition": [past]}).status_code == 422
+    assert (
+        post({"picture_id": picture, "more_picture_ids": [other, other]}).status_code
+        == 422
+    )
+    assert (
+        post({"picture_id": picture, "more_picture_ids": [picture]}).status_code == 422
+    )
+    assert i2i.uploads == [] and i2i.submitted == []
+
+
+def test_a_canvas_aspect_is_refused_on_an_input_a_selection_fills(i2i):
+    """The crop reads one picture; a selection has none, so the run says so."""
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-aspect-selection.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": RUN_WF,
+            "canvas": {"aspect": "1:1"},
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "canvas aspect" in r.text, r.text
+    assert i2i.submitted == []
+
+
+def test_the_pre_flight_counts_every_slot_with_a_collage(i2i, monkeypatch):
+    """A composition takes no slot of the input's, so the pre-flight counts them all."""
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "c-pre-slot.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "c-pre-boxed.png")
+    _set_shape(i2i.server, picture, 1000, 500)
+    _set_shape(i2i.server, boxed, 400, 400)
+    pre = _preflight(
+        i2i.owner,
+        workflow_id=RUN_WF,
+        inputs=[
+            {
+                "slot_label": _label_of(i2i.graph, "5"),
+                "input_name": "image",
+                "picture_id": picture,
+                "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+            }
+        ],
+    )
+    described = _inputs_of(pre)[_label_of(i2i.graph, "5")]
+    assert described["more_pictures"] == 98, described
+
+
+def test_a_picture_of_unknown_size_is_refused_for_its_size_before_any_clone_is_wired(
+    i2i, monkeypatch
+):
+    """A collage on a picture of unknown size is refused for the size, read
+    before the clones are wired, so nothing is wired first."""
+    _fan_out_object_info(monkeypatch, limit=2)
+    i2i.graph = _fan_out_graph()
+    picture = _add_picture(i2i.server, i2i.tmp_path, "size-unknown.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "size-unknown-boxed.png")
+    _set_shape(i2i.server, boxed, 400, 400)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "inputs": [
+                {
+                    "slot_label": _label_of(i2i.graph, "5"),
+                    "input_name": "image",
+                    "picture_id": picture,
+                    "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert "size is not known" in r.text, r.text
+    assert i2i.submitted == []
+
+
+def test_a_lightning_switch_saved_as_one_is_reported_on():
+    """A saved graph may hold the boolean as 1; ComfyUI runs it on, so must the report."""
+    graph = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+        "2": {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": ["1", 0],
+                "lora_name": "ref2v_turbo_4step.safetensors",
+                "strength_model": 1,
+            },
+        },
+        "3": {
+            "class_type": "PrimitiveBoolean",
+            "inputs": {"value": 1},
+            "_meta": {"title": "Boolean (Enable Lightning LoRA)"},
+        },
+        "4": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {"switch": ["3", 0], "on_false": ["1", 0], "on_true": ["2", 0]},
+        },
+    }
+    report = run_service.apply_prompts(graph, None, None)
+    assert (report["lightning"], report["lightning_on"]) == (True, True), report
+
+
+def test_a_canvas_aspect_crops_picture_one_and_leaves_its_clones_whole(
+    i2i, monkeypatch
+):
+    """1:1 on a 1000x500 picture: the crop is the 500x500 middle, read by picture 1
+    and everything downstream of it; the fanned clone keeps the whole picture."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "canvas-crop-subject.png")
+    second = _add_picture(i2i.server, i2i.tmp_path, "canvas-crop-second.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    body = {
+        "workflow_id": RUN_WF,
+        "canvas": {"aspect": "1:1"},
+        "inputs": [
+            {
+                "slot_label": _label_of(graph, "1"),
+                "input_name": "image",
+                "picture_id": subject,
+                "more_picture_ids": [second],
+            }
+        ],
+    }
+    r = i2i.owner.post(f"{API}/workflows/run", json=body)
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert submitted["1_canvas"]["inputs"] == {
+        "image": ["1", 0],
+        "width": 500,
+        "height": 500,
+        "x": 250,
+        "y": 0,
+    }
+    assert submitted["6"]["inputs"]["image1"] == ["1_canvas", 0]
+    assert submitted["canvas_scale"]["inputs"]["image"] == ["1_canvas", 0]
+    assert submitted["6"]["inputs"]["image2"] == ["1_pic1", 0]
+    assert "1_pic1_canvas" not in submitted
+
+
+def test_a_canvas_crop_keeps_a_minimax_pictures_tag_and_its_capacity(i2i, monkeypatch):
+    """The crop hides the loader from its MiniMax conditioner, so the tag must be
+    read before it: `<Picture {n}>` still, and the input's 98 more pictures."""
+    graph = json.loads(
+        (BUILT_IN_SCENES / "MiniMax H3 Image Scene (PixlStash).json").read_text()
+    )
+    _fan_out_object_info(monkeypatch)
+    i2i.graph = graph
+    picture = _add_picture(i2i.server, i2i.tmp_path, "minimax-crop.png")
+    _set_shape(i2i.server, picture, 1000, 500)
+    pre = _preflight(
+        i2i.owner,
+        workflow_id=RUN_WF,
+        canvas={"aspect": "1:1"},
+        inputs=[
+            {
+                "slot_label": _label_of(graph, "1"),
+                "input_name": "image",
+                "picture_id": picture,
+            }
+        ],
+    )
+    described = _inputs_of(pre)[_label_of(graph, "1")]
+    assert described["picture_tag"] == "<Picture {n}>", described
+    assert described["more_pictures"] == 98, described
+
+
+def test_a_collage_is_built_on_the_crop_when_the_canvas_has_an_aspect(i2i, monkeypatch):
+    """The collage's base is picture 1 after the crop, and its frame is the crop's:
+    a 1000x500 picture at 1:1 is 500x500, so a box's pixels are half the size they
+    would be on the whole picture."""
+    graph = _krea_scene(i2i, monkeypatch)
+    subject = _add_picture(i2i.server, i2i.tmp_path, "crop-collage-subject.png")
+    boxed = _add_picture(i2i.server, i2i.tmp_path, "crop-collage-boxed.png")
+    _set_shape(i2i.server, subject, 1000, 500)
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "workflow_id": RUN_WF,
+            "canvas": {"aspect": "1:1"},
+            "inputs": [
+                {
+                    "slot_label": _label_of(graph, "1"),
+                    "input_name": "image",
+                    "picture_id": subject,
+                    "composition": [{"picture_id": boxed, "box": [0.1, 0.2, 0.3, 0.4]}],
+                }
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+    submitted = i2i.submitted[0]["graph"]
+
+    assert submitted["composition"]["inputs"]["destination"] == ["1_canvas", 0]
+    assert submitted["6"]["inputs"]["image1"] == ["composition", 0]
+    assert submitted["scale_composition1"]["inputs"]["width"] == 150
+    assert submitted["scale_composition1"]["inputs"]["height"] == 200
+    assert submitted["composition"]["inputs"]["x"] == 50
+    assert submitted["composition"]["inputs"]["y"] == 100
+
+
+def test_the_canvas_size_is_written_to_the_canvas_and_the_workflow_says_its_own(
+    i2i, monkeypatch
+):
+    """Krea's canvas is 2.36 MP as saved; a request of 4 MP writes 4.0 into it.
+
+    The pre-flight names the workflow's own size, so a panel can say what the
+    request replaces; a run without a canvas keeps 2.36. (MiniMax's 16 MP is the
+    same node, pinned by the unit test; its models are not on the fake ComfyUI.)
+    """
+    graph = _krea_scene(i2i, monkeypatch)
+    picture = _add_picture(i2i.server, i2i.tmp_path, "canvas-size.png")
+    inputs = [
+        {
+            "slot_label": _label_of(graph, "1"),
+            "input_name": "image",
+            "picture_id": picture,
+        }
+    ]
+    pre = _preflight(i2i.owner, workflow_id=RUN_WF)
+    assert pre["groups"][0]["canvas"] == {"megapixels": 2.36}, pre["groups"][0]
+
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={"workflow_id": RUN_WF, "canvas": {"megapixels": 4}, "inputs": inputs},
+    )
+    assert r.status_code == 200, r.text
+    assert i2i.submitted[0]["graph"]["canvas_scale"]["inputs"]["megapixels"] == 4.0
+
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={"workflow_id": RUN_WF, "inputs": inputs}
+    )
+    assert r.status_code == 200, r.text
+    assert i2i.submitted[1]["graph"]["canvas_scale"]["inputs"]["megapixels"] == 2.36
+
+
 def test_the_selection_can_be_sent_to_one_input_by_name(i2i):
     """`picture_id: null` is "my selection goes here", for two open inputs."""
     i2i.graph = _i2i_graph(references=1)
@@ -13285,7 +14558,7 @@ def test_a_picture_not_yet_hashed_uploads_under_its_file_not_its_id(i2i):
         session.commit()
 
     i2i.server.vault.db.run_task(unhash, priority=DBPriority.IMMEDIATE)
-    stat = os.stat(i2i.tmp_path / "fresh.png")
+    stat = os.stat(_picture_file(i2i.server, i2i.tmp_path, "fresh.png"))
     r = i2i.owner.post(
         f"{API}/workflows/run", json={"picture_ids": [picture], "target": RUN_WF}
     )
@@ -13304,7 +14577,9 @@ LEFT_HALF = {"steps": [{"tool": "rect", "mode": "new", "box": [0, 0, 0.5, 1]}]}
 def _real_picture(server, tmp_path, name: str) -> int:
     """A kept picture whose file is a real 20x10 PNG, which a mask is drawn on."""
     picture = _add_picture(server, tmp_path, name)
-    Image.new("RGB", (20, 10), (200, 40, 40)).save(tmp_path / name)
+    Image.new("RGB", (20, 10), (200, 40, 40)).save(
+        _picture_file(server, tmp_path, name)
+    )
     return picture
 
 
@@ -13424,6 +14699,142 @@ def test_a_load_image_mask_on_alpha_reads_the_selection():
     assert workflows_routes._reads_mask(graph, feeds, 9)
     graph["5"]["inputs"]["channel"] = "red"
     assert not workflows_routes._reads_mask(graph, feeds, 9)
+
+
+# --- an extension: how far an outpaint run extends the picture ---------------
+
+
+def _padded(i2i, behind_resize: bool = False) -> None:
+    """The i2i card with an outpaint pad on its loader, or behind a resize."""
+    source = ["5", 0]
+    if behind_resize:
+        i2i.graph["10"] = {
+            "class_type": "ImageScale",
+            "inputs": {"image": ["5", 0], "width": 40, "height": 20},
+        }
+        source = ["10", 0]
+    i2i.graph["9"] = {
+        "class_type": "ImagePadForOutpaint",
+        "inputs": {
+            "image": source,
+            "left": 0,
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "feathering": 40,
+        },
+    }
+    i2i.graph["3"]["inputs"]["latent_image"] = ["9", 0]
+
+
+def _extend_run(picture: int, **extra) -> dict:
+    return {"picture_ids": [picture], "target": RUN_WF, **extra}
+
+
+def test_an_extension_is_written_into_the_pad_rounded_up_to_8(i2i):
+    """Wrong if the submitted pad keeps its zeros, or a side is not on the
+    8 px grid ComfyUI's pad steps in."""
+    _padded(i2i)
+    picture = _real_picture(i2i.server, i2i.tmp_path, "extend.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json=_extend_run(
+            picture, extend={"left": 3, "top": 0, "right": 8, "feather": 200}
+        ),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success", r.json()
+    pad = i2i.submitted[0]["graph"]["9"]["inputs"]
+    assert (pad["left"], pad["top"], pad["right"], pad["bottom"]) == (8, 0, 8, 0)
+    assert pad["feathering"] == 200
+
+
+def test_an_extension_is_refused_where_no_pad_reads_the_picture(i2i):
+    """`extend_not_read`, nothing uploaded; the same card runs without one."""
+    picture = _real_picture(i2i.server, i2i.tmp_path, "unpadded.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json=_extend_run(picture, extend={"left": 8})
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "refused", r.json()
+    codes = [reason["code"] for reason in r.json()["groups"][0]["reasons"]]
+    assert codes == ["extend_not_read"], codes
+    assert i2i.uploads == [] and i2i.submitted == []
+    plain = _preflight(i2i.owner, picture_ids=[picture], target=RUN_WF)
+    assert plain["ok"] is True, plain
+
+
+def test_a_pad_behind_a_resize_does_not_read_the_extension(i2i):
+    _padded(i2i, behind_resize=True)
+    picture = _real_picture(i2i.server, i2i.tmp_path, "resized.png")
+    codes = [
+        reason["code"]
+        for reason in _preflight(i2i.owner, **_extend_run(picture, extend={"left": 8}))[
+            "groups"
+        ][0]["reasons"]
+    ]
+    assert "extend_not_read" in codes, codes
+
+
+def test_an_extension_of_a_picture_with_no_file_is_refused(i2i):
+    """The caps cannot measure it, so it is never padded unchecked."""
+    _padded(i2i)
+    picture = _real_picture(i2i.server, i2i.tmp_path, "gone.png")
+    (_picture_file(i2i.server, i2i.tmp_path, "gone.png")).unlink()
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json=_extend_run(picture, extend={"bottom": 8})
+    )
+    assert r.status_code == 404, r.text
+    assert "cannot be extended" in r.json()["detail"], r.json()
+    assert i2i.submitted == []
+
+
+def test_a_side_past_three_times_the_picture_is_refused(i2i):
+    """The picture is 20 x 10. Each side takes up to three times the
+    picture's size on its axis (#2812: one picture's size was not far enough):
+    bottom 32 is past 30; top 24 + bottom 24, and left 56 + right 56, are
+    not."""
+    _padded(i2i)
+    picture = _real_picture(i2i.server, i2i.tmp_path, "capped.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json=_extend_run(picture, extend={"bottom": 32}),
+    )
+    assert r.status_code == 422, r.text
+    assert "10 px tall" in r.json()["detail"], r.json()
+    assert i2i.submitted == []
+    for extend in ({"top": 24, "bottom": 24}, {"left": 56, "right": 56}):
+        r = i2i.owner.post(
+            f"{API}/workflows/run", json=_extend_run(picture, extend=extend)
+        )
+        assert r.status_code == 200 and r.json()["status"] == "success", r.text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"extend": {"left": 8}, "selection": LEFT_HALF},
+        {"extend": {"left": 0}},
+        {"extend": {"left": 8, "feather": 201}},
+    ],
+    ids=["with-a-selection", "no-side", "feather-past-200"],
+)
+def test_an_extension_the_body_cannot_hold_is_422(i2i, extra):
+    _padded(i2i)
+    picture = _real_picture(i2i.server, i2i.tmp_path, "bad-extend.png")
+    r = i2i.owner.post(f"{API}/workflows/run", json=_extend_run(picture, **extra))
+    assert r.status_code == 422, r.text
+    assert i2i.submitted == []
+
+
+def test_an_extension_runs_on_exactly_one_picture(i2i):
+    _padded(i2i)
+    pictures = [_real_picture(i2i.server, i2i.tmp_path, f"e{n}.png") for n in (1, 2)]
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={"picture_ids": pictures, "target": RUN_WF, "extend": {"left": 8}},
+    )
+    assert r.status_code == 422, r.text
 
 
 def test_a_selection_turns_a_pack_picture_loader_into_an_upload(pack):
@@ -14380,6 +15791,8 @@ def test_the_prompt_lands_in_the_graph_and_not_in_the_stored_document(runnable):
         "blank_picture": False,
         "sampler_choice": False,
         "sampler": None,
+        "lightning": False,
+        "lightning_on": False,
     }
     assert "prompt_not_applied" not in [flag["code"] for flag in group["flags"]]
     # A negative this graph has no node for is said before the run (#1832).
@@ -14924,7 +16337,10 @@ def test_a_lora_not_on_this_comfyui_is_a_reason_not_a_hard_error(runnable):
         if reason["code"] == "missing_models"
         for model in reason["models"]
     ]
-    assert models == [{"file": RUN_ADAPTER_FILENAME, "folder": "loras"}], payload
+    # On the shelf, but not in this ComfyUI.
+    assert models == [
+        {"file": RUN_ADAPTER_FILENAME, "folder": "loras", "on_shelf": True}
+    ], payload
 
 
 def _without_lora(names=()):
@@ -15656,6 +17072,8 @@ def test_the_run_prompt_lands_in_the_field_the_encoder_keeps_it_in():
         "blank_picture": False,
         "sampler_choice": False,
         "sampler": None,
+        "lightning": False,
+        "lightning_on": False,
         "recorded": None,
         "assist_applied": False,
     }
@@ -15693,6 +17111,8 @@ def test_a_prompt_with_nowhere_to_go_is_reported_and_nothing_is_written(caplog):
         "blank_picture": False,
         "sampler_choice": False,
         "sampler": None,
+        "lightning": False,
+        "lightning_on": False,
         "recorded": None,
         "assist_applied": False,
     }
@@ -17814,6 +19234,80 @@ def test_a_sheet_copy_of_a_plain_img2img_workflow_is_refused(i2i):
     r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/sheet-copy")
     assert r.status_code == 422, r.text
     assert "VAEEncode" in r.json()["detail"]
+    assert _manual_ids(i2i) == stored
+
+
+def test_converting_to_outpainting_stores_the_fill_graph(i2i):
+    """#2812: whatever the source runs, the copy is the FLUX.1 Fill graph,
+    padding nothing until a run sends an extension, and the original stands.
+    Wrong if the copy keeps the source's SDXL checkpoint (the edit-model
+    rewrite of #2551 kept the source's model)."""
+    i2i.graph = _full_i2i_graph()
+    owner = i2i.owner
+    graph_before = owner.get(f"{API}/workflows/{RUN_WF}/graph").json()
+    r = owner.post(f"{API}/workflows/{RUN_WF}/outpaint-copy")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"].endswith(" (outpaint)")
+    written = _written(i2i, body)
+    classes = {n.get("class_type") for n in written.values() if isinstance(n, dict)}
+    assert "CheckpointLoaderSimple" not in classes, classes
+    [unet] = [n for n in written.values() if n.get("class_type") == "UNETLoader"]
+    assert unet["inputs"]["unet_name"] == FILL_MODEL
+    [pad] = [
+        n for n in written.values() if n.get("class_type") == "ImagePadForOutpaint"
+    ]
+    [loader] = [k for k, n in written.items() if n.get("class_type") == "LoadImage"]
+    assert pad["inputs"]["image"] == [loader, 0]
+    assert [pad["inputs"][k] for k in ("left", "top", "right", "bottom")] == [0] * 4
+    card = _by_key(_cards(owner, "?include_one_offs=true"))[body["workflow_id"]]
+    assert (card["manual"], card["type"]) == (True, "outpaint")
+    assert owner.get(f"{API}/workflows/{RUN_WF}/graph").json() == graph_before
+
+
+def test_an_extension_on_the_fill_copy_reaches_its_pad(i2i):
+    """The converted copy's pad reads the picture's loader directly, so a
+    run's extension is written into it rather than refused or dropped."""
+    i2i.graph = _full_i2i_graph()
+    copy = i2i.owner.post(f"{API}/workflows/{RUN_WF}/outpaint-copy").json()
+    # This ComfyUI has every node the Fill graph runs and its four files.
+    info = json.loads(json.dumps(I2I_OBJECT_INFO))
+    for node in fill_outpaint_graph().values():
+        info.setdefault(node["class_type"], {"input": {"required": {}}})
+    models = {
+        ("UNETLoader", "unet_name"): FILL_MODEL,
+        ("DualCLIPLoader", "clip_name1"): "clip_l.safetensors",
+        ("DualCLIPLoader", "clip_name2"): "t5xxl_fp16.safetensors",
+        ("VAELoader", "vae_name"): "ae.safetensors",
+    }
+    for (class_type, field), name in models.items():
+        info[class_type]["input"]["required"][field] = [[name], {}]
+    i2i.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    picture = _real_picture(i2i.server, i2i.tmp_path, "fill-copy.png")
+    r = i2i.owner.post(
+        f"{API}/workflows/run",
+        json={
+            "picture_ids": [picture],
+            "target": copy["workflow_id"],
+            "extend": {"bottom": 8, "left": 16, "feather": 12},
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success", r.json()["groups"][0]["reasons"]
+    sent = i2i.submitted[-1]["graph"]
+    [pad] = [n for n in sent.values() if n.get("class_type") == "ImagePadForOutpaint"]
+    sides = [pad["inputs"][k] for k in ("left", "top", "right", "bottom")]
+    assert (sides, pad["inputs"]["feathering"]) == ([16, 0, 0, 8], 12)
+
+
+def test_converting_an_outpaint_workflow_to_outpainting_is_refused(i2i):
+    i2i.graph = convert_to_outpaint(_full_i2i_graph())
+    stored = _manual_ids(i2i)
+    r = i2i.owner.post(f"{API}/workflows/{RUN_WF}/outpaint-copy")
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "This workflow already outpaints."
     assert _manual_ids(i2i) == stored
 
 
@@ -20064,6 +21558,113 @@ def test_a_grouped_offer_files_every_checkpoint_under_a_verdict(cloneable):
             conn.execute("DELETE FROM model WHERE id = ?", (sdxl_id,))
 
 
+def test_a_checkpoint_in_neither_place_is_offered_its_family_by_name(cloneable):
+    """A missing file the shelf never held, beside no LoRA that says: its own
+    name says which base model it was, and the offer is held to that family.
+
+    Wrong if every checkpoint is offered (the SDXL one too), or the pre-flight
+    does not say the shelf lacks the file as well as ComfyUI.
+    """
+    gone = "test-krea2_turbo_int8_convrot.safetensors"
+    hub = cloneable.server.hub
+    with hub.transaction() as conn:
+        sdxl_id = conn.execute(
+            "INSERT INTO model (file_kind, filename, provenance, base_model) "
+            "VALUES ('checkpoint', ?, 'scanned', 'SDXL 1.0')",
+            (_REPLACEMENT_FILENAME,),
+        ).lastrowid
+    info = json.loads(json.dumps(RUN_OBJECT_INFO))
+    info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0] += [
+        CLONE_CHECKPOINT,
+        _REPLACEMENT_FILENAME,
+    ]
+    cloneable.monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda url: (info, None)
+    )
+    graph_file = cloneable.graph["1"]["inputs"]["ckpt_name"]
+    cloneable.graph["1"]["inputs"]["ckpt_name"] = gone
+    (krea_base,) = hub.fetchone(
+        "SELECT base_model FROM model WHERE filename = ?", (CLONE_CHECKPOINT,)
+    )
+
+    def set_krea_base(value):
+        with hub.transaction() as conn:
+            conn.execute(
+                "UPDATE model SET base_model = ? WHERE filename = ?",
+                (value, CLONE_CHECKPOINT),
+            )
+
+    try:
+        # The shelf's Krea is Krea 2, the missing one reads as Krea 2 Turbo:
+        # the same family, so it is offered, and the SDXL one is not.
+        set_krea_base("Krea 2")
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": gone, "slot_kind": "checkpoint"},
+        ).json()
+        assert body["replacing_base_model"] == "Krea 2 Turbo"
+        assert [(c["filename"], c["verdict"]) for c in body["replacements"]] == [
+            (CLONE_CHECKPOINT, "maybe")
+        ]
+        assert body["replacements_narrowed"] is True
+        # Grouped, the others are still listed, each under its verdict.
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": gone, "slot_kind": "checkpoint", "grouped": "true"},
+        ).json()
+        assert {c["filename"]: c["verdict"] for c in body["replacements"]} == {
+            CLONE_CHECKPOINT: "maybe",
+            _REPLACEMENT_FILENAME: "unlikely",
+            _SHELF_FILENAME: "unknown",
+        }
+        assert body["replacements_narrowed"] is True
+
+        payload = _preflight(cloneable.owner, workflow_id=RUN_WF)
+        missing = [
+            model
+            for group in payload["groups"]
+            for reason in group["reasons"]
+            if reason["code"] == "missing_models"
+            for model in reason["models"]
+        ]
+        assert missing == [{"file": gone, "folder": "checkpoints"}]
+        # A VAE of the same name on the shelf is no copy of the checkpoint.
+        with hub.transaction() as conn:
+            _shelve_with_copy(conn, "vae", gone, "a" * 64)
+        payload = _preflight(cloneable.owner, workflow_id=RUN_WF)
+        assert [
+            model
+            for group in payload["groups"]
+            for reason in group["reasons"]
+            if reason["code"] == "missing_models"
+            for model in reason["models"]
+        ] == [{"file": gone, "folder": "checkpoints"}]
+
+        # A name a base model is only a substring of says nothing.
+        fuzzy = "test-hunyuanfan.safetensors"
+        cloneable.graph["1"]["inputs"]["ckpt_name"] = fuzzy
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": fuzzy, "slot_kind": "checkpoint"},
+        ).json()
+        assert body["replacing_base_model"] is None
+        assert body["replacements_narrowed"] is False
+        # Grouped too: every verdict is None, and None is no narrowing.
+        body = cloneable.owner.get(
+            f"{API}/workflows/{RUN_WF}/model-swap",
+            params={"replacing": fuzzy, "slot_kind": "checkpoint", "grouped": "true"},
+        ).json()
+        assert {c["verdict"] for c in body["replacements"]} == {None}
+        assert body["replacements_narrowed"] is False
+    finally:
+        with hub.transaction() as conn:
+            _unshelve(conn, ["a" * 64])
+        cloneable.graph["1"]["inputs"]["ckpt_name"] = graph_file
+        set_krea_base(krea_base)
+        with hub.transaction() as conn:
+            conn.execute("DELETE FROM model WHERE id = ?", (sdxl_id,))
+
+
 def test_an_empty_checkpoints_folder_says_the_checkpoint_is_missing(cloneable):
     """ComfyUI listing no checkpoints at all is not "cannot tell".
 
@@ -20720,6 +22321,103 @@ def test_the_runs_pictures_are_linked_to_the_person(runnable, person_lora):
         runnable.owner.delete(f"{API}/characters/{other}")
 
 
+def test_an_edit_names_the_face_where_its_source_shows_the_person(
+    runnable, person_lora
+):
+    """Detail face on the smaller of two people: their LoRA's name goes on the
+    face where the source shows them, not on the larger face beside it. A
+    source of another size says nothing about where anyone is."""
+    server, picture_id = runnable.server, runnable.picture_id
+    created = runnable.owner.post(f"{API}/characters", json={"name": "Someone"})
+    assert created.status_code == 200, created.text
+    other = created.json()["character"]["id"]
+    small, large = [100, 100, 200, 200], [600, 100, 900, 400]
+    source_ids: list[int] = []
+    before: dict = {}
+
+    def seed(session, source_size):
+        picture = session.get(Picture, picture_id)
+        before.setdefault(
+            "fields",
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ),
+        )
+        source = Picture(
+            file_path=f"source_{len(source_ids)}.png",
+            width=source_size[0],
+            height=source_size[1],
+            deleted=False,
+        )
+        session.add(source)
+        session.commit()
+        source_ids.append(source.id)
+        session.add(
+            Face(
+                picture_id=source.id,
+                face_index=0,
+                character_id=person_lora,
+                bbox=small,
+            )
+        )
+        session.add(
+            Face(picture_id=source.id, face_index=1, character_id=other, bbox=large)
+        )
+        session.exec(delete(Face).where(Face.picture_id == picture_id))
+        picture.width, picture.height = 1000, 500
+        picture.source_picture_id = source.id
+        picture.pending_character_id = person_lora
+        session.add(picture)
+        # The person's face is neither the first nor the largest.
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=large))
+        session.add(Face(picture_id=picture_id, face_index=1, bbox=small))
+        session.commit()
+
+    def faces(session):
+        return {
+            face.face_index: face.character_id
+            for face in session.exec(
+                select(Face).where(Face.picture_id == picture_id)
+            ).all()
+        }
+
+    def clear(session):
+        ids = [picture_id, *source_ids]
+        session.exec(delete(Face).where(Face.picture_id.in_(ids)))
+        picture = session.get(Picture, picture_id)
+        if "fields" in before:
+            # Before the sources go: the picture's source is a foreign key.
+            (
+                picture.width,
+                picture.height,
+                picture.source_picture_id,
+                picture.pending_character_id,
+            ) = before["fields"]
+            session.add(picture)
+        session.flush()
+        session.exec(delete(Picture).where(Picture.id.in_(source_ids)))
+        session.commit()
+
+    try:
+        server.vault.db.run_task(lambda session: seed(session, (1000, 500)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: None, 1: person_lora}
+
+        server.vault.db.run_task(lambda session: seed(session, (2000, 1000)))
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
+        assert server.vault.db.run_task(faces) == {0: person_lora, 1: None}
+    finally:
+        server.vault.db.run_task(clear)
+        runnable.owner.delete(f"{API}/characters/{other}")
+
+
 def test_a_deleted_person_keeps_no_lora_and_no_pending_picture(runnable, person_lora):
     """The next person created gets the id, and must get neither with it."""
     server, picture_id = runnable.server, runnable.picture_id
@@ -20873,7 +22571,9 @@ def test_a_picture_of_two_people_has_its_faces_matched_to_them(runnable, person_
         ]
 
         server.vault.db.run_task(seed_faces)
-        server.vault._process_pending_character_assignments([picture_id])
+        server.vault._process_pending_character_assignments([picture_id]).result(
+            timeout=10
+        )
         assert server.vault.db.run_task(faces) == {0: other, 1: person_lora}
         assert server.vault.db.run_task(pending) == []
 
@@ -25635,11 +27335,14 @@ def test_a_run_loads_a_checkpoint_comfyui_lacks_off_the_shelf(id_loaders):
     # row id saved into a version would name this hub's shelf for good.
     assert _opened(env, workflow)["workflow"]["1"] == CHAIN_DOCUMENT["1"]
 
-    # The loader cannot fetch the file: away from this computer it is missing.
+    # The loader cannot fetch the file: away from this computer it is missing,
+    # though the shelf has it.
     env.monkeypatch.setattr(
         workflows_routes, "locate", lambda url: ("local_network", url)
     )
-    assert missing() == [{"file": _SHELF_FILENAME, "folder": "checkpoints"}]
+    assert missing() == [
+        {"file": _SHELF_FILENAME, "folder": "checkpoints", "on_shelf": True}
+    ]
 
     # A ComfyUI that has the file loads it with its own loader.
     env.monkeypatch.setattr(
@@ -25966,7 +27669,8 @@ def test_a_run_loads_a_shelf_model_comfyui_lacks_off_the_shelf(shelf_loaders):
 
     # A ComfyUI without the pack's loader has nothing to load it with.
     pack_loader = env.info.pop(kind.pack)
-    expected = {"file": kind.filename, "folder": kind.folder}
+    # The shelf has it: missing only because this ComfyUI cannot load it.
+    expected = {"file": kind.filename, "folder": kind.folder, "on_shelf": True}
     if kind.downloadable:
         expected["downloadable"] = True
     assert missing() == [expected]
@@ -26059,7 +27763,7 @@ def test_a_run_loads_a_vae_comfyui_lacks_off_the_shelf(with_pack):
 
         # A ComfyUI without the pack's loader has nothing to load it with.
         pack_loader = info.pop("PixlStashVAELoader")
-        assert missing() == [{"file": filename, "folder": "vae"}]
+        assert missing() == [{"file": filename, "folder": "vae", "on_shelf": True}]
         info["PixlStashVAELoader"] = pack_loader
 
         # Its copy gone, the shelf has nothing for the pack's loader to fetch.
@@ -26128,11 +27832,11 @@ def test_a_pack_from_before_the_shelf_widget_says_restart_comfyui(id_loaders):
     r = env.owner.post(f"{API}/workflows/run", json={"workflow_id": workflow})
     assert not env.submitted, r.text
 
-    # A ComfyUI elsewhere could not load it with any pack.
+    # A ComfyUI elsewhere could not load it with any pack, shelf or not.
     env.monkeypatch.setattr(
         workflows_routes, "locate", lambda url: ("local_network", url)
     )
-    assert reasons() == {"missing_models": [model]}
+    assert reasons() == {"missing_models": [{**model, "on_shelf": True}]}
     env.monkeypatch.setattr(
         workflows_routes, "locate", lambda url: ("this_computer", url)
     )
@@ -26194,7 +27898,7 @@ def test_a_pack_from_before_the_shelf_widget_says_restart_comfyui(id_loaders):
 
     # A pack with no loader at all keeps today's wording.
     del info["PixlStashCheckpointLoader"]
-    assert reasons() == {"missing_models": [model]}
+    assert reasons() == {"missing_models": [{**model, "on_shelf": True}]}
 
     # Only a checkpoint moves: a VAE of the same name is still missing.
     vae = {"file": _SHELF_FILENAME, "folder": "vae"}

@@ -1,5 +1,5 @@
-// The lightbox filmstrip's picks for Compare: Ctrl or Cmd picks a thumb, a
-// plain click still goes to it, and each pick says which side it lands on.
+// The lightbox filmstrip's picks: Ctrl or Cmd picks a thumb, a plain click
+// still goes to it, and each pick wears its place in the order picked.
 
 import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
@@ -42,17 +42,27 @@ describe("LightboxFilmstrip picks", () => {
     expect(strip.emitted("select")).toEqual([[0]]);
   });
 
+  it("asks for the run up to a thumb on a Shift-click", async () => {
+    const strip = mountStrip();
+    await strip.findAll(".filmstrip-thumb")[2].trigger("click", {
+      shiftKey: true,
+    });
+    expect(strip.emitted("pick-range")[0][0].id).toBe(3);
+    expect(strip.emitted("pick")).toBeUndefined();
+    expect(strip.emitted("select")).toBeUndefined();
+  });
+
   it("hands a right-click on a thumb to the lightbox's menu", async () => {
     const strip = mountStrip();
     await strip.findAll(".filmstrip-thumb")[1].trigger("contextmenu");
     expect(strip.emitted("context-menu")[0][0].id).toBe(5);
   });
 
-  it("marks each pick with the side it lands on, A then B", () => {
+  it("numbers each pick in the order picked", () => {
     const strip = mountStrip(["5", "7"]);
     const thumbs = strip.findAll(".filmstrip-thumb");
-    expect(thumbs[1].find(".filmstrip-badge--pick").text()).toBe("A");
-    expect(thumbs[0].find(".filmstrip-badge--pick").text()).toBe("B");
+    expect(thumbs[1].find(".filmstrip-badge--pick").text()).toBe("1");
+    expect(thumbs[0].find(".filmstrip-badge--pick").text()).toBe("2");
     expect(thumbs[2].find(".filmstrip-badge--pick").exists()).toBe(false);
     expect(thumbs[1].classes()).toContain("filmstrip-thumb--picked");
     expect(thumbs[2].attributes("aria-pressed")).toBe("false");
@@ -220,6 +230,74 @@ describe("LightboxFilmstrip scrolling", () => {
     expect(el.scrollLeft).toBe(2300);
     strip.vm.reveal(1, { centre: true });
     expect(el.scrollLeft).toBe(0);
+  });
+
+  // jsdom has no PointerEvent: a MouseEvent carrying its two fields, with
+  // the button held from the press until the release.
+  function pointer(target, type, pointerType, clientX = 0) {
+    const buttons = type === "pointerup" ? 0 : 1;
+    const event = new MouseEvent(type, { bubbles: true, clientX, buttons });
+    Object.assign(event, { pointerType, pointerId: 1 });
+    target.element.dispatchEvent(event);
+  }
+
+  it("pans with a mouse drag, and the drag opens no picture", async () => {
+    const { strip, el } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "mouse", 300);
+    // A wobble is still a click.
+    pointer(thumb, "pointermove", "mouse", 302);
+    expect(el.scrollLeft).toBe(500);
+    pointer(thumb, "pointermove", "mouse", 180);
+    expect(el.scrollLeft).toBe(620);
+    pointer(thumb, "pointermove", "mouse", 400);
+    expect(el.scrollLeft).toBe(400);
+    pointer(thumb, "pointerup", "mouse", 400);
+    thumb.element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, detail: 1 }),
+    );
+    expect(strip.emitted("select")).toBeUndefined();
+    el.dispatchEvent(new Event("scroll"));
+    expect(strip.emitted("visible-range").at(-1)).toEqual([
+      { first: 4, last: 11 },
+    ]);
+
+    // The next press is a click again.
+    pointer(thumb, "pointerdown", "mouse", 300);
+    pointer(thumb, "pointerup", "mouse", 300);
+    await thumb.trigger("click");
+    expect(strip.emitted("select")).toEqual([[5]]);
+  });
+
+  it("lets a thumb take the keyboard straight after a drag", () => {
+    const { strip } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "mouse", 300);
+    pointer(thumb, "pointermove", "mouse", 200);
+    pointer(thumb, "pointerup", "mouse", 200);
+    // Enter on a focused button: a click with detail 0.
+    thumb.element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(strip.emitted("select")).toEqual([[5]]);
+  });
+
+  it("forgets a press released outside the strip", () => {
+    const { strip, el } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "mouse", 300);
+    // Released over the stage, before the pan took the pointer.
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    // A later press elsewhere, dragged across the strip, pans nothing.
+    pointer(thumb, "pointermove", "mouse", 100);
+    pointer(thumb, "pointermove", "mouse", 50);
+    expect(el.scrollLeft).toBe(500);
+  });
+
+  it("leaves a touch to pan natively", () => {
+    const { strip, el } = mountScrolling(500);
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    pointer(thumb, "pointerdown", "touch", 300);
+    pointer(thumb, "pointermove", "touch", 100);
+    expect(el.scrollLeft).toBe(500);
   });
 
   it("leaves the arrow keys to the lightbox instead of scrolling", () => {

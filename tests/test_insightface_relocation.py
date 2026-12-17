@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 import time
 
@@ -338,6 +339,41 @@ def test_a_crash_mid_copy_never_leaves_a_pack_under_its_real_name(
     assert sorted(p.name for p in source.iterdir()) == sorted(_PACK_FILES)
 
 
+def test_a_folder_swapped_for_a_link_during_the_copy_is_left_alone(
+    tmp_path, monkeypatch
+):
+    """The copy can take minutes and the source is removed by name after it. A
+    folder on the way swapped for a link meanwhile must not hand that removal
+    the pack of the same name behind the link."""
+    _write_pack(tmp_path / "from", "buffalo_l")
+    _write_pack(tmp_path / "outside", "buffalo_l")
+    source = tmp_path / "from" / "buffalo_l"
+    destination = tmp_path / "to" / "buffalo_l"
+    destination.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        "pixlstash.services.model_mover.same_device", lambda *args: False
+    )
+    copytree = shutil.copytree
+
+    def swapped_during_the_copy(src, dst, **kwargs):
+        copied = copytree(src, dst, **kwargs)
+        os.rename(tmp_path / "from", tmp_path / "from.real")
+        os.symlink(tmp_path / "outside", tmp_path / "from", target_is_directory=True)
+        return copied
+
+    monkeypatch.setattr(
+        "pixlstash.services.model_mover.shutil.copytree", swapped_during_the_copy
+    )
+
+    with pytest.raises(OSError, match="leads elsewhere"):
+        move_directory(str(source), str(destination))
+
+    outside = tmp_path / "outside" / "buffalo_l"
+    assert sorted(p.name for p in outside.iterdir()) == sorted(_PACK_FILES)
+    assert not destination.exists()
+    assert not (tmp_path / "to" / ("buffalo_l" + PARTIAL_SUFFIX)).exists()
+
+
 # --------------------------------------------------------------------------- #
 # The route: what it now accepts
 # --------------------------------------------------------------------------- #
@@ -441,6 +477,35 @@ def test_a_record_that_cannot_be_written_still_tells_the_hub_the_truth(
         and "re-run the relocation" in record.message
         for record in caplog.records
     ), [record.message for record in caplog.records]
+
+
+def test_a_pack_folder_swapped_for_a_link_after_the_plan_is_left_alone(
+    face_env, tmp_path, monkeypatch
+):
+    """Each pack waits for the copies of those before it and is moved by the
+    name the plan resolved. Its folder swapped for a link meanwhile must not
+    hand the move the pack of that name behind the link."""
+    outside = tmp_path / "outside"
+    _write_pack(outside, "buffalo_l")
+    require_space = model_moves.require_space
+
+    def swapped_after_the_plan(*args, **kwargs):
+        require_space(*args, **kwargs)
+        os.rename(face_env.models_dir, f"{face_env.models_dir}.real")
+        os.symlink(outside, face_env.models_dir, target_is_directory=True)
+
+    monkeypatch.setattr(model_moves, "require_space", swapped_after_the_plan)
+    r = face_env.owner.post(
+        f"{API}/model-folders/{face_env.folder_id}/relocate",
+        json={"path": str(face_env.target)},
+    )
+    assert r.status_code == 202, r.text
+    body = _await_move(face_env)
+
+    assert [item["status"] for item in body["results"]] == ["failed"], body
+    pack = outside / "buffalo_l"
+    assert sorted(p.name for p in pack.iterdir()) == sorted(_PACK_FILES)
+    assert not os.path.lexists(face_env.target / "models" / "buffalo_l")
 
 
 def test_the_shelf_reports_the_packs_as_relocatable_before_and_after(face_env):

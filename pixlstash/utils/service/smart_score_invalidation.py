@@ -37,6 +37,7 @@ from sqlmodel import select
 from pixlstash.db_models import Picture, Tag, TagPrediction
 from pixlstash.db_models.tag import DEFAULT_TAG_MERGES
 from pixlstash.scoring import fetch_anomaly_confidences
+from pixlstash.scoring.smart_score import smart_score_anchor_selects
 from pixlstash.utils.quality.anomaly_penalty import (
     ANOMALY_FAMILIES,
     ANOMALY_PENALTY_TAGS,
@@ -500,6 +501,49 @@ def invalidate_on_anomaly_change(
         registry=registry,
         origin_client_id=origin_client_id,
     )
+
+
+def anchor_set_signature(session: "Session") -> tuple[tuple, tuple]:
+    """Return the ``(id, score)`` lists of the anchors the scorer learns from.
+
+    Built from :func:`~pixlstash.scoring.smart_score.smart_score_anchor_selects`,
+    the scorer's own statements, so an unchanged signature means no smart score
+    can have moved. Fewer anchors than ``_BUILTIN_MIN_*`` makes the scorer add
+    built-in ones; that depends only on the list lengths, which this captures.
+    """
+    good_stmt, bad_stmt = smart_score_anchor_selects(Picture.id, Picture.score)
+    return (
+        tuple(tuple(row) for row in session.exec(good_stmt).all()),
+        tuple(tuple(row) for row in session.exec(bad_stmt).all()),
+    )
+
+
+@contextmanager
+def invalidate_on_anchor_change(session: "Session", *, context: str):
+    """NULL every smart score when the wrapped rating write moved the anchors.
+
+    Snapshots :func:`anchor_set_signature`, runs the block, flushes and
+    snapshots again. Only when the two differ does it clear the library's
+    smart scores: a rating that leaves both anchor lists as they were cannot
+    change any score (#2875). The caller commits, so the reset shares the
+    rating's transaction.
+
+    Args:
+        session: Active DB session.
+        context: Short description of the write, for the log line.
+
+    Yields:
+        A dict whose ``"reset"`` key says, after the block, whether scores were
+        cleared.
+    """
+    outcome = {"reset": False}
+    before = anchor_set_signature(session)
+    yield outcome
+    session.flush()
+    if anchor_set_signature(session) != before:
+        logger.info("Smart-score anchors changed (%s); rescoring the library", context)
+        invalidate_all_smart_scores(session)
+        outcome["reset"] = True
 
 
 # ---------------------------------------------------------------------------

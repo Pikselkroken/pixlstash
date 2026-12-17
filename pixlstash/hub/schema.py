@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS user (
     show_format                 INTEGER,
     show_resolution             INTEGER,
     show_problem_icon           INTEGER,
+    show_set_tabs               INTEGER,
     show_stacks                 INTEGER,
     show_keyboard_hint          INTEGER,
     grid_open_gesture           TEXT,
@@ -170,6 +171,8 @@ CREATE TABLE IF NOT EXISTS user (
     keep_workflow_on_export     INTEGER,
     last_seen_version           TEXT,
     whats_changed               TEXT,
+    stack_cover_order           TEXT,
+    guide_welcome_seen          TEXT,
 
     -- Library-scoped by §5; present only so the shared ``User`` model maps.
     -- Never read from the hub; the vault's library_settings row owns them.
@@ -678,6 +681,21 @@ CREATE TABLE IF NOT EXISTS favourite (
 )
 """
 
+# Which workflows each operation's menu lists (Character sheet, Inpaint, ...):
+# see ``routes/workflow_operations.py``. Per hub, because workflow ids are. No
+# row means the default: PixlStash's own workflows that fit, nothing else.
+# ``listed`` and ``off`` are JSON arrays of workflow ids; ``listed`` is in the
+# owner's menu order.
+_V2_WORKFLOW_OPERATION_CHOICE = """
+CREATE TABLE IF NOT EXISTS workflow_operation_choice (
+    operation    TEXT PRIMARY KEY,
+    listed       TEXT NOT NULL,
+    off          TEXT NOT NULL,
+    default_id   TEXT,
+    changed_at   TEXT NOT NULL
+)
+"""
+
 _V2_MODEL_SHELF_INDEXES = (
     # The scanner's hot path: "which files does this model have, and where".
     "CREATE INDEX IF NOT EXISTS ix_model_file_model ON model_file(model_id)",
@@ -787,7 +805,8 @@ CREATE TABLE IF NOT EXISTS training_run (
     comfyui_quit           TEXT,
     continued_from_step    INTEGER,
     continued_at           TEXT,
-    set_aside_take         TEXT
+    set_aside_take         TEXT,
+    trainer                TEXT
 )
 """
 
@@ -1834,12 +1853,14 @@ CREATE TABLE IF NOT EXISTS user_vram_preference (
 )
 """
 
-# The owner's tag chip size (#2139); see ``services/tag_preferences.py``.
-# No row means the default size.
-_V2_USER_TAG_PREFERENCE = """
-CREATE TABLE IF NOT EXISTS user_tag_preference (
+# The owner's font size; see ``services/display_preferences.py``. No row
+# means the default size. It replaced ``user_tag_preference`` (the tag chip
+# size of #2139), which a hub opened by v2.0 still holds. Nothing reads that
+# table now; it is not worth a migration to drop.
+_V2_USER_DISPLAY_PREFERENCE = """
+CREATE TABLE IF NOT EXISTS user_display_preference (
     user_id    INTEGER PRIMARY KEY,
-    chip_size  TEXT
+    font_size  TEXT
 )
 """
 
@@ -1958,13 +1979,15 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_LAYOUT,
     _V2_WORKFLOW_THUMBNAIL,
     _V2_SHELF_IDENTITY,
+    # Each operation's workflow menu.
+    _V2_WORKFLOW_OPERATION_CHOICE,
     # VRAM orchestration, in v2 for the same reason as every table above.
     _V2_WORKFLOW_VRAM_PEAK,
     _V2_WORKFLOW_VRAM_POLICY,
     _V2_USER_VRAM_PREFERENCE,
     _V2_WORKFLOW_RUN_LOG,
-    # Tag chip size (#2139).
-    _V2_USER_TAG_PREFERENCE,
+    # Font size.
+    _V2_USER_DISPLAY_PREFERENCE,
     *_V2_WORKFLOW_INDEXES,
 )
 
@@ -2141,6 +2164,9 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     for column in ("grid_open_gesture", "viewer_wheel_action"):
         if column not in user_columns:
             conn.execute(f"ALTER TABLE user ADD COLUMN {column} TEXT")
+    # Set tabs on grid cards (#3320): NULL reads as the model default, on.
+    if "show_set_tabs" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN show_set_tabs INTEGER")
     # An export keeps the workflow (#2417): NULL reads as strip.
     if "keep_workflow_on_export" not in user_columns:
         conn.execute("ALTER TABLE user ADD COLUMN keep_workflow_on_export INTEGER")
@@ -2148,6 +2174,12 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     for column in ("last_seen_version", "whats_changed"):
         if column not in user_columns:
             conn.execute(f"ALTER TABLE user ADD COLUMN {column} TEXT")
+    # The default stack cover order (#3318): NULL reads as the shipped default.
+    if "stack_cover_order" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN stack_cover_order TEXT")
+    # The Guide's welcome (#2825): NULL reads as never shown.
+    if "guide_welcome_seen" not in user_columns:
+        conn.execute("ALTER TABLE user ADD COLUMN guide_welcome_seen TEXT")
     # A hub an earlier build opened also has ``user.pull_comfyui_workflows``
     # (NOT NULL DEFAULT 1), the switch of the removed pull of ComfyUI's saved
     # workflows (#1854). Nothing reads or adds it; it is not worth a migration
@@ -2299,6 +2331,8 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
         ("continued_from_step", "INTEGER"),
         ("continued_at", "TEXT"),
         ("set_aside_take", "TEXT"),
+        # The training plugin that trains the run (#2453); NULL is ai-toolkit.
+        ("trainer", "TEXT"),
     ):
         if column not in run_columns:
             conn.execute(f"ALTER TABLE training_run ADD COLUMN {column} {ddl}")
@@ -2468,6 +2502,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     if "all_libraries" not in token_columns:
         conn.execute(
             "ALTER TABLE usertoken ADD COLUMN all_libraries INTEGER NOT NULL DEFAULT 0"
+        )
+    # Whether a share link sends a picture without its metadata (#3143),
+    # guarded the same way. 0, every existing token, keeps sending what it
+    # always sent: the owner changes a link, a recipient never sees it change
+    # without that.
+    if "strip_metadata" not in token_columns:
+        conn.execute(
+            "ALTER TABLE usertoken ADD COLUMN strip_metadata INTEGER NOT NULL DEFAULT 0"
         )
     # Only the ComfyUI link sets ``bound_address``, and before #1811 it minted
     # a full-access key. Narrow those to the ComfyUI scope (``auth.COMFYUI_SCOPE``)

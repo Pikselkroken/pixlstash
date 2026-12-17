@@ -528,6 +528,71 @@ describe("useDedupStore - paging", () => {
     store.setFocus(2);
     expect(listGroups).toHaveBeenCalledTimes(1);
   });
+
+  // A logout or a share link resets the store under a page read. When that
+  // read lands, the page the new session has on the wire keeps its slot and
+  // its spinner.
+  it("keeps the new session's page slot when an older page lands", async () => {
+    const firstPage = {
+      groups: [group("g1")],
+      total: 3,
+      next_cursor: "c1",
+      scan: {},
+    };
+    listGroups.mockResolvedValueOnce(firstPage);
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    let answerOldPage;
+    listGroups.mockImplementationOnce(
+      () => new Promise((resolve) => (answerOldPage = resolve)),
+    );
+    const oldPage = store.loadMore();
+    store.reset();
+
+    listGroups.mockResolvedValueOnce(firstPage);
+    await store.loadFirstPage();
+    listGroups.mockImplementation(() => new Promise(() => {}));
+    store.loadMore();
+    answerOldPage({ groups: [group("g2")], total: 3, scan: {} });
+    await oldPage;
+    expect(store.loadingMore).toBe(true);
+    store.loadMore();
+    expect(listGroups).toHaveBeenCalledTimes(4);
+  });
+
+  // The same for the upward page an End jump pages in.
+  it("keeps the new session's upward page slot when an older one lands", async () => {
+    const serveByOffset = async ({ offset = 0, limit }) => ({
+      groups: Array.from({ length: limit }, (_, i) =>
+        group(`g${offset + i + 1}`),
+      ),
+      total: 200,
+      offset,
+      limit,
+    });
+    listGroups.mockImplementation(serveByOffset);
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    await store.focusEnd();
+    let answerOldPage;
+    listGroups.mockImplementationOnce(
+      () => new Promise((resolve) => (answerOldPage = resolve)),
+    );
+    const oldPage = store.loadPrevious();
+    store.reset();
+
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    await store.focusEnd();
+    listGroups.mockImplementation(() => new Promise(() => {}));
+    store.loadPrevious();
+    answerOldPage(await serveByOffset({ offset: 160, limit: 20 }));
+    await oldPage;
+    const calls = listGroups.mock.calls.length;
+    store.loadPrevious();
+    expect(listGroups).toHaveBeenCalledTimes(calls);
+  });
 });
 
 describe("useDedupStore - the focus", () => {
@@ -948,6 +1013,37 @@ describe("useDedupStore - cover and exclusion", () => {
     expect(store.coverIdFor(g)).toBe(first);
     store.toggleExcluded(g, first);
     expect(store.coverIdFor(g)).toBe(idsOf(g)[1]);
+  });
+  // A digit or Compare can name a left-out unit; it must not become a cover
+  // the label hides and the server refuses.
+  it("never answers a left-out unit as the cover", async () => {
+    servePage([group("g1", 3)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    store.toggleExcluded(g, idsOf(g)[2]);
+    store.setCover(g.signature, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+    // Nor does the refused choice come back once the unit is put back.
+    store.toggleExcluded(g, idsOf(g)[2]);
+    expect(store.coverIdFor(g)).not.toBe(idsOf(g)[2]);
+  });
+
+  // X acts on the member cursor, which stays on a unit after it moves out, so
+  // a second X puts that unit back rather than leaving out the next cover.
+  it("keeps the member cursor on a unit after it is left out", async () => {
+    servePage([group("g1", 4)], { total: 1 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    const g = store.groups[0];
+    const first = idsOf(g)[0];
+    expect(store.cursorIdFor(g)).toBe(first);
+    store.setCursor(g.signature, first);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.cursorIdFor(g)).toBe(first);
+    expect(store.isUnitOut(g, store.unitsFor(g)[0])).toBe(true);
+    store.toggleExcluded(g, store.cursorIdFor(g));
+    expect(store.excludedFor(g.signature)).toEqual([]);
   });
 });
 
@@ -1591,12 +1687,137 @@ describe("useDedupStore - counts", () => {
     });
   });
 
+  /** The vault holds 5,000 groups; every scope asked for holds two. */
+  function vaultAndScopeCounts({ scopes }) {
+    return {
+      unresolved_groups: 5000,
+      by_tier: { exact: 4800, near: 200 },
+      scopes: scopes.map((s) => ({
+        key: scopeKey(s.scopeType, s.scopeId),
+        unresolved_groups: 2,
+        by_tier: { exact: 2, near: 1 },
+      })),
+    };
+  }
+
+  it("a scoped queue reads its own tiers, not the vault's", async () => {
+    servePage([group("g1"), group("g2")], { total: 2 });
+    getCounts.mockImplementation(async (args) => vaultAndScopeCounts(args));
+    const store = useDedupStore();
+    await store.openQueue({ type: "set", id: 12, label: "Set B" });
+    await store.refreshCounts();
+    expect(getCounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scopes: [{ scopeType: "set", scopeId: 12 }] }),
+    );
+    expect(store.reviewCount).toBe(2);
+    expect(store.exactCount).toBe(2);
+    expect(store.queueOnlyCount).toBe(1);
+    expect(store.tierRows.find((row) => row.id === "exact").count).toBe(2);
+  });
+
+  it("an unscoped queue still reads the vault's tiers", async () => {
+    servePage([group("g1"), group("g2")], { total: 2 });
+    getCounts.mockImplementation(async (args) => vaultAndScopeCounts(args));
+    const store = useDedupStore();
+    await store.openQueue({ type: "global" });
+    await store.refreshCounts();
+    expect(getCounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scopes: [] }),
+    );
+    expect(store.reviewCount).toBe(5000);
+    expect(store.exactCount).toBe(4800);
+    expect(store.queueOnlyCount).toBe(200);
+  });
+
   it("leaves the badge alone when the count read fails", async () => {
     getCounts.mockRejectedValue(new Error("nope"));
     const store = useDedupStore();
     await store.refreshCounts();
     expect(store.openCount).toBe(0);
     expect(store.countsLoaded).toBe(false);
+  });
+
+  // The server answers count reads on parallel threads, so two reads can land
+  // in either order. The badge must end on the answer to the newer one.
+  it("ends on the newer count when an older read lands last", async () => {
+    let serverCount = 10;
+    const pending = [];
+    getCounts.mockImplementation(() => {
+      const counted = serverCount;
+      return new Promise((resolve) => {
+        pending.push(() =>
+          resolve({ unresolved_groups: counted, by_tier: {} }),
+        );
+      });
+    });
+    const store = useDedupStore();
+    const older = store.refreshCounts();
+    serverCount = 9;
+    const newer = store.refreshCounts();
+    // The network hands back the newest request's answer first.
+    while (pending.length) {
+      pending.pop()();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await Promise.all([older, newer]);
+    expect(store.openCount).toBe(9);
+  });
+
+  // A verdict ticks the badge down before the server has counted it. A read
+  // already on the wire (the scan poll, a sidebar refresh) counted the group
+  // the verdict took off, and must not put it back when it lands.
+  it("keeps a verdict's tick when a read asked before it lands", async () => {
+    servePage([group("g1"), group("g2")], { total: 2 });
+    stackGroup.mockResolvedValue({});
+    getCounts.mockResolvedValue({ unresolved_groups: 2, by_tier: {} });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    await store.refreshCounts();
+    expect(store.openCount).toBe(2);
+
+    let answerEarlierRead;
+    getCounts.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerEarlierRead = () =>
+            resolve({ unresolved_groups: 2, by_tier: {} });
+        }),
+    );
+    const earlierRead = store.refreshCounts();
+    // The verdict's own reconcile stays on the wire, so the earlier read is
+    // the only answer to land.
+    getCounts.mockImplementation(() => new Promise(() => {}));
+    await store.stack(store.groups[0]);
+    expect(store.openCount).toBe(1);
+
+    answerEarlierRead();
+    await earlierRead;
+    expect(store.openCount).toBe(1);
+  });
+
+  // A logout or a share link changes the session under a count read. The read
+  // queued behind it was asked for by the previous session and never goes
+  // out, and the old read landing late does not free the new session's slot.
+  it("drops the queued count read on reset", async () => {
+    const pending = [];
+    getCounts.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const store = useDedupStore();
+    store.refreshCounts();
+    const queued = store.refreshCounts([{ scopeType: "set", scopeId: 12 }]);
+    store.reset();
+    expect(await queued).toBe(null);
+
+    store.refreshCounts();
+    expect(getCounts).toHaveBeenCalledTimes(2);
+    store.refreshCounts();
+    pending[0]({ unresolved_groups: 5, by_tier: {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(getCounts).toHaveBeenCalledTimes(2);
+    expect(getCounts).not.toHaveBeenCalledWith(
+      expect.objectContaining({ scopes: [{ scopeType: "set", scopeId: 12 }] }),
+    );
   });
 
   // The badge comes back with any scoped request, so a context menu opening
@@ -1677,6 +1898,58 @@ describe("useDedupStore - counts", () => {
     await store.stack(store.groups[0]);
     await Promise.resolve();
     expect(store.scopeCounts).toEqual({});
+  });
+
+  // The server counts each scope under the queue's tier gate and threshold,
+  // so a number read under the old gate is wrong once the gate moves.
+  it("drops the cached scope counts when the tier gate moves", async () => {
+    servePage([]);
+    getCounts.mockImplementation(async ({ policy, scopes }) => ({
+      unresolved_groups: 0,
+      scopes: scopes.map((s) => ({
+        key: scopeKey(s.scopeType, s.scopeId),
+        unresolved_groups: policy.nearEnabled ? 5 : 2,
+      })),
+    }));
+    const store = useDedupStore();
+    await store.fetchScopeCount("set", 12);
+    await store.setTierEnabled("near", true);
+    expect(await store.fetchScopeCount("set", 12)).toBe(5);
+  });
+
+  // Before the policy is read no threshold is sent and the server counts at
+  // its default, so the policy load filling in that default moves no count.
+  it("keeps the cached scope counts when the policy fills in its default threshold", async () => {
+    getCounts.mockResolvedValue({
+      unresolved_groups: 0,
+      scopes: [{ key: "set:12", unresolved_groups: 4 }],
+    });
+    const store = useDedupStore();
+    await store.fetchScopeCount("set", 12);
+    await store.loadPolicy();
+    expect(store.threshold).toBe(0.9);
+    expect(store.scopeCounts[scopeKey("set", 12)]).toBe(4);
+  });
+
+  // A read already on the wire when the cache is dropped counted the old
+  // state. It must not refill the cache, and a caller after the drop gets a
+  // read of its own rather than joining the old one.
+  it("keeps a read from before the drop out of the cache", async () => {
+    const answers = [];
+    getCounts.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const store = useDedupStore();
+    const before = store.fetchScopeCount("set", 12);
+    store.invalidateScopeCounts();
+    store.fetchScopeCount("set", 12);
+    answers[0]({
+      unresolved_groups: 0,
+      scopes: [{ key: "set:12", unresolved_groups: 4 }],
+    });
+    expect(await before).toBe(null);
+    expect(store.scopeCounts[scopeKey("set", 12)]).toBeUndefined();
+    expect(getCounts).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -2438,13 +2711,91 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
   // caller that narrates it.
   it("returns the batch id from a real run and reloads the queue", async () => {
     servePage([]);
-    autoStackExact.mockResolvedValue({ batch_id: "b-9", groups: 1204 });
+    autoStackExact.mockResolvedValue({ groups: 12 });
     const store = useDedupStore();
     listGroups.mockClear();
     const result = await store.runAutoStack();
-    expect(result.batch_id).toBe("b-9");
+    expect(result.batch_id).toMatch(/^cli-/);
+    expect(autoStackExact).toHaveBeenCalledWith(
+      expect.objectContaining({ batchId: result.batch_id }),
+    );
     expect(listGroups).toHaveBeenCalledTimes(1);
     expect(getCounts).toHaveBeenCalled();
+  });
+
+  // One request for 845 groups held the dialog on a dimmed button for
+  // minutes. The run pages, moves the bar after each page, keeps one batch id
+  // so it is still one undo, and skips what an earlier page failed on.
+  it("pages the real run under one batch id and reports progress", async () => {
+    servePage([]);
+    const applied = (from, n) =>
+      Array.from({ length: n }, (_, i) => ({ signature: `s${from + i}` }));
+    const pages = [
+      { groups: 24, pictures: 48, results: applied(0, 24),
+        failures: [{ signature: "bad", outcome: "blocked" }] },
+      { groups: 25, pictures: 50, results: applied(24, 25), failures: [] },
+      { groups: 3, pictures: 6, results: applied(49, 3), failures: [] },
+      { groups: 0, pictures: 0, results: [], failures: [] },
+    ];
+    const store = useDedupStore();
+    const seenProgress = [];
+    autoStackExact.mockImplementation(async () => {
+      seenProgress.push({ ...store.autoStackProgress });
+      return pages.shift();
+    });
+    const result = await store.runAutoStack({ total: 53 });
+
+    expect(autoStackExact).toHaveBeenCalledTimes(4);
+    const calls = autoStackExact.mock.calls.map(([options]) => options);
+    expect(new Set(calls.map((c) => c.batchId)).size).toBe(1);
+    expect(calls.every((c) => c.dryRun === false && c.limit === 25)).toBe(true);
+    expect(calls[0].skipSignatures).toEqual([]);
+    expect(calls[1].skipSignatures).toEqual(["bad"]);
+    expect(seenProgress.map((p) => p.done)).toEqual([0, 25, 50, 53]);
+    expect(seenProgress.every((p) => p.total === 53)).toBe(true);
+    expect(result.groups).toBe(52);
+    expect(result.pictures).toBe(104);
+    expect(result.failures).toHaveLength(1);
+    expect(store.autoStackProgress).toBe(null);
+    expect(store.busy).toBe(false);
+  });
+
+  it("keeps paging past a page that stacked fewer groups than its limit", async () => {
+    servePage([]);
+    const applied = (from, n) =>
+      Array.from({ length: n }, (_, i) => ({ signature: `s${from + i}` }));
+    autoStackExact
+      .mockResolvedValueOnce({ groups: 24, results: applied(0, 24), failures: [] })
+      .mockResolvedValueOnce({ groups: 4, results: applied(24, 4), failures: [] })
+      .mockResolvedValueOnce({ groups: 0, results: [], failures: [] });
+    const store = useDedupStore();
+    const result = await store.runAutoStack();
+    expect(autoStackExact).toHaveBeenCalledTimes(3);
+    expect(result.groups).toBe(28);
+  });
+
+  it("stops a page that only repeats groups it already handled", async () => {
+    servePage([]);
+    const full = Array.from({ length: 25 }, (_, i) => ({ signature: `s${i}` }));
+    autoStackExact.mockResolvedValue({ groups: 25, results: full, failures: [] });
+    const store = useDedupStore();
+    await store.runAutoStack();
+    expect(autoStackExact).toHaveBeenCalledTimes(2);
+  });
+
+  // Earlier pages committed, so their undo handle must reach the caller.
+  it("keeps the batch of a run that fails part way", async () => {
+    servePage([]);
+    const full = Array.from({ length: 25 }, (_, i) => ({ signature: `s${i}` }));
+    autoStackExact
+      .mockResolvedValueOnce({ groups: 25, results: full, failures: [] })
+      .mockRejectedValueOnce(new Error("boom"));
+    const store = useDedupStore();
+    const result = await store.runAutoStack();
+    expect(result.interrupted).toBe(true);
+    expect(result.groups).toBe(25);
+    expect(result.batch_id).toMatch(/^cli-/);
+    expect(useOperationStore().refresh).toHaveBeenCalledTimes(1);
   });
 
   it("reports nothing when the bulk run fails", async () => {
@@ -2640,6 +2991,26 @@ describe("locked-set candidates", () => {
     store.setCover("g1", idsOf(g)[0]);
     expect(store.coverIdFor(g)).not.toBe(idsOf(g)[0]);
     expect(idsOf(g).slice(1)).toContain(store.coverIdFor(g));
+  });
+
+  // X can never move a locked unit, so no gesture (Compare included) may park
+  // the member cursor on one and turn the next X into a dead key.
+  it("keeps the member cursor off a locked candidate", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    store.setCursor("g1", idsOf(g)[2]);
+    expect(store.cursorIdFor(g)).toBe(idsOf(g)[1]);
+  });
+
+  // A cursor set before the lock arrived must not survive it either.
+  it("drops a member cursor whose unit has since been locked", async () => {
+    const g = withLocked("g1", 3, 2);
+    const store = await openWith([g]);
+    store.setCursor("g1", idsOf(g)[1]);
+    const relocked = withLocked("g1", 3, 1);
+    expect(store.cursorIdFor(relocked)).toBe(store.coverIdFor(relocked));
+    expect(store.cursorIdFor(relocked)).not.toBe(idsOf(g)[1]);
   });
 
   it("refuses to re-include a locked candidate, and says which refusal it was", async () => {
@@ -3051,6 +3422,30 @@ describe("useDedupStore: a scrapheap move while the queue is open", () => {
     expect(store.total).toBe(1);
   });
 
+  it("reads a scoped queue's tier figures again after dropping a row", async () => {
+    const counts = (n) => ({
+      unresolved_groups: n,
+      by_tier: { exact: n },
+      scopes: [
+        {
+          key: scopeKey("set", 12),
+          unresolved_groups: n,
+          by_tier: { exact: n },
+        },
+      ],
+    });
+    servePage([group("g1"), group("g2")], { total: 2 });
+    getCounts.mockResolvedValue(counts(2));
+    const store = useDedupStore();
+    await store.openQueue({ type: "set", id: 12, label: "Set B" });
+    await store.refreshCounts();
+    getCounts.mockResolvedValue(counts(1));
+
+    store.applyPictureEvent(event("removed", [idsOf(store.groups[0])[0]]));
+
+    await vi.waitFor(() => expect(store.exactCount).toBe(1));
+  });
+
   it("walks the focus off a row it removes", async () => {
     servePage([group("g1"), group("g2"), group("g3")], { total: 3 });
     const store = useDedupStore();
@@ -3168,6 +3563,32 @@ describe("useDedupStore: a scrapheap move while the queue is open", () => {
 
     expect(decision.action).toBe("reload");
     expect(store.groups.map((g) => g.signature)).toEqual(["g1"]);
+  });
+
+  // Every reconnect resyncs the store, in every tab, so a tab that never
+  // opened Duplicates must not read the queue then.
+  it("does not fetch the queue for a tab that never opened it", () => {
+    const store = useDedupStore();
+
+    expect(store.resync()).toEqual({
+      action: "ignored",
+      reason: "resync-never-loaded",
+    });
+    expect(store.applyPictureEvent(event("restored", [4242])).action).toBe(
+      "ignored",
+    );
+    expect(listGroups).not.toHaveBeenCalled();
+  });
+
+  it("refills an empty queue on resync once it was opened", async () => {
+    servePage([], { total: 0 });
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    listGroups.mockClear();
+    servePage([group("g1")], { total: 1 });
+
+    expect(store.resync().action).toBe("reload");
+    expect(listGroups).toHaveBeenCalledTimes(1);
   });
 
   it("ignores events that are not a scrapheap move", async () => {
@@ -3331,6 +3752,78 @@ describe("useDedupStore: the mixed-stack list is bound to the threshold", () => 
     await store.loadMoreMixedStacks();
     expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([1, 2]);
     expect(store.hasMoreMixed).toBe(false);
+  });
+
+  it("drops a next page read before the list was reloaded", async () => {
+    listMixedStacks.mockResolvedValueOnce(
+      mixedPage([mixedStack({ stack_id: 1 })], { total: 2, next_offset: 1 }),
+    );
+    const store = useDedupStore();
+    await store.loadMixedStacks();
+    let answerOldPage;
+    listMixedStacks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerOldPage = resolve;
+      }),
+    );
+    const loadingMore = store.loadMoreMixedStacks();
+
+    let answerReload;
+    listMixedStacks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerReload = resolve;
+      }),
+    );
+    const reloading = store.loadMixedStacks();
+    answerOldPage(
+      mixedPage([mixedStack({ stack_id: 2 })], { total: 2, next_offset: 2 }),
+    );
+    await loadingMore;
+    expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([1]);
+    expect(store.mixedLoading).toBe(true);
+
+    answerReload(mixedPage([mixedStack({ stack_id: 5 })], { threshold: 0.65 }));
+    await reloading;
+    expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([5]);
+    expect(store.hasMoreMixed).toBe(false);
+    expect(store.mixedLoading).toBe(false);
+  });
+
+  it("drops a reload overtaken by a newer one and keeps its spinner", async () => {
+    const answers = [];
+    listMixedStacks.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const store = useDedupStore();
+    const first = store.loadMixedStacks();
+    const second = store.loadMixedStacks();
+
+    answers[0](mixedPage([mixedStack({ stack_id: 1 })]));
+    await first;
+    expect(store.mixedStacks).toEqual([]);
+    expect(store.mixedLoading).toBe(true);
+
+    answers[1](mixedPage([mixedStack({ stack_id: 2 })]));
+    await second;
+    expect(store.mixedStacks.map((s) => s.stack_id)).toEqual([2]);
+    expect(store.mixedLoading).toBe(false);
+  });
+
+  it("drops a read that answers after a reset", async () => {
+    let answer;
+    listMixedStacks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const store = useDedupStore();
+    const loading = store.loadMixedStacks();
+    store.reset();
+    answer(mixedPage([mixedStack({ stack_id: 1 })]));
+    await loading;
+
+    expect(store.mixedStacks).toEqual([]);
+    expect(store.mixedLoaded).toBe(false);
   });
 });
 

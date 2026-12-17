@@ -74,10 +74,22 @@ export function openWorkflowInComfyui(id, original = false) {
  * the Run popup does: a `window.open` after an await is what popup blockers
  * refuse. Failures are said as notices.
  *
- * @param {() => Promise<{opening: string, workflow_id: string}>} hold
+ * `linkOf` turns what `hold()` answered into the link's parameters: a held
+ * graph by default, or `{pixlstash_workflow}` for a workflow `hold()` made
+ * (Clone & edit).
+ *
+ * @param {() => Promise<Object>} hold
  * @param {string} failText
+ * @param {(held: Object) => Object} [linkOf]
  */
-export async function openHeldInComfyui(hold, failText) {
+export async function openHeldInComfyui(
+  hold,
+  failText,
+  linkOf = (held) => ({
+    pixlstash_run: held.opening,
+    pixlstash_of: held.workflow_id,
+  }),
+) {
   const filterStore = useFilterStore();
   const notices = useNoticeStore();
   const address = filterStore.comfyuiUrl;
@@ -100,10 +112,7 @@ export async function openHeldInComfyui(hold, failText) {
   if (tab) tab.opener = null;
   try {
     const held = await hold();
-    const link = comfyuiLink(address, {
-      pixlstash_run: held.opening,
-      pixlstash_of: held.workflow_id,
-    });
+    const link = comfyuiLink(address, linkOf(held));
     if (tab) tab.location.replace(link);
     else if (!(await desktop.openComfyui(link))) {
       throw new Error("the shell refused the link");

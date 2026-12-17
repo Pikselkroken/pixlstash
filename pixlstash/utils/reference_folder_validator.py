@@ -1,15 +1,21 @@
 """Path validation helpers for reference folders."""
 
+import ipaddress
+import ntpath
 import os
+import socket
 import sys
 from typing import TYPE_CHECKING
 
 from sqlmodel import select
 
 from pixlstash.db_models.reference_folder import ReferenceFolder
+from pixlstash.pixl_logging import get_logger
 
 if TYPE_CHECKING:
     from sqlmodel import Session
+
+logger = get_logger(__name__)
 
 # Paths that must never be used as reference folder roots.
 # Applied on both Linux and macOS; extended lists handle platform differences.
@@ -69,6 +75,11 @@ _RESOLVED_ALIASES: frozenset[str] = frozenset(
     ]
 )
 
+# udisks2 mounts removable drives under `/run/media/<user>` on Fedora, Arch and
+# openSUSE. Debian and Ubuntu mount them under `/media/<user>`, which no entry
+# blocks. The rest of `/run` is runtime state and stays blocked.
+_REMOVABLE_MEDIA = "/run/media"
+
 _WINDOWS_BLOCKLIST: frozenset[str] = frozenset(
     [
         "C:\\Windows",
@@ -116,9 +127,9 @@ def validate_reference_folder_path(path: str) -> str | None:
     # pending-mount callers working.
     norm = os.path.normcase(os.path.realpath(os.path.normpath(path)))
 
-    for alias in _RESOLVED_ALIASES:
-        alias_norm = os.path.normcase(os.path.normpath(alias))
-        if norm == alias_norm or norm.startswith(alias_norm + os.sep):
+    for allowed in (*_RESOLVED_ALIASES, _REMOVABLE_MEDIA):
+        allowed_norm = os.path.normcase(os.path.normpath(allowed))
+        if norm == allowed_norm or norm.startswith(allowed_norm + os.sep):
             return None
 
     for blocked in _get_blocklist():
@@ -129,6 +140,110 @@ def validate_reference_folder_path(path: str) -> str | None:
             return f"Path is in a restricted system directory: {blocked}"
 
     return None
+
+
+# Directories that hold every account's folders but are not a folder anyone
+# means to index as one. Matched exactly: their children are fine. On Windows
+# the one container is ``Users`` on the system drive (see `whole_disk_refusal`).
+_CONTAINER_ROOTS: frozenset[str] = frozenset(["/home", "/Users"])
+
+_ROOT_REFUSAL = (
+    "The filesystem root cannot be a reference folder. Choose a folder inside it."
+)
+_CONTAINER_REFUSAL = (
+    "A folder holding every user's files cannot be a reference folder. "
+    "Choose one folder inside it."
+)
+
+
+def _is_this_machine(host: str) -> bool:
+    """Whether a UNC host name (already case-folded) is this machine."""
+    if host in {
+        "localhost",
+        ".",
+        "0--1.ipv6-literal.net",
+        socket.gethostname().lower(),
+    }:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def whole_disk_refusal(
+    path: str, pathmod=os.path, system_drive: str | None = None
+) -> str | None:
+    r"""Refuse a path that is the whole disk or every account's folders.
+
+    A string check, nothing is read from disk, so a test can hand it ``ntpath``
+    on any platform. POSIX: ``/``, ``/home`` and ``/Users``. Windows: the system
+    drive's root and its ``Users``, case-insensitively and through a ``\\?\``
+    prefix, an admin share on this machine (``\\localhost\C$``) and trailing
+    dots and spaces. Any other drive root (``E:\``) and any share root
+    (``\\nas\photos``) is allowed: a photo drive or a whole NAS share is an
+    ordinary reference folder there.
+
+    Args:
+        path: An absolute path, already resolved by the caller.
+        pathmod: ``os.path``, or ``ntpath``/``posixpath`` in a test.
+        system_drive: The Windows system drive; ``%SystemDrive%`` (else ``C:``)
+            when omitted. Ignored for POSIX paths.
+
+    Returns:
+        An error message, or ``None``.
+    """
+    norm = pathmod.normcase(pathmod.normpath(path))
+    if pathmod is not ntpath:
+        if pathmod.dirname(norm) == norm:
+            return _ROOT_REFUSAL
+        if norm in {pathmod.normcase(c) for c in _CONTAINER_ROOTS}:
+            return _CONTAINER_REFUSAL
+        return None
+    # `normcase` has lowered the prefix too.
+    if norm.startswith("\\\\?\\unc\\"):
+        norm = "\\\\" + norm[len("\\\\?\\unc\\") :]
+    elif norm.startswith(("\\\\?\\", "\\\\.\\")):
+        norm = norm[len("\\\\?\\") :]
+    # Windows drops trailing dots and spaces from a name: `Users.` is `Users`.
+    norm = "\\".join(part.rstrip(". ") or part for part in norm.split("\\"))
+    drive, tail = ntpath.splitdrive(norm)
+    # An admin share on this machine (`\\localhost\c$`) is that drive.
+    if drive.startswith("\\\\"):
+        host, _, share = drive[2:].partition("\\")
+        if _is_this_machine(host) and len(share) == 2 and share.endswith("$"):
+            drive = share[0] + ":"
+    system = ntpath.normcase(
+        system_drive or os.environ.get("SystemDrive") or "C:"
+    ).rstrip("\\")
+    if drive != system:
+        return None
+    if tail in ("", "\\"):
+        return _ROOT_REFUSAL
+    if tail == "\\users":
+        return _CONTAINER_REFUSAL
+    return None
+
+
+def validate_reference_root(path: str) -> str | None:
+    """Validate *path* as a reference folder: a directory, never the whole disk.
+
+    ``validate_reference_folder_path`` is also the check for browsing, where the
+    filesystem root and the account container are exactly what the owner walks
+    through, so they stay allowed there. A reference folder is indexed and, on
+    a scrapheap purge, deleted from, so it must be one directory the owner
+    chose: the filesystem root or ``/home`` (``/Users``, ``C:\\Users``) would make
+    the whole disk or every account's files the library's. This is the check
+    every path that *becomes* a reference root goes through, and the one a
+    stored row is checked against before it is used.
+
+    Returns:
+        An error message, or ``None`` when *path* may be a reference folder.
+    """
+    error = validate_reference_folder_path(path)
+    if error:
+        return error
+    return whole_disk_refusal(os.path.realpath(os.path.normpath(path)))
 
 
 def resolve_and_validate_folder_path(path: str) -> tuple[str, str | None]:
@@ -265,6 +380,24 @@ def validate_reference_folder_conflicts(
     return None
 
 
+def folder_unreadable(path: str) -> bool:
+    """Whether the server may not list or enter the folder at *path*.
+
+    The folder is opened for listing rather than asked about with
+    ``os.access``: on Windows that reads only the read-only flag, not the
+    folder's access list, and on macOS it does not see a privacy (TCC) denial.
+    ``os.X_OK`` still applies: a folder that lists but cannot be entered
+    (POSIX ``r`` without ``x``) opens none of its files.
+    """
+    try:
+        with os.scandir(path):
+            pass
+    except OSError as exc:
+        logger.debug("Folder %s cannot be listed: %s", path, exc)
+        return True
+    return not os.access(path, os.X_OK)
+
+
 def validate_reference_folder_accessible(path: str) -> str | None:
     """Check that a reference folder path is readable at scan time.
 
@@ -287,6 +420,6 @@ def validate_reference_folder_accessible(path: str) -> str | None:
 
     if not os.path.isdir(secured_path):
         return f"Path is not a directory or does not exist: {secured_path}"
-    if not os.access(secured_path, os.R_OK | os.X_OK):
+    if folder_unreadable(secured_path):
         return f"Path is not readable: {secured_path}"
     return None

@@ -12,18 +12,34 @@
     <template #activator="{ props: menuProps }">
       <AppBarButton
         v-bind="menuProps"
-        class="ttp-pill"
+        :class="[
+          'ttp-pill',
+          {
+            'ttp-pill--busy': tasksStore.hasActiveTasks,
+            [`ttp-pill--pulse-${pulse}`]: pulse,
+          },
+        ]"
+        :tooltip="compact ? 'Tasks' : ''"
         chevron
         :open="open"
         :aria-label="label"
         aria-haspopup="dialog"
         data-testid="titlebar-tasks"
+        @animationend="onPulseEnd"
       >
-        <span
-          v-if="tasksStore.hasActiveTasks"
-          class="ttp-dot"
+        <!-- The glyph is a load graph: how many tasks ran over the last
+             minute or so, as a system monitor draws CPU load. -->
+        <svg
+          class="ttp-graph"
+          :viewBox="`0 0 ${GRAPH_W} ${GRAPH_H}`"
+          :width="GRAPH_W"
+          :height="GRAPH_H"
           aria-hidden="true"
-        ></span>
+          data-testid="titlebar-tasks-graph"
+        >
+          <path class="ttp-graph-area" :d="graph.area" />
+          <path class="ttp-graph-line" :d="graph.line" />
+        </svg>
         {{ text }}
       </AppBarButton>
     </template>
@@ -52,12 +68,15 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { VMenu } from "vuetify/components";
 import { useSidebarStore } from "../stores/useSidebarStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import TasksPanel from "./panels/TasksPanel.vue";
 import AppBarButton from "./widgets/AppBarButton.vue";
+
+// A narrow window folds the pill to its glyph and the bare count (TitleBar).
+const props = defineProps({ compact: { type: Boolean, default: false } });
 
 const tasksStore = useTasksStore();
 const sidebarStore = useSidebarStore();
@@ -70,8 +89,58 @@ watch(
   },
 );
 
+// The glyph's one-shot landing pulse, replayed each time the count changes:
+// a task started or finished. Two identical keyframes, swapped on each change,
+// so a change that lands mid-pulse starts it again (as TbGlobalActions' nudge).
+const pulse = ref("");
+watch(
+  () => tasksStore.activeCount,
+  () => {
+    pulse.value = pulse.value === "a" ? "b" : "a";
+  },
+);
+
+// Scoped keyframe names carry a hash suffix, so match the prefix. Other
+// animations inside the button (a tooltip) bubble here too.
+function onPulseEnd(event) {
+  if (event.animationName?.startsWith("ttp-glyph-land")) pulse.value = "";
+}
+
+// The load graph: a sample every 2 s (the store's poll while work runs), the
+// newest point always the live count so a change shows at once. 20px wide, so
+// the narrow fold's pill grows by 2px over the 18px glyph it replaced.
+const GRAPH_W = 20;
+const GRAPH_H = 16;
+const SAMPLES = 30;
+const SAMPLE_MS = 2000;
+// One task should not fill the graph: below this the scale stays put.
+const MIN_CEILING = 4;
+const history = ref(Array(SAMPLES - 1).fill(0));
+const sampler = setInterval(() => {
+  const n = tasksStore.activeCount;
+  // Idle with a flat history: nothing would move, so do not re-render.
+  if (!n && history.value.every((v) => !v)) return;
+  history.value = [...history.value.slice(1), n];
+}, SAMPLE_MS);
+onBeforeUnmount(() => clearInterval(sampler));
+
+const graph = computed(() => {
+  const points = [...history.value, tasksStore.activeCount];
+  const ceiling = Math.max(MIN_CEILING, ...points);
+  const step = GRAPH_W / (points.length - 1);
+  // A 1-unit inset keeps the stroke inside the box at both ends of the scale.
+  const line = points
+    .map((n, i) => {
+      const y = GRAPH_H - 1 - (n / ceiling) * (GRAPH_H - 2);
+      return `${i ? "L" : "M"}${+(i * step).toFixed(2)} ${+y.toFixed(2)}`;
+    })
+    .join(" ");
+  return { line, area: `${line} L${GRAPH_W} ${GRAPH_H} L0 ${GRAPH_H} Z` };
+});
+
 const text = computed(() => {
   const n = tasksStore.activeCount;
+  if (props.compact) return n ? String(n) : "";
   if (!n) return "Tasks";
   return `${n} task${n === 1 ? "" : "s"}`;
 });
@@ -84,14 +153,74 @@ const label = computed(() => {
 </script>
 
 <style scoped>
-/* The attention dot: amber, because running work is what it points at. */
-.ttp-dot {
-  width: var(--badge-size-dot);
-  height: var(--badge-size-dot);
-  flex-shrink: 0;
-  border-radius: var(--radius-pill);
-  background: rgb(var(--v-theme-accent));
+.ttp-graph {
+  display: block;
+  flex: none;
 }
+
+.ttp-graph-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+
+/* A filled sparkline, as the task rows draw theirs (TasksPanel), but in the
+   pill's own colour so it turns amber with it. */
+.ttp-graph-area {
+  fill: currentColor;
+  fill-opacity: 0.18;
+}
+
+/* Running work turns the glyph amber, the attention colour (visual-language
+   §12). It stays still while tasks run, which can be hours; it pulses once
+   when the count changes, the landing pulse (§10, gridNewPulse). */
+.ttp-pill--busy .ttp-graph {
+  color: rgb(var(--v-theme-accent));
+}
+
+.ttp-pill--pulse-a .ttp-graph {
+  animation: ttp-glyph-land-a 2.2s ease-out;
+}
+
+.ttp-pill--pulse-b .ttp-graph {
+  animation: ttp-glyph-land-b 2.2s ease-out;
+}
+
+@keyframes ttp-glyph-land-a {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+}
+
+@keyframes ttp-glyph-land-b {
+  0% {
+    transform: scale(1);
+    color: rgb(var(--v-theme-accent));
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+  35% {
+    transform: scale(1.2);
+    filter: drop-shadow(0 0 4px rgba(var(--v-theme-accent), 0.8));
+  }
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(var(--v-theme-accent), 0));
+  }
+}
+
+/* Reduced motion: the global reset in design-tokens.css cuts the pulse to an
+   instant, so the glyph simply turns amber, and animationend still clears it. */
 
 .ttp-panel {
   display: flex;

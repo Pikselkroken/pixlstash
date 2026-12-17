@@ -8,20 +8,20 @@ from sqlmodel import (
     Integer,
     select,
     String,
-    SQLModel,
     Field,
     Relationship,
     text,
     UniqueConstraint,
 )
 from typing import List, Optional, TYPE_CHECKING
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
     from .character import Character
 
 
-class Face(SQLModel, table=True):
+class Face(LibraryScoped, table=True):
     id: int = Field(default=None, primary_key=True)
 
     picture_id: int = Field(
@@ -39,6 +39,13 @@ class Face(SQLModel, table=True):
         sa_column=Column(Integer, ForeignKey("character.id"), default=None, index=True)
     )
     bbox_: Optional[str] = Field(sa_column=Column("bbox", String, default=None))
+    # The box a face detailer redraws: the detector's box widened like
+    # ``bbox`` but without its 64 px round-up (``widen_face_bbox``); for a box
+    # drawn by hand, the box itself. NULL on rows made before the column, which
+    # the Detail face tool fills by detecting again.
+    detail_bbox_: Optional[str] = Field(
+        sa_column=Column("detail_bbox", String, default=None)
+    )
     features: Optional[bytes] = None
     # Name of the InsightFace model pack that produced this face's embedding
     # (e.g. "buffalo_l" or "auraface"). Nullable for rows created before the
@@ -82,10 +89,12 @@ class Face(SQLModel, table=True):
         ),
     )
 
-    def __init__(self, *args, bbox=None, **kwargs):
+    def __init__(self, *args, bbox=None, detail_bbox=None, **kwargs):
         super().__init__(*args, **kwargs)
         if bbox is not None:
             self.bbox = bbox
+        if detail_bbox is not None:
+            self.detail_bbox = detail_bbox
 
     @property
     def bbox(self) -> Optional[List[int]]:
@@ -102,6 +111,17 @@ class Face(SQLModel, table=True):
         Set the bounding box from a list of integers.
         """
         self.bbox_ = json.dumps(bbox)
+
+    @property
+    def detail_bbox(self) -> Optional[List[float]]:
+        """The box a face detailer redraws, or None if it was never stored."""
+        if self.detail_bbox_:
+            return json.loads(self.detail_bbox_)
+        return None
+
+    @detail_bbox.setter
+    def detail_bbox(self, bbox: Optional[List[float]]):
+        self.detail_bbox_ = json.dumps(bbox) if bbox is not None else None
 
     @property
     def width(self) -> Optional[float]:
@@ -127,7 +147,7 @@ class Face(SQLModel, table=True):
         This is an allowlist, not a dump: it is the projection behind
         ``GET /pictures/{id}/faces`` and ``GET /characters/{id}/faces``, which
         replaced serving the ``faces`` relationship through the generic by-name
-        readers (issue #721). Two columns are deliberately **omitted**:
+        readers (issue #721). Four columns are deliberately **omitted**:
 
         * ``features`` - the ArcFace embedding. It is biometric data, and the
           generic reader used to hand it out base64-encoded to any token that
@@ -141,6 +161,11 @@ class Face(SQLModel, table=True):
           ``frontend/src``, ``tests/``, ``pixlstash/`` and ``scripts/``: every
           occurrence is server-side model loading). Omitted by the same
           least-disclosure rule; add it back only with a named consumer.
+        * ``library_id`` - the vault's own scoping column
+          (``pixlstash/library_scope.py``), with no consumer on the wire.
+        * ``detail_bbox`` - the tighter box Detail face crops from. The Detail
+          face route reads it on the server and answers with its own boxes, so
+          no caller needs it here.
 
         ``bbox`` is taken from the property, which parses the ``bbox_`` text
         column. That reproduces exactly what ``safe_model_dict`` did for the
@@ -165,6 +190,8 @@ class Face(SQLModel, table=True):
         """
         Find faces by picture_id, frame_index, and/or face_index.
         Supports passing a list for picture_id (uses IN_ if so).
+        Faces come in id order, so a caller that takes the first of equal
+        faces always takes the same one.
         """
         query = select(cls).where(cls.face_index != -1)
         for attr, value in filters.items():
@@ -175,7 +202,7 @@ class Face(SQLModel, table=True):
                 else:
                     query = query.where(col == value)
 
-        return session.exec(query).all()
+        return session.exec(query.order_by(cls.id)).all()
 
     @staticmethod
     def expand_face_bbox(
@@ -218,4 +245,29 @@ class Face(SQLModel, table=True):
             y_min,
             x_max,
             y_max,
+        ]
+
+    @staticmethod
+    def widen_face_bbox(
+        bbox: List[float],
+        picture_width: int,
+        picture_height: int,
+        expansion_fraction: float,
+    ) -> List[float]:
+        """*bbox* widened about its centre as ``expand_face_bbox`` widens it,
+        without the round-up to 64 px, and clamped to the picture.
+
+        On a small face the round-up makes the stored box several times the
+        area, and a face detailer redrawing it turns the head. This is the box
+        it redraws instead (``detail_bbox``).
+        """
+        x1, y1, x2, y2 = (float(v) for v in bbox)
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        hw = (x2 - x1) * (1.0 + expansion_fraction) / 2
+        hh = (y2 - y1) * (1.0 + expansion_fraction) / 2
+        return [
+            max(0.0, cx - hw),
+            max(0.0, cy - hh),
+            min(float(picture_width), cx + hw),
+            min(float(picture_height), cy + hh),
         ]

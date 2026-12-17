@@ -26,6 +26,7 @@ from pixlstash.services.edit_copies import (
 )
 from pixlstash.utils import open_with
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.service.share_copies import (
     METADATA_KEPT,
     METADATA_REMOVED,
@@ -36,7 +37,11 @@ from pixlstash.utils.service.share_copies import (
     sweep_share_copies,
 )
 from pixlstash.utils.service.export_utils import ExportUtils
-from tests.utils import API_PREFIX, upload_pictures_and_wait
+from tests.utils import (
+    API_PREFIX,
+    exif_that_does_not_write_back,
+    upload_pictures_and_wait,
+)
 
 COMFY_PROMPT = json.dumps({"3": {"class_type": "KSampler", "inputs": {"seed": 1}}})
 COMFY_WORKFLOW = json.dumps({"nodes": [{"id": 3, "type": "KSampler"}]})
@@ -245,8 +250,16 @@ def library(tmp_path):
 
 
 def _copy(library, **kwargs):
+    # A stand-in for Vault.library_picture_path: lexical, under the test's folder.
+    image_root = library["image_root"]
     return make_share_copies(
-        library["pictures"], library["image_root"], library["root"], **kwargs
+        library["pictures"],
+        image_root,
+        library["root"],
+        resolve_source=lambda stored: ImageUtils.resolve_picture_path(
+            image_root, stored
+        ),
+        **kwargs,
     )
 
 
@@ -430,6 +443,101 @@ def test_a_resized_copy_is_turned_upright_rather_than_tagged(library):
         assert img.getexif().get(0x0112) is None
 
 
+@pytest.mark.parametrize("damage", ["header", "raw-profile-not-hex"])
+def test_a_resized_copy_of_a_picture_whose_exif_does_not_parse_is_made(library, damage):
+    """Pillow's ``getexif()`` raises on such a block. Wrong if the picture is
+    left out of the copies as unreadable, or the copy carries the block."""
+    kwargs = {"exif": b"XX*\x00\x08\x00\x00\x00"}
+    if damage == "raw-profile-not-hex":
+        kwargs = {"pnginfo": PngImagePlugin.PngInfo()}
+        kwargs["pnginfo"].add_text("Raw profile type exif", "\nexif\n   8\nnot hex\n")
+    buffer = BytesIO()
+    _pattern().save(buffer, format="PNG", **kwargs)
+    library["add"](buffer.getvalue(), "damaged.png")
+
+    result = _copy(library, max_long_edge=24, keep_generation_data=True)
+
+    assert result["skipped"] == []
+    (entry,) = result["files"]
+    with Image.open(entry["path"]) as img:
+        assert img.size == (24, 16)
+        assert len(img.getexif()) == 0
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+def test_a_resized_copy_of_a_picture_whose_exif_does_not_write_back_is_made(
+    library, fmt
+):
+    """Pillow parses the block but raises when it writes it back. Wrong if the
+    picture is left out of the copies as unreadable, or the copy carries the
+    block (a PNG's in its ``Raw profile type exif`` chunk)."""
+    raw = exif_that_does_not_write_back(1)
+    kwargs = {"exif": raw}
+    if fmt == "PNG":
+        kwargs = {"pnginfo": PngImagePlugin.PngInfo()}
+        kwargs["pnginfo"].add_text(
+            "Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n"
+        )
+    buffer = BytesIO()
+    _pattern().save(buffer, format=fmt, **kwargs)
+    library["add"](buffer.getvalue(), f"odd-exif.{fmt.lower()}")
+
+    result = _copy(library, max_long_edge=24, keep_generation_data=True)
+
+    assert result["skipped"] == []
+    (entry,) = result["files"]
+    with Image.open(entry["path"]) as img:
+        assert img.size == (24, 16)
+        assert len(img.getexif()) == 0
+
+
+ORIENTED_XMP = XMP.replace(
+    b"<rdf:Description>",
+    b'<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+    b'tiff:Orientation="6">',
+)
+
+
+def _xmp_oriented_jpeg() -> bytes:
+    buf = BytesIO()
+    _pattern().save(buf, format="JPEG", quality=90, xmp=ORIENTED_XMP)
+    return buf.getvalue()
+
+
+def _raw_profile_oriented_png() -> bytes:
+    data = _exif(orientation=6).tobytes()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Raw profile type exif", f"\nexif\n{len(data):8}\n{data.hex()}\n")
+    info.add_itxt("XML:com.adobe.xmp", XMP.decode())
+    buf = BytesIO()
+    _pattern().save(buf, format="PNG", pnginfo=info)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_xmp_oriented_jpeg, _raw_profile_oriented_png],
+    ids=lambda f: f.__name__,
+)
+def test_a_resized_copy_of_a_picture_turned_by_xmp_or_raw_exif_is_not_turned_again(
+    library, make
+):
+    library["add"](make(), "turned.img")
+
+    (entry,) = _copy(library, max_long_edge=24, keep_generation_data=True)["files"]
+
+    with open(entry["path"], "rb") as fh:
+        copy = fh.read()
+    # The rest of the XMP is kept.
+    assert b"a cat" in copy
+    with Image.open(BytesIO(copy)) as img:
+        img.load()
+        assert img.size == (16, 24)
+        assert img.getexif().get(0x0112) is None
+        if img.format == "PNG":
+            assert isinstance(img.info["XML:com.adobe.xmp"], PngImagePlugin.iTXt)
+
+
 def test_max_long_edge_never_enlarges_and_keeps_a_small_picture_untouched(library):
     original = _a1111_png()
     library["add"](original, "small.png")
@@ -531,6 +639,18 @@ def test_sweep_removes_only_old_batches(library):
     assert not os.path.exists(old)
     assert os.path.isdir(new)
     assert os.path.isdir(stranger)
+
+
+def test_a_sweep_that_cannot_read_a_batch_logs_and_carries_on(tmp_path, monkeypatch):
+    class Unreadable:
+        name = "d" * 32
+        path = str(tmp_path / name)
+
+        def is_symlink(self):
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "scandir", lambda root: iter([Unreadable()]))
+    assert sweep_share_copies(str(tmp_path)) == 0
 
 
 # ---- the route --------------------------------------------------------------
@@ -637,18 +757,26 @@ _GIMP = open_with.OpenWithApp(
 
 
 @pytest.fixture
-def opened(env, monkeypatch):
-    """A fresh picture opened with a stand-in app: nothing real is launched."""
+def opened(env, monkeypatch, request):
+    """A fresh picture opened with a stand-in app: nothing real is launched.
+
+    Parametrize it indirectly with ``(file name, bytes, mime type)`` to open
+    something other than a small PNG.
+    """
     launches = []
     monkeypatch.setattr(open_with, "list_apps", lambda path: [_GIMP])
     monkeypatch.setattr(
         open_with, "launch", lambda app, path: launches.append((app.id, path))
     )
     client = env["client"]
-    # A colour no other test uses, so every run gets its own picture.
-    original = _png_bytes((time.time_ns() // 1000) % 2**24)
+    if hasattr(request, "param"):
+        name, original, mime = request.param
+    else:
+        # A colour no other test uses, so every run gets its own picture.
+        name, mime = "sunset.png", "image/png"
+        original = _png_bytes((time.time_ns() // 1000) % 2**24)
     result = upload_pictures_and_wait(
-        client, [("file", ("sunset.png", BytesIO(original), "image/png"))]
+        client, [("file", (name, BytesIO(original), mime))]
     )
     picture_id = result["results"][0]["picture_id"]
     resp = client.post(
@@ -673,6 +801,13 @@ def _png_bytes(seed: int) -> bytes:
     Image.new("RGB", (16, 16), (seed & 255, (seed >> 8) & 255, seed >> 16)).save(
         buf, format="PNG"
     )
+    return buf.getvalue()
+
+
+def _large_tiff() -> bytes:
+    """Random noise, so every call is its own picture, well past 128 KiB."""
+    buf = BytesIO()
+    Image.effect_noise((320, 320), 50).convert("RGB").save(buf, format="TIFF")
     return buf.getvalue()
 
 
@@ -745,7 +880,52 @@ def test_a_saved_edit_comes_back_on_top_of_the_original_once(env, opened):
     assert edit.source_picture_id == opened.picture_id
     assert edit.stack_id is not None and edit.stack_id == original.stack_id
     assert (edit.stack_position, original.stack_position) == (0, 1)
-    assert read_session(session_dir)["seen"]["sunset.png"] == edit.pixel_sha
+    assert read_session(session_dir)["seen"][
+        "sunset.png"
+    ] == ImageUtils.calculate_full_hash_from_bytes(edited)
+
+
+@pytest.mark.parametrize(
+    "opened", [("scan.tiff", _large_tiff(), "image/tiff")], indirect=True
+)
+def test_a_same_size_retouch_of_a_large_picture_comes_back_on_top(env, opened):
+    server = env["server"]
+    session_dir = os.path.dirname(opened.path)
+    retouched = bytearray(opened.original)
+    retouched[len(retouched) // 2] ^= 0xFF
+    retouched = bytes(retouched)
+    # Same size, and the changed byte lies between the chunks the sampled
+    # import hash reads, so that hash cannot tell the two apart.
+    assert ImageUtils.calculate_hash_from_bytes(
+        retouched
+    ) == ImageUtils.calculate_hash_from_bytes(opened.original)
+
+    with open(opened.path, "wb") as fh:
+        fh.write(retouched)
+    (new_id,) = process_session(server, session_dir)
+
+    original, edit = _row(server, opened.picture_id), _row(server, new_id)
+    assert edit.source_picture_id == opened.picture_id
+    assert edit.stack_id is not None and edit.stack_id == original.stack_id
+    assert (edit.stack_position, original.stack_position) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    "opened", [("scan.tiff", _large_tiff(), "image/tiff")], indirect=True
+)
+def test_an_unchanged_copy_in_a_session_from_an_older_build_is_not_imported(
+    env, opened
+):
+    server = env["server"]
+    session_dir = os.path.dirname(opened.path)
+    # Older builds recorded the sampled import hash, which differs from the
+    # hash of every byte once a file is past 128 KiB.
+    session = read_session(session_dir)
+    session["seen"]["scan.tiff"] = ImageUtils.calculate_hash_from_bytes(opened.original)
+    write_session(session_dir, session)
+
+    assert process_session(server, session_dir) == []
+    assert _row(server, opened.picture_id).stack_id is None
 
 
 def test_an_editor_that_saves_by_renaming_over_the_copy_imports_once(env, opened):
@@ -833,7 +1013,16 @@ def _export(library, scale_factor, **extra):
         **extra,
     }
     pics = [SimpleNamespace(description="a caption", **p) for p in library["pictures"]]
-    server = SimpleNamespace(vault=SimpleNamespace(image_root=library["image_root"]))
+    image_root = library["image_root"]
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            image_root=image_root,
+            # A stand-in for Vault.library_picture_path: lexical, under the library.
+            library_picture_path=lambda stored: ImageUtils.resolve_picture_path(
+                image_root, stored
+            ),
+        )
+    )
     ExportUtils._write_export_pictures(
         Sink(), server, "t", {"t": {"processed": 0}}, pics, params, {}, {}, {}
     )

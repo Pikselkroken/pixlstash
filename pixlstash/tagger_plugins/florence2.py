@@ -9,7 +9,7 @@ import time
 import traceback
 from typing import TYPE_CHECKING, Callable, Optional
 
-from PIL import Image, ImageOps
+from PIL import Image
 
 if TYPE_CHECKING:  # annotations only - see the function-local import note below
     import torch
@@ -17,8 +17,9 @@ if TYPE_CHECKING:  # annotations only - see the function-local import note below
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.accelerator import is_accelerated, is_device_error
-from pixlstash.utils.model_utils import from_pretrained_local_first
+from pixlstash.utils.model_utils import from_pretrained_local_first, locked_ml_import
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 
 # ML imports (torch / torchvision) are deliberately FUNCTION-LOCAL throughout
@@ -517,7 +518,8 @@ class Florence2Service:
         (``<OPEN_VOCABULARY_DETECTION>`` when a *prompt* phrase is supplied)
         and returns labelled bounding boxes.
 
-        Coordinates are returned in **original picture pixels** as ``xyxy``.
+        Coordinates are returned in **original picture pixels** as ``xyxy``, on
+        the picture as displayed (EXIF orientation applied), as face boxes are.
         Florence emits scale-invariant normalised bins (0-1000), so passing each
         image's *original* size to ``post_process_generation`` dequantises
         straight back to original pixels - independent of the ``max_dim`` resize
@@ -560,6 +562,24 @@ class Florence2Service:
             # single greedy path drops/duplicates boxes far more than beams do.
             num_beams=3,
             max_new_tokens=max_new_tokens,
+            max_dim=max_dim,
+            exif_transpose=True,
+        )
+
+    def describe_regions(self, image_paths: list, max_dim: int = 1024) -> dict:
+        """Name the things in a batch of still images, a short phrase and a box
+        each (``<DENSE_REGION_CAPTION>``), in the shape :meth:`detect_objects`
+        returns."""
+        task_token = "<DENSE_REGION_CAPTION>"
+        return self._run_batch(
+            image_paths,
+            task_token,
+            lambda text, original, _fed: self._parse_detections(
+                text, task_token, original
+            ),
+            what="region captioning",
+            num_beams=3,
+            max_new_tokens=1024,
             max_dim=max_dim,
         )
 
@@ -643,7 +663,7 @@ class Florence2Service:
                     try:
                         image = Image.open(image_path)
                         if exif_transpose:
-                            image = ImageOps.exif_transpose(image)
+                            image = exif_transposed(image)
                         image = image.convert("RGB")
                         fed = _resize_to_max_dim(image, max_dim)
                         valid_items.append((image_path, image.size, fed))
@@ -711,7 +731,8 @@ class Florence2Service:
         import torch
 
         try:
-            import transformers
+            with locked_ml_import():
+                import transformers
 
             logger.debug("Loading Florence-2 model for captioning...")
             logger.debug("Transformers version: %s", transformers.__version__)
@@ -780,7 +801,11 @@ class Florence2Service:
     def _load_model(self, device: torch.device, dtype) -> None:
         import torch
 
-        from transformers import Florence2Processor, Florence2ForConditionalGeneration
+        with locked_ml_import():
+            from transformers import (
+                Florence2Processor,
+                Florence2ForConditionalGeneration,
+            )
 
         if not isinstance(device, torch.device):
             device = torch.device(device)

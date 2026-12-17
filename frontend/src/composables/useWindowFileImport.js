@@ -8,6 +8,7 @@ import {
   isSupportedImportFile,
   isWorkflowFile,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../utils/media.js";
 import { addModelFile } from "../api/modelFiles";
 import { errorDetail } from "../utils/apiError";
@@ -33,7 +34,7 @@ import {
 /**
  * One notice key per DROP, never one for the verb.
  *
- * The card is sticky for as long as the copy runs, and a copy can run for
+ * The card is re-pushed per file while the copy runs, and a copy can run for
  * minutes - so a second drop arriving mid-copy is ordinary, not exotic. A
  * shared key made the second drop coalesce onto the first one's card and then
  * dismiss it, leaving a running multi-gigabyte copy with nothing on screen and
@@ -120,7 +121,10 @@ export function useWindowFileImport({ sidebarRef }) {
   async function partitionDrop(dataTransfer) {
     const all = await extractSupportedImportFilesFromDataTransfer(
       dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(dataTransfer),
+      },
     );
     return {
       modelFiles: all.filter(isModelFile),
@@ -165,7 +169,7 @@ export function useWindowFileImport({ sidebarRef }) {
     if (!resolved.length) {
       noticeStore.warning(
         "A model file has to be added from the machine running PixlStash. " +
-          "Open Models and use Add models ▾ → Add file… to pick it there.",
+          "Open Models and use Add file…, beside Add folder, to pick it there.",
         { key: `model-file-drop-${(modelDropSeq += 1)}` },
       );
       return;
@@ -211,8 +215,7 @@ export function useWindowFileImport({ sidebarRef }) {
         : "the folder you chose";
 
     const dropKey = `model-file-drop-${(modelDropSeq += 1)}`;
-    /** Sticky, and re-pushed per file: a copy outlasts any countdown, and a
-     * card that expires mid-copy reads as "it finished". The count is the only
+    /** Re-pushed per file, which restarts its countdown. The count is the only
      * progress there is - the route copies a whole file per request. */
     const sayCopying = (index) =>
       noticeStore.push({
@@ -222,7 +225,6 @@ export function useWindowFileImport({ sidebarRef }) {
             ? `Copying ${resolved[0].name} into ${into}…`
             : `Copying ${index + 1} of ${resolved.length} into ${into} - ${resolved[index].name}…`,
         key: dropKey,
-        timeout: 0,
       });
 
     const added = [];

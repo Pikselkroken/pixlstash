@@ -27,8 +27,7 @@ from pixlstash.scoring import (
 )
 from pixlstash.server import Server
 from pixlstash.services import operation_log_service
-from tests.test_server import random_images
-from tests.utils import API_PREFIX, upload_pictures_and_wait
+from tests.utils import API_PREFIX, random_png, upload_pictures_and_wait
 
 ALONG_X = np.asarray([1, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32).tobytes()
 ALONG_Y = np.asarray([0, 1, 0, 0, 0, 0, 0, 0], dtype=np.float32).tobytes()
@@ -76,7 +75,7 @@ def _face_character_ids(server, face_ids):
 def _upload(client, count):
     """Upload ``count`` noise pictures and return their picture ids."""
     images = [
-        ("file", (f"img{i}.png", random_images[i], "image/png")) for i in range(count)
+        ("file", (f"img{i}.png", random_png(i), "image/png")) for i in range(count)
     ]
     import_status = upload_pictures_and_wait(client, images)
     assert import_status["status"] == "completed"
@@ -606,6 +605,13 @@ def _group(session, *faces):
         rows.append(face)
     session.commit()
     return rows
+
+
+def test_find_returns_faces_in_id_order(library):
+    first, second = _group(library, (ALONG_X, SMALL_BBOX), (ALONG_Y, SMALL_BBOX))
+    library.connection().exec_driver_sql("PRAGMA reverse_unordered_selects = ON")
+    found = Face.find(library, picture_id=first.picture_id)
+    assert [face.id for face in found] == [first.id, second.id]
 
 
 def test_two_peoples_faces_are_matched_by_likeness_not_size(library):

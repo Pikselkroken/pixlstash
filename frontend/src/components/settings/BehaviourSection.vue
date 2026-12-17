@@ -14,6 +14,9 @@ import { errorDetail } from "../../utils/apiError";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
+  // True while this pane is the shown tab. `open` owns the once-per-open
+  // reads; `active` only gates the loaded-state poll.
+  active: { type: Boolean, default: false },
 });
 
 const keepModelsInMemory = ref(true);
@@ -125,9 +128,16 @@ async function refreshTaggerLoaded() {
 
 let taggerPollTimer = null;
 
+// Each tick makes the server list every tagger's downloaded models, a model
+// cache scan for some. Only this tab shows the loaded state, so a tick reads
+// only while someone can see it.
 function startTaggerPoll() {
   stopTaggerPoll();
-  taggerPollTimer = setInterval(refreshTaggerLoaded, 5000);
+  taggerPollTimer = setInterval(() => {
+    if (props.active && document.visibilityState === "visible") {
+      refreshTaggerLoaded();
+    }
+  }, 5000);
 }
 
 function stopTaggerPoll() {
@@ -153,6 +163,15 @@ watch(
     }
   },
   { immediate: true },
+);
+
+// The poll skips its ticks while another tab is shown, so coming back to
+// this one reads at once instead of showing the state from before.
+watch(
+  () => props.active,
+  (isActive) => {
+    if (isActive && props.open) refreshTaggerLoaded();
+  },
 );
 </script>
 

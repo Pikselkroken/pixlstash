@@ -70,9 +70,10 @@ import zlib
 from io import BytesIO
 
 import piexif
-from PIL import Image
+from PIL import Image, ImageOps, PngImagePlugin
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -185,6 +186,7 @@ def read_orientation(file_path: str) -> int:
     :data:`ORIENTATION_NORMAL`, which is what the decoders assume anyway.
     """
     try:
+        require_regular_file(file_path)
         with Image.open(file_path) as img:
             value = (img.getexif() or {}).get(ORIENTATION_TAG, ORIENTATION_NORMAL)
     except Exception as exc:
@@ -214,6 +216,99 @@ def read_orientation(file_path: str) -> int:
         )
         return ORIENTATION_NORMAL
     return value
+
+
+#: What Pillow's ``getexif()`` raises for an EXIF block it cannot parse:
+#: ``SyntaxError`` for a TIFF header that is not one, ``struct.error`` for a
+#: block cut short, ``ValueError`` for a PNG ``Raw profile type exif`` that is
+#: not hex.
+EXIF_PARSE_ERRORS = (SyntaxError, struct.error, ValueError)
+
+#: What Pillow's ``Exif.tobytes()`` raises for a block that parses but holds a
+#: value its tag's type cannot write, such as text in a ``SHORT`` tag.
+#: ``ImageOps.exif_transpose`` writes the turned block back, so it raises them
+#: too.
+EXIF_WRITE_ERRORS = (struct.error, TypeError, AttributeError)
+
+
+def _warn_exif_does_not_parse(img: Image.Image, exc: Exception) -> None:
+    logger.warning(
+        "EXIF in %s does not parse (%s: %s); shown as stored",
+        getattr(img, "filename", "") or "an in-memory image",
+        type(exc).__name__,
+        exc,
+    )
+
+
+def readable_exif(img: Image.Image) -> Image.Exif:
+    """``img.getexif()``, or an empty block when its EXIF does not parse.
+
+    Such a block holds no orientation, so the picture is shown as stored.
+    """
+    try:
+        return img.getexif()
+    except EXIF_PARSE_ERRORS as exc:
+        _warn_exif_does_not_parse(img, exc)
+        return Image.Exif()
+
+
+def exif_transposed(img: Image.Image) -> Image.Image:
+    """``ImageOps.exif_transpose(img)``, or a copy of *img* as stored and
+    without its EXIF block when that does not parse, as for an image without
+    one. A block that parses but does not write back gives a turned copy whose
+    block holds no tags."""
+    try:
+        exif = img.getexif()
+        # Pillow parses the block once per image and answers every later
+        # getexif() from that parse, so only the first read raises, and its
+        # JPEG reader may have made that read on open. A fresh parse of the
+        # bytes getexif() reads raises whatever read them first.
+        raw = img.info.get("exif")
+        if raw is None and "Raw profile type exif" in img.info:
+            raw = bytes.fromhex(
+                "".join(img.info["Raw profile type exif"].split("\n")[3:])
+            )
+        if raw is not None:
+            Image.Exif().load(raw)
+    except EXIF_PARSE_ERRORS as exc:
+        _warn_exif_does_not_parse(img, exc)
+        copy = img.copy()
+        copy.info.pop("exif", None)
+        copy.info.pop("Raw profile type exif", None)
+        return copy
+    try:
+        return ImageOps.exif_transpose(img)
+    except EXIF_WRITE_ERRORS as exc:
+        logger.warning(
+            "EXIF in %s does not write back (%s: %s); turned without its tags",
+            getattr(img, "filename", "") or "an in-memory image",
+            type(exc).__name__,
+            exc,
+        )
+    # Turn a copy whose block holds the orientation alone. Pillow writes that
+    # one back, and takes the orientation out of the XMP as it does. The
+    # orientation can be stored as a float, which a SHORT cannot hold.
+    bare = img.copy()
+    block = _exif_payload(int(exif[ORIENTATION_TAG]))
+    if "exif" in bare.info:
+        bare.info["exif"] = block
+    else:
+        # The only other key Pillow writes the turned block back into.
+        bare.info["Raw profile type exif"] = f"\nexif\n{len(block):8}\n{block.hex()}\n"
+    return ImageOps.exif_transpose(bare)
+
+
+def opens_upright(image_format: str | None) -> bool:
+    """Whether Pillow applies the EXIF orientation of *image_format* itself.
+
+    Its TIFF reader reports the shown size on open and turns the pixels as it
+    loads them, while the tag still reads 5-8 until then. A TIFF's ``size``,
+    and the ``Picture.width``/``height`` stored from it, are already as shown,
+    so turning it by the tag again turns it twice. A stored ``format`` of
+    ``TIF`` is a TIFF too: the quality stage takes a missing format from the
+    file's extension.
+    """
+    return (image_format or "").upper() in ("TIFF", "TIF")
 
 
 def write_orientation(file_path: str, orientation: int) -> None:
@@ -307,6 +402,24 @@ def write_orientation(file_path: str, orientation: int) -> None:
                 cleanup_exc,
             )
         raise
+
+
+def png_text_after_turn(before: dict, after: dict) -> dict:
+    """The str values of *after*, the info of a PNG ``exif_transpose`` turned.
+
+    The turn hands back the text it edits (the XMP) as a plain ``str``, which
+    ``PngInfo.add_text`` writes as ``tEXt``; a value that was an ``iTXt`` in
+    *before* is wrapped again with its language tag and translated keyword.
+    """
+    text = {}
+    for key, value in after.items():
+        if not isinstance(value, str):
+            continue
+        was = before.get(key)
+        if isinstance(was, PngImagePlugin.iTXt):
+            value = PngImagePlugin.iTXt(value, was.lang, was.tkey)
+        text[key] = value
+    return text
 
 
 def _carry_file_identity(

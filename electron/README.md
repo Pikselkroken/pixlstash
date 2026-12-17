@@ -9,7 +9,7 @@ artifact we host. Instead:
   `pixlstash` wheel + all deps + **CPU** torch on Windows/Linux. The app runs
   offline out of the box.
 - **GPU acceleration is added on demand.** If a discrete GPU is detected, the app
-  pip-installs the heavy wheels (`torch+cu128`/`torch+rocm`, `onnxruntime-gpu`)
+  pip-installs the heavy wheels (`torch+cu132`/`torch+rocm`, `onnxruntime-gpu`)
   straight from PyPI / PyTorch into a writable overlay — **we host nothing**.
 
 ## How it works
@@ -18,7 +18,13 @@ artifact we host. Instead:
    (NVIDIA/CUDA, Apple/Metal, AMD/ROCm, or CPU).
 2. **ServerProcess** launches the bundled interpreter (`resources/python`) and
    spawns `python -m pixlstash.app` on a free `127.0.0.1` port with a one-time
-   `PIXLSTASH_DESKTOP_SESSION` token, polling `/version` until healthy.
+   `PIXLSTASH_DESKTOP_SESSION` token, polling `/version` until healthy. On macOS
+   and Linux it also passes a pipe as file descriptor 3 and sets
+   `PIXLSTASH_DESKTOP_SHELL_FD=3` (empty on Windows). Nothing is sent over the
+   pipe. However the shell ends, a crash included, the kernel closes it, and the
+   backend then stops (`pixlstash/listeners.py`). Windows gets no pipe; there
+   the shell sets `PIXLSTASH_DESKTOP_SHELL_PID` to its own process id, and the
+   backend stops when that process ends.
 3. The main window injects that token as the `session_id` cookie and loads the
    server URL — opening **straight into the library, no login prompt**. This is
    instant: no download on first run (Macs are GPU-accelerated immediately).
@@ -39,6 +45,18 @@ run, exactly as the pip/Docker installs do.
 npm install
 # Run against a local interpreter (the repo .venv) — no bundled runtime needed:
 npm run dev
+```
+
+On Linux distributions that restrict unprivileged user namespaces (Ubuntu 23.10
+and later), Electron aborts at launch with "The SUID sandbox helper binary was
+found, but is not configured correctly". Electron's `chrome-sandbox` helper has
+to be owned by root and setuid. Do this after every fresh `npm install` or
+`npm ci`, because a new download resets it. A newer Electron version does not
+fix it:
+
+```bash
+sudo chown root:root node_modules/electron/dist/chrome-sandbox
+sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 ```
 
 `npm run dev` sets `PIXLSTASH_DESKTOP_DEV=1`, which makes `ServerProcess` launch
@@ -62,7 +80,7 @@ copy (`scripts/desktop_dev_scratch.py`): the app's settings, hub and the hub's
 `~/.config/pixlstash-desktop-dev-scratch`, and every library is copied into a
 hidden `.<folder>.pixlstash-dev-scratch` beside it, its `vault.db` copied and its
 pictures hard-linked (the caches the backend writes in place, `tmp/` and the
-`_watermarked`/`_oriented` twins, are left out and regenerated). A branch's
+`_watermarked-v3`/`_oriented-v2` twins, are left out and regenerated). A branch's
 migrations therefore only upgrade the copy, and the next run starts again from
 the real data at the revision the installed app reads. A copied library that
 another branch already migrated past this checkout is migrated back down on the

@@ -37,6 +37,7 @@ import functools
 import hashlib
 import json
 import math
+import mimetypes
 import sqlite3
 import os
 import re
@@ -49,7 +50,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field as dataclass_field
 from datetime import datetime
 from difflib import SequenceMatcher
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -92,6 +93,7 @@ from pixlstash.hub.workflow_card_reads import (
     picture_keys,
     run_filed_workflow_ids,
     workflow_group_defaults,
+    workflow_id_successors,
     workflow_of_variant,
 )
 from pixlstash.hub.workflow_card_writes import (
@@ -216,13 +218,22 @@ from pixlstash.services.inpaint_conversion import (
     InpaintConversionRefused,
     convert_to_inpaint,
 )
+from pixlstash.services.outpaint_conversion import convert_to_outpaint
 from pixlstash.services.model_downloads import live_sources
 from pixlstash.services.edit_selection import (
     UNREADABLE_PICTURE,
+    Extension,
     Selection,
+    upright_size,
     write_masked_picture,
+    write_reference_picture,
 )
-from pixlstash.services import prompt_assist
+from pixlstash.services import prompt_assist, prompt_llm, studio_db
+from pixlstash.db_models.studio import Scene
+from pixlstash.services.edit_copies import PinnedVaultServer
+from pixlstash.studio_figures import extra as figure_extra
+from pixlstash.studio_figures import graphs as figure_graphs
+from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.services import workflow_run_service as run_service
 from pixlstash.services.workflow_card_service import (
     BASE_MODEL_KINDS,
@@ -347,6 +358,7 @@ from pixlstash.services.workflow_library_service import (
     read_kept_picture_files,
     read_library_ids,
     read_picture_pixels,
+    read_picture_shapes,
     read_picture_sizes,
     read_oldest_kept_by_pixel_sha,
     read_recipe_activity,
@@ -354,6 +366,24 @@ from pixlstash.services.workflow_library_service import (
     stack_for_picture,
 )
 from pixlstash.services.workflow_bindings import BINDINGS_KEY
+from pixlstash.services.workflow_composition import (
+    CanvasAspect,
+    CanvasMegapixels,
+    aspect_crop,
+    build_collage,
+    canvas_megapixels,
+    insert_crop,
+    read_instead,
+    set_canvas_megapixels,
+)
+from pixlstash.services.workflow_fan_out import (
+    FanOutError,
+    fan_out_capacity,
+    fan_out_picture_input,
+    picture_tag,
+    reads_box_lines,
+    unused_id,
+)
 from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
     iter_model_fields_api,
@@ -376,7 +406,13 @@ from pixlstash.utils.adapter_header import (
     FILE_VAE,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.known_base_models import family_label, family_of, modality_of
+from pixlstash.utils.known_base_models import (
+    SOURCE_FILENAME,
+    family_label,
+    family_of,
+    identify,
+    modality_of,
+)
 from pixlstash.utils.model_utils import quant_from_filename
 from pixlstash.utils.comfyui_utilities import NotAWorkflowError, check_comfy_workflow
 from pixlstash.hub.workflow_origin import FILE_ORIGIN, INBOX_ORIGIN
@@ -522,6 +558,16 @@ class WorkflowSlotModel(BaseModel):
             "family its filename names; null where that names none. What "
             "a client compares a LoRA's `base_model_family` against to narrow "
             "the workflows it fits."
+        ),
+    )
+    base_model_canonical: str | None = Field(
+        None,
+        description=(
+            "The known base model this file was identified as, as the model "
+            "shelf's Base model column names it (`Qwen-Image`, `SDXL 1.0`), "
+            "filename guesses included; null where nothing names one. Fine-"
+            "tunes and variants of one base model share it, so it is what "
+            "the Workflows sidebar's Base model list groups by."
         ),
     )
     mark: list[str] | None = Field(
@@ -857,6 +903,10 @@ class WorkflowCard(BaseModel):
             "edit, an extract)."
         ),
     )
+    built_in: bool = Field(
+        False,
+        description="A workflow PixlStash ships, stored from its built-in file.",
+    )
     versions: int = Field(
         1,
         description=(
@@ -1079,6 +1129,14 @@ class WorkflowCards(BaseModel):
     cards: list[WorkflowCard]
     one_offs: int = 0
     hidden: int = 0
+    successors: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Each retired workflow id and the workflow that took its place. "
+            "A tab that missed the `renamed` map of a `workflows_changed` "
+            "event while its socket was down follows its selection with it."
+        ),
+    )
 
 
 class ModelFixRow(BaseModel):
@@ -1168,6 +1226,9 @@ MAX_VALUE_LENGTH = 2000
 MAX_DEFAULTS = 200
 MAX_PINS = 200
 MAX_INPUTS = 200
+# Extra pictures one picture input takes: the widest autogrow input ComfyUI
+# ships, so a longer list could never be wired (`workflow_fan_out.MAX_PICTURES`).
+MAX_MORE_PICTURES = 100
 
 # A run request's own ceilings. The picture list is capped at the same place
 # the shipped run route caps a selection, because it is the same gesture.
@@ -1670,15 +1731,99 @@ class RunValue(ParameterAddress):
     value: bool | int | float | str
 
 
+class RunComposition(BaseModel):
+    """One boxed item of a collage: a picture pasted into its box over the input,
+    or with ``figure: "person"`` a grey figure filling it (a person's size and
+    place, whose looks come from their reference pictures).
+
+    ``box`` is ``[x, y, w, h]`` as fractions of the input's frame (the picture 1
+    the run draws on, after any canvas crop). ``w`` and ``h`` are above zero.
+    """
+
+    picture_id: int | None = Field(None, ge=1, le=MAX_PICTURE_ID)
+    figure: Literal["person"] | None = None
+    box: list[float] = Field(min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def _a_picture_or_a_figure(self) -> "RunComposition":
+        if (self.picture_id is None) == (self.figure is None):
+            raise ValueError(
+                "A composition item is a picture (picture_id) or a person's "
+                'figure (figure: "person"), one of the two.'
+            )
+        return self
+
+    @field_validator("box")
+    @classmethod
+    def _inside_the_frame(cls, box: list[float]) -> list[float]:
+        x, y, w, h = box
+        if not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1) or (
+            x + w > 1 + 1e-9 or y + h > 1 + 1e-9
+        ):
+            raise ValueError(
+                "A composition box is [x, y, w, h] as fractions of the frame, "
+                "wholly inside it: x and y from 0 to 1, w and h above 0, and "
+                "x + w and y + h at most 1."
+            )
+        return box
+
+
 class RunInput(ParameterAddress):
     """One picture input this run fills, by the address the pre-flight gave.
 
     ``picture_id`` is the picture it gets on every submission of this run;
     ``null`` says "my selection goes here", which is how a caller picks the
     input a selection feeds when more than one is open.
+
+    ``more_picture_ids`` are further pictures for the same input, each wired
+    into the next free image slot of what the input feeds
+    (`services/workflow_fan_out.py`). They need a ``picture_id`` to fan out
+    from: a selection has no single picture to clone.
+
+    ``composition`` is a collage built from the input's picture 1 and these
+    boxed pictures, wired in as one more picture after the fanned ones
+    (`services/workflow_composition.py`). It counts against the input's
+    capacity and is never saved to the library. It needs a ``picture_id`` too.
     """
 
     picture_id: int | None = Field(None, ge=1, le=MAX_PICTURE_ID)
+    more_picture_ids: list[Annotated[int, Field(ge=1, le=MAX_PICTURE_ID)]] = Field(
+        default_factory=list, max_length=MAX_MORE_PICTURES
+    )
+    composition: list[RunComposition] | None = Field(default=None, max_length=16)
+
+    @model_validator(mode="after")
+    def _more_needs_a_picture(self):
+        if self.more_picture_ids and self.picture_id is None:
+            raise ValueError(
+                "more_picture_ids needs a picture_id: extra pictures fan out from "
+                "one picture, not from a selection."
+            )
+        if self.composition and self.picture_id is None:
+            raise ValueError(
+                "composition needs a picture_id: the collage is built on one "
+                "picture, not on a selection."
+            )
+        if len(set(self.more_picture_ids)) != len(self.more_picture_ids) or (
+            self.picture_id in self.more_picture_ids
+        ):
+            raise ValueError(
+                "more_picture_ids names each picture once, and not picture_id: a "
+                "repeat would be cloned into a second slot and use up capacity."
+            )
+        return self
+
+
+class RunCanvas(BaseModel):
+    """The canvas a scene run draws on; null in each is the workflow's own.
+
+    ``aspect`` centre-crops the input's picture 1 before anything reads it.
+    ``megapixels`` sets every canvas node's size (an ``ImageScaleToTotalPixels``
+    that a ``GetImageSize`` reads).
+    """
+
+    aspect: CanvasAspect | None = None
+    megapixels: CanvasMegapixels | None = None
 
 
 class RunDestination(BaseModel):
@@ -1907,6 +2052,14 @@ class RunRequest(BaseModel):
     # "lcm" and null run the graph as saved; "euler" samples the run's copy
     # with Euler in place of LCM, and is a no-op on a graph without the choice.
     sampler: Literal["lcm", "euler"] | None = None
+    # Whether a speed LoRA switched in by a boolean (a group's
+    # `prompt.lightning` says the graph has one, as ComfyUI's "Enable Lightning
+    # LoRA" templates do) is on for this run; null runs each as saved.
+    lightning: bool | None = None
+    # The canvas a scene run draws on (`RunCanvas`): an aspect that centre-crops
+    # each picture-input's picture 1, and the megapixels of the canvas nodes.
+    # Absent, or null in each, runs the workflow as saved.
+    canvas: RunCanvas | None = None
     # Curated text for the model family added after the prompt (backend §25).
     # Absent is off, and that is load-bearing: a JSON layout prompt or a
     # `prompt: null` replay stays byte for byte what it was. With it applied,
@@ -2001,6 +2154,11 @@ class RunRequest(BaseModel):
     # selection belongs to the picture it was drawn on. A workflow whose
     # loader's MASK nothing reads is refused with `mask_not_read`.
     selection: Selection | None = None
+    # How far the Extend tool extends the one picture: written into the
+    # `ImagePadForOutpaint` its loader feeds. A workflow with none is refused
+    # with `extend_not_read`. Never with a selection: a run inpaints or
+    # outpaints.
+    extend: Extension | None = None
 
     @field_validator("inputs")
     @classmethod
@@ -2061,6 +2219,13 @@ class RunRequest(BaseModel):
             )
         if self.selection is not None and len(self.picture_ids) != 1:
             raise ValueError("A selection runs on exactly one picture.")
+        if self.extend is not None and len(self.picture_ids) != 1:
+            raise ValueError("An extension runs on exactly one picture.")
+        if self.extend is not None and self.selection is not None:
+            raise ValueError(
+                "A run either extends the picture or changes a selection of it, "
+                "not both: clear one."
+            )
         return self
 
     stack: bool = False
@@ -2076,6 +2241,57 @@ class RunRequest(BaseModel):
     # seed of the picture its graph was read from is "Clone picture", and any
     # other is named after its workflow.
     label: str | None = Field(None, max_length=MAX_LABEL_LENGTH)
+
+
+class LlmLoader(BaseModel):
+    """A workflow's text-encoder loader node, whose encoder is a chat LLM."""
+
+    class_type: str = Field(max_length=100)
+    # As the node holds them: only its own text inputs reach the graph
+    # (prompt_llm.generate_graph), so a number or a flag here is dropped there.
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+class EmbellishRequest(BaseModel):
+    loader: LlmLoader
+    prompt: str = Field(min_length=1, max_length=4000)
+    # Names the rewrite, so POST .../embellish/{ask_id}/stop can stop it.
+    ask_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class EmbellishStopped(BaseModel):
+    stopped: bool
+
+
+class Embellished(BaseModel):
+    prompt: str
+
+
+class FiguresStatus(BaseModel):
+    """Whether the Studio's 3D-figure route can shoot (``studio_figures``)."""
+
+    installed: bool
+    installing: bool
+    error: str | None = None
+    size_mb: int
+    running: bool
+
+
+class FigureShootStarted(BaseModel):
+    job_id: str
+
+
+class FigureShootJob(BaseModel):
+    """One 3D-figure shoot: what it is doing, and the take it made."""
+
+    job_id: str
+    scene_id: int
+    state: Literal["running", "done", "failed"]
+    step: str
+    error: str | None = None
+    picture_id: int | None = None
+    notes: list[str] = Field(default_factory=list)
+    started_at: str
 
 
 class UpscaleRequest(BaseModel):
@@ -2516,6 +2732,17 @@ class RunPictureInput(ParameterAddress):
     picture_id: int | None = None
     picture_missing: bool = False
     fill: Literal["request", "fixed", "original", "selection", "graph"] | None = None
+    # How many extra pictures (`RunInput.more_picture_ids`) this input can take
+    # before its slots run out; 0 when it cannot fan out or ComfyUI's
+    # object_info is unavailable.
+    more_pictures: int = 0
+    # How a prompt names the n-th picture for what this input feeds: a template
+    # with `{n}`, `<Picture {n}>` for a MiniMax image conditioner, else
+    # `picture {n}`.
+    picture_tag: str = "picture {n}"
+    # Whether the workflow's model was trained on box lines (Krea 2 BBOX), so
+    # a prompt places things by writing their boxes.
+    box_lines: bool = False
 
 
 class RunPromptAssist(BaseModel):
@@ -2570,6 +2797,10 @@ class RunPrompt(BaseModel):
     sampler_choice: bool = False
     # What the run's copy samples with, where the choice applies; else null.
     sampler: Literal["lcm", "euler"] | None = None
+    # True where a boolean switches a speed LoRA in (the Lightning toggle);
+    # `lightning_on` is whether this request's run has it on.
+    lightning: bool = False
+    lightning_on: bool = False
     # Whether the enhancer rewrites this request's prompt: `enhancer` unless
     # `enhance_prompt: false`, or `null` with the prompt assist applied, cut it.
     enhancer_on: bool = False
@@ -2627,6 +2858,10 @@ class RunGroup(BaseModel):
     # that is refused, because it is a fact about the recipe and the graph and
     # holds whatever ComfyUI says: `[{filename, sha256, node_id, reason}]`.
     unplaced_loras: list[dict] = Field(default_factory=list)
+    # The canvas size this workflow draws at on its own: the first canvas node's
+    # megapixels (`workflow_composition.canvas_megapixels`), so a panel can say
+    # "Workflow's own (16 MP)". Null when the graph has no canvas node.
+    canvas: dict | None = None
     # Every picture input of the graph, enumerated from the graph this run
     # resolved with the workflow's stored setup laid over it (#1457). It is
     # the WHOLE set, which is what makes the whole-set
@@ -2704,6 +2939,58 @@ def _mark_live_downloads(
         name = os.path.basename(str(entry["file"]).replace("\\", "/")).casefold()
         if name in sources:
             entry["downloadable"] = True
+
+
+# ComfyUI's model folder, as `missing_models` names it -> the shelf's kind of
+# file a copy for it is filed as. A file the shelf has not classified yet
+# counts too: it is still on the shelf.
+_SHELF_KIND_OF_FOLDER = {
+    "checkpoints": FILE_CHECKPOINT,
+    "diffusion_models": FILE_CHECKPOINT,
+    "vae": FILE_VAE,
+    "text_encoders": FILE_TEXT_ENCODER,
+    "loras": FILE_ADAPTER,
+    "controlnet": FILE_CONTROLNET,
+    "upscale_models": FILE_UPSCALER,
+}
+
+
+def _mark_shelf_copies(groups: list[RunGroup], hub) -> None:
+    """Mark ``on_shelf`` each missing model PixlStash's shelf has a copy of.
+
+    Present only when true, like ``downloadable``: the shelf has it, but this
+    run cannot load it from there (ComfyUI on another computer, two shelf
+    files of that name). Without it the file is in neither PixlStash nor
+    ComfyUI, and the Run popup says so. A model a loader names by digest is
+    looked up by its digest; any other by name among shelf files of its
+    folder's kind, so a LoRA of the same name is no checkpoint. A folder of
+    no known kind is never marked.
+    """
+    holds_digest = _shelf_holds_digest(hub)
+    for group in groups:
+        for reason in group.reasons:
+            if reason.get("code") != run_service.MISSING_MODELS:
+                continue
+            for model in reason.get("models") or []:
+                if not isinstance(model, dict) or not model.get("file"):
+                    continue
+                digest = model.get("sha256")
+                kind = _SHELF_KIND_OF_FOLDER.get(model.get("folder"))
+                held = (
+                    holds_digest(str(digest).lower())
+                    if digest
+                    else kind is not None
+                    and hub.fetchone(
+                        "SELECT 1 FROM model m JOIN model_file f "
+                        "ON f.model_id = m.id AND f.state = 'present' "
+                        "WHERE lower(m.filename) = ? AND m.file_kind IN (?, ?) "
+                        "LIMIT 1",
+                        (normalized_filename(str(model["file"])), kind, FILE_UNKNOWN),
+                    )
+                    is not None
+                )
+                if held:
+                    model["on_shelf"] = True
 
 
 class RunResult(BaseModel):
@@ -3672,6 +3959,28 @@ def _masked(body: "RunRequest") -> tuple[int, str] | None:
     return body.picture_ids[0], digest[:16]
 
 
+def _extend_pads(graph: dict, feeds: list[Feed], picture_id: int) -> list[str]:
+    """Every ``ImagePadForOutpaint`` reading output 0 of a loader fed
+    *picture_id* directly. A pad behind a resize gets pixels at another scale,
+    so it does not count."""
+    loaders = {
+        str(workflow_bindings.target_node(graph, target.get("path")))
+        for feed in feeds
+        if feed.picture_id in (None, picture_id)
+        for target in feed.targets
+    }
+    return [
+        node_id
+        for node_id, node in graph.items()
+        if isinstance(node, dict)
+        and node.get("class_type") == "ImagePadForOutpaint"
+        and isinstance(image := (node.get("inputs") or {}).get("image"), list)
+        and len(image) == 2
+        and str(image[0]) in loaders
+        and image[1] == 0
+    ]
+
+
 def _reads_mask(graph: dict, feeds: list[Feed], picture_id: int) -> bool:
     """Whether anything in *graph* reads the MASK of a loader fed *picture_id*,
     the picture the selection is drawn on: by the selection, or pinned to it.
@@ -4065,6 +4374,8 @@ _TYPE_LABELS = {
     "outpaint": "Outpaint",
     "upscale": "Upscale",
     "video": "Video",
+    # Declared by the file, never read off the nodes (`declared_workflow_type`).
+    "detailer": "Face Detailer",
 }
 
 # What a set is matched to a workflow by (`match_type`), in the same words: a
@@ -4380,6 +4691,7 @@ def _slot_models(slots) -> list[WorkflowSlotModel]:
             base_model_folded=slot.base_model_folded,
             sha256=slot.sha256,
             base_model_family=slot.base_model_family,
+            base_model_canonical=slot.base_model_canonical,
             mark=slot.mark,
             mark_tab=slot.mark_tab,
             mark_colors=slot.mark_colors,
@@ -4415,6 +4727,7 @@ def _entry(figure, recipe=None, names=None) -> WorkflowCard:
         from_name=figure.card.from_name,
         draft=figure.card.draft,
         origin_category=_origin_category(figure.card),
+        built_in=figure.card.built_in,
         versions=figure.card.versions,
         version=figure.card.version,
         version_at=figure.card.version_at,
@@ -4839,7 +5152,12 @@ def create_router(server) -> APIRouter:
             card.vram = WorkflowVram(**vram[card.id])
             if card.id in waiting:
                 card.unsaved_changes = _count_changes(waiting[card.id], card.id)
-        return WorkflowCards(cards=cards, one_offs=grid.one_offs, hidden=grid.hidden)
+        return WorkflowCards(
+            cards=cards,
+            one_offs=grid.one_offs,
+            hidden=grid.hidden,
+            successors=workflow_id_successors(_hub()),
+        )
 
     @router.get(
         "/workflows/{workflow_id}",
@@ -6617,6 +6935,8 @@ def create_router(server) -> APIRouter:
                                     {
                                         "file": (adapter.get("filenames") or [""])[-1],
                                         "folder": "loras",
+                                        # The shelf's own LoRA, by digest.
+                                        "on_shelf": True,
                                     }
                                 ]
                             },
@@ -6915,6 +7235,91 @@ def create_router(server) -> APIRouter:
             for row in stored
         ]
 
+    def _picture_feeds(
+        graph: dict,
+        item: CardInput,
+        targets: list[dict],
+        picture_id: int,
+        more: list[int],
+        composed: list[RunComposition],
+        aspect: CanvasAspect | None,
+        object_info: dict | None,
+    ) -> list[Feed]:
+        """The feeds a requested picture's input takes beyond its own picture.
+
+        The fanned pictures come first, on the graph as the input has it, so the
+        canvas crop and the collage are inserted after and the clones do not copy
+        them. Then *aspect* centre-crops every loader's picture (picture 1), and
+        *composed* builds the collage on that crop, its pictures fed as clones are.
+        The collage is picture 1 from then on: what read the picture reads it.
+        Drawn into the place's own picture, the model follows its boxes' sizes;
+        as a separate reference, people came out 1.4-1.8x their boxes.
+
+        Refused as a 400 when the input cannot take them all, or when the
+        picture's size is not known to crop or lay it out.
+        """
+        by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
+        # Read before the clones are wired, so a refusal for the size leaves the
+        # graph as it was.
+        size = None
+        if aspect is not None or composed:
+            size = read_picture_shapes(server.vault, [picture_id]).get(picture_id)
+            if size is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{item.title}: the picture's size is not known yet, so it "
+                        "cannot be cropped to the canvas or laid out as a collage."
+                    ),
+                )
+        try:
+            fanned = fan_out_picture_input(
+                graph,
+                list(zip(item.node_ids, targets)),
+                more,
+                object_info,
+            )
+        except FanOutError as exc:
+            raise HTTPException(status_code=400, detail=f"{item.title}: {exc}") from exc
+        feeds = [
+            Feed(picture.targets, picture.picture_id, by_id=by_id) for picture in fanned
+        ]
+        base = item.node_ids[0]
+        crops: dict[str, str] = {}
+        if aspect is not None:
+            box = aspect_crop(size, aspect)
+            for node_id in item.node_ids:
+                crops[node_id] = unused_id(
+                    f"{node_id}_canvas", set(graph) | set(crops.values())
+                )
+                insert_crop(graph, node_id, box, crops[node_id])
+            base = crops[item.node_ids[0]]
+            size = box[:2]
+        if composed:
+            before = set(graph)
+            collage_id = unused_id("composition", before)
+            try:
+                fed = build_collage(
+                    graph,
+                    base=(base, 0),
+                    loader_id=item.node_ids[0],
+                    target=targets[0],
+                    pictures=[(c.picture_id, c.box) for c in composed],
+                    size=size,
+                    collage_id=collage_id,
+                )
+            except FanOutError as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"{item.title}: {exc}"
+                ) from exc
+            made = set(graph) - before
+            for node_id in item.node_ids:
+                read_instead(graph, crops.get(node_id, node_id), collage_id, made)
+            feeds.extend(
+                Feed([target], composed_id, by_id=by_id) for composed_id, target in fed
+            )
+        return feeds
+
     def _fill_inputs(
         graph: dict,
         card_inputs: list[CardInput],
@@ -6922,6 +7327,11 @@ def create_router(server) -> APIRouter:
         selection: list[int],
         preflight: dict,
         made_from: dict[tuple[str, str], int] | None = None,
+        more_requested: dict[tuple[str, str], list[int]] | None = None,
+        object_info: dict | None = None,
+        composition_requested: dict[tuple[str, str], list[RunComposition]]
+        | None = None,
+        aspect: CanvasAspect | None = None,
     ) -> tuple[list[RunPictureInput], list[Feed], list[run_service.Reason]]:
         """Answer every picture input, and refuse the ones nothing answers.
 
@@ -6931,11 +7341,34 @@ def create_router(server) -> APIRouter:
         ``judge`` itself never reads. A loader naming a mask or a reference
         the owner keeps in ComfyUI's input folder runs as it always did.
 
+        A request's ``more_picture_ids`` for an input are cloned into *graph*
+        here, after its own feed, so they are fed and checked like it. Its
+        ``composition`` is built here too, and *aspect* crops its picture 1 (a
+        picture request only: a selection or a graph's own file has no one
+        picture to crop).
+
         Returns:
             ``(described, feeds, reasons)``: every input as the response shows
             it, where each filled one goes, and ``picture_input_unfilled``
             naming the open ones, if any.
         """
+        more_requested = more_requested or {}
+        composition_requested = composition_requested or {}
+        # Each input's capacity and prompt tag are read off the card as it
+        # stands, before any input's clones, crop or collage is wired into it: a
+        # crop between a loader and its MiniMax conditioner would hide the link
+        # the tag is read from.
+        capacity = {
+            (item.slot_label, item.input_name): fan_out_capacity(
+                graph, list(item.node_ids), object_info
+            )
+            for item in card_inputs
+        }
+        tags = {
+            (item.slot_label, item.input_name): picture_tag(graph, list(item.node_ids))
+            for item in card_inputs
+        }
+        box_lines = reads_box_lines(graph)
         pinned = read_oldest_kept_by_pixel_sha(
             server.vault,
             sorted(
@@ -6962,13 +7395,35 @@ def create_router(server) -> APIRouter:
                     for node_id in item.node_ids
                 ]
                 if all(targets):
-                    feeds.append(
-                        Feed(
-                            targets,
-                            fill.picture_id,
-                            by_id=item.class_type == PIXLSTASH_PICTURE_LOADER,
+                    by_id = item.class_type == PIXLSTASH_PICTURE_LOADER
+                    feeds.append(Feed(targets, fill.picture_id, by_id=by_id))
+                    key = (item.slot_label, item.input_name)
+                    more = more_requested.get(key) or []
+                    composed = composition_requested.get(key) or []
+                    # Fans out from the requested picture only; a selection or a
+                    # graph's own file has no one picture to clone or crop.
+                    if how == "request" and (more or composed or aspect):
+                        feeds.extend(
+                            _picture_feeds(
+                                graph,
+                                item,
+                                targets,
+                                fill.picture_id,
+                                more,
+                                composed,
+                                aspect,
+                                object_info,
+                            )
                         )
-                    )
+                    elif more or composed or aspect:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"{item.title} is not filled by a picture "
+                                "request, so more pictures, a composition and a "
+                                "canvas aspect cannot be built from it."
+                            ),
+                        )
                 else:
                     # A loader PixlStash cannot hand an uploaded file to. Named
                     # rather than filled somewhere else, which would be a run
@@ -7019,6 +7474,9 @@ def create_router(server) -> APIRouter:
                     ),
                     picture_missing=pin_gone,
                     fill=how,
+                    more_pictures=capacity[(item.slot_label, item.input_name)],
+                    picture_tag=tags[(item.slot_label, item.input_name)],
+                    box_lines=box_lines,
                 )
             )
         reasons = (
@@ -7111,10 +7569,7 @@ def create_router(server) -> APIRouter:
         on_disk = {
             found_id
             for found_id, (file_path, _sha) in files.items()
-            if os.path.isfile(
-                ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-                or ""
-            )
+            if os.path.isfile(server.vault.library_picture_path(file_path) or "")
         }
         return {
             address: found_id
@@ -7208,7 +7663,7 @@ def create_router(server) -> APIRouter:
                     ),
                 )
             file_path, pixel_sha = kept[picture_id]
-            path = ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
+            path = server.vault.library_picture_path(file_path)
             if not path or not os.path.isfile(path):
                 logger.warning(
                     "Picture %s cannot fill a picture input: its file %r "
@@ -7247,6 +7702,72 @@ def create_router(server) -> APIRouter:
                     f"pixlstash-{library}-{picture_id}-{content}{extension}",
                 )
         return files
+
+    def _apply_extension(graph: dict, feeds: list[Feed], body: RunRequest) -> list:
+        """Write *body*'s extension into the pads the open picture feeds.
+
+        Refusals instead when nothing would read it, when it is past
+        ``Extension.past_cap``, or when the picture has no file to measure.
+        """
+        extend, picture_id = body.extend, body.picture_ids[0]
+        pads = _extend_pads(graph, feeds, picture_id)
+        if not pads:
+            return [
+                run_service.Reason(
+                    run_service.EXTEND_NOT_READ,
+                    {
+                        "message": (
+                            "This workflow does not extend pictures. Choose an "
+                            "outpaint workflow, or clear the extension."
+                        )
+                    },
+                )
+            ]
+        kept = read_kept_picture_files(server.vault, [picture_id])
+        path = (
+            server.vault.library_picture_path(kept[picture_id][0])
+            if picture_id in kept
+            else None
+        )
+        if not path or not os.path.isfile(path):
+            # Fail closed: a picture the caps cannot measure is never padded
+            # unchecked, whichever loader would fetch it.
+            logger.warning(
+                "Picture %s cannot be extended: its file (resolved %r) is not on disk.",
+                picture_id,
+                path,
+            )
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"Picture {picture_id}'s file is not on disk, so it cannot "
+                    "be extended."
+                ),
+            )
+        try:
+            past = extend.past_cap(*upright_size(path))
+        except UNREADABLE_PICTURE as exc:
+            logger.warning(
+                "Picture %s (%s) cannot be measured for an extension: %s",
+                picture_id,
+                path,
+                exc,
+            )
+            raise HTTPException(
+                status_code=422,
+                detail=f"Picture {picture_id} cannot be read, so it cannot be extended.",
+            ) from exc
+        if past:
+            raise HTTPException(status_code=422, detail=past)
+        for node_id in pads:
+            graph[node_id]["inputs"].update(
+                left=extend.left,
+                top=extend.top,
+                right=extend.right,
+                bottom=extend.bottom,
+                feathering=extend.feather,
+            )
+        return []
 
     def _require_one_source(body: RunRequest) -> None:
         """Exactly one of the three sources, checked before anything is read.
@@ -7677,18 +8198,20 @@ def create_router(server) -> APIRouter:
                 body.saved_recipe_id,
                 recipe_key,
             )
-        groups = _groups_for(
-            body,
-            recipe_key,
-            recipe.base_card
-            if recipe is not None and not body.target and not own_card
-            else None,
-        )
         if body.target:
             # One target replaces every group's graph, keeping the pictures
-            # that chose it: "run this workflow over what I selected".
-            pictures = [pid for _, ids, _ in groups for pid in ids]
-            groups = [(recipe.base_card, pictures, [])]
+            # that chose it: "run this workflow over what I selected". Not
+            # grouped by their own workflows first: that read each picture's
+            # recipe (its file, for one with none) for an answer unused here.
+            # A saved recipe's run takes no pictures, as `_groups_for` has it.
+            pictures = [] if body.saved_recipe_id is not None else body.picture_ids
+            groups = [(recipe.base_card, list(pictures), [])]
+        else:
+            groups = _groups_for(
+                body,
+                recipe_key,
+                recipe.base_card if recipe is not None and not own_card else None,
+            )
         if (body.skip_loras or body.choices) and len(
             {key for key, _, _ in groups if key}
         ) > 1:
@@ -7721,6 +8244,16 @@ def create_router(server) -> APIRouter:
         requested = {
             (entry.slot_label, entry.input_name): entry.picture_id
             for entry in body.inputs
+        }
+        more_requested = {
+            (entry.slot_label, entry.input_name): entry.more_picture_ids
+            for entry in body.inputs
+            if entry.more_picture_ids
+        }
+        composition_requested = {
+            (entry.slot_label, entry.input_name): entry.composition
+            for entry in body.inputs
+            if entry.composition
         }
         # Addresses some resolved card actually has; see the check after the loop.
         addressed: set[tuple[str, str]] = set()
@@ -7846,6 +8379,7 @@ def create_router(server) -> APIRouter:
                 stamp,
                 blank_picture=body.blank_picture,
                 sampler=body.sampler,
+                lightning=body.lightning,
             )
             group.prompt = RunPrompt(
                 positive_settable=placed["positive_settable"],
@@ -7856,6 +8390,8 @@ def create_router(server) -> APIRouter:
                 sampler_choice=placed["sampler_choice"],
                 sampler=placed["sampler"],
                 enhancer_on=placed["enhancer_on"],
+                lightning=placed["lightning"],
+                lightning_on=placed["lightning_on"],
                 assist=offered
                 and RunPromptAssist(
                     **{
@@ -8272,6 +8808,14 @@ def create_router(server) -> APIRouter:
                     else r
                     for r in found
                 ]
+            # The workflow's own canvas is read before a request's size is
+            # written over it, so the pre-flight can say what it would replace.
+            own_canvas = canvas_megapixels(graph)
+            group.canvas = (
+                {"megapixels": own_canvas} if own_canvas is not None else None
+            )
+            if body.canvas is not None and body.canvas.megapixels is not None:
+                set_canvas_megapixels(graph, body.canvas.megapixels)
             # After `judge` and after the bypass, on the graph that will be
             # submitted, and before anything is uploaded: every refusal is
             # decided in this function, so a request that refuses leaves
@@ -8289,6 +8833,10 @@ def create_router(server) -> APIRouter:
                 _made_from(picture_ids[0], object_info)
                 if body.replay and len(body.picture_ids) == 1 and picture_ids
                 else None,
+                more_requested=more_requested,
+                object_info=object_info,
+                composition_requested=composition_requested,
+                aspect=body.canvas.aspect if body.canvas is not None else None,
             )
             group.picture_inputs = described
             found += unfilled
@@ -8321,6 +8869,8 @@ def create_router(server) -> APIRouter:
                         },
                     )
                 )
+            if body.extend is not None:
+                found += _apply_extension(graph, feeds, body)
             group.reasons = [r.as_dict() for r in found]
             # A replacement this ComfyUI does not have left its loader naming
             # the original, which is missing too. The file to name is the one
@@ -8434,6 +8984,9 @@ def create_router(server) -> APIRouter:
                 ),
             )
         _mark_live_downloads(planned, comfyui_url, object_info)
+        # Every group, not only a blocked batch: the notice's wording without
+        # the mark is "in neither PixlStash nor ComfyUI".
+        _mark_shelf_copies(planned, _hub())
         return Plan(
             body=body,
             groups=planned,
@@ -8638,13 +9191,177 @@ def create_router(server) -> APIRouter:
         return UpscalePreflight(pictures=pictures)
 
     @router.post(
+        "/item-sheets/prompt/embellish",
+        summary="Rewrite a prompt richer with a workflow's own LLM",
+        description=(
+            "Runs the text encoder *loader* loads (a workflow's CLIPLoader whose "
+            "encoder is a chat LLM, such as Krea 2's Qwen3-VL) through "
+            "ComfyUI's Generate Text node, asked to rewrite *prompt* richer "
+            "while keeping every fact it gives, and answers with the rewrite. "
+            "A file this ComfyUI does not list is loaded off the shelf, as a "
+            "run loads it. 409 when the loader cannot run as an LLM or ComfyUI "
+            "wrote nothing; 502 when ComfyUI refused or stopped answering."
+        ),
+        response_model=Embellished,
+    )
+    def embellish_prompt(request: Request, payload: EmbellishRequest):
+        server.auth.ensure_secure_when_required(request)
+        comfyui_url = _comfyui_url(_user(request))
+        object_info = _require_object_info(
+            _read_object_info(comfyui_url), "to embellish the prompt"
+        )
+        try:
+            text = prompt_llm.embellish(
+                comfyui_url,
+                payload.loader.model_dump(),
+                payload.prompt,
+                prepare=lambda graph: _swap_in_shelf_loaders(
+                    request, "embellish", graph, object_info
+                ),
+                ask_id=payload.ask_id,
+                scope=request.state.library_lease.library_uuid,
+            )
+        except prompt_llm.PromptLlmUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return Embellished(prompt=text)
+
+    @router.post(
+        "/item-sheets/prompt/embellish/{ask_id}/stop",
+        summary="Stop a prompt rewrite",
+        description=(
+            "Stops the rewrite POST /item-sheets/prompt/embellish was asked "
+            "for with this ask_id in this library: taken off ComfyUI's queue, "
+            "or interrupted while it writes. That request then answers 409. "
+            "stopped is false when no such rewrite is being asked for: it "
+            "ended already, or another library asked for it."
+        ),
+        response_model=EmbellishStopped,
+    )
+    def stop_embellish(request: Request, ask_id: str):
+        server.auth.ensure_secure_when_required(request)
+        return EmbellishStopped(
+            stopped=prompt_llm.stop(
+                ask_id, scope=request.state.library_lease.library_uuid
+            )
+        )
+
+    def _figures_status() -> FiguresStatus:
+        return FiguresStatus(**figure_extra.status(), running=figure_shoot.running())
+
+    @router.get(
+        "/studio/figures",
+        summary="Whether the Studio's 3D-figure route can shoot",
+        description=(
+            "Whether the packages the Qwen-Image 2.1 3D-figure route needs (the "
+            "Anny body model and the RTMW pose detector) are installed or being "
+            "installed, the last install's error, about how much they add, and "
+            "whether a shoot is running."
+        ),
+        response_model=FiguresStatus,
+    )
+    def figures_status(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        return _figures_status()
+
+    @router.post(
+        "/studio/figures/install",
+        summary="Install the Studio's 3D-figure packages",
+        description=(
+            "Starts installing the pinned packages the 3D-figure route needs "
+            "into PixlStash's own data folder, in the background: wheels only, "
+            "each checked against its published hash, none of their "
+            "dependencies (PixlStash has them). Answers the status at once; "
+            "poll GET /studio/figures. Runs pip on this computer, so the local "
+            "owner only."
+        ),
+        response_model=FiguresStatus,
+    )
+    def install_figures(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        figure_extra.start_install()
+        return _figures_status()
+
+    @router.post(
+        "/studio/scenes/{scene_id}/figure-shoot",
+        summary="Shoot a scene with the 3D-figure route",
+        description=(
+            "Starts one still of the scene with the Qwen-Image 2.1 3D-figure "
+            "route, in the background: the room read (once per location), a 3D "
+            "figure per cast member on their box's feet, the depth guide, the "
+            "words by fixed code, the render, a face edit per person and the "
+            "location's grain. The finished picture becomes one of the scene's "
+            "takes; nothing in between reaches the library. Poll GET "
+            "/studio/figure-shoots/{job_id}. 409 when the packages are not "
+            "installed, a shoot is running or ComfyUI cannot be read; 422 when "
+            "the scene is not ready (no location picture, no cast, someone "
+            "with no box or no reference picture)."
+        ),
+        response_model=FigureShootStarted,
+    )
+    def start_figure_shoot(request: Request, scene_id: int):
+        server.auth.ensure_secure_when_required(request)
+        if not figure_extra.activate():
+            raise HTTPException(
+                status_code=409,
+                detail="Install the 3D figure packages first.",
+            )
+        vault = server.vault
+
+        def read(session):
+            scene = session.get(Scene, scene_id)
+            if scene is None:
+                raise HTTPException(status_code=404, detail="No scene with that id.")
+            return figure_shoot.plan_scene(session, vault, scene)
+
+        try:
+            plan = studio_db.run_read(vault, read)
+        except figure_shoot.NotReady as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        comfyui_url = _comfyui_url(_user(request))
+        object_info = _require_object_info(
+            _read_object_info(comfyui_url), "to shoot with the 3D figures"
+        )
+        render = figure_graphs.template(figure_graphs.RENDER)
+        face = figure_graphs.template(figure_graphs.FACE_EDIT)
+        _swap_in_shelf_loaders(request, "studio-figures", render, object_info)
+        _swap_in_shelf_loaders(request, "studio-figures", face, object_info)
+        try:
+            job_id = figure_shoot.start(
+                PinnedVaultServer(server, vault), plan, comfyui_url, render, face
+            )
+        except figure_shoot.Busy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return FigureShootStarted(job_id=job_id)
+
+    @router.get(
+        "/studio/figure-shoots/{job_id}",
+        summary="How a 3D-figure shoot is going",
+        description=(
+            "The step a 3D-figure shoot is on, or how it ended: done with the "
+            "take's picture_id, or failed with the reason. notes say what the "
+            "route decided on its own or what the owner should look at, such as "
+            "a person nudged off furniture or a box with no floor under it. "
+            "Kept in memory, so a restart answers 404."
+        ),
+        response_model=FigureShootJob,
+    )
+    def figure_shoot_job(request: Request, job_id: str):
+        server.auth.ensure_secure_when_required(request)
+        found = figure_shoot.job(job_id)
+        if found is None:
+            raise HTTPException(
+                status_code=404, detail="No 3D figure shoot with that id."
+            )
+        return found
+
+    @router.post(
         "/workflows/upscale",
         summary="Upscale pictures",
         description=(
             "Upscales each picture in ComfyUI by upscale.factor, through the "
             "shelf's upscale model upscale.model_sha256 and a Lanczos resize, "
-            "or the resize alone without one. Each result is stacked on top of "
-            "its picture, which stays behind it. One run per picture, followed "
+            "or the resize alone without one. Each result goes first in its "
+            "picture's stack, as its new cover. One run per picture, followed "
             "as any run is (GET /workflows/runs/{prompt_id})."
         ),
         response_model=RunResult,
@@ -8809,6 +9526,41 @@ def create_router(server) -> APIRouter:
             )
         return RunStopped(stopped=cancel_runs([run_id]))
 
+    def _full_size(plan: Plan) -> set[int]:
+        """The pictures a run takes as they are: each graph's selection and the
+        picture of its first input, which is what it edits, crops and sizes its
+        canvas by. Every other picture is a reference."""
+        return {
+            picture_id
+            for _graph, group, feeds in plan.submittable
+            for picture_id in [*group.picture_ids, *(f.picture_id for f in feeds[:1])]
+            if picture_id is not None
+        }
+
+    def _upload_reference(plan: Plan, path: str, upload_name: str) -> str:
+        """Upload a reference picture no larger than ``REFERENCE_MAX_PIXELS``.
+
+        One PIL cannot read goes up as it is, as every picture did before the
+        cap: ComfyUI may read what PIL here cannot, and a refusal now would
+        come after other pictures are already up.
+        """
+        if (mimetypes.guess_type(path)[0] or "").startswith("image/"):
+            with tempfile.TemporaryDirectory() as scratch:
+                shrunk = os.path.join(scratch, upload_name)
+                try:
+                    if write_reference_picture(path, shrunk):
+                        return _upload_image_to_comfyui(
+                            plan.comfyui_url, shrunk, upload_name
+                        )
+                except UNREADABLE_PICTURE as exc:
+                    logger.warning(
+                        "Reference %s cannot be read to shrink it, so it goes "
+                        "to ComfyUI at full size: %s",
+                        path,
+                        exc,
+                    )
+        return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
+
     def _upload_planned(plan: Plan, picture_id: int) -> str:
         """Upload one of ``plan.files`` to ComfyUI, answering the name it loads by.
 
@@ -8818,7 +9570,9 @@ def create_router(server) -> APIRouter:
         path, upload_name = plan.files[picture_id]
         masked = _masked(plan.body)
         if not masked or picture_id != masked[0]:
-            return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
+            if picture_id in _full_size(plan):
+                return _upload_image_to_comfyui(plan.comfyui_url, path, upload_name)
+            return _upload_reference(plan, path, upload_name)
         with tempfile.TemporaryDirectory() as scratch:
             with_mask = os.path.join(scratch, upload_name)
             try:
@@ -10837,6 +11591,62 @@ def create_router(server) -> APIRouter:
         return WorkflowFile(name=name, workflow_id=landed)
 
     @router.post(
+        "/workflows/{workflow_id}/outpaint-copy",
+        summary="Convert a workflow to outpainting",
+        description=(
+            "Store a new manual workflow that extends the picture: it pads the "
+            "picture by the extension a run sends, draws the new area and "
+            "keeps the original's pixels. A Qwen Image 2.1 or FLUX.2 workflow's "
+            "copy runs Qwen Image 2.1 or FLUX.2 Klein 9B; any other's runs "
+            "FLUX.1 Fill with this workflow's prompt. The original is not "
+            "changed."
+        ),
+        response_model=WorkflowFile,
+        status_code=201,
+        responses={
+            404: {"description": "This machine has no such card."},
+            409: {"description": "There is no graph to convert."},
+            413: {
+                "description": "The graph is past the size a stored workflow may be."
+            },
+            422: {
+                "description": "This graph cannot be converted; the detail says why."
+            },
+            500: {"description": "The copy could not be written."},
+        },
+    )
+    def outpaint_copy_workflow(request: Request, workflow_id: str):
+        server.auth.ensure_secure_when_required(request)
+        hub = _hub()
+        workflow, card = _require_base(hub, workflow_id)
+        source = _card_source(
+            card,
+            workflow_id=workflow.workflow_id,
+            comfyui_url=_comfyui_url(_user(request)),
+        )
+        try:
+            graph = convert_to_outpaint(source.graph)
+        except InpaintConversionRefused as exc:
+            logger.info(
+                "[workflows] Workflow %s was not converted to outpainting: %s",
+                workflow.workflow_id,
+                exc.reason,
+            )
+            raise HTTPException(status_code=422, detail=exc.reason) from exc
+        name, landed = _store_copy(
+            hub,
+            f"{_file_stem(card, workflow.name)} (outpaint)",
+            graph,
+            # A new graph: the source's bindings name its nodes, not these.
+            None,
+            "duplicate",
+            workflow,
+            card,
+        )
+        _announce(request, [landed], "imported")
+        return WorkflowFile(name=name, workflow_id=landed)
+
+    @router.post(
         "/workflows/{workflow_id}/sheet-copy",
         summary="Convert a workflow to draw character sheets",
         description=(
@@ -11588,6 +12398,9 @@ def create_router(server) -> APIRouter:
           are marked by their ``via``.
         * **It has the missing one's base model** (checkpoints):
           :func:`_replaced_base_model`, so it matches the LoRAs around it.
+          Where that says nothing, the base model the missing file's own name
+          reads as by whole tokens (``identify``'s ``filename`` source, never
+          a fuzzy match), and then any checkpoint of its family.
           When no loadable checkpoint has it, every loadable one is offered
           instead, as when nothing says which it was, and the answer says it
           is not narrowed. A missing checkpoint with nothing to pick is a
@@ -11668,8 +12481,26 @@ def create_router(server) -> APIRouter:
             wanted,
             [m for m in models.values() if m.file_kind == kind and m.id not in hidden],
         )
+        # Whether *base_model* is only what the missing file's name reads as.
+        by_name = False
+
+        def held(verdict: str | None) -> bool:
+            """Whether a checkpoint of *verdict* is offered as a match."""
+            return verdict in (None, "likely") or (by_name and verdict == "maybe")
+
         if kind == FILE_CHECKPOINT:
             base_model = _replaced_base_model(graph, models, index, wanted)
+            if base_model is None:
+                # Neither the shelf nor the graph's LoRAs say: the file's own
+                # name, read as the shelf reads a scanned file's
+                # (`krea2_turbo_int8_convrot` is Krea 2 Turbo). A name says
+                # the family more surely than the release, so the offer is
+                # held to the family: any Krea 2 on the shelf, not only Turbo.
+                # Only a whole-token match: a fuzzy one (`hunyuan` inside a
+                # longer word) is a guess the owner cannot correct here.
+                guess, source = identify([], [replacing])
+                if source == SOURCE_FILENAME:
+                    base_model, by_name = guess, True
             shelf = sorted(
                 (
                     m
@@ -11682,7 +12513,7 @@ def create_router(server) -> APIRouter:
             )
             for m in shelf:
                 verdict = _checkpoint_verdict(m.base_model, base_model)
-                same = grouped or verdict in (None, "likely")
+                same = grouped or held(verdict)
                 (candidates if same else wider).append(
                     ModelFixCandidate(
                         id=m.id,
@@ -11829,7 +12660,7 @@ def create_router(server) -> APIRouter:
             # Nothing was held back, so narrowed says whether it would be.
             # The likely name match is offered ungrouped whatever its base
             # model, so it counts here too.
-            narrowed = any(c.verdict == "likely" or c.likely for c in found)
+            narrowed = any(held(c.verdict) or c.likely for c in found)
         if found:
             return found, None, narrowed, base_model
         if wider:

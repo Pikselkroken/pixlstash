@@ -13,7 +13,7 @@ import os
 
 import pytest
 
-from pixlstash.utils.aitoolkit_run import (
+from pixlstash.utils.training_run_folder import (
     Checkpoint,
     TrainingRun,
     is_sample_filename,
@@ -108,6 +108,23 @@ class TestCheckpoints:
         assert [(c.filename, c.step) for c in run.checkpoints] == [
             ("Archive_2025_000000500.safetensors", 500),
             ("Archive_2025.safetensors", None),
+        ]
+
+    def test_a_checkpoint_linked_from_outside_the_run_is_left_out(self, tmp_path):
+        # The importer copies what is listed here, so a link would bring a file
+        # from anywhere on the disk onto the shelf under the run's name.
+        run_dir = _run_folder(tmp_path / "output", steps=(250,), final=False)
+        outside = tmp_path / "elsewhere.safetensors"
+        outside.write_bytes(b"")
+        os.symlink(outside, run_dir / "MyCharacter_000000500.safetensors")
+        os.symlink(
+            run_dir / "MyCharacter_000000250.safetensors",
+            run_dir / "MyCharacter.safetensors",
+        )
+        run = read_run(str(run_dir))
+        assert [c.filename for c in run.checkpoints] == [
+            "MyCharacter_000000250.safetensors",
+            "MyCharacter.safetensors",
         ]
 
     def test_non_checkpoint_files_are_ignored(self, tmp_path):

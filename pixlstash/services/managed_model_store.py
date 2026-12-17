@@ -48,6 +48,7 @@ from pixlstash.services.builtin_models import (
     MOVABLE_ROOT_ONLY,
     is_builtin_model_dir,
 )
+from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
 
@@ -207,6 +208,20 @@ def find_download_folder(hub: HubDatabase) -> Optional[dict]:
         "WHERE is_download_target = 1"
     )
     return dict(row) if row is not None else find_default_folder(hub)
+
+
+def refused_by_path_rules(row: dict) -> Optional[str]:
+    """Why the path rules refuse *row*'s folder now, or None when they allow it.
+
+    The routes check a path once, when it is saved; a row saved before a rule
+    existed, or a folder on its path since replaced by a link, is caught here.
+    A folder PixlStash owns is not held to the rules: the managed store sits
+    beside the server config, which an operator may keep under a refused
+    prefix such as ``/etc``.
+    """
+    if row["owner"] in (BUILTIN_OWNER, MANAGED_OWNER):
+        return None
+    return validate_reference_folder_path(row["path"])
 
 
 def ensure_managed_folder(hub: HubDatabase, config_dir: str) -> Optional[dict]:

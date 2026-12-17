@@ -104,6 +104,7 @@ from pixlstash.services.managed_model_store import (
     deletes_unclaimed_files,
     find_default_folder,
     find_download_folder,
+    refused_by_path_rules,
     relocatable_identity,
 )
 from pixlstash.services.model_folder_scanner import (
@@ -422,6 +423,13 @@ class ModelFolderResponse(BaseModel):
     scan_error: Optional[str] = Field(
         default=None,
         description="Why the most recent scan failed. Null unless `scan_status` is `failed`.",
+    )
+    refused: Optional[str] = Field(
+        default=None,
+        description=(
+            "Why the path rules refuse this folder where its path leads now, so "
+            "it is not scanned, watched or filled; null when they allow it."
+        ),
     )
 
 
@@ -1234,6 +1242,7 @@ def create_router(server) -> APIRouter:
             present_bytes=present_bytes,
             scan_status=scan_status,
             scan_error=scan_error,
+            refused=refused_by_path_rules(row),
         )
 
     @router.get(
@@ -2066,7 +2075,11 @@ def create_router(server) -> APIRouter:
         }
         if not names:
             return ModelFolderPickUpResponse(files=[])
-        folders = [(int(row["id"]), row["path"]) for row in scanned_folders(server.hub)]
+        folders = [
+            (int(row["id"]), row["path"])
+            for row in scanned_folders(server.hub)
+            if refused_by_path_rules(row) is None
+        ]
         scanner = ModelFolderScanner(server.hub)
         found = [
             hit for hit in scanner.find_unregistered(folders, names) if _settled(hit[1])

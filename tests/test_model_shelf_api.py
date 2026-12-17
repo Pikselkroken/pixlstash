@@ -41,6 +41,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -56,6 +57,7 @@ from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.database import DBPriority
 from pixlstash.db_models.adapter_attachment import AdapterAttachment
 from pixlstash.db_models.picture import Picture
+from pixlstash.routes import config as config_routes
 from pixlstash.routes import model_files as model_files_routes
 from pixlstash.routes import model_folders as model_folders_routes
 from pixlstash.tasks import model_folder_scan_task
@@ -70,7 +72,7 @@ from pixlstash.routes.model_imports import (
     model_sample_path_within,
     sample_path_within,
 )
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.routes.model_shelf import MAX_ATTACHMENTS_PER_MODEL
 from pixlstash.services.model_kind_suggestions import (
     loader_offers,
@@ -79,18 +81,26 @@ from pixlstash.services.model_kind_suggestions import (
 from pixlstash.server import Server
 from pixlstash.services import builtin_caches, builtin_models, comfyui_service
 from pixlstash.services import civitai_lookup
-from pixlstash.services import model_downloads
+from pixlstash.services import model_downloads, model_mover
 from pixlstash.services import model_shelf_service, model_workflow_sets
 from pixlstash.services.model_folder_scanner import ModelFolderScanner
+from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.services.model_mover import SHELF_IO_LOCK
 from pixlstash.services import workflow_set_verdicts as verdicts
 from pixlstash.services import workflow_templates
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
 from tests.network_vectors import LAN_IPV4
-from tests.test_model_downloads import serve_bytes
-from tests.test_model_folder_scanner import write_adapter, write_checkpoint
-from tests.utils import bearer_client, mint_read_token, quiesce_background_work
+from tests.utils import (
+    bearer_client,
+    mint_read_token,
+    quiesce_background_work,
+    serve_bytes,
+    tensor_entry,
+    write_adapter,
+    write_checkpoint,
+    write_safetensors,
+)
 
 API = "/api/v1"
 
@@ -108,6 +118,8 @@ _SHELF_ROUTES = (
     ("POST", "/api/v1/models/base-model-lookup"),
     ("GET", "/api/v1/favourites"),
     ("PUT", "/api/v1/favourites"),
+    ("GET", "/api/v1/workflow-operations"),
+    ("PUT", "/api/v1/workflow-operations/{operation}"),
     ("GET", "/api/v1/models/workflow-sets"),
     ("POST", "/api/v1/models/workflow-sets"),
     ("PATCH", "/api/v1/models/workflow-sets/{set_id}"),
@@ -266,6 +278,8 @@ def _seed_hub(server) -> dict[str, int]:
         conn.execute("DELETE FROM model_hidden")
         # Favourites are keyed by hash and set key, which every test reuses.
         conn.execute("DELETE FROM favourite")
+        # So is each operation's workflow menu.
+        conn.execute("DELETE FROM workflow_operation_choice")
         conn.execute("DELETE FROM model")
         conn.execute("DELETE FROM model_folder")
         conn.execute("DELETE FROM adapter_stack")
@@ -665,6 +679,47 @@ def test_attachments_are_returned_on_the_list_not_one_row_at_a_time(shelf_env):
     assert by_name["dana.safetensors"]["attachments"] == []
 
 
+def test_the_shelf_lists_answer_while_the_vault_writer_is_held(shelf_env):
+    """The Models tab's vault reads do not queue on the writer (#3230).
+
+    A library still being tagged keeps the writer busy, and the tab's list
+    requests waiting behind it ran past the client's 60 s timeout.
+    """
+    server = shelf_env.server
+    _attach(server, ADAPTER_WITH_BASE, "character", shelf_env.character_id)
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=20)
+
+    writer = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=3)
+    try:
+        assert writer_started.wait(timeout=20)
+        listed = executor.submit(shelf_env.owner.get, f"{API}/adapters")
+        filtered = executor.submit(
+            shelf_env.owner.get,
+            f"{API}/adapters",
+            params={"character_id": shelf_env.character_id},
+        )
+        checkpoints = executor.submit(shelf_env.owner.get, f"{API}/checkpoints")
+        rows = {r["filename"]: r for r in listed.result(timeout=5).json()["adapters"]}
+        assert rows["alice.safetensors"]["attachments"] == [
+            {"entity_type": "character", "entity_id": shelf_env.character_id}
+        ]
+        assert rows["alice.safetensors"]["trigger_words"] == ["Shelf Character"]
+        r = filtered.result(timeout=5)
+        assert _names(r.json()["adapters"]) == {"alice.safetensors"}
+        assert checkpoints.result(timeout=5).status_code == 200
+        assert writer.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer.result(timeout=5)
+
+
 def test_character_and_set_filters_are_mutually_exclusive(shelf_env):
     r = shelf_env.owner.get(
         f"{API}/adapters",
@@ -691,6 +746,7 @@ def _shelf_paths() -> list[str]:
         f"{API}/adapters/{ADAPTER_WITH_BASE}",
         f"{API}/checkpoints",
         f"{API}/favourites",
+        f"{API}/workflow-operations",
         f"{API}/model-stacks/proposals",
         f"{API}/models/base-models",
     ]
@@ -1759,6 +1815,79 @@ def test_a_share_token_cannot_write_a_favourite(shelf_env):
     assert shelf_env.owner.get(f"{API}/favourites").json()["model"] == []
     r = shelf_env.owner.put(f"{API}/favourites", json=body)
     assert r.json()["model"] == [ADAPTER_NO_BASE]
+
+
+def test_an_operation_menu_is_stored_in_order_and_replaced_whole(shelf_env):
+    """Each operation keeps its own menu: the owner's ids in their order,
+    repeats dropped, the built-ins switched off and the default. A write
+    replaces that operation's menu and leaves the others alone."""
+    owner = shelf_env.owner
+    before = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert before["outpaint"] == {"listed": [], "off": [], "default_id": None}
+
+    body = {
+        "listed": ["manual:b", "auto:a", "manual:b"],
+        "off": ["manual:built"],
+        "default_id": "auto:a",
+    }
+    r = owner.put(f"{API}/workflow-operations/inpaint", json=body)
+    assert r.status_code == 200, r.text
+    inpaint = r.json()["operations"]["inpaint"]
+    assert inpaint == {
+        "listed": ["manual:b", "auto:a"],
+        "off": ["manual:built"],
+        "default_id": "auto:a",
+    }
+    assert r.json()["operations"]["outpaint"] == before["outpaint"]
+
+    r = owner.put(f"{API}/workflow-operations/inpaint", json={"listed": ["auto:a"]})
+    assert r.json()["operations"]["inpaint"] == {
+        "listed": ["auto:a"],
+        "off": [],
+        "default_id": None,
+    }
+    again = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert again["inpaint"]["listed"] == ["auto:a"]
+
+    r = owner.put(
+        f"{API}/workflow-operations/face_detailer", json={"listed": ["manual:d"]}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["operations"]["face_detailer"]["listed"] == ["manual:d"]
+
+
+def test_an_operation_menu_refuses_an_unknown_operation_and_bad_ids(shelf_env):
+    owner = shelf_env.owner
+    assert owner.put(f"{API}/workflow-operations/upscale", json={}).status_code == 422
+    # Image to Image is one: the Edit tab lists only what its menu does.
+    assert owner.put(f"{API}/workflow-operations/img2img", json={}).status_code == 200
+    for body in ({"listed": [""]}, {"listed": ["x"] * 501}, {"extra": 1}):
+        r = owner.put(f"{API}/workflow-operations/object_sheet", json=body)
+        assert r.status_code == 422, (r.status_code, r.text)
+    menu = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert menu["object_sheet"]["listed"] == []
+
+
+def test_a_share_token_cannot_choose_an_operation_menu(shelf_env):
+    """The PUT's negative direction, with the owner's write as the control."""
+    scoped = mint_read_token(
+        shelf_env.owner,
+        "operations character token",
+        resource_type="character",
+        resource_id=shelf_env.character_id,
+    )
+    unscoped = mint_read_token(shelf_env.owner, "operations global token")
+    body = {"listed": ["manual:mine"]}
+    for token in (scoped, unscoped):
+        client = bearer_client(shelf_env.server, token)
+        assert client.get(f"{API}/pictures").status_code == 200
+        r = client.put(f"{API}/workflow-operations/character_sheet", json=body)
+        assert r.status_code == 403, r.text
+    owner = shelf_env.owner
+    menu = owner.get(f"{API}/workflow-operations").json()["operations"]
+    assert menu["character_sheet"]["listed"] == []
+    r = owner.put(f"{API}/workflow-operations/character_sheet", json=body)
+    assert r.json()["operations"]["character_sheet"]["listed"] == ["manual:mine"]
 
 
 def test_a_model_hide_with_no_library_writes_nothing(shelf_env):
@@ -3476,6 +3605,74 @@ def test_pick_up_registers_a_late_file_only_when_asked(shelf_env, tmp_path):
     )
     assert (row["model_id"], row["state"]) == (file["model_id"], "present")
     assert shelf_env.owner.post(url, json=body).json()["files"] == []
+
+
+def test_pick_up_does_not_look_in_a_folder_the_path_rules_now_refuse(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The rules are checked when a folder is saved, so a row saved before a rule
+    existed, or whose link has come to lead where they refuse, would otherwise
+    be walked; the folder beside it is still looked in."""
+    hub = shelf_env.server.hub
+    folder_ids = {}
+    for name in ("refused", "allowed"):
+        folder = tmp_path / name
+        folder.mkdir()
+        late = write_adapter(folder / "Late.safetensors", name="Late")
+        os.utime(late, (time.time() - 60,) * 2)
+        with hub.transaction() as conn:
+            folder_ids[name] = conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-09T00:00:00Z')",
+                (str(folder),),
+            ).lastrowid
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(tmp_path / "refused")}),
+    )
+
+    looked = shelf_env.owner.post(
+        f"{API}/model-folders/pick-up", json={"files": ["late.safetensors"]}
+    )
+
+    assert looked.status_code == 200, looked.text
+    assert [file["folder_id"] for file in looked.json()["files"]] == [
+        folder_ids["allowed"]
+    ]
+
+
+def test_the_list_says_why_the_path_rules_refuse_a_folder(
+    shelf_env, tmp_path, monkeypatch
+):
+    """The scan skips a refused folder with only a log line, so the list carries
+    the reason; the folder beside it carries none."""
+    hub = shelf_env.server.hub
+    folder_ids = {}
+    for name in ("refused", "allowed"):
+        folder = tmp_path / name
+        folder.mkdir()
+        with hub.transaction() as conn:
+            folder_ids[name] = conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-09T00:00:00Z')",
+                (str(folder),),
+            ).lastrowid
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(tmp_path / "refused")}),
+    )
+
+    r = shelf_env.owner.get(f"{API}/model-folders")
+
+    assert r.status_code == 200, r.text
+    refused = {row["id"]: row.get("refused") for row in r.json()["folders"]}
+    assert "restricted system directory" in (refused[folder_ids["refused"]] or "")
+    assert refused[folder_ids["allowed"]] is None
 
 
 def test_a_path_that_is_not_a_directory_is_refused(shelf_env, tmp_path):
@@ -5376,16 +5573,9 @@ _IMPORT_ROUTES = (
 
 def _write_run_adapter(path, seed):
     """A header-only safetensors with LoRA markers and a distinguishing payload."""
-    import struct
-
-    header = {f"blocks.{i}.lora_A.weight": _TENSOR for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _TENSOR
-    header["__metadata__"] = {"format": "pt"}
-    blob = json.dumps(header).encode()
-    path.write_bytes(struct.pack("<Q", len(blob)) + blob + seed)
-
-
-_TENSOR = {"dtype": "F16", "shape": [8, 16], "data_offsets": [0, 0]}
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([8, 16])
+    write_safetensors(path, header, {"format": "pt"}, payload=seed)
 
 
 @pytest.fixture
@@ -5983,7 +6173,7 @@ def test_clearing_refuses_a_run_a_job_still_writes_into(
     shelf_env, import_folders, run_trash
 ):
     uuid = "0123456789abcdef0123456789abcdef"
-    save_root = LocalAiToolkit.handle_for(
+    save_root = AiToolkitPlugin.handle_for(
         "", uuid, "Busy run", training_folder=str(import_folders.output_root)
     ).save_root
     run_dir = import_folders.output_root / os.path.basename(save_root)
@@ -6372,6 +6562,101 @@ def test_a_symlink_into_a_system_directory_is_refused_not_followed(
     ]
 
 
+def test_a_relocation_cannot_put_the_store_inside_a_reference_folder(
+    shelf_env, relocatable_store, tmp_path
+):
+    """A store inside a reference folder would put its files under a root the
+    library indexes and serves. Refused with nothing moved. Positive control: a
+    destination outside that folder still relocates."""
+    from pixlstash.db_models.reference_folder import (
+        ReferenceFolder,
+        ReferenceFolderStatus,
+    )
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+
+    def _add(session):
+        session.add(
+            ReferenceFolder(
+                folder=str(photos), label="photos", status=ReferenceFolderStatus.ACTIVE
+            )
+        )
+        session.commit()
+
+    shelf_env.server.vault.db.run_task(_add)
+    url = f"{API}/model-folders/{relocatable_store.managed_id}/relocate"
+
+    inside = photos / "models"
+    r = shelf_env.owner.post(url, json={"path": str(inside)})
+    assert r.status_code == 409, r.text
+    assert "reference folder" in r.text, r.text
+    assert not inside.exists()
+    assert sorted(p.name for p in relocatable_store.store.iterdir()) == [
+        "one.safetensors",
+        "two.safetensors",
+    ]
+
+    assert (
+        shelf_env.owner.post(
+            url, json={"path": str(relocatable_store.target)}
+        ).status_code
+        == 202
+    )
+    _await_move(shelf_env)
+    assert [row["path"] for row in _managed_rows(shelf_env)] == [
+        str(relocatable_store.target)
+    ]
+
+
+def test_a_relocation_cannot_put_the_store_around_a_reference_folder(
+    shelf_env, relocatable_store, tmp_path
+):
+    """The reverse direction: a destination that contains a reference folder is
+    refused too, since the store would sit over a root the library indexes.
+    Nothing moves. Positive control: the same store still relocates to a
+    destination that contains no reference folder."""
+    from pixlstash.db_models.reference_folder import (
+        ReferenceFolder,
+        ReferenceFolderStatus,
+    )
+
+    photos = tmp_path / "photos"
+    refs = photos / "refs"
+    refs.mkdir(parents=True)
+
+    def _add(session):
+        session.add(
+            ReferenceFolder(
+                folder=str(refs), label="refs", status=ReferenceFolderStatus.ACTIVE
+            )
+        )
+        session.commit()
+
+    shelf_env.server.vault.db.run_task(_add)
+    url = f"{API}/model-folders/{relocatable_store.managed_id}/relocate"
+
+    r = shelf_env.owner.post(url, json={"path": str(photos)})
+    assert r.status_code == 409, r.text
+    assert "reference folder" in r.text, r.text
+    assert not (photos / "models").exists()
+    assert sorted(p.name for p in relocatable_store.store.iterdir()) == [
+        "one.safetensors",
+        "two.safetensors",
+    ]
+
+    assert (
+        shelf_env.owner.post(
+            url, json={"path": str(relocatable_store.target)}
+        ).status_code
+        == 202
+    )
+    _await_move(shelf_env)
+    assert [row["path"] for row in _managed_rows(shelf_env)] == [
+        str(relocatable_store.target)
+    ]
+
+
 def test_a_relocation_target_must_be_absolute_and_off_the_system_blocklist(
     shelf_env, relocatable_store
 ):
@@ -6602,6 +6887,38 @@ def test_relocating_the_download_folder_takes_the_companions_with_it(
         "pixlstash-anomaly-tagger_meta.json",
     ]
     assert not relocatable_downloads.downloads.exists()
+
+
+def test_a_download_folder_swapped_for_a_link_during_its_relocation_is_left_alone(
+    shelf_env, relocatable_downloads, tmp_path, monkeypatch
+):
+    """The companions follow by name once every engine is copied, which can take
+    minutes. The folder swapped for a link meanwhile must not send the files
+    behind the link to the new location."""
+    downloads = relocatable_downloads.downloads
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("not a download")
+    copy = model_mover.copy_and_digest
+
+    def swapped_during_the_copy(*args, **kwargs):
+        written = copy(*args, **kwargs)
+        os.rename(downloads, f"{downloads}.real")
+        os.symlink(outside, downloads, target_is_directory=True)
+        return written
+
+    monkeypatch.setattr(model_mover, "same_device", lambda *_: False)
+    monkeypatch.setattr(model_mover, "copy_and_digest", swapped_during_the_copy)
+    r = shelf_env.owner.post(
+        f"{API}/model-folders/{relocatable_downloads.folder_id}/relocate",
+        json={"path": str(relocatable_downloads.target)},
+    )
+    assert r.status_code == 202, r.text
+    assert [item["status"] for item in _await_move(shelf_env)["results"]] == [
+        "source_kept"
+    ]
+    assert (outside / "notes.txt").read_text() == "not a download"
+    assert not (relocatable_downloads.target / "notes.txt").exists()
 
 
 def test_an_empty_download_folder_still_relocates(shelf_env, relocatable_downloads):
@@ -8872,6 +9189,44 @@ def test_add_file_lands_in_the_folder_marked_default(shelf_env, loose_file, tmp_
     assert [row["id"] for row in rows if row["is_default"]] == [loose_file.store_id]
 
 
+def test_add_file_refuses_a_default_folder_the_path_rules_now_refuse(
+    shelf_env, loose_file, tmp_path, monkeypatch
+):
+    """The default folder's path was checked when it was saved, so a rule added
+    since, or a link swapped in, would otherwise be written through; once the
+    rules allow it the file is added."""
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    chosen_id = shelf_env.owner.post(
+        f"{API}/model-folders", json={"path": str(chosen)}
+    ).json()["id"]
+    r = shelf_env.owner.patch(
+        f"{API}/model-folders/{chosen_id}", json={"is_default": True}
+    )
+    assert r.status_code == 200, r.text
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(chosen)}),
+    )
+
+    r = shelf_env.owner.post(
+        f"{API}/model-files", json={"path": str(loose_file.source)}
+    )
+    assert r.status_code == 409, r.text
+    assert "not allowed now" in r.text
+    assert list(chosen.iterdir()) == []
+
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+    r = shelf_env.owner.post(
+        f"{API}/model-files", json={"path": str(loose_file.source)}
+    )
+    assert r.status_code == 200, r.text
+    assert (chosen / "loose.safetensors").exists()
+
+
 def test_a_file_in_the_downloads_folder_can_still_be_added(shelf_env, loose_file):
     """The Downloads folder is registered but catalogues nothing, so `Add file`
     from it is not the duplicate the registered-folder refusal guards against."""
@@ -9094,6 +9449,56 @@ def test_the_picker_lists_a_directory_symlink_that_leaves_the_tree(
     assert [entry["name"] for entry in into.json()["entries"]] == ["VAE"]
 
 
+def test_the_picker_can_reach_every_drive_and_stops_at_a_drives_top(
+    shelf_env, tmp_path
+):
+    """#3665: on Windows the picker could not leave the drive it opened on.
+
+    The up row looped from ``C:\\`` back to ``C:\\`` (the dirname of a drive's
+    top is itself) and nothing listed the other drives. Now a drive's top has no
+    parent, and ``/filesystem/places`` lists the drives for the picker's rail.
+    """
+    folder = os.path.realpath(tmp_path)
+    drive = os.path.realpath(os.path.splitdrive(folder)[0] + os.sep)
+
+    top = shelf_env.owner.get(f"{API}/filesystem/browse", params={"path": drive})
+    assert top.status_code == 200, top.text
+    assert top.json()["parent"] is None
+
+    inside = shelf_env.owner.get(f"{API}/filesystem/browse", params={"path": folder})
+    assert inside.status_code == 200, inside.text
+    assert inside.json()["parent"] == os.path.dirname(folder)
+
+    r = shelf_env.owner.get(f"{API}/filesystem/places")
+    assert r.status_code == 200, r.text
+    drives = {item["path"]: item for item in r.json()["drives"]}
+    assert drive in drives, f"{drive} missing from {sorted(drives)}"
+    assert drives[drive]["ready"] is True
+    home = os.path.realpath(os.path.expanduser("~"))
+    places = {item["kind"]: item["path"] for item in r.json()["places"]}
+    assert places.get("home") == home
+
+    # A configured root is the top: no parent above it, and the rail offers
+    # nothing the picker would then refuse to open.
+    config = shelf_env.server._server_config
+    saved = config.get("filesystem_roots")
+    config["filesystem_roots"] = [folder]
+    try:
+        at_root = shelf_env.owner.get(
+            f"{API}/filesystem/browse", params={"path": folder}
+        )
+        assert at_root.status_code == 200, at_root.text
+        assert at_root.json()["parent"] is None
+        confined = shelf_env.owner.get(f"{API}/filesystem/places")
+        assert confined.status_code == 200, confined.text
+        assert drive not in {item["path"] for item in confined.json()["drives"]}
+    finally:
+        if saved is None:
+            config.pop("filesystem_roots", None)
+        else:
+            config["filesystem_roots"] = saved
+
+
 def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(
     shelf_env, loose_file, monkeypatch
 ):
@@ -9112,7 +9517,7 @@ def test_the_copy_is_hashed_on_its_way_in_and_never_read_again(
     monkeypatch.setattr(
         model_folder_scanner,
         "sha256_file",
-        lambda path: rehashed.append(path) or "0" * 64,
+        lambda path, *_: rehashed.append(path) or "0" * 64,
     )
 
     r = shelf_env.owner.post(
@@ -9223,9 +9628,27 @@ def _file_url(sha256: str) -> str:
 
 
 def _seeded_folder_at(server, path: str) -> None:
-    """Repoint the seeded folder (id 1) at a real directory."""
+    """Repoint the seeded folder (id 1) at a real directory, and record the
+    size and mtime of each of its files there, as a scan would."""
     with server.hub.transaction() as conn:
         conn.execute("UPDATE model_folder SET path = ? WHERE id = 1", (path,))
+        rows = conn.execute(
+            "SELECT model_id, relpath FROM model_file WHERE model_folder_id = 1"
+        ).fetchall()
+        for model_id, relpath in rows:
+            file = os.path.join(path, relpath)
+            if not os.path.isfile(file):
+                continue
+            status = os.stat(file)
+            conn.execute(
+                "UPDATE model SET file_size = ? WHERE id = ?",
+                (status.st_size, model_id),
+            )
+            conn.execute(
+                "UPDATE model_file SET file_mtime = ? "
+                "WHERE model_folder_id = 1 AND relpath = ?",
+                (status.st_mtime_ns, relpath),
+            )
 
 
 def _relpath_of(server, filename: str, relpath: str) -> None:
@@ -9375,6 +9798,29 @@ def test_a_model_symlinked_into_the_folder_is_still_served(shelf_env, tmp_path):
     r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
     assert r.status_code == 200, r.text
     assert r.content == real.read_bytes()
+
+
+def test_a_link_repointed_since_the_scan_is_not_served(shelf_env, tmp_path):
+    """The scan recorded the file the link pointed at then. Pointed at another
+    file since, the copy is refused rather than followed. The positive control
+    first proves the refusal is the check and not the fixture."""
+    folder = tmp_path / "linked"
+    folder.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    write_adapter(elsewhere / "real.safetensors")
+    other = elsewhere / "other.safetensors"
+    other.write_bytes(b"not the file the scan recorded")
+    link = folder / "alice.safetensors"
+    os.symlink(elsewhere / "real.safetensors", link)
+    _seeded_folder_at(shelf_env.server, str(folder))
+    assert shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE)).status_code == 200
+
+    link.unlink()
+    os.symlink(other, link)
+    r = shelf_env.owner.get(_file_url(ADAPTER_WITH_BASE))
+    assert r.status_code == 409, r.text
+    assert r.content != other.read_bytes()
 
 
 # ---- authorization: this route is on the §16.3 locality tier ---------------
@@ -11083,6 +11529,7 @@ def test_a_comfyui_that_cannot_be_asked_still_merges(
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(model_files_routes, "fetch_object_info", unreachable)
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )
@@ -11229,6 +11676,7 @@ def test_a_dry_run_warns_that_comfyui_reads_the_copy_being_removed(
         "fetch_object_info",
         lambda url: {"LoraLoader": {"input": {"required": {"lora_name": [listed[0]]}}}},
     )
+    monkeypatch.setattr(config_routes, "register_comfyui_model_folders", lambda *a: [])
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )
@@ -12443,8 +12891,10 @@ def comfyui_at(shelf_env, monkeypatch):
 
     Returns a setter taking what ``/internal/folder_paths`` answers (a dict, or
     an exception to raise) and where ``locate`` places ComfyUI; the URLs asked
-    are recorded on it. ``.test`` never resolves, so the save's own folder
-    registration finds nothing to add.
+    are recorded on it. The save's own folder registration runs in a thread
+    and reads ``/internal/folder_paths`` through ``comfyui_service``, not this
+    module's name, at the address the stub ``locate`` pins; that read is
+    refused, so it finds nothing to add and opens no socket.
     """
     asked: list[str] = []
     state = {"answer": {}, "where": "this_computer"}
@@ -12462,6 +12912,11 @@ def comfyui_at(shelf_env, monkeypatch):
         model_folders_routes, "comfyui_link_service", SimpleNamespace(locate=locate)
     )
     monkeypatch.setattr(model_folders_routes, "comfyui_folder_paths", folder_paths)
+
+    def refuse(url, **kwargs):
+        raise comfyui_service.requests.ConnectionError("refused")
+
+    monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
     r = shelf_env.owner.patch(
         f"{API}/users/me/config", json={"comfyui_url": "http://comfy.test:8188"}
     )

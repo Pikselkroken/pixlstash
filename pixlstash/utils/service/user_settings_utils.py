@@ -6,10 +6,10 @@ import re
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_connections
-from pixlstash.training import ai_toolkit_install
+from pixlstash.stacking import load_stack_cover_order, normalize_stack_cover_order
+from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 
 from pixlstash.utils.system_utils import (  # noqa: F401
-    MAX_VRAM_BUDGET_GB,
     default_max_vram_gb,
     max_vram_budget_gb,
 )
@@ -99,7 +99,7 @@ def _thumbnail_size(value):
     if isinstance(value, str):
         if value.lower() == "default":
             return None
-        if value.isdigit():
+        if value.isascii() and value.isdigit():
             return int(value)
         return None
     if isinstance(value, (int, float)):
@@ -135,6 +135,7 @@ def serialize_user_config(user) -> dict:
         "show_format",
         "show_resolution",
         "show_problem_icon",
+        "show_set_tabs",
         "compact_mode",
         "sidebar_docked",
         "sidebar_pinned",
@@ -164,6 +165,7 @@ def serialize_user_config(user) -> dict:
         "embed_watermark",
         "keep_workflow_on_export",
         "last_seen_version",
+        "guide_welcome_seen",
     }
 
     # ``getattr(..., None)`` (not bare ``getattr``) so a source object that
@@ -217,6 +219,9 @@ def serialize_user_config(user) -> dict:
     # Include tagger_settings, filling in defaults for any missing entries.
     config["tagger_settings"] = _load_tagger_settings(source)
     config["whats_changed"] = _load_whats_changed(source)
+    config["stack_cover_order"] = load_stack_cover_order(
+        getattr(source, "stack_cover_order", None)
+    )
 
     return config
 
@@ -260,16 +265,19 @@ def _load_whats_changed(user) -> dict | None:
     return parsed
 
 
-def _normalize_last_seen_version(value) -> str | None:
-    """Validate a last_seen_version patch; blank, null or whitespace clears it."""
+def _normalize_short_text(value, key: str) -> str | None:
+    """Validate a short text patch (last_seen_version, guide_welcome_seen).
+
+    Blank, null or whitespace clears it.
+    """
     if value in ("", None, "null"):
         return None
     if not isinstance(value, str):
-        raise ValueError("last_seen_version must be a string")
+        raise ValueError(f"{key} must be a string")
     text = value.strip()
     if len(text) > LAST_SEEN_VERSION_MAX_LENGTH:
         raise ValueError(
-            f"last_seen_version must be at most {LAST_SEEN_VERSION_MAX_LENGTH} characters"
+            f"{key} must be at most {LAST_SEEN_VERSION_MAX_LENGTH} characters"
         )
     return text or None
 
@@ -335,6 +343,7 @@ def apply_user_config_patch(user, patch_data) -> bool:
         "show_format",
         "show_resolution",
         "show_problem_icon",
+        "show_set_tabs",
         "compact_mode",
         "sidebar_docked",
         "sidebar_pinned",
@@ -369,7 +378,9 @@ def apply_user_config_patch(user, patch_data) -> bool:
         "keep_workflow_on_export",
         "last_seen_version",
         "whats_changed",
+        "guide_welcome_seen",
         "tagger_settings",
+        "stack_cover_order",
     }
 
     # Every telemetry category is off unless explicitly turned on, so a blank or
@@ -670,10 +681,10 @@ def apply_user_config_patch(user, patch_data) -> bool:
                 user.hide_purge_snapshot_warning = new_value
                 updated = True
             continue
-        if key == "last_seen_version":
-            new_value = _normalize_last_seen_version(value)
-            if user.last_seen_version != new_value:
-                user.last_seen_version = new_value
+        if key in ("last_seen_version", "guide_welcome_seen"):
+            new_value = _normalize_short_text(value, key)
+            if getattr(user, key) != new_value:
+                setattr(user, key, new_value)
                 updated = True
             continue
         if key == "whats_changed":
@@ -684,6 +695,21 @@ def apply_user_config_patch(user, patch_data) -> bool:
             continue
         if key == "tagger_settings":
             updated |= _apply_tagger_settings_patch(user, value)
+            continue
+        if key == "stack_cover_order":
+            if value in ("", None, "null"):
+                new_value = None
+            else:
+                order = normalize_stack_cover_order(value)
+                if order is None:
+                    raise ValueError(
+                        "stack_cover_order must list favourite, stars, "
+                        "smart_score, resolution and newest or oldest, once each"
+                    )
+                new_value = json.dumps(order)
+            if user.stack_cover_order != new_value:
+                user.stack_cover_order = new_value
+                updated = True
             continue
         current_value = getattr(user, key, None)
         if current_value != value:

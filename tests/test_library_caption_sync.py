@@ -31,6 +31,7 @@ from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.utils.service.caption_utils import sync_picture_sidecar
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
+from tests.utils import authz_enforcing, remote_host_ops
 
 API = "/api/v1"
 _CAPTIONS = f"{API}/server-config/captions"
@@ -231,6 +232,36 @@ def test_an_edit_in_pixlstash_is_written_beside_the_managed_picture(env):
     )
 
 
+def test_nothing_is_written_beside_a_stored_path_that_leaves_the_library(env, tmp_path):
+    """A managed picture's stored path is the database's word. One that leaves
+    the library gets no sidecar written beside it."""
+    server = env["server"]
+    outside = tmp_path / "outside"
+    _make_image(str(outside / "d.png"), (7, 8, 11))
+    rel = os.path.relpath(str(outside / "d.png"), server.vault.image_root)
+
+    def add(session: Session):
+        pic = Picture(file_path=rel)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    pic_id = server.vault.db.run_task(add)
+
+    def drop(session: Session):
+        session.exec(Tag.__table__.delete().where(Tag.picture_id == pic_id))
+        session.delete(session.get(Picture, pic_id))
+        session.commit()
+
+    try:
+        _give(server, pic_id, "square", description="A small blue square.")
+        _set_sync(server, sync_tags=True, sync_descriptions=True)
+        sync_picture_sidecar(server, pic_id)
+        assert os.listdir(outside) == ["d.png"]
+    finally:
+        server.vault.db.run_task(drop)
+
+
 def test_the_settings_route_reads_patches_and_refuses_bad_suffixes(env, monkeypatch):
     owner = env["owner"]
     server = env["server"]
@@ -275,18 +306,16 @@ def test_the_settings_route_reads_patches_and_refuses_bad_suffixes(env, monkeypa
 def test_the_route_is_refused_to_a_remote_owner(env):
     """§16.3 in both directions: a remote owner is refused unless
     allow_remote_host_ops is on; a loopback owner never is."""
-    from tests.test_authz_host_capability_16_3 import _enforcing, _remote_host_ops
-
     owner = env["owner"]
     server = env["server"]
     remote = {"X-Forwarded-For": "8.8.8.8"}
-    with _enforcing(server), _remote_host_ops(server, False):
+    with authz_enforcing(server), remote_host_ops(server, False):
         refused = owner.get(_CAPTIONS, headers=remote)
         assert refused.status_code == 403 and "restricted to local" in refused.text
         refused = owner.patch(_CAPTIONS, json={"sync_tags": False}, headers=remote)
         assert refused.status_code == 403 and "restricted to local" in refused.text
         assert owner.get(_CAPTIONS).status_code == 200
-    with _enforcing(server), _remote_host_ops(server, True):
+    with authz_enforcing(server), remote_host_ops(server, True):
         assert owner.get(_CAPTIONS, headers=remote).status_code == 200
 
 

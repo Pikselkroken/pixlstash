@@ -11,6 +11,7 @@ import { setActivePinia, createPinia } from "pinia";
 
 import FilterMenu from "./FilterMenu.vue";
 import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { getFaceClusters } from "../../api/characters";
 import { filterChips } from "../../utils/filterChips";
@@ -162,6 +163,15 @@ describe("FilterMenu", () => {
     await openKind(wrapper, "Faces");
     expect(getPictureCount).not.toHaveBeenCalled();
     expect(wrapper.find(".fm-sub .fm-n").text()).toBe("");
+  });
+
+  it("says the header's match count is unknown until the grid has counted", async () => {
+    useGridStore().matchCount = null;
+    const wrapper = await mountMenu();
+    const of = wrapper.find(".fm-of");
+    expect(of.find(".visually-hidden").text()).toBe("unknown");
+    expect(of.find("[aria-hidden='true']").text()).toBe("–");
+    wrapper.unmount();
   });
 
   it("adds a typed tag as has on Enter, lacks on Shift+Enter, and flips on click", async () => {
@@ -334,6 +344,54 @@ describe("FilterMenu", () => {
     expect(reached).toEqual(["Tab"]);
   });
 
+  it("keeps Enter in a checklist's field from the menu around it", async () => {
+    const store = useFilterStore();
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Workflow");
+    const field = wrapper.find(".fm-sub input");
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+
+    await field.trigger("keydown", { key: "Enter" });
+    expect(store.workflowFilter.map((w) => w.id)).toEqual(["auto:many"]);
+    // No row matches: Enter does nothing, and still stays in the field.
+    await field.setValue("no such workflow");
+    await field.trigger("keydown", { key: "Enter" });
+    expect(reached).toEqual([]);
+  });
+
+  it("leaves a composition's arrows and Enter in a checklist's field to the input method", async () => {
+    const store = useFilterStore();
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Workflow");
+    const field = wrapper.find(".fm-sub input");
+    const highlighted = () => wrapper.find(".fm-check--kbd .fm-check-label").text();
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    expect(highlighted()).toBe("Many");
+
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+    }
+    expect(highlighted()).toBe("Many");
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(highlighted()).toBe("Few");
+
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "ArrowUp", ...init });
+    }
+    expect(highlighted()).toBe("Few");
+    await field.trigger("keydown", { key: "ArrowUp" });
+    expect(highlighted()).toBe("Many");
+
+    // Checked after each: a second toggle would undo the first.
+    for (const init of composing) {
+      await field.trigger("keydown", { key: "Enter", ...init });
+      expect(store.workflowFilter).toEqual([]);
+    }
+    await field.trigger("keydown", { key: "Enter" });
+    expect(store.workflowFilter.map((w) => w.id)).toEqual(["auto:many"]);
+  });
+
   it("leads with Favourites only, counted as the view plus favourite=1", async () => {
     const store = useFilterStore();
     const wrapper = await mountMenu();
@@ -459,7 +517,8 @@ describe("FilterMenu", () => {
     expect(wrapper.text()).not.toContain("Include unscored");
 
     await click("At most 0 stars");
-    expect(state()).toEqual([null, 0, true]);
+    expect(state()).toEqual([null, null, true]);
+    expect(checked()).toEqual(["At least 0 stars", "At most 0 stars"]);
     await click("At most 3 stars");
     expect(state()).toEqual([null, 3, true]);
     await click("At least 2 stars");
@@ -577,6 +636,27 @@ describe("FilterMenu", () => {
     wrapper.unmount();
   });
 
+  it("leaves a composition's ← to the input method, though the caret reads at the start", async () => {
+    const wrapper = mount(FilterMenu, {
+      props: { countBaseQuery: "set_id=4", open: true },
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await openKind(wrapper, "Checkpoint");
+    // The first composition in an empty field: the value is still "".
+    const field = wrapper.find(".fm-sub input");
+    field.element.setSelectionRange(0, 0);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowLeft", ...init });
+      expect(wrapper.find(".fm-sub").exists()).toBe(true);
+    }
+
+    await field.trigger("keydown", { key: "ArrowLeft" });
+    expect(wrapper.find(".fm-sub").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("leaves ← to a chip's threshold select", async () => {
     const store = useFilterStore();
     store.tagConfidenceAboveFilter = ["hat:0.20"];
@@ -586,6 +666,42 @@ describe("FilterMenu", () => {
       .find(".ftf-thr-select")
       .trigger("keydown", { key: "ArrowLeft" });
     expect(wrapper.find(".fm-sub").exists()).toBe(true);
+  });
+
+  it("keeps an input method's Esc in an empty-looking tag field from the menu", async () => {
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Tags");
+    const field = wrapper.find(".fm-sub input");
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+
+    // v-model holds the composed text back until the composition ends, so
+    // the field still reads empty while an Esc cancels the composition.
+    await field.trigger("keydown", { key: "Escape", isComposing: true });
+    await field.trigger("keydown", { key: "Escape", keyCode: 229 });
+    expect(reached).toEqual([]);
+
+    // A plain Esc in the empty field still closes the menu.
+    await field.trigger("keydown", { key: "Escape" });
+    expect(reached).toEqual(["Escape"]);
+  });
+
+  it("sets Date's From and To, each capping the other, and keeps ← in the field", async () => {
+    const store = useFilterStore();
+    const wrapper = await mountMenu();
+    await openKind(wrapper, "Date");
+    const [from, to] = wrapper.findAll(".fm-sub input[type='date']");
+    await from.setValue("2026-01-15");
+    expect(store.dateFromFilter).toBe("2026-01-15");
+    expect(to.attributes("min")).toBe("2026-01-15");
+    await to.setValue("2026-03-31");
+    expect(store.dateToFilter).toBe("2026-03-31");
+    expect(from.attributes("max")).toBe("2026-03-31");
+    // ← moves between the day, month and year, so it must not leave.
+    await from.trigger("keydown", { key: "ArrowLeft" });
+    expect(wrapper.find(".fm-sub").exists()).toBe(true);
+    await wrapper.find(".fm-sub .tbm-ghost").trigger("click");
+    expect([store.dateFromFilter, store.dateToFilter]).toEqual(["", ""]);
   });
 });
 

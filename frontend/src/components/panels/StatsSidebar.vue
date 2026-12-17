@@ -31,7 +31,12 @@ import {
   useRailPicture,
 } from "../../composables/useRailPicture";
 import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
-import { useFilterStore } from "../../stores/useFilterStore";
+import {
+  colourFilterParams,
+  dateFilterParams,
+  faceClusterFilterParams,
+  useFilterStore,
+} from "../../stores/useFilterStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useProjectStore } from "../../stores/useProjectStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
@@ -39,10 +44,6 @@ import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useWsStore } from "../../stores/useWsStore";
 import { useInboxStore } from "../../stores/useInboxStore";
-import {
-  INSPECTOR_BAND,
-  useWhatsChangedStore,
-} from "../../stores/useWhatsChangedStore";
 import {
   isGroupToken,
   useTagGroupsStore,
@@ -64,7 +65,6 @@ const sidebarStore = useSidebarStore();
 const wsStore = useWsStore();
 const inboxStore = useInboxStore();
 // While the 2.0 checklist is up, Details sits beside it in a band (#2145).
-const whatsChanged = useWhatsChangedStore();
 
 
 // The two folder facets are derived from the sidebar's folder selection, same
@@ -105,6 +105,12 @@ const props = defineProps({
    * show, so the rail's copies go rather than sit live (and focusable) under it.
    */
   covered: { type: Boolean, default: false },
+  /**
+   * The picture the detached Lightbox shows on display 2 (#3331), or null.
+   * Its details are there, so with it the one selected the rail describes the
+   * library instead, with a line saying where that picture is.
+   */
+  detachedPictureId: { type: [String, Number], default: null },
 });
 
 // What the rail does to a picture goes through the grid's own paths (App.vue
@@ -114,7 +120,6 @@ const emit = defineEmits([
   "toggle-favourite",
   "update-description",
   "lightbox-change",
-  "tags-applied",
 ]);
 
 // ─── The selection (#2161) ────────────────────────────────────────────────────
@@ -126,9 +131,21 @@ watch(selectedIds, () => {
   // it must not take the caret when some later selection mounts one.
   sidebarStore.tagFieldPending = false;
 });
+const onDisplay2 = computed(
+  () =>
+    props.detachedPictureId != null &&
+    selectedIds.value.length === 1 &&
+    String(selectedIds.value[0]) === String(props.detachedPictureId),
+);
+const display2Name = computed(() => {
+  const card = props.pictures.find(
+    (item) => String(item.id) === String(props.detachedPictureId),
+  );
+  return card?.original_file_name || "The selected picture";
+});
 const railMode = computed(() => {
   const n = selectedIds.value.length;
-  if (n === 0) return "none";
+  if (n === 0 || onDisplay2.value) return "none";
   return n === 1 ? "one" : "many";
 });
 const oneId = computed(() =>
@@ -265,7 +282,7 @@ const PICTURE_TABS = [
 const pictureTab = ref("info");
 const recipe = ref(null);
 const recipeTabShown = ref(false);
-let recipeRead = 0;
+let recipeRead = null;
 const runDialogStore = useRunDialogStore();
 
 // Read only while the rail shows the picture: a shut rail or the lightbox
@@ -279,15 +296,19 @@ watch(
     // Cleared before the read: the panel must never show the last picture's
     // prompt under this one.
     recipe.value = null;
-    const read = (recipeRead += 1);
+    recipeRead?.abort();
+    const read = (recipeRead = new AbortController());
     if (id == null) {
       recipeTabShown.value = false;
       return;
     }
     let next = null;
     try {
-      next = recipeForPanel(await getPictureRecipe(id, { preflight: false }));
+      next = recipeForPanel(
+        await getPictureRecipe(id, { preflight: false, signal: read.signal }),
+      );
     } catch (err) {
+      if (read.signal.aborted) return;
       // A picture with no recipe answers 200, so this is a failed read (the
       // picture or its file gone, the server down). The rail falls back to
       // Info alone, as the lightbox does.
@@ -299,6 +320,7 @@ watch(
   },
   { immediate: true },
 );
+onUnmounted(() => recipeRead?.abort());
 
 const shownPictureTab = computed(() =>
   recipeTabShown.value ? pictureTab.value : "info",
@@ -365,12 +387,16 @@ const picStatsLoaded = ref(false);
 const picStatsLoading = ref(false);
 
 async function fetchPicStats() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   picStatsLoading.value = true;
   try {
-    picStats.value = await getPictureStats(qs, { include: "picture" });
+    const body = await getPictureStats(qs, { include: "picture" });
+    if (seq !== statsReadSeq) return;
+    picStats.value = body;
     picStatsLoaded.value = true;
   } catch {
+    if (seq !== statsReadSeq) return;
     picStats.value = null;
   } finally {
     picStatsLoading.value = false;
@@ -389,23 +415,32 @@ const confTagData = ref(null);
 const confTagLoading = ref(false);
 
 async function fetchTagConfidence(tag) {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
+  // A read for a tag picked earlier can answer after the later tag's.
+  const superseded = () =>
+    seq !== statsReadSeq || tag !== selectedConfTag.value;
   confTagLoading.value = true;
   try {
-    confTagData.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       include: "conf",
       confidence_tag: tag,
     });
+    if (superseded()) return;
+    confTagData.value = body;
   } catch {
+    if (superseded()) return;
     confTagData.value = null;
   } finally {
-    confTagLoading.value = false;
+    if (!superseded()) confTagLoading.value = false;
   }
 }
 
 watch(selectedConfTag, (tag) => {
   confTagData.value = null;
   if (tag) fetchTagConfidence(tag);
+  // A read still out for the tag picked before no longer stops the spinner.
+  else confTagLoading.value = false;
 });
 
 // ─── Stats data ───────────────────────────────────────────────────────────────
@@ -487,6 +522,10 @@ function buildQueryParams() {
       params.append("only_deleted", "true");
     } else {
       params.append("character_id", selectionStore.selectedCharacter);
+      // The Likeness filter's cluster, as the grid sends it.
+      faceClusterFilterParams(filterStore).forEach(([name, value]) =>
+        params.append(name, value),
+      );
       if (projectStore.projectViewMode === "project") {
         params.append(
           "project_id",
@@ -544,6 +583,12 @@ function buildQueryParams() {
   (filterStore.tagConfidenceBelowFilter || []).forEach((e) =>
     params.append("tag_confidence_below", e),
   );
+  colourFilterParams(filterStore).forEach(([name, value]) =>
+    params.append(name, value),
+  );
+  dateFilterParams(filterStore).forEach(([name, value]) =>
+    params.append(name, value),
+  );
 
   return params.toString();
 }
@@ -551,8 +596,11 @@ function buildQueryParams() {
 // Reads overlap (a view change, a tag-change refetch) and answer in any order:
 // only the newest writes the panel, or an older failure lands beside a newer
 // answer and the panel shows its tiles and "Failed to load stats" at once.
+// A section's read drops its answer too once a newer stats read has begun.
 let statsReadSeq = 0;
 
+// Resolves to whether this read's answer is the one on the panel: false when
+// it failed, or when a newer read superseded it and the panel is not its own.
 async function fetchStats() {
   const seq = ++statsReadSeq;
   const qs = buildQueryParams();
@@ -561,12 +609,14 @@ async function fetchStats() {
   error.value = null;
   try {
     const body = await getPictureStats(qs);
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     stats.value = { ...body, regular_tags: prevRegularTags };
+    return true;
   } catch {
-    if (seq !== statsReadSeq) return;
+    if (seq !== statsReadSeq) return false;
     error.value = "Failed to load stats";
     stats.value = null;
+    return false;
   } finally {
     if (seq === statsReadSeq) loading.value = false;
   }
@@ -587,9 +637,11 @@ const statsPenalisedBoth = ref(null);
 const loadingPenalisedBoth = ref(false);
 
 async function fetchCooc() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "cooc" });
+    if (seq !== statsReadSeq) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -604,9 +656,11 @@ async function fetchCooc() {
 }
 
 async function fetchConf() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   try {
     const body = await getPictureStats(qs, { include: "conf" });
+    if (seq !== statsReadSeq) return;
     if (stats.value)
       stats.value = {
         ...stats.value,
@@ -635,9 +689,12 @@ const statsQueryParams = computed(() => {
   ];
   return filters.some(isGroupToken) ? `${qs}#groups=${tagGroups.revision}` : qs;
 });
+// The rail stays mounted while shut and shows none of this, so it reads only
+// while open, and again for the view it opens on.
 watch(
-  statsQueryParams,
-  () => {
+  [statsQueryParams, () => sidebarStore.statsOpen],
+  ([, open]) => {
+    if (!open) return;
     statsPenalised.value = null;
     statsPenalisedBoth.value = null;
     confTagData.value = null;
@@ -645,25 +702,9 @@ watch(
     confLoaded.value = false;
     picStatsLoaded.value = false;
     picStats.value = null;
-    fetchStats().then(() => {
-      if (coocOpen.value) fetchCooc();
-      if (confHistOpen.value) fetchConf();
-      if (activeTab.value === "pictures") fetchPicStats();
-      if (selectedConfTag.value) {
-        const allAvailable = new Set([
-          ...anomalyTagOptions.value,
-          ...regularTags.value,
-        ]);
-        if (!allAvailable.has(selectedConfTag.value)) {
-          selectedConfTag.value = null;
-        } else {
-          fetchTagConfidence(selectedConfTag.value);
-        }
-      }
+    fetchStats().then((shown) => {
+      if (shown) readShownSections();
     });
-    if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-      fetchStatsPenalised();
-    if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
   },
   { immediate: true },
 );
@@ -672,10 +713,48 @@ watch(
 // was fully connected (e.g. a startup race in Root.vue's auth check), the
 // initial fetch may not have landed. Retry on mount when stats are still absent.
 onMounted(() => {
-  if (!stats.value && !loading.value) {
+  if (sidebarStore.statsOpen && !stats.value && !loading.value) {
     fetchStats();
   }
 });
+
+// Read every section that is showing, once the stats read before it is the
+// one on the panel: after a view change, a tag change, or a look again.
+function readShownSections() {
+  if (coocOpen.value) fetchCooc();
+  if (confHistOpen.value) fetchConf();
+  if (activeTab.value === "pictures") fetchPicStats();
+  if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
+    fetchStatsPenalised();
+  if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
+  const tag = selectedConfTag.value;
+  if (!tag) return;
+  // After a failed read the regular tags are unknown until the confidence
+  // read answers, so the chosen tag is dropped only when a known list lacks it.
+  const known = stats.value?.regular_tags;
+  if (known && !anomalyTagOptions.value.includes(tag) && !known.includes(tag)) {
+    selectedConfTag.value = null;
+  } else {
+    fetchTagConfidence(tag);
+  }
+}
+
+// Read the view's stats again, then every section that is showing: after a
+// tag change, and from the head's refresh button.
+function refreshStats() {
+  fetchStats().then((shown) => {
+    if (shown) readShownSections();
+  });
+}
+
+// The failed read's Look again goes from under the spinner its read shows, so
+// focus moves first to the head's refresh button, which takes it back once the
+// read settles rather than leaving it on `body`.
+const refreshButtonRef = ref(null);
+function lookAgainFromError() {
+  refreshButtonRef.value.focus();
+  refreshStats();
+}
 
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
@@ -687,16 +766,7 @@ watch(
   () => {
     if (!sidebarStore.statsOpen) return;
     clearTimeout(_wsTagUpdateTimer);
-    _wsTagUpdateTimer = setTimeout(() => {
-      fetchStats().then(() => {
-        if (coocOpen.value) fetchCooc();
-        if (confHistOpen.value) fetchConf();
-        if (activeTab.value === "pictures") fetchPicStats();
-        if (penalisedOnlyTags.value || penalisedOnlyCooc.value > 0)
-          fetchStatsPenalised();
-        if (penalisedOnlyCooc.value === 2) fetchStatsPenalisedBoth();
-      });
-    }, 2000);
+    _wsTagUpdateTimer = setTimeout(refreshStats, 2000);
   },
 );
 onUnmounted(() => {
@@ -714,6 +784,16 @@ watch(
       (u?.pictureIds || []).some((p) => String(p) === id),
     );
     if (touched) refreshOne();
+  },
+);
+
+// The live stream reopened without replaying the tag and description changes
+// it missed: re-read what the two watchers above would have.
+watch(
+  () => wsStore.wsResync,
+  () => {
+    if (sidebarStore.statsOpen) refreshStats();
+    if (oneId.value != null) refreshOne();
   },
 );
 
@@ -766,14 +846,18 @@ const hasPenalisedTags = computed(
 );
 
 async function fetchStatsPenalised() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   loadingPenalised.value = true;
   try {
-    statsPenalised.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: 1,
       include: "cooc",
     });
+    if (seq !== statsReadSeq) return;
+    statsPenalised.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     statsPenalised.value = null;
   } finally {
     loadingPenalised.value = false;
@@ -781,14 +865,18 @@ async function fetchStatsPenalised() {
 }
 
 async function fetchStatsPenalisedBoth() {
+  const seq = statsReadSeq;
   const qs = buildQueryParams();
   loadingPenalisedBoth.value = true;
   try {
-    statsPenalisedBoth.value = await getPictureStats(qs, {
+    const body = await getPictureStats(qs, {
       only_penalised: "both",
       include: "cooc",
     });
+    if (seq !== statsReadSeq) return;
+    statsPenalisedBoth.value = body;
   } catch {
+    if (seq !== statsReadSeq) return;
     statsPenalisedBoth.value = null;
   } finally {
     loadingPenalisedBoth.value = false;
@@ -1256,14 +1344,11 @@ function handleResolutionBarClick(label) {
     label="Inspector"
     :open="sidebarStore.statsOpen"
     :tabs="bandTabs"
-    :band="whatsChanged.checklistShown ? INSPECTOR_BAND : []"
-    band-value="details"
-    @update:band-value="whatsChanged.showTab($event)"
-    @close-band="whatsChanged.leave()"
   >
     <!-- One head row on the toolbar's line (#2161): what the rail is about -
          the view, the one picture, or how many - and, while anything is
-         selected, Esc's keycap and the selection-off icon that clears it.
+         selected, Esc's keycap and the selection-off icon that clears it;
+         with nothing selected, the view's stats' refresh button.
          The close button always ends the row. -->
     <template #head>
       <h2 ref="titleRef" class="rail-title" data-testid="rail-title">
@@ -1303,6 +1388,18 @@ function handleResolutionBarClick(label) {
         />
       </template>
       <AppButton
+        v-if="railMode === 'none'"
+        ref="refreshButtonRef"
+        class="rail-refresh"
+        variant="ghost"
+        size="sm"
+        icon-left="refresh"
+        icon-only
+        :loading="loading"
+        tooltip="Look again"
+        @click="refreshStats"
+      />
+      <AppButton
         class="rail-close"
         variant="ghost"
         size="sm"
@@ -1335,6 +1432,9 @@ function handleResolutionBarClick(label) {
       </div>
     </template>
 
+    <p v-if="onDisplay2" class="rail-display2-note">
+      <strong>{{ display2Name }}</strong> is in the Lightbox on display 2
+    </p>
     <!-- `v-if` beside the Info `v-show`, as in the lightbox: Recipe is
          read-only and costs nothing to rebuild, while Info holds the tag
          field and an edit in progress. -->
@@ -1370,21 +1470,24 @@ function handleResolutionBarClick(label) {
       @toggle-favourite="emit('toggle-favourite', [oneId])"
       @update-description="(id, text) => emit('update-description', id, text)"
       @lightbox-change="emit('lightbox-change', $event)"
-      @tags-applied="emit('tags-applied', $event)"
       @refresh="refreshOne"
     />
     <RailPictures
       v-else-if="railMode === 'many' && !covered"
       :ids="selectedIds"
       :cards="pictures"
-      @tags-applied="emit('tags-applied', $event)"
     />
     <template v-else-if="railMode === 'none'">
     <div v-if="loading && !stats" class="stats-loading">
       <v-progress-circular indeterminate size="24" width="2" color="primary" />
     </div>
 
-    <div v-else-if="error" class="stats-error">{{ error }}</div>
+    <div v-else-if="error" class="stats-error">
+      <span class="stats-error__message">{{ error }}</span>
+      <AppButton variant="ghost" size="sm" @click="lookAgainFromError">
+        Look again
+      </AppButton>
+    </div>
 
     <template v-else-if="stats && activeTab === 'tags'">
       <!-- Overview section -->
@@ -2010,10 +2113,26 @@ function handleResolutionBarClick(label) {
   padding: var(--space-6) 0;
 }
 
+/* The picture selected here is in the detached Lightbox (#3331). */
+.rail-display2-note {
+  margin: 0;
+  padding: var(--space-3) 0;
+  font-size: var(--text-sm);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+  overflow-wrap: anywhere;
+}
+
 .stats-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+}
+
+.stats-error__message {
   font-size: var(--text-xs);
   color: rgba(var(--v-theme-surface-error), 1);
-  padding: var(--space-3) 0;
 }
 
 /* Three tiles across the rail (#2161): pictures, tags, tags per picture. */
@@ -2075,6 +2194,7 @@ function handleResolutionBarClick(label) {
 }
 
 .rail-clear,
+.rail-refresh,
 .rail-close {
   flex: none;
 }

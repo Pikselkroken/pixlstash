@@ -10,6 +10,9 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
+import { useFilterStore } from "../../stores/useFilterStore.js";
+import { useGridStore } from "../../stores/useGridStore.js";
+import { resetFilterCounts } from "../../composables/useFilterCounts";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -73,7 +76,7 @@ vi.mock("vue-router", () => ({
 import ImageGrid from "./ImageGrid.vue";
 import LibraryEmptyState from "./LibraryEmptyState.vue";
 
-function mountGrid() {
+function mountGrid({ stubs = {}, props = {} } = {}) {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const sortStore = useSortStore();
@@ -87,11 +90,12 @@ function mountGrid() {
   return mount(ImageGrid, {
     shallow: true,
     global: {
+      stubs,
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
       },
     },
-    props: { backendUrl: "/api/v1" },
+    props: { backendUrl: "/api/v1", ...props },
   });
 }
 
@@ -213,5 +217,116 @@ describe("once the fetch has answered with nothing", () => {
     expect(cardText(wrapper)).not.toContain("Loading");
     expect(showAll(wrapper).exists()).toBe(true);
     expect(retry(wrapper).exists()).toBe(false);
+  });
+});
+
+describe("the match count beside the filters", () => {
+  // The filter strip's tail reads "N of M": N is the grid's count of the
+  // filtered view, which App.vue copies from update:match-count into the grid
+  // store, and M the view without filters. Until the view's read answers the
+  // grid holds no pictures, which is not a count of 0.
+  async function settleWithStrip() {
+    resetFilterCounts();
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = mountGrid({
+      stubs: { FilterStrip: false },
+      props: {
+        "onUpdate:matchCount": (n) => (useGridStore().matchCount = n),
+      },
+    });
+    await wait(800);
+    await nextTick();
+    return wrapper;
+  }
+  const tail = (wrapper) => wrapper.find(".filter-strip-count").text();
+
+  it("shows no figure while the view's read is out, and says it is unknown", async () => {
+    answer({ count: never, stream: never });
+    const wrapper = await settleWithStrip();
+
+    const count = wrapper.find(".filter-strip-count");
+    expect(count.find(".visually-hidden").text()).toBe("unknown");
+    expect(count.find("[aria-hidden='true']").text()).toBe("–");
+  });
+
+  it("says 0 once the view has answered with nothing", async () => {
+    answer({ count: COUNT_ZERO, stream: never });
+    const wrapper = await settleWithStrip();
+
+    expect(tail(wrapper)).toBe("0 of 0");
+  });
+});
+
+describe("stack counts while a view streams in", () => {
+  // 12,000 pictures: a 200-row first batch, a 200-row early tail, then
+  // background batches from offset 200. Row 300, in the first background
+  // batch, is a stack of two; the request at offset 5200 is held.
+  const TOTAL = 12_000;
+  function streamWithHeldBatch() {
+    let rejectLater;
+    let laterAsked = false;
+    const later = new Promise((_, reject) => {
+      rejectLater = reject;
+    });
+    apiGet.mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/summary")) {
+        return Promise.resolve({ data: { image_count: TOTAL } });
+      }
+      if (u.includes("/pictures/count")) {
+        return Promise.resolve({ data: { count: TOTAL } });
+      }
+      if (u.includes("/pictures/stream")) {
+        const params = new URL(u, "http://test").searchParams;
+        const offset = Number(params.get("offset"));
+        const limit = Number(params.get("batch_limit"));
+        if (offset === 5200) {
+          laterAsked = true;
+          return later;
+        }
+        const pictures = Array.from({ length: limit }, (_, i) => ({
+          id: offset + i + 1,
+          name: `test-${offset + i + 1}.png`,
+          ...(offset + i === 300 ? { stack_id: 77, stack_count: 2 } : {}),
+        }));
+        return Promise.resolve({ data: { pictures } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    return { laterAsked: () => laterAsked, rejectLater: (e) => rejectLater(e) };
+  }
+
+  const lastStackStats = (wrapper) =>
+    wrapper.emitted("update:stack-stats")?.at(-1)?.[0];
+
+  it("counts a stack from a background batch before the load finishes", async () => {
+    const reads = streamWithHeldBatch();
+    const wrapper = mountGrid();
+    try {
+      await vi.waitFor(() => expect(reads.laterAsked()).toBe(true));
+      await nextTick();
+
+      expect(wrapper.vm.allGridImages[300]?.stack_count).toBe(2);
+      expect(lastStackStats(wrapper)).toEqual({ expanded: 0, total: 1 });
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("still counts it when a later batch fails behind the lightbox", async () => {
+    const reads = streamWithHeldBatch();
+    const wrapper = mountGrid();
+    try {
+      await vi.waitFor(() => expect(reads.laterAsked()).toBe(true));
+      wrapper.vm.$.setupState.lightboxOpen = true;
+      reads.rejectLater(new Error("test-later-batch-failed"));
+      await vi.waitFor(() => expect(wrapper.vm.imagesError).toBeTruthy());
+      await nextTick();
+
+      expect(wrapper.vm.allGridImages[300]?.stack_count).toBe(2);
+      expect(lastStackStats(wrapper)).toEqual({ expanded: 0, total: 1 });
+    } finally {
+      wrapper.unmount();
+    }
   });
 });

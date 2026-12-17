@@ -5,6 +5,8 @@ import { setActivePinia, createPinia } from "pinia";
 import { useFilterStore } from "../stores/useFilterStore.js";
 import { useGridScoring } from "./useGridScoring.js";
 import { setPicturesFavourite } from "../api/pictures";
+import { setStackMemberPosition } from "../api/stacks";
+import { useNoticeStore } from "../stores/useNoticeStore.js";
 
 vi.mock("../api/pictures", () => ({
   applyScores: vi.fn(() => Promise.resolve()),
@@ -12,6 +14,9 @@ vi.mock("../api/pictures", () => ({
   listPicturesByIds: vi.fn(),
   setPicturesFavourite: vi.fn(() => Promise.resolve({ updated_ids: [] })),
   submitGuestScores: vi.fn(),
+}));
+vi.mock("../api/stacks", () => ({
+  setStackMemberPosition: vi.fn(() => Promise.resolve({})),
 }));
 
 // The heart is drawn at once, put back if the server refuses, and a picture
@@ -29,6 +34,7 @@ function makeHarness() {
       (img) => !drop.has(String(img.id)),
     );
   });
+  const debouncedFetchAllGridImages = vi.fn();
   const scoring = useGridScoring({
     backendUrl: "",
     allGridImages,
@@ -49,7 +55,7 @@ function makeHarness() {
     guestConsentBannerVisible: ref(false),
     pendingGuestScoreIntent: ref(null),
     emit: vi.fn(),
-    debouncedFetchAllGridImages: vi.fn(),
+    debouncedFetchAllGridImages,
     fetchImageInfo: vi.fn(),
     rebuildGridImagesFromLastFetch: vi.fn(),
     triggerNewImageHighlight: vi.fn(),
@@ -57,11 +63,12 @@ function makeHarness() {
     removeImagesById,
   });
   const hearts = () => allGridImages.value.map((img) => img.favourite);
-  return { scoring, hearts, removeImagesById };
+  return { scoring, hearts, removeImagesById, debouncedFetchAllGridImages };
 }
 
 beforeEach(() => {
   setPicturesFavourite.mockClear();
+  setStackMemberPosition.mockClear();
 });
 
 describe("favouriting from the grid", () => {
@@ -99,5 +106,58 @@ describe("favouriting from the grid", () => {
     useFilterStore().favouriteOnlyFilter = true;
     await h.scoring.setFavourite([3], false);
     expect(h.removeImagesById).toHaveBeenCalledWith(["3"]);
+  });
+});
+
+// Hearting a stacked picture makes it the cover (#3318): the grid refetches the
+// new leaders and the receipt offers the old cover back.
+describe("a heart that moves a stack cover", () => {
+  it("refetches, says so, and Keep the old cover puts it back", async () => {
+    const h = makeHarness();
+    setPicturesFavourite.mockResolvedValueOnce({
+      updated_ids: [2],
+      covers_changed: [{ stack_id: 7, picture_id: 2, previous_cover_id: 5 }],
+    });
+    await h.scoring.setFavourite([2], true);
+
+    expect(h.debouncedFetchAllGridImages).toHaveBeenCalledWith({ force: true });
+    const notices = useNoticeStore();
+    const notice = notices.notices.find((n) => n.key === "favourite-cover");
+    expect(notice.text).toBe("Favourited. It is now the cover of this stack.");
+    expect(notice.action.label).toBe("Keep the old cover");
+
+    await notice.action.handler();
+    expect(setStackMemberPosition).toHaveBeenCalledWith(7, 5, 0);
+  });
+
+  it("counts the stacks when a bulk heart moves several covers", async () => {
+    const h = makeHarness();
+    setPicturesFavourite.mockResolvedValueOnce({
+      updated_ids: [1, 2],
+      covers_changed: [
+        { stack_id: 7, picture_id: 2, previous_cover_id: 5 },
+        { stack_id: 8, picture_id: 1, previous_cover_id: 6 },
+      ],
+    });
+    await h.scoring.setFavourite([1, 2], true);
+    const notice = useNoticeStore().notices.find(
+      (n) => n.key === "favourite-cover",
+    );
+    expect(notice.text).toBe("Favourited. It is now the cover of 2 stacks.");
+    await notice.action.handler();
+    expect(setStackMemberPosition.mock.calls).toEqual([
+      [7, 5, 0],
+      [8, 6, 0],
+    ]);
+  });
+
+  it("says nothing when no cover moved", async () => {
+    const h = makeHarness();
+    setPicturesFavourite.mockResolvedValueOnce({ updated_ids: [2], covers_changed: [] });
+    await h.scoring.setFavourite([2], true);
+    expect(h.debouncedFetchAllGridImages).not.toHaveBeenCalled();
+    expect(
+      useNoticeStore().notices.some((n) => n.key === "favourite-cover"),
+    ).toBe(false);
   });
 });

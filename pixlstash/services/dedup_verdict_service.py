@@ -36,7 +36,10 @@ module calls it and adds the three the design requires on top:
   an embedding that belong to one specific picture), and inventing detection data
   is worse than not unioning. Instead, when the group's members between them
   reference exactly **one** character, every member that does not already carry
-  it gets ``Picture.pending_character_id`` set - the shipped deferred-assignment
+  it gives it to its largest unnamed face
+  (:func:`~pixlstash.services.move_reconciliation_service.add_person`), in the
+  verdict's own transaction, or, if its faces have not been read yet, gets
+  ``Picture.pending_character_id`` set - the shipped deferred-assignment
   mechanism that the face-extraction task consumes. A group spanning several
   characters is left alone and logged; the members keep their own faces, which is
   the non-lossy outcome.
@@ -107,6 +110,7 @@ from pixlstash.db_models.tag import Tag, is_tag_sentinel
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import operation_log_service
+from pixlstash.services.move_reconciliation_service import add_person
 from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK as ID_CHUNK
 from pixlstash.services.dedup_tier_service import (
     DedupScope,
@@ -133,6 +137,10 @@ from pixlstash.services.stack_membership import (
 )
 from pixlstash.stacking import normalize_stack_positions
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anchor_change,
+    invalidate_on_anomaly_change,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pixlstash.vault import Vault
@@ -365,8 +373,8 @@ def apply_metadata_union_in_session(
 ) -> dict[str, Any]:
     """Union tags, membership, score and (where safe) characters across a stack.
 
-    Additive only. See the module docstring for why characters go through
-    ``pending_character_id`` rather than through fabricated ``Face`` rows.
+    Additive only. See the module docstring for how characters reach a
+    member's faces without fabricated ``Face`` rows.
 
     Args:
         session: Pre-opened session. Not committed here - the caller owns the
@@ -405,21 +413,27 @@ def apply_metadata_union_in_session(
         tags_by_picture.setdefault(int(picture_id), set()).add(str(tag))
         union.add(str(tag))
     tags_added = 0
-    for picture_id in picture_ids:
-        for tag in sorted(union - tags_by_picture.get(picture_id, set())):
-            session.add(Tag(picture_id=picture_id, tag=tag))
-            tags_added += 1
+    # A copied flaw tag lets the scorer charge that member's prediction for it.
+    with invalidate_on_anomaly_change(
+        session, picture_ids, context="union duplicate tags"
+    ):
+        for picture_id in picture_ids:
+            for tag in sorted(union - tags_by_picture.get(picture_id, set())):
+                session.add(Tag(picture_id=picture_id, tag=tag))
+                tags_added += 1
 
     # --- Score: lift every member to the highest rating in the group ---
     pictures = session.exec(select(Picture).where(Picture.id.in_(picture_ids))).all()
     best_score = max((int(pic.score or 0) for pic in pictures), default=0)
     scores_lifted = 0
     if best_score > 0:
-        for pic in pictures:
-            if int(pic.score or 0) < best_score:
-                pic.score = best_score
-                session.add(pic)
-                scores_lifted += 1
+        # A lifted rating can add a smart-score anchor (#2875).
+        with invalidate_on_anchor_change(session, context="union duplicate ratings"):
+            for pic in pictures:
+                if int(pic.score or 0) < best_score:
+                    pic.score = best_score
+                    session.add(pic)
+                    scores_lifted += 1
 
     # --- Characters: only the unambiguous single-character case ---
     character_ids = {
@@ -443,12 +457,25 @@ def apply_metadata_union_in_session(
                 )
             ).all()
         }
-        for pic in pictures:
-            if int(pic.id) in assigned or pic.pending_character_id == character_id:
-                continue
-            pic.pending_character_id = character_id
-            session.add(pic)
-            characters_pending += 1
+        needing = [
+            pic
+            for pic in pictures
+            if int(pic.id) not in assigned and pic.pending_character_id != character_id
+        ]
+        faces_by_picture = {int(pic.id): [] for pic in needing}
+        for face in session.exec(
+            select(Face)
+            .where(Face.picture_id.in_(list(faces_by_picture)))
+            .order_by(Face.id)
+        ).all():
+            faces_by_picture[int(face.picture_id)].append(face)
+        for pic in needing:
+            # Here, not after the commit: the caller captures the operation's
+            # after-state from this session, and undo restores only what it holds.
+            if add_person(
+                session, pic, character_id, faces=faces_by_picture[int(pic.id)]
+            ):
+                characters_pending += 1
     elif len(character_ids) > 1:
         logger.info(
             "[dedup-verdict] stack over pictures %s references %d characters %s; "
@@ -582,17 +609,23 @@ def _dry_run_summary_in_session(
     row cannot disagree because a scan landed between two queries.
 
     The union is **not** run to work this out - nothing is written and no
-    membership is reconciled. Each figure is derived from the planned verdict:
-    the cover is the group's stored preselection, and a cover "gains" a facet
+    membership is reconciled. Each figure is derived from the planned verdicts,
+    replayed in the run's order: a group whose members an earlier group will
+    have put in one stack is skipped by the run and counted nowhere, and a group
+    an earlier group will have partly stacked takes the cover that stack keeps.
+    Any other group's cover is its stored preselection. A cover "gains" a facet
     when some other member of its group already carries something the cover does
     not (which is exactly what :func:`apply_metadata_union_in_session` would then
-    copy onto it).
+    copy onto it), and a cover from outside the group's members gains nothing.
+    Each applied group's union is replayed as well, so a group sharing members
+    with an earlier one is measured against what they will carry by then.
 
     Returns:
         ``groups_by_tier`` (always keyed by every tier, zero-filled),
         ``pictures``, ``covers_gaining_tags``, ``covers_gaining_score`` and
         ``covers_gaining_metadata`` (the union of the previous two - the row the
-        design's dialog promises).
+        design's dialog promises). The cover figures count distinct covers, since
+        two groups can share one.
 
         ``pictures`` counts the **distinct stack-expanded** set the run would
         move (B4): a group that folds an existing stack in reparents that
@@ -606,7 +639,7 @@ def _dry_run_summary_in_session(
     """
     summary: dict[str, Any] = {
         "groups_by_tier": {tier.value: 0 for tier in DedupTier},
-        "groups": len(groups),
+        "groups": 0,
         "pictures": 0,
         "covers_gaining_tags": 0,
         "covers_gaining_score": 0,
@@ -620,7 +653,7 @@ def _dry_run_summary_in_session(
     # a real library plans tens of thousands of groups and hundreds of thousands
     # of members. One bound parameter per id blows SQLite's
     # ``SQLITE_MAX_VARIABLE_NUMBER`` and the preview dies with "too many SQL
-    # variables" (#751, reported at 30,140 exact groups). The three scopes below
+    # variables" (#751, reported at 30,140 exact groups). The four scopes below
     # carry DISTINCT names on purpose: they are live at the same time and the
     # picture scope is read again *after* the stack scope is materialised, so a
     # shared name would clobber it and silently return wrong counts rather than
@@ -630,16 +663,37 @@ def _dry_run_summary_in_session(
         [int(group.id) for group in groups],
         name="_pixlstash_dry_run_group_ids",
     )
-    members_by_group: dict[int, list[int]] = defaultdict(list)
-    for group_id, picture_id in session.exec(
+    # Members first, then which of them are live: two indexed reads. Joined to
+    # ``picture`` in one statement, SQLite (no ANALYZE statistics) drives the
+    # join from ``picture`` through ``ix_picture_deleted`` and probes every live
+    # picture once per planned group, which grows with library size times group
+    # count and outlasted the client's timeout on a library with thousands of
+    # groups. Ordered by ``position`` because that is the order the run reads a
+    # group in (:func:`_load_group`): the cover fallback below takes the first
+    # member, and it has to be the one the run would make the cover.
+    member_rows = session.exec(
         select(DedupGroupMember.group_id, DedupGroupMember.picture_id)
-        .join(Picture, Picture.id == DedupGroupMember.picture_id)
-        .where(
-            DedupGroupMember.group_id.in_(group_scope),
-            Picture.deleted.is_(False),
-        )
-    ).all():
-        members_by_group[int(group_id)].append(int(picture_id))
+        .where(DedupGroupMember.group_id.in_(group_scope))
+        .order_by(DedupGroupMember.group_id, DedupGroupMember.position)
+    ).all()
+    member_scope = scope_id_subquery(
+        session,
+        (int(picture_id) for _group_id, picture_id in member_rows),
+        name="_pixlstash_dry_run_member_ids",
+    )
+    live_ids = {
+        int(picture_id)
+        for picture_id in session.exec(
+            select(Picture.id).where(
+                Picture.id.in_(member_scope),
+                Picture.deleted.is_(False),
+            )
+        ).all()
+    }
+    members_by_group: dict[int, list[int]] = defaultdict(list)
+    for group_id, picture_id in member_rows:
+        if int(picture_id) in live_ids:
+            members_by_group[int(group_id)].append(int(picture_id))
 
     # Frozen members are dropped from every figure below: the real run skips
     # them, so counting them would make the consent dialog promise pictures that
@@ -695,12 +749,37 @@ def _dry_run_summary_in_session(
         if not is_tag_sentinel(tag):
             tags_by_picture[int(picture_id)].add(str(tag))
 
+    # The run's stacking replayed in plan order over stack units (a stack, or a
+    # loose picture as ``-id``, the unit ``live_groups_filter`` counts): an
+    # applied group merges its members' units into one, and that unit keeps the
+    # group's cover in front.
+    parent_unit: dict[int, int] = {}
+    kept_cover: dict[int, int] = {}
+
+    def root_unit(picture_id: int) -> int:
+        stack_id = stack_by_picture.get(picture_id)
+        unit = stack_id if stack_id is not None else -picture_id
+        while unit in parent_unit:
+            # Path halving, so a whole-vault plan keeps its chains short.
+            parent_unit[unit] = parent_unit.get(parent_unit[unit], parent_unit[unit])
+            unit = parent_unit[unit]
+        return unit
+
     # Accumulated DISTINCT, not summed per group: two groups can each name a
     # picture of the same stack, and both would then fold that whole stack in.
     # Summing would promise its members twice.
     moved: set[int] = set()
+    tag_gainers: set[int] = set()
+    score_gainers: set[int] = set()
     for group in groups:
         member_ids = members_by_group.get(int(group.id), [])
+        roots = list(dict.fromkeys(root_unit(pid) for pid in member_ids))
+        if len(roots) < 2:
+            # The run skips it (:func:`_still_poses_a_decision`). Every picture
+            # it names is already in ``moved``, through the group that merged
+            # its units.
+            continue
+        summary["groups"] += 1
         summary["groups_by_tier"][str(group.tier)] = (
             summary["groups_by_tier"].get(str(group.tier), 0) + 1
         )
@@ -709,24 +788,43 @@ def _dry_run_summary_in_session(
             stack_id = stack_by_picture.get(pid)
             if stack_id is not None:
                 moved.update(members_by_stack.get(stack_id, ()))
-        cover_id = int(group.cover_picture_id or (member_ids[0] if member_ids else 0))
-        if cover_id not in member_ids:
-            # A frozen preselection is moved by the verdict rather than failing
-            # it, so the preview has to move it too or the group silently drops
-            # out of the "covers gaining metadata" row.
-            if not member_ids:
-                continue
-            cover_id = member_ids[0]
-        others = [pid for pid in member_ids if pid != cover_id]
-        gains_tags = any(
-            tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others
+        # The run's cover: the cover an earlier group kept on the first of this
+        # group's units it stacked (:func:`_touched_stack_leader`), else the
+        # preselection.
+        cover_id = next(
+            (kept_cover[root] for root in roots if root in kept_cover), None
         )
-        gains_score = any(
-            int(scores.get(pid) or 0) > int(scores.get(cover_id) or 0) for pid in others
-        )
-        summary["covers_gaining_tags"] += int(gains_tags)
-        summary["covers_gaining_score"] += int(gains_score)
-        summary["covers_gaining_metadata"] += int(gains_tags or gains_score)
+        if cover_id is None:
+            cover_id = int(group.cover_picture_id or member_ids[0])
+            if cover_id not in member_ids:
+                # A frozen preselection is moved by the verdict rather than
+                # failing it, so the preview has to move it too or the group
+                # silently drops out of the "covers gaining metadata" row.
+                cover_id = member_ids[0]
+        for root in roots[1:]:
+            parent_unit[root] = roots[0]
+        kept_cover[roots[0]] = cover_id
+        # A kept cover from another group is not a member: the union runs over
+        # this group's members only, so it gains nothing.
+        if cover_id in member_ids:
+            others = [pid for pid in member_ids if pid != cover_id]
+            if any(tags_by_picture[pid] - tags_by_picture[cover_id] for pid in others):
+                tag_gainers.add(cover_id)
+            if any(
+                int(scores.get(pid) or 0) > int(scores.get(cover_id) or 0)
+                for pid in others
+            ):
+                score_gainers.add(cover_id)
+        # The union itself: every member takes every member's tags and the best
+        # score, as :func:`apply_metadata_union_in_session` writes them.
+        union_tags = set().union(*(tags_by_picture[pid] for pid in member_ids))
+        best_score = max(int(scores.get(pid) or 0) for pid in member_ids)
+        for pid in member_ids:
+            tags_by_picture[pid] = set(union_tags)
+            scores[pid] = best_score
+    summary["covers_gaining_tags"] = len(tag_gainers)
+    summary["covers_gaining_score"] = len(score_gainers)
+    summary["covers_gaining_metadata"] = len(tag_gainers | score_gainers)
     summary["pictures"] = len(moved)
     return summary
 
@@ -1523,6 +1621,78 @@ def restore_reopens_in_session(
     )
 
 
+def _still_poses_a_decision(session: Session, group_id: int) -> bool:
+    """Whether a group an auto-stack request planned is still in the queue.
+
+    A request plans its groups once and applies them in order, and stacking one
+    group can fold every stack a later group spans into one. The later group
+    then poses no decision and has left the queue, and applying it would record
+    a verdict and an operation for a decision nobody was shown, so the run
+    skips it and reports nothing for it. The test is the queue's own filter,
+    restricted to this group's member rows.
+    """
+    still = session.exec(
+        select(DedupGroup.id)
+        .where(DedupGroup.id == group_id, live_groups_filter(group_id))
+        .limit(1)
+    ).first()
+    return still is not None
+
+
+def _touched_stack_leader(
+    session: Session, group_id: int, batch_id: str
+) -> Optional[int]:
+    """The cover for a planned group an earlier group in the run partly stacked.
+
+    Stacking puts the cover at position 0, and a planned group's own cover is
+    its preselection. Once an earlier group in the run has stacked one of its
+    live members, the leader of that stack is the cover the earlier group kept,
+    so the later group passes it instead. As the leader of a stack the verdict
+    folds in, it is a legal cover. With several touched stacks, the one holding
+    the group's first touched member in member order wins.
+
+    The touched stacks are read from the run's stacked verdicts rather than
+    from what this request applied: the dialog pages a long run over several
+    requests under one batch id, and an earlier page's stack is touched too.
+
+    Args:
+        session: The run's session.
+        group_id: The planned group.
+        batch_id: The run's batch id.
+
+    Returns:
+        The leader's picture id, or ``None`` when no live member was touched and
+        the group keeps its preselection.
+    """
+    stacked_in_run = (
+        select(DedupVerdict.id)
+        .where(
+            DedupVerdict.stack_id == Picture.stack_id,
+            DedupVerdict.batch_id == batch_id,
+            DedupVerdict.verdict == VERDICT_STACKED,
+        )
+        .exists()
+    )
+    stack_id = session.exec(
+        select(Picture.stack_id)
+        .join(DedupGroupMember, DedupGroupMember.picture_id == Picture.id)
+        .where(
+            DedupGroupMember.group_id == group_id,
+            Picture.deleted.is_(False),
+            stacked_in_run,
+        )
+        .order_by(DedupGroupMember.position)
+        .limit(1)
+    ).first()
+    if stack_id is None:
+        return None
+    return session.exec(
+        select(Picture.id).where(
+            Picture.stack_id == stack_id, Picture.stack_position == 0
+        )
+    ).first()
+
+
 def bulk_auto_stack_in_session(
     session: Session,
     scope: Optional[DedupScope] = None,
@@ -1532,6 +1702,7 @@ def bulk_auto_stack_in_session(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    skip_signatures: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """Stack every unresolved **exact** group under one batch id.
 
@@ -1559,14 +1730,26 @@ def bulk_auto_stack_in_session(
         actor: Who performed the change, from ``request_context`` in the handler.
         source: WS-envelope source, likewise read from the request.
         origin_client_id: WS-envelope per-tab origin, likewise.
+        skip_signatures: Groups to leave out. A paged run passes the ones an
+            earlier page failed on: a refused group stays unresolved, so it
+            would otherwise head every later page.
+
+    Raises:
+        HTTPException: ``409`` before anything is written when ``batch_id``
+            already has rows and another change is newer than them (see
+            :func:`~pixlstash.services.operation_log_service.enforce_batch_is_latest`).
+            A dry run writes nothing and is not checked.
 
     Returns:
-        The batch id, the counts, and a per-group outcome for **every** group the
-        run considered: ``results`` for the applied ones and ``failures`` for the
-        rest, each carrying an ``outcome`` of :data:`BULK_REASON_APPLIED`,
-        :data:`BULK_REASON_BLOCKED` or :data:`BULK_REASON_FAILED`. The batch id is
-        always present, so a partially applied run always hands back its undo
-        handle.
+        The batch id, the counts, and a per-group outcome for every group the
+        run tried to apply: ``results`` for the applied ones and ``failures``
+        for the rest, each carrying an ``outcome`` of
+        :data:`BULK_REASON_APPLIED`, :data:`BULK_REASON_BLOCKED` or
+        :data:`BULK_REASON_FAILED`. A group skipped by
+        :func:`_still_poses_a_decision` has no outcome, so a limited page can
+        hold fewer than ``limit`` of them while more groups remain. The batch id
+        is always present, so a partially applied run always hands back its
+        undo handle.
     """
     scope = scope or DedupScope()
     query = select(DedupGroup).where(
@@ -1580,9 +1763,9 @@ def bulk_auto_stack_in_session(
         # where the badge and the button said 3. The 59 extra posed no decision
         # (`_stack_members` reuses their existing stack, so nothing is created),
         # and 21 of them would have had their curated cover replaced, because
-        # this path passes no cover and the group's preselection is forced to
-        # stack_position 0. One filter, so the count, the button and the run
-        # cannot disagree.
+        # this path passes no cover to a group no earlier group in the run
+        # touched, and the group's preselection is forced to stack_position 0.
+        # One filter, so the count, the button and the run cannot disagree.
         live_groups_filter(),
     )
     predicate = scope.picture_predicate()
@@ -1595,35 +1778,58 @@ def bulk_auto_stack_in_session(
             )
         )
     query = query.order_by(DedupGroup.confidence.desc(), DedupGroup.id.asc())
+    # Skipped in Python, not as NOT IN: the list grows with a paged run's
+    # failures and would run into SQLite's bind-variable cap (999 on older
+    # builds). Over-fetching by its length keeps a limited page full.
+    skip = set(skip_signatures or ())
     if limit is not None:
-        query = query.limit(max(1, int(limit)))
-    groups = session.exec(query).all()
+        query = query.limit(max(1, int(limit)) + len(skip))
+    groups = [
+        group for group in session.exec(query).all() if group.signature not in skip
+    ]
+    if limit is not None:
+        groups = groups[: max(1, int(limit))]
 
     if dry_run:
         summary = _dry_run_summary_in_session(session, groups)
         # `member_count` is the group's stored total and counts frozen members the
-        # run will skip. The summary already excludes them, so the top-level
-        # figure is taken from there rather than recomputed and disagreeing.
+        # run will skip, and the planned `groups` include groups it will skip.
+        # The summary leaves both out, so the top-level figures are taken from
+        # there rather than recomputed and disagreeing.
         picture_total = int(summary["pictures"])
         return {
             "dry_run_summary": summary,
             "batch_id": batch_id,
             "dry_run": True,
-            "groups": len(groups),
+            "groups": int(summary["groups"]),
             "pictures": picture_total,
             "scope": scope.as_dict(),
             "results": [],
         }
 
+    # Checked once before the loop: the per-group handler below would count the
+    # recorder's refusal as a blocked group and carry on with the next one.
+    operation_log_service.enforce_batch_is_latest(session, batch_id)
     batch_id = batch_id or new_batch_id()
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     event_picture_ids: set[int] = set()
     for group in groups:
+        if not _still_poses_a_decision(session, int(group.id)):
+            logger.info(
+                "[dedup-verdict] auto-stack skipped group %s (batch=%s): an "
+                "earlier group in this run folded its members into one stack",
+                group.signature,
+                batch_id,
+            )
+            continue
         try:
             result = apply_stack_verdict_in_session(
                 session,
                 group.signature,
+                cover_picture_id=_touched_stack_leader(
+                    session, int(group.id), batch_id
+                ),
                 batch_id=batch_id,
                 actor=actor,
                 source=source,
@@ -1716,12 +1922,26 @@ def _notify_pictures_changed(
     """
     if not picture_ids:
         return
+    ids = sorted({int(pid) for pid in picture_ids})
     vault.notify(
         EventType.CHANGED_PICTURES,
         {
-            "picture_ids": sorted({int(pid) for pid in picture_ids}),
+            "picture_ids": ids,
             "origin_client_id": origin_client_id,
             "change_kind": "updated",
+            "source": source,
+        },
+    )
+    # A stack verdict gives every member the union of the stack's sets, and a
+    # card's set tabs read ``set_ids``, which the event above does not lead the
+    # grid to re-read (#3701).
+    vault.notify(
+        EventType.CHANGED_PICTURES,
+        {
+            "picture_ids": ids,
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+            "fields": ["set_ids"],
             "source": source,
         },
     )
@@ -1794,9 +2014,10 @@ def apply_verdict_batch_in_session(
     """Apply one frontend bulk gesture as one transaction and undo unit.
 
     A shared batch id alone cannot make several HTTP requests one history unit:
-    another client can record between requests, producing ``A1(X), B, A2(X)``
-    and a correctly stale-rejected batch. Keeping the whole gesture in one DB
-    task makes its operation rows contiguous and commits all verdicts or none.
+    once another client records between requests, the recorder refuses the
+    later request (409) rather than split the batch around that change. Keeping
+    the whole gesture in one DB task makes its operation rows contiguous and
+    commits all verdicts or none.
     """
     if not actions:
         raise DedupVerdictError("a verdict batch needs at least one action")
@@ -1906,6 +2127,7 @@ def bulk_auto_stack(
     actor: Optional[str] = None,
     source: str = "external",
     origin_client_id: Optional[str] = None,
+    skip_signatures: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """Write-path vault wrapper around :func:`bulk_auto_stack_in_session`.
 
@@ -1927,6 +2149,7 @@ def bulk_auto_stack(
         actor,
         source,
         origin_client_id,
+        list(skip_signatures or []),
     )
     if not report.get("dry_run"):
         event_picture_ids = report.pop("event_picture_ids", [])

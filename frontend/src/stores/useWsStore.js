@@ -1,17 +1,28 @@
 import { computed, onScopeDispose, ref } from "vue";
 import { defineStore } from "pinia";
 import { onSessionReset, setRequestClientId } from "../utils/apiClient";
+import { isLightboxWindowQuery } from "./useLightboxWindowStore";
 
-const CLIENT_ID_STORAGE_KEY = "pixlstash:clientId";
+const MAIN_CLIENT_ID_STORAGE_KEY = "pixlstash:clientId";
+// The detached Lightbox window (#3331) is opened with `window.open`, which
+// hands it a copy of the main window's sessionStorage, client id included.
+// Sharing the id made each window read the other's changes as its own echo
+// and skip them (#3773), so that window keeps its id under a key of its own.
+const LIGHTBOX_WINDOW_CLIENT_ID_STORAGE_KEY = "pixlstash:clientId:lightbox";
 
 // Generate (or restore) a stable per-tab client id. Persisted in sessionStorage
 // so it survives a reload but stays unique per tab. Private-browsing modes can
 // throw on sessionStorage access, so every access is wrapped and falls back to
 // an in-memory id (logged, never silently swallowed).
 function resolveClientId() {
+  const storageKey = isLightboxWindowQuery(
+    Object.fromEntries(new URLSearchParams(window.location.search)),
+  )
+    ? LIGHTBOX_WINDOW_CLIENT_ID_STORAGE_KEY
+    : MAIN_CLIENT_ID_STORAGE_KEY;
   let stored = null;
   try {
-    stored = window.sessionStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    stored = window.sessionStorage.getItem(storageKey);
   } catch (e) {
     console.warn(
       "pixlstash: sessionStorage unavailable, using an in-memory client id",
@@ -25,7 +36,7 @@ function resolveClientId() {
       ? crypto.randomUUID()
       : `cid-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   try {
-    window.sessionStorage.setItem(CLIENT_ID_STORAGE_KEY, generated);
+    window.sessionStorage.setItem(storageKey, generated);
   } catch (e) {
     console.warn(
       "pixlstash: could not persist client id to sessionStorage; it will not survive a reload",
@@ -72,6 +83,14 @@ export const useWsStore = defineStore("ws", () => {
     newFaces: null,
     originClientId: null,
   });
+  // Signals pictures were stacked, merged or unstacked by another tab or
+  // window (`stack_id`). The grid defers its re-read while the lightbox is
+  // open, so an open lightbox folds its filmstrip from this instead (#3773).
+  // The tab that made the change has already folded its own.
+  const wsStackUpdate = ref({ key: 0, pictureIds: [] });
+  // Bumped when the live stream reopens. The events sent while it was down are
+  // not replayed, so whatever follows the signals above re-reads in full.
+  const wsResync = ref({ key: 0 });
   const wsPluginProgress = ref({ key: 0, payload: null });
   const isUploadInProgress = ref(false);
 
@@ -105,11 +124,14 @@ export const useWsStore = defineStore("ws", () => {
     pendingExternalImportIds.value = [];
   }
 
+  // A picture the "new pictures" pill holds is placed by that pill's click, so
+  // this pill leaves it out, whichever path raises it.
   function addSortChangedExternalIds(ids) {
     if (!Array.isArray(ids) || !ids.length) return;
+    const imports = new Set(pendingExternalImportIds.value);
     const next = new Set(sortChangedExternalIds.value);
     for (const id of ids) {
-      if (id != null) next.add(id);
+      if (id != null && !imports.has(id)) next.add(id);
     }
     sortChangedExternalIds.value = Array.from(next);
   }
@@ -139,6 +161,8 @@ export const useWsStore = defineStore("ws", () => {
     wsTextUpdate,
     wsOrientationUpdate,
     wsFacesUpdate,
+    wsStackUpdate,
+    wsResync,
     wsPluginProgress,
     isUploadInProgress,
     clientId,

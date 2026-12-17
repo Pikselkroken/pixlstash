@@ -1,16 +1,11 @@
 """Spawn the host's file manager on a path.
 
-The mechanism route modules carry inline (``config.py``'s ``_open_in_os``,
-``reference_folders.open_reference_folder``): ``os.startfile`` on Windows,
-``open`` on macOS, ``xdg-open`` everywhere else. :func:`show_in_file_manager`
-selects a file instead, and on Windows cannot read a status (Explorer has none
-worth reading). The shelf is the fourth caller, and it
-is here rather than inline **because it is not byte-identical to the three**:
-this one reads the opener's exit status, which is what makes a headless host an
-honest refusal instead of a reported success (below). Migrating the other three
-onto it is a change of its own - each wraps the spawn in different error
-handling and each has tests patching ``subprocess.run`` in its own module - so
-this is not yet the deduplication its existence invites.
+``os.startfile`` on Windows, ``open`` on macOS, ``xdg-open`` everywhere else,
+with the POSIX opener's exit status read, which is what makes a headless host an
+honest refusal instead of a reported success (below).
+
+:func:`show_in_file_manager` selects a file instead, and on Windows cannot read
+a status (Explorer has none worth reading).
 
 Every caller of this is on the ``LOOPBACK_OWNER_ONLY`` red line
 (``docs/backend_architecture.md`` §16.3.1) - it drives the server process's own
@@ -29,12 +24,11 @@ logger = get_logger(__name__)
 def open_in_file_manager(path: str) -> bool:
     """Open *path* in the host's file manager. ``False`` when it did not.
 
-    **The POSIX openers' exit status is read**, which is the one thing the three
-    inline copies do not do: they pass ``check=False`` and discard it. A
-    headless or containerised host usually *has* ``xdg-open`` - it is a shell
-    script - and it exits non-zero (1–4, documented) when there is no desktop
-    to hand the path to, so ignoring the status reports success for the exact
-    deployment where nothing opened. ``open`` on macOS behaves the same way.
+    **The POSIX openers' exit status is read.** A headless or containerised
+    host usually *has* ``xdg-open`` - it is a shell script - and it exits
+    non-zero (1–4, documented) when there is no desktop to hand the path to,
+    so ignoring the status reports success for the exact deployment where
+    nothing opened. ``open`` on macOS behaves the same way.
     Windows' ``os.startfile`` has no status to read and raises instead.
 
     The opener returns as soon as it has handed the path over, not when the

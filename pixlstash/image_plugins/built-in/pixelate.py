@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import tempfile
 from typing import Any
 
 import cv2
@@ -9,6 +12,8 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.image_plugins.base import ImagePlugin
+
+logger = logging.getLogger(__name__)
 
 
 class PixelatePlugin(ImagePlugin):
@@ -111,8 +116,9 @@ class PixelatePlugin(ImagePlugin):
                 "type": "boolean",
                 "default": False,
                 "description": (
-                    "Save the edge/hair mask as a greyscale PNG to "
-                    "/tmp/pixelate_debug_mask_<n>.png for each image. "
+                    "Save the edge/hair mask as a greyscale PNG, and a red "
+                    "overlay of it on the image, for each image in a new "
+                    "private temporary folder named in the server log. "
                     "Use this to verify that the mask is correctly targeting hair."
                 ),
             },
@@ -144,7 +150,14 @@ class PixelatePlugin(ImagePlugin):
             0.0,
             min(2.0, self._coerce_positive_number(params.get("sharpen_strength"), 0.4)),
         )
-        debug = bool(params.get("debug", False))
+        # Private (0700) because the overlay is the picture itself, tinted.
+        debug_dir = (
+            tempfile.mkdtemp(prefix="pixelate-debug-")
+            if params.get("debug", False)
+            else None
+        )
+        if debug_dir:
+            logger.info("Pixelate debug masks are written to %s", debug_dir)
 
         out: list[Image.Image] = []
         total = len(images)
@@ -157,7 +170,7 @@ class PixelatePlugin(ImagePlugin):
                     strength,
                     blur_strength,
                     sharpen_strength,
-                    debug,
+                    debug_dir,
                     idx,
                 )
                 out.append(result)
@@ -189,7 +202,7 @@ class PixelatePlugin(ImagePlugin):
         strength: float,
         blur_strength: float = 0.5,
         sharpen_strength: float = 0.4,
-        debug: bool = False,
+        debug_dir: str | None = None,
         debug_idx: int = 0,
     ) -> Image.Image:
         """Simulate aliasing artefacts concentrated at edges (e.g. hair boundaries).
@@ -240,10 +253,9 @@ class PixelatePlugin(ImagePlugin):
         gx = cv2.Sobel(gray_blur, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(gray_blur, cv2.CV_32F, 0, 1, ksize=3)
 
-        if debug:
-            debug_path = f"/tmp/pixelate_debug_mask_{debug_idx}.png"
+        if debug_dir:
             mask_u8 = (edge_mask * 255).clip(0, 255).astype(np.uint8)
-            cv2.imwrite(debug_path, mask_u8)
+            cv2.imwrite(os.path.join(debug_dir, f"mask_{debug_idx}.png"), mask_u8)
             # Also save a colour overlay: mask tinted red over the original.
             overlay = orig_u8.copy()
             overlay[:, :, 0] = np.clip(
@@ -256,7 +268,7 @@ class PixelatePlugin(ImagePlugin):
                 overlay[:, :, 2].astype(np.float32) - mask_u8 * 0.4, 0, 255
             ).astype(np.uint8)
             cv2.imwrite(
-                f"/tmp/pixelate_debug_overlay_{debug_idx}.png",
+                os.path.join(debug_dir, f"overlay_{debug_idx}.png"),
                 cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR),
             )
 

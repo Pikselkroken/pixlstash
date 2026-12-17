@@ -69,6 +69,25 @@ describe("ImportFoldersSection", () => {
     expect(row.text()).toContain("12");
   });
 
+  it("says a folder the scan refuses is not scanned, and why", async () => {
+    const reason = "Path is in a restricted system directory: /run";
+    api.listImportFolders.mockResolvedValue({
+      folders: [{ ...RENDERS, missing: false, refused: reason }],
+    });
+    const wrapper = mountSection();
+    await flushPromises();
+    const row = wrapper.find(".ifs-list .ifs-row");
+    expect(row.text()).toContain("Not scanned");
+    expect(row.find(".ifs-refused").text()).toBe(reason);
+  });
+
+  it("counts its folders on the heading, which is the dialog's deep-link anchor", async () => {
+    const wrapper = mountSection();
+    await flushPromises();
+    const head = wrapper.find("#settings-anchor-import-folders");
+    expect(head.find(".ifs-title").text().replace(/\s+/g, " ")).toBe("Import folders 1");
+  });
+
   it("adds a folder named after its last component when no name is given", async () => {
     const wrapper = mountSection();
     await flushPromises();

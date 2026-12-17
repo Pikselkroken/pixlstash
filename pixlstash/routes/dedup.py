@@ -117,10 +117,10 @@ decoder as an unbounded string."""
 MAX_COUNT_SCOPES = 200
 """Cap on the scope list of one ``POST /dedup/counts``.
 
-Each scope is a separate correlated ``COUNT`` subquery, so an uncapped list turns
-one request into thousands of queries against the owner's own server. 200 is far
-more than any real context menu needs (the sidebar asks for a handful) and keeps
-the worst case bounded."""
+Each scope costs one grouped ``COUNT`` query, which yields its total and its
+tier split together, so an uncapped list turns one request into thousands of
+queries against the owner's own server. 200 is far more than any real context
+menu needs (the sidebar asks for a handful) and keeps the worst case bounded."""
 
 
 class SweepPolicyModel(BaseModel):
@@ -1127,9 +1127,9 @@ class DedupCountsRequestModel(BaseModel):
         description=(
             "Extra scopes to count. The global count is always returned, so a "
             "context menu can ask for its own scopes and get the badge for free. "
-            f"At most {MAX_COUNT_SCOPES} per request: each scope is a separate "
-            "correlated COUNT, so an uncapped list turns one request into "
-            "thousands of queries."
+            f"At most {MAX_COUNT_SCOPES} per request: each scope costs a "
+            "grouped COUNT query, its total and tier split together, so an "
+            "uncapped list turns one request into thousands of queries."
         ),
     )
 
@@ -1155,7 +1155,11 @@ class DedupCountsResponse(BaseModel):
     )
     scopes: list[dict[str, Any]] = Field(
         default_factory=list,
-        description="One `{scope_type, scope_id, key, unresolved_groups}` per requested scope.",
+        description=(
+            "One `{scope_type, scope_id, key, unresolved_groups, by_tier}` per "
+            "requested scope. `by_tier` is that scope's own split, under the same "
+            "rules as the top-level `by_tier`."
+        ),
     )
     policy: TierPolicyModel = Field(
         description="The policy these counts were read under."
@@ -1252,7 +1256,10 @@ class VerdictResponse(BaseModel):
             "What the metadata union changed: `tags_added`, `scores_lifted`, "
             "`characters_pending`, `membership_changed`. Stacking unions tags, "
             "project and set membership onto every member and lifts every member "
-            "to the highest score. Nothing is overwritten or lost."
+            "to the highest score. Nothing is overwritten or lost. "
+            "`characters_pending` counts the members given the group's one "
+            "person: on their largest unnamed face, or pending until their "
+            "faces are read."
         ),
     )
     skipped: list[LockedSkipModel] = Field(
@@ -1368,6 +1375,15 @@ class AutoStackRequestModel(BaseModel):
         ge=1,
         description="Cap the number of groups acted on, for a paged run.",
     )
+    skip_signatures: list[str] = Field(
+        default_factory=list,
+        max_length=10_000,
+        description=(
+            "Group signatures to leave out, for a paged run: the ones an earlier "
+            "page already reported under `failures`. A refused group stays "
+            "unresolved, so without this every later page would pick it again."
+        ),
+    )
 
 
 class AutoStackDryRunSummaryModel(BaseModel):
@@ -1437,7 +1453,7 @@ class AutoStackResponse(BaseModel):
     failures: list[dict[str, Any]] = Field(
         default_factory=list,
         description=(
-            "One entry per group that was not applied: `{signature, outcome, "
+            "One entry per group the run failed to apply: `{signature, outcome, "
             "status_code, error}`, where `outcome` is `blocked` (a guard refused "
             "it - in practice a locked picture set, 423) or `failed` (it could "
             "not be resolved at all). A single unstackable group never aborts "
@@ -2412,6 +2428,7 @@ def create_router(server) -> APIRouter:
             _batch_id(request_model.batch_id) or header_batch_id,
             request_model.dry_run,
             request_model.limit,
+            skip_signatures=request_model.skip_signatures,
             **context,
         )
 

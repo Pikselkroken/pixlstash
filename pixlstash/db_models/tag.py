@@ -1,7 +1,8 @@
 from sqlalchemy import Column, ForeignKey, UniqueConstraint
-from sqlmodel import SQLModel, Field, Integer, Relationship
+from sqlmodel import Field, Integer, Relationship
 
 from typing import TYPE_CHECKING, Optional
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
@@ -147,7 +148,7 @@ def parse_engine_from_description_sentinel(value: str | None) -> str | None:
     return None
 
 
-class Tag(SQLModel, table=True):
+class Tag(LibraryScoped, table=True):
     """
     SQLModel for the picture_tags table.
     """

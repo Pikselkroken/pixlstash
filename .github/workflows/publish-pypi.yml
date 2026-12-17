@@ -64,7 +64,7 @@ jobs:
           echo "Tag/version check passed: $RELEASE_TAG"
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -131,8 +131,19 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Install and boot a wheel built from the same commit on every OS before
+  # anything reaches PyPI, which never accepts the same file name twice. The
+  # smoke builds its wheel from the tree and `build` builds the uploaded one
+  # from the sdist, so a file only the sdist route drops is not caught here.
+  smoke:
+    uses: ./.github/workflows/install-smoke.yml
+    permissions:
+      contents: read
+    with:
+      release_tag: ${{ inputs.release_tag }}
+
   publish:
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     environment:
       name: pypi

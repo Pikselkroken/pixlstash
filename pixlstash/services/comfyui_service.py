@@ -11,9 +11,9 @@ exception to the origin-aware event envelope; its contract is documented on the
 function itself and in ``docs/backend_architecture.md`` §15. Preserve it exactly.
 """
 
+import functools
 import ipaddress
 import json
-import math
 import mimetypes
 import ntpath
 import os
@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -39,7 +40,6 @@ from pixlstash.db_models import (
     PicturePendingPerson,
     PictureProjectMember,
     PictureSetMember,
-    PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
 )
@@ -47,7 +47,7 @@ from pixlstash.event_types import EventType
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.resources import comfyui_tenant
 from pixlstash.resources.arbiter import arbiter
-from pixlstash.resources.comfyui_tenant import PeakSampler
+from pixlstash.resources.comfyui_tenant import PeakSampler, comfyui_device
 from pixlstash.resources.ledger import ledger
 from pixlstash.services import import_dedup_service
 from pixlstash.services.layout_move_service import resolve_placement
@@ -65,9 +65,10 @@ from pixlstash.services.comfyui_recipe_service import (
     VIDEO_SAVE_CLASSES,
     format_prompt_rejection,
 )
+from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.services.set_lock_service import drop_locked_set_ids
 from pixlstash.services import vram_history
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -105,10 +106,12 @@ SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
 # lists its own, a video included, under ``images``.
 VHS_FILES_KEY = "gifs"
 
-# Requests that vet or link a ComfyUI go straight to the address asked.
+# Requests to a ComfyUI go straight to the address asked.
 # ``requests`` otherwise honours HTTP_PROXY / HTTPS_PROXY / ALL_PROXY from the
 # environment, and a proxy is a host nobody checked. A ``None`` value drops the
-# environment's entry for that key, so ``all`` must be named as well.
+# environment's entry for that key, so ``all`` must be named as well. Pass it
+# with ``allow_redirects=False``: a redirect followed takes the environment's
+# proxy again.
 NO_PROXY = {"http": None, "https": None, "all": None}
 
 # How many followed prompts' endings are kept for GET /workflows/runs/{id}.
@@ -397,7 +400,13 @@ def cancel_runs(run_ids: list[str]) -> int:
                 calls.insert(0, ("/interrupt", {"prompt_id": prompt_id}))
             refused = False
             for path, body in calls:
-                resp = requests.post(f"{base_url}{path}", json=body, timeout=10)
+                resp = requests.post(
+                    f"{base_url}{path}",
+                    json=body,
+                    timeout=10,
+                    allow_redirects=False,
+                    proxies=NO_PROXY,
+                )
                 if resp.status_code >= 300:
                     refused = True
                     logger.warning(
@@ -563,7 +572,9 @@ def _note_running_prompts(base_url: str) -> None:
     started on it, and through a long model load it says nothing more.
     """
     try:
-        response = requests.get(f"{base_url}/queue", timeout=30)
+        response = requests.get(
+            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -859,6 +870,8 @@ def _upload_image_to_comfyui(
                 files=files,
                 data=data,
                 timeout=30,
+                allow_redirects=False,
+                proxies=NO_PROXY,
             )
         except requests.RequestException as exc:
             logger.warning("ComfyUI upload request failed: %s", exc)
@@ -934,6 +947,8 @@ def _submit_comfyui_prompt(
             f"{base_url}/prompt",
             json=payload,
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI prompt request failed: %s", exc)
@@ -1023,7 +1038,8 @@ PIXLSTASH_LIBRARY_LOADERS: dict[str, tuple[str, str]] = {
 }
 # Allowed wherever they appear. The model loaders address a file by its
 # digest, which is the same on every hub; the searches and gates read the
-# library through ids wired from a loader above, and write nothing.
+# library through ids wired from a loader above, and write nothing. The image
+# and text nodes only transform their inputs and never touch the library.
 PIXLSTASH_ALLOWED_NODES = frozenset(
     {
         "PixlStashAdapterLoader",
@@ -1036,6 +1052,8 @@ PIXLSTASH_ALLOWED_NODES = frozenset(
         "PixlStashSemanticSearch",
         "PixlStashFaceLikenessGate",
         "PixlStashPictureLikenessGate",
+        "PixlStashLocalLightnessMatch",
+        "PixlStashLayoutTextEncode",
     }
 )
 # The picture loader sources its own input: baked ``picture_ids``, or its own
@@ -1292,6 +1310,8 @@ def _fetch_comfyui_history(base_url: str, prompt_id: str) -> dict:
         response = requests.get(
             f"{base_url}/history/{prompt_id}",
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI history request failed: %s", exc)
@@ -1418,7 +1438,9 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
     through the history read instead, which raises.
     """
     try:
-        response = requests.get(f"{base_url}/queue", timeout=30)
+        response = requests.get(
+            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -1610,6 +1632,8 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
             f"{base_url}/view",
             params=params,
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI image fetch failed: %s", exc)
@@ -1632,13 +1656,26 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
     return response.content, ext
 
 
-def _unique_edit_filename(output_dir: str, stem: str, ext: str) -> str:
-    """Return ``{stem}_edit{n}{ext}`` with the first n >= 1 that is unused in output_dir."""
+def _create_edit_picture(
+    output_dir: str, stem: str, ext: str, create: Callable[..., Picture]
+) -> Picture:
+    """Create the picture as ``{stem}_edit{n}{ext}`` with the first n >= 1 free.
+
+    *create* takes the name as ``picture_uuid`` and raises ``FileExistsError``
+    when the name is taken, as it is when another edit of the same picture
+    wrote it after this one found it free; the next n is then tried.
+    """
     n = 1
     while True:
         candidate = f"{stem}_edit{n}{ext}"
         if not os.path.exists(os.path.join(output_dir, candidate)):
-            return candidate
+            try:
+                return create(picture_uuid=candidate)
+            except FileExistsError:
+                # Raised for something else in the way, such as a file where
+                # the folder should be, which no other number gets past.
+                if not os.path.lexists(os.path.join(output_dir, candidate)):
+                    raise
         n += 1
 
 
@@ -1666,9 +1703,11 @@ def _import_comfyui_outputs(
         [(sampled, size) for sampled, size, _full in fingerprints],
         False,
     )
+    learned: import_dedup_service.LearnedShas = {}
     existing_map, _scrapheaped_map = import_dedup_service.partition_confirmed_matches(
-        candidates, fingerprints, server.vault.image_root
+        candidates, fingerprints, server.vault.image_root, learned
     )
+    import_dedup_service.save_full_shas(server.vault.db, learned)
 
     # Placement on write (v1.11 Phase 4b). `None` whenever `output_dir` is set:
     # an edit written beside its original in a reference folder is already where
@@ -1682,18 +1721,23 @@ def _import_comfyui_outputs(
         if fingerprint in existing_map or fingerprint in new_picture_map:
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
-        if output_dir and source_file_stem:
-            pic_uuid = _unique_edit_filename(output_dir, source_file_stem, ext)
-        else:
-            pic_uuid = f"{uuid.uuid4()}{ext}"
-        new_picture_map[fingerprint] = ImageUtils.create_picture_from_bytes(
+        create = functools.partial(
+            ImageUtils.create_picture_from_bytes,
             image_root_path=server.vault.image_root,
             image_bytes=img_bytes,
-            picture_uuid=pic_uuid,
             pixel_sha=sampled_sha,
             output_dir=output_dir,
             reference_folder_id=reference_folder_id,
             subfolder=subfolder,
+        )
+        if output_dir and source_file_stem:
+            new_picture_map[fingerprint] = _create_edit_picture(
+                output_dir, source_file_stem, ext, create
+            )
+        else:
+            new_picture_map[fingerprint] = create(picture_uuid=f"{uuid.uuid4()}{ext}")
+        import_dedup_service.stamp_full_sha(
+            new_picture_map[fingerprint], fingerprint, server.vault.image_root
         )
     new_pictures = list(new_picture_map.values())
 
@@ -1747,43 +1791,21 @@ def _import_comfyui_outputs(
     return new_ids, duplicate_ids
 
 
-def _assign_outputs_to_stack_top(
+def _assign_outputs_to_stack_front(
     server,
     stack_id: int,
     picture_ids: list[int],
 ) -> None:
+    """Put a run's output first in its source's stack, as its new cover.
+
+    Every edit lands the same way, a filter's result as well as a run's, so
+    the newest edit is always the one in front.
+    """
     if not stack_id or not picture_ids:
         return
 
     def update_stack(session):
-        stack = session.get(PictureStack, stack_id)
-        if stack is None:
-            return
-        pics = session.exec(select(Picture).where(Picture.stack_id == stack_id)).all()
-        has_positions = any(pic.stack_position is not None for pic in pics)
-        shift = len(picture_ids)
-        if has_positions and shift:
-            for pic in pics:
-                if pic.id in picture_ids:
-                    continue
-                if pic.stack_position is not None:
-                    pic.stack_position += shift
-                    session.add(pic)
-
-        for idx, pic_id in enumerate(picture_ids):
-            pic = session.get(Picture, pic_id)
-            if pic is None:
-                continue
-            pic.stack_id = stack_id
-            pic.stack_position = idx
-            session.add(pic)
-
-        # Guarantee a contiguous 0-based ordering (and a position-0 leader for
-        # the grid) regardless of any pre-existing NULL/gapped positions.
-        normalize_stack_positions(session, stack_id)
-
-        stack.updated_at = datetime.now(timezone.utc)
-        session.add(stack)
+        place_at_stack_front(session, stack_id, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -1964,8 +1986,9 @@ def _assign_outputs_to_lora_people(
 
     One person: a fresh output has no faces yet, so this is the deferral a
     drop onto a person uses (``Picture.pending_character_id``, which face
-    extraction turns into the largest face it finds, and drops when it finds
-    none). One whose faces are already in takes its largest unassigned one
+    extraction turns into the face where the source picture shows the person,
+    on a same-size edit such as Detail face, else the largest face it finds,
+    and drops when it finds none). One whose faces are already in takes its largest unassigned one
     instead, and never a face that names somebody else.
 
     Several people: which face is whose is a matter of likeness
@@ -2347,16 +2370,7 @@ def _process_comfyui_outputs(
         ):
             coordinator.release_read(candidate)
             return None, None
-
-        class PinnedServer:
-            def __init__(self, original, vault):
-                self._original = original
-                self.vault = vault
-
-            def __getattr__(self, name):
-                return getattr(self._original, name)
-
-        return candidate, PinnedServer(server, candidate.vault)
+        return candidate, PinnedVaultServer(server, candidate.vault)
 
     def emit_failure(
         message: str, stopped: bool = False, code: str | None = None
@@ -2462,7 +2476,7 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_top(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_front(pinned_server, stack_id, new_ids)
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and
@@ -2503,6 +2517,10 @@ def _process_comfyui_outputs(
             # What a locked set kept live, and a saver's own ids, are ordinary
             # pictures: they still get their import event.
             announced = [pid for pid in new_ids if pid not in held_now]
+        if new_ids:
+            # Stacking and holding outputs move stacks and `deleted` with no
+            # event when every output is held.
+            pinned_server.vault.likeness_rankings.clear()
         if announced:
             # In-app ComfyUI generation is UI-initiated, but async: there is no
             # optimistic client-side copy to suppress. Emit `picture_imported`
@@ -2589,7 +2607,9 @@ def _comfyui_abort(base_url: str) -> dict:
     global _queue_cleared
     result = {"interrupted": False, "queue_cleared": False}
     try:
-        resp = requests.post(f"{base_url}/interrupt", timeout=10)
+        resp = requests.post(
+            f"{base_url}/interrupt", timeout=10, allow_redirects=False, proxies=NO_PROXY
+        )
         result["interrupted"] = resp.status_code < 300
         if not result["interrupted"]:
             logger.warning(
@@ -2601,7 +2621,13 @@ def _comfyui_abort(base_url: str) -> dict:
         logger.warning("ComfyUI /interrupt request failed: %s", exc)
 
     try:
-        resp = requests.post(f"{base_url}/queue", json={"clear": True}, timeout=10)
+        resp = requests.post(
+            f"{base_url}/queue",
+            json={"clear": True},
+            timeout=10,
+            allow_redirects=False,
+            proxies=NO_PROXY,
+        )
         result["queue_cleared"] = resp.status_code < 300
         if not result["queue_cleared"]:
             logger.warning(
@@ -2632,7 +2658,9 @@ def comfyui_pixlstash_scripts(base_url: str) -> set[str] | None:
     registry and git installs; ask the node for its version if that ever breaks.
     """
     try:
-        response = requests.get(f"{base_url}/extensions", timeout=5)
+        response = requests.get(
+            f"{base_url}/extensions", timeout=5, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         scripts = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -2663,7 +2691,10 @@ def comfyui_shelf_loader_current(base_url: str) -> bool | None:
     """
     try:
         response = requests.get(
-            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}", timeout=5
+            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}",
+            timeout=5,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
         response.raise_for_status()
         spec = response.json().get(PIXLSTASH_CHECKPOINT_LOADER)
@@ -2786,7 +2817,7 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
         it reports one, ``detail`` the reason when not reachable, written for
         the person who typed the address, ``listens_on_network`` from
         :func:`comfyui_listens_on_network` (None when not known), ``gpu`` and
-        ``vram_mb`` from :func:`_comfyui_device` (None when not known).
+        ``vram_mb`` from :func:`comfyui_device` (None when not known).
 
     Raises:
         ValueError: *url* is not an http(s) URL with a host.
@@ -2844,39 +2875,8 @@ def probe_comfyui(url: str, timeout: float = 2.0) -> dict:
     result["reachable"] = True
     result["version"] = str(version) if version else None
     result["listens_on_network"] = comfyui_listens_on_network(system.get("argv"))
-    result["gpu"], result["vram_mb"] = _comfyui_device(stats.get("devices"))
+    result["gpu"], result["vram_mb"] = comfyui_device(stats.get("devices"))
     return result
-
-
-# ComfyUI names a device "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync":
-# the torch device first, the allocator last.
-_SHARED_MEMORY_DEVICES = {"cpu": "CPU", "mps": "Apple silicon"}
-_DEVICE_NAME_RE = re.compile(r"^(?:\w+:\d+\s+)?(.*?)(?:\s+:\s+\S+)?$")
-_DEVICE_NAME_MAX = 200
-
-
-def _comfyui_device(devices) -> tuple[str | None, int | None]:
-    """The card ComfyUI runs on, from ``/system_stats`` ``devices``.
-
-    ``(name, vram_mb)`` of the first device, the name without the torch device
-    and the allocator; no size for a ComfyUI on the CPU or Apple silicon, whose
-    ``vram_total`` is the machine's RAM; ``(None, None)`` when not listed.
-    """
-    first = devices[0] if isinstance(devices, list) and devices else None
-    if not isinstance(first, dict):
-        return None, None
-    # Both report the machine's RAM as vram_total.
-    if first.get("type") in _SHARED_MEMORY_DEVICES:
-        return _SHARED_MEMORY_DEVICES[first["type"]], None
-    # Capped first: the regex is quadratic on a long run of spaces (CodeQL #137).
-    raw_name = str(first.get("name") or "")[:_DEVICE_NAME_MAX].strip()
-    name = _DEVICE_NAME_RE.match(raw_name).group(1)
-    total = first.get("vram_total")
-    # JSON allows NaN and Infinity, which int() refuses; a size at or below
-    # zero is an error state, not a card.
-    known = isinstance(total, (int, float)) and math.isfinite(total) and total > 0
-    vram_mb = int(total) // (1024 * 1024) if known else None
-    return name or None, vram_mb or None
 
 
 def comfyui_folder_paths(base_url: str):

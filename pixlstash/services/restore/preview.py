@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 
 from pixlstash.database import (
+    _HASH_SKIP_COLS,
     _compute_picture_metadata_hashes,
 )
 from pixlstash.db_models import (
@@ -31,6 +32,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.snapshot_compression import is_compressed
 from pixlstash.utils.sql_chunking import chunked
@@ -622,6 +624,8 @@ class PreviewMixin:
         counted but never fill the resource table, so the cap is spent on the
         rows the user cares about. Only id/path/hash columns are scanned - the
         now-retained embeddings are never pulled into memory for the full set.
+        A live picture with no stored hash is the exception: it is loaded
+        whole, in chunks, to compute one.
 
         Args:
             snap_session: Read session on the (upgraded) snapshot.
@@ -639,11 +643,18 @@ class PreviewMixin:
         ).all()
         snap_ids = {r[0] for r in snap_rows}
 
-        live_rows = self._vault.db.run_immediate_read_task(
-            lambda s: s.exec(select(Picture.id, Picture.metadata_hash)).all()
-        )
-        live_ids = {r[0] for r in live_rows}
-        live_hash = {pid: h for pid, h in live_rows}
+        def _live_hashes(session: Session) -> dict[int, str | None]:
+            hashes = dict(session.exec(select(Picture.id, Picture.metadata_hash)).all())
+            # A NULL stored hash means "not computed yet", and capture computes
+            # such a row for the sidecar: compute it here the same way, so an
+            # untouched picture matches.
+            missing = [pid for pid, h in hashes.items() if h is None]
+            for chunk in chunked(missing):
+                hashes.update(_compute_picture_metadata_hashes(session, chunk))
+            return hashes
+
+        live_hash = self._vault.db.run_immediate_read_task(_live_hashes)
+        live_ids = set(live_hash)
 
         # Snapshot hashes: prefer the complete sidecar (legacy snapshots fall
         # back to the per-row metadata_hash scanned above).
@@ -654,7 +665,9 @@ class PreviewMixin:
                 return sidecar.get(str(pid))
             return scanned_hash
 
-        missing_files = 0
+        roots = (vault_root, *self._vault.reference_folder_roots())
+        mounts = self._vault.reference_folder_mount_points()
+        missing_ids: list[int] = []
         pictures_to_revert = 0
         pictures_unchanged = 0
         pictures_to_recreate = 0
@@ -663,16 +676,17 @@ class PreviewMixin:
 
         for pid, file_path, scanned_hash in snap_rows:
             # File presence - a picture whose file vanished is dropped on
-            # restore, so it counts as a change regardless of its hash.
+            # restore unless a locked set holds it, so it counts as a change
+            # regardless of its hash.
             file_ok = True
             if file_path:
                 try:
                     resolved = ImageUtils.resolve_picture_path(vault_root, file_path)
-                    file_ok = os.path.isfile(resolved)
+                    file_ok = not picture_file_is_gone(resolved, roots, mounts)
                 except Exception:
                     file_ok = False
             if not file_ok:
-                missing_files += 1
+                missing_ids.append(pid)
                 if len(preview.resources) < MAX_RESOURCES:
                     preview.resources.append(
                         ResourcePreview(
@@ -749,6 +763,7 @@ class PreviewMixin:
         # tag diff is visible (e.g. a face-only edit). Bounded to the shown set.
         self._annotate_shown_revert_tags(snap_session, shown_reverts)
 
+        missing_files = len(missing_ids)
         total_changed = (
             pictures_to_revert
             + pictures_to_recreate
@@ -760,19 +775,28 @@ class PreviewMixin:
             preview.warnings.append(
                 f"Showing {shown} of {total_changed} changed resources."
             )
-        if missing_files:
-            preview.warnings.append(
-                f"{missing_files} picture file(s) missing on disk; "
-                "those rows will be removed after restore."
-            )
-
         # Permanent-deletion ledger: surface how many snapshot pictures will be
         # withheld because their content was permanently deleted (these also
         # appear under missing_files when their file is already gone from disk).
         path_shas, pixel_shas = self._load_deleted_file_index()
-        permanently_deleted = len(
-            self._match_deleted_picture_ids(snap_session, path_shas, pixel_shas)
+        deleted_ids = self._match_deleted_picture_ids(
+            snap_session, path_shas, pixel_shas
         )
+        permanently_deleted = len(deleted_ids)
+        if missing_files:
+            kept = len(self._kept_missing_ids(snap_session, missing_ids, deleted_ids))
+            if kept:
+                held = "a locked set holds" if kept == 1 else "locked sets hold"
+                preview.warnings.append(
+                    f"{missing_files} picture file(s) missing on disk; "
+                    f"{missing_files - kept} of those rows will be removed after "
+                    f"restore, and the {kept} that {held} will be kept."
+                )
+            else:
+                preview.warnings.append(
+                    f"{missing_files} picture file(s) missing on disk; "
+                    "those rows will be removed after restore."
+                )
         if permanently_deleted:
             preview.warnings.append(
                 f"{permanently_deleted} picture(s) in this snapshot were "
@@ -863,11 +887,13 @@ class PreviewMixin:
 
             if snap_pic:
                 if snap_pic.file_path:
+                    roots = (vault_root, *self._vault.reference_folder_roots())
+                    mounts = self._vault.reference_folder_mount_points()
                     try:
                         resolved = ImageUtils.resolve_picture_path(
                             vault_root, snap_pic.file_path
                         )
-                        file_ok = os.path.isfile(resolved)
+                        file_ok = not picture_file_is_gone(resolved, roots, mounts)
                     except Exception:
                         file_ok = False
                 if not file_ok:
@@ -987,24 +1013,11 @@ class PreviewMixin:
         if live_pic is None:
             return ["(new)"]
 
-        _SKIP = {
-            "text_embedding",
-            "image_embedding",
-            "id",
-            "file_path",
-            "created_at",
-            # Derived/regenerable scores and internal hash - not user-controlled
-            # metadata, so they should not surface as differences in the preview.
-            "aesthetic_score",
-            "smart_score",
-            "text_score",
-            "ocr_text",
-            "ocr_words",
-            "metadata_hash",
-        }
+        # The metadata hash's skip set, so the preview lists a field as changed
+        # exactly when the hash compare can see it change.
         changed: list[str] = []
         for col in type(snap_pic).model_fields:
-            if col in _SKIP:
+            if col in _HASH_SKIP_COLS:
                 continue
             snap_val = getattr(snap_pic, col, None)
             live_val = getattr(live_pic, col, None)

@@ -63,6 +63,16 @@ class MoveReviewIdsRequest(BaseModel):
     )
 
 
+class SkippedMoveModel(BaseModel):
+    review_id: int = Field(description="The review_id that was not applied in full.")
+    reasons: list[str] = Field(
+        description=(
+            "One sentence for each change that was not made, e.g. 'Person "
+            '"Mira" was not added: no face was found in the picture.\''
+        )
+    )
+
+
 class ApplyMovesResponse(BaseModel):
     applied_picture_ids: list[int] = Field(
         description="Pictures whose assignments actually changed."
@@ -70,9 +80,18 @@ class ApplyMovesResponse(BaseModel):
     skipped_review_ids: list[int] = Field(
         default_factory=list,
         description=(
-            "Rows that had a change to make but it could not be applied - most "
-            "commonly a set or person name that is no longer unique - and were "
-            "cleared from the queue anyway, since they were explicitly acted on."
+            "The review_id of each entry in skipped_moves. A row whose other "
+            "changes were made is also counted in applied_picture_ids."
+        ),
+    )
+    skipped_moves: list[SkippedMoveModel] = Field(
+        default_factory=list,
+        description=(
+            "Rows with a change that could not be made: a set it changes is "
+            "locked, a set or person name is not unique, the picture has no "
+            "face left for the person it adds, the folder names a tag, or the "
+            "picture is in the Scrapheap. They were cleared from the queue "
+            "anyway, since they were explicitly acted on."
         ),
     )
 
@@ -122,14 +141,23 @@ def create_router(server) -> APIRouter:
         )
         applied_ids = result.get("applied_picture_ids") or []
         if applied_ids:
+            origin_client_id = getattr(request.state, "origin_client_id", None)
             server.vault.notify(
                 EventType.CHANGED_PICTURES,
                 {
                     "picture_ids": applied_ids,
-                    "origin_client_id": getattr(
-                        request.state, "origin_client_id", None
-                    ),
+                    "origin_client_id": origin_client_id,
                     "change_kind": "updated",
+                },
+            )
+            # A move can change sets; the cards' set tabs read `set_ids`.
+            server.vault.notify(
+                EventType.CHANGED_PICTURES,
+                {
+                    "picture_ids": applied_ids,
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                    "fields": ["set_ids"],
                 },
             )
         return result

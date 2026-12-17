@@ -127,9 +127,15 @@ export async function getPictureWorkflow(pictureId) {
  * file came from outside this PixlStash instance, and by which route.
  *
  * @param {number|string} pictureId
+ * @param {Object} [options]
+ * @param {boolean} [options.preflight=true]
+ * @param {AbortSignal} [options.signal] - cancels the read when aborted.
  * @returns {Promise<Object>} the response body described above.
  */
-export async function getPictureRecipe(pictureId, { preflight = true } = {}) {
+export async function getPictureRecipe(
+  pictureId,
+  { preflight = true, signal } = {},
+) {
   const url = comfyUrl(`/pictures/${pictureId}/recipe`);
   // `preflight: false` skips the backend's ComfyUI `/object_info` read, so the
   // answer costs one file read and no network. The lightbox's Recipe tab asks
@@ -137,10 +143,11 @@ export async function getPictureRecipe(pictureId, { preflight = true } = {}) {
   // keeps the pre-flight, because it is about to run the thing and needs to
   // know whether it can. The default call passes no config at all, so it stays
   // exactly the request it has always been.
+  const config = {};
+  if (!preflight) config.params = { preflight: false };
+  if (signal) config.signal = signal;
   return unwrap(
-    preflight
-      ? apiClient.get(url)
-      : apiClient.get(url, { params: { preflight: false } }),
+    Object.keys(config).length ? apiClient.get(url, config) : apiClient.get(url),
   );
 }
 

@@ -43,6 +43,7 @@ vi.mock("../../utils/apiClient", () => ({
 }));
 
 import CharacterEditor from "../editors/CharacterEditor.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const vuetify = createVuetify({
   components: vuetifyComponents,
@@ -146,7 +147,7 @@ describe("Escape ownership while the person dialog is open", () => {
 
     // Verbatim Lightbox.onCreatePersonKeydownCapture.
     guard = (e) => {
-      if (!createPersonOpen.value || e.key !== "Escape") return;
+      if (!createPersonOpen.value || e.key !== "Escape" || isImeKey(e)) return;
       e.stopImmediatePropagation();
       e.preventDefault();
       createPersonOpen.value = false;

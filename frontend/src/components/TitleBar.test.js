@@ -83,6 +83,8 @@ import { useLibrariesStore } from "../stores/useLibrariesStore";
 import { useModelShelfStore } from "../stores/useModelShelfStore";
 import { useFolderMappingStore } from "../stores/useFolderMappingStore";
 import { useSidebarStore } from "../stores/useSidebarStore";
+import { useProjectStore } from "../stores/useProjectStore";
+import { useLightboxWindowStore } from "../stores/useLightboxWindowStore";
 import { isReadOnly } from "../utils/apiClient";
 import TitleBar from "./TitleBar.vue";
 import Tooltip from "./widgets/Tooltip.vue";
@@ -124,7 +126,9 @@ function makeRouter() {
       { path: "/", name: "all-pictures", component: page },
       { path: "/set/:id", name: "set", component: page },
       { path: "/scrapheap", name: "scrapheap", component: page },
+      { path: "/project/:id", name: "project", component: page },
       { path: "/workflows", name: "workflows", component: page },
+      { path: "/studio", name: "studio", component: page },
       { path: "/models", name: "models", component: page },
       { path: "/models/runs", name: "models-runs", component: page },
     ],
@@ -211,6 +215,7 @@ describe("the workspace switch", () => {
       "A",
       "A",
       "A",
+      "A",
     ]);
   });
 
@@ -218,15 +223,62 @@ describe("the workspace switch", () => {
     const wrapper = await mountBar("/");
     expect(segments(wrapper).map((el) => el.attributes("href"))).toEqual([
       "/",
+      "/studio",
       "/workflows",
       "/models",
     ]);
+  });
+
+  // The Studio is the fourth tab, after Media (#2819), and the project is one
+  // choice across the two.
+  it("takes Media's project into the Studio", async () => {
+    const projectStore = useProjectStore();
+    projectStore.projectViewMode = "project";
+    projectStore.selectedProjectId = 7;
+    const wrapper = await mountBar("/project/7");
+    expect(segment(wrapper, "Studio").attributes("href")).toBe("/studio?project=7");
+  });
+
+  it("keeps a share token on Media's front page for the Studio's project", async () => {
+    const wrapper = await mountBar("/set/3?token=example-share");
+    const projectStore = useProjectStore();
+    projectStore.projectViewMode = "project";
+    projectStore.selectedProjectId = 7;
+    await flushPromises();
+    expect(segment(wrapper, "Media").attributes("href")).toBe(
+      "/project/7?token=example-share",
+    );
+  });
+
+  it("goes back to Media in the project picked in the Studio", async () => {
+    // Media was left on the library; the Studio then picked project 7.
+    const wrapper = await mountBar("/set/3");
+    await router.push("/studio?project=7&section=props");
+    const projectStore = useProjectStore();
+    projectStore.projectViewMode = "project";
+    projectStore.selectedProjectId = 7;
+    await flushPromises();
+    expect(segment(wrapper, "Studio").attributes("aria-current")).toBe("page");
+    expect(segment(wrapper, "Media").attributes("href")).toBe("/project/7");
+    // Not in a project is Media's own spelling of it.
+    projectStore.selectedProjectId = null;
+    await flushPromises();
+    expect(segment(wrapper, "Media").attributes("href")).toBe("/?project=none");
+    // And Any project goes back to where Media was left.
+    projectStore.projectViewMode = "global";
+    await flushPromises();
+    expect(segment(wrapper, "Media").attributes("href")).toBe("/set/3");
+    // The Studio keeps its section when it is left and come back to.
+    await segment(wrapper, "Media").trigger("click");
+    await flushPromises();
+    expect(segment(wrapper, "Studio").attributes("href")).toBe("/studio?section=props");
   });
 
   it.each([
     ["/set/3", "Media"],
     ["/scrapheap", "Media"],
     ["/workflows", "Workflows"],
+    ["/studio", "Studio"],
     ["/models", "Models"],
     // The shelf's second route is still the Models workspace.
     ["/models/runs", "Models"],
@@ -370,6 +422,7 @@ describe("a read-only session", () => {
     const owner = await mountBar("/set/3?token=example-share");
     expect(segments(owner).map((el) => el.attributes("href"))).toEqual([
       "/set/3?token=example-share",
+      "/studio?token=example-share",
       "/workflows?token=example-share",
       "/models?token=example-share",
     ]);
@@ -507,20 +560,84 @@ describe("the library picker", () => {
 });
 
 describe("the tasks pill", () => {
-  it("counts what is running, with the amber dot only while something is", async () => {
+  it("counts what is running, with an amber glyph only while something is", async () => {
     const wrapper = await mountBar("/");
     const pill = wrapper.find('[data-testid="titlebar-tasks"]');
     expect(pill.text()).toContain("Tasks");
-    expect(pill.find(".ttp-dot").exists()).toBe(false);
+    expect(pill.find('[data-testid="titlebar-tasks-graph"]').exists()).toBe(
+      true,
+    );
+    expect(pill.classes()).not.toContain("ttp-pill--busy");
+    const pulsing = () =>
+      pill.classes().filter((c) => c.startsWith("ttp-pill--pulse"));
+    expect(pulsing()).toEqual([]);
 
     tasks.activeCount = 3;
     tasks.hasActiveTasks = true;
     await flushPromises();
     expect(pill.text()).toContain("3 tasks");
-    expect(pill.find(".ttp-dot").exists()).toBe(true);
-    expect(pill.attributes("aria-label")).toBe(
-      "3 active tasks. Open the task list",
+    expect(pill.classes()).toContain("ttp-pill--busy");
+    // The count changed, so the glyph pulses once.
+    expect(pulsing()).toEqual(["ttp-pill--pulse-a"]);
+    // A change mid-pulse swaps the keyframes, which restarts it.
+    tasks.activeCount = 4;
+    await flushPromises();
+    expect(pulsing()).toEqual(["ttp-pill--pulse-b"]);
+    // Another animation inside the button does not end the pulse.
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), { animationName: "fade" }),
     );
+    await flushPromises();
+    expect(pulsing()).toEqual(["ttp-pill--pulse-b"]);
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), {
+        animationName: "ttp-glyph-land-b-1a2b3c",
+      }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual([]);
+    expect(pill.attributes("aria-label")).toBe(
+      "4 active tasks. Open the task list",
+    );
+  });
+
+  it("draws the task load of the last minute as its glyph", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const wrapper = await mountBar("/");
+      const line = () =>
+        wrapper
+          .find('[data-testid="titlebar-tasks-graph"] .ttp-graph-line')
+          .attributes("d");
+      const heights = () =>
+        line()
+          .split(" L")
+          .map((point) => Number(point.split(" ")[1]));
+      // Idle: a flat line along the bottom.
+      expect(new Set(heights())).toEqual(new Set([15]));
+
+      // The newest point is the live count, at once; four tasks reach the top
+      // of the scale, which never drops below four.
+      tasks.activeCount = 4;
+      await flushPromises();
+      expect(heights().at(-1)).toBe(1);
+      expect(heights().at(-2)).toBe(15);
+
+      // Each sample moves the history one step left.
+      vi.advanceTimersByTime(2000);
+      tasks.activeCount = 2;
+      await flushPromises();
+      expect(heights().slice(-3)).toEqual([15, 1, 8]);
+
+      // A peak above four rescales the graph to it.
+      vi.advanceTimersByTime(2000);
+      tasks.activeCount = 8;
+      await flushPromises();
+      expect(heights().slice(-4)).toEqual([15, 8, 11.5, 1]);
+    } finally {
+      tasks.activeCount = 0;
+      vi.useRealTimers();
+    }
   });
 
   it("holds today's task list", async () => {
@@ -539,6 +656,40 @@ describe("the tasks pill", () => {
     useSidebarStore().tasksPillRequest += 1;
     await flushPromises();
     expect(pill().classes()).toContain("bar-btn--open");
+  });
+});
+
+describe("the Lightbox on display 2", () => {
+  it("flashes its glyph each time this window changes what display 2 shows", async () => {
+    const lightboxWindow = useLightboxWindowStore();
+    lightboxWindow.detached = true;
+    lightboxWindow.live = true;
+    const wrapper = await mountBar("/");
+    const pill = wrapper.find('[data-testid="titlebar-display2"]');
+    const pulsing = () =>
+      pill.classes().filter((c) => c.startsWith("titlebar-display2--pulse"));
+    expect(pulsing()).toEqual([]);
+
+    lightboxWindow.showCount += 1;
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-a"]);
+    // A change mid-pulse swaps the keyframes, which restarts it.
+    lightboxWindow.showCount += 1;
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-b"]);
+    // Another animation inside the button does not end the pulse.
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), { animationName: "fade" }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual(["titlebar-display2--pulse-b"]);
+    pill.element.dispatchEvent(
+      Object.assign(new Event("animationend"), {
+        animationName: "titlebar-display2-land-b-1a2b3c",
+      }),
+    );
+    await flushPromises();
+    expect(pulsing()).toEqual([]);
   });
 });
 

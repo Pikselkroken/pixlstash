@@ -1,12 +1,13 @@
 import math
-import sys
 import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources import cuda_checkpoint
 from pixlstash.task_runner import TaskCancelledError
+from pixlstash.utils.model_utils import loaded_module
 
 if TYPE_CHECKING:
     from pixlstash.tasks.task_type import TaskType
@@ -40,9 +41,15 @@ class WorkPlanner:
     MIN_INTERVAL_S = 0.05
     MAX_INTERVAL_S = 10.0
     BACKOFF_FACTOR = 1.8
-    # How long stop() waits for the loop thread, and how long start() waits for
-    # a previous thread that is still winding down.
+    # How long stop() waits for the loop thread, and how long start() waits
+    # for a previous thread that is still winding down.
     STOP_JOIN_TIMEOUT_S = 5.0
+    # How long detach_finders() waits for a find_task() of a finder it
+    # removes, or the submit() of a task one found. Longer than the join,
+    # because submit() can wait out a model load: TagTask.on_queued() waits
+    # for the tagger, which waits for the engine's model lock while another
+    # task loads the captioner. That took 15-20 s on a CPU CI runner (#3802).
+    DETACH_WAIT_S = 60.0
 
     @staticmethod
     def work_finders(
@@ -52,6 +59,10 @@ class WorkPlanner:
         path_mapper=None,
         notifier=None,
         revoke_share_links=None,
+        reference_folder_roots=None,
+        reference_folder_mount_points=None,
+        *,
+        library_picture_path,
     ):
         from pixlstash.tasks import TaskType
         from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
@@ -100,7 +111,11 @@ class WorkPlanner:
         from pixlstash.tasks.missing_thumbnail_finder import MissingThumbnailFinder
         from pixlstash.tasks.missing_pixel_sha_finder import MissingPixelShaFinder
         from pixlstash.tasks.missing_orientation_finder import MissingOrientationFinder
+        from pixlstash.tasks.missing_colour_shares_finder import (
+            MissingColourSharesFinder,
+        )
         from pixlstash.tasks.dedup_scan_finder import DedupScanFinder
+        from pixlstash.tasks.missing_drawn_face_finder import MissingDrawnFaceFinder
         from pixlstash.tasks.missing_stack_cohesion_finder import (
             MissingStackCohesionFinder,
         )
@@ -122,6 +137,10 @@ class WorkPlanner:
                 engine_getter=engine_getter,
             ),
             TaskType.FACE_MODEL_REFRESH: MissingFaceModelRefreshFinder(
+                database=database,
+                engine_getter=engine_getter,
+            ),
+            TaskType.DRAWN_FACES: MissingDrawnFaceFinder(
                 database=database,
                 engine_getter=engine_getter,
             ),
@@ -172,6 +191,8 @@ class WorkPlanner:
                 database=database,
                 is_ready=reference_folder_scan_finder.root_scan_complete,
                 revoke_removed=revoke_share_links,
+                reference_folder_roots=reference_folder_roots,
+                reference_folder_mount_points=reference_folder_mount_points,
             ),
             TaskType.SNAPSHOT_IDENTITY_SCRUB: MissingSnapshotIdentityScrubFinder(
                 database=database,
@@ -190,12 +211,16 @@ class WorkPlanner:
             ),
             TaskType.THUMBNAIL_GENERATION: MissingThumbnailFinder(
                 database=database,
+                resolve_source=library_picture_path,
                 notifier=notifier,
             ),
             TaskType.PIXEL_SHA: MissingPixelShaFinder(
                 database=database,
             ),
             TaskType.ORIENTATION: MissingOrientationFinder(
+                database=database,
+            ),
+            TaskType.COLOUR_SHARES: MissingColourSharesFinder(
                 database=database,
             ),
             TaskType.DEDUP_SCAN: DedupScanFinder(
@@ -265,6 +290,11 @@ class WorkPlanner:
         # folder-structure read and a VRAM lease making room hold it at once.
         self._holds: dict[str, float] = {}
         self._lock = threading.Lock()
+        # Names of the finders whose find_task() is running, or whose task is
+        # on its way to submit(). detach_finders() waits for its finders to
+        # leave it.
+        self._finding: list[str] = []
+        self._finding_done = threading.Condition(self._lock)
         # Serialises start()/stop() so a restart cannot interleave with a
         # shutdown that is still joining the outgoing thread.
         self._lifecycle_lock = threading.RLock()
@@ -330,10 +360,21 @@ class WorkPlanner:
         so a finder that `depends_on()` one of them is not blocked for ever
         waiting for a report that will never come again.
 
+        It returns once no `find_task()` of theirs is running and no task they
+        found is on its way to `submit()`. A task that a `find_task()` running
+        at the detach returns is handed back to its finder rather than
+        submitted, and a cycle under way gives them no further turn. Tasks
+        already submitted, including one the detach waited for, are left alone.
+
         The `_finder_name_by_task_type` entry is deliberately kept: it is how
         `depends_on()` resolves a TaskType to the name `_finder_exhausted` is
         keyed by. Popping it made the exhausted flag written below unreachable,
         so the dependent finder blocked for ever anyway.
+
+        Raises:
+            RuntimeError: A `find_task()` of theirs, or the `submit()` of a
+                task one of them found, is still running `DETACH_WAIT_S`
+                later. The finders stay detached.
         """
         removed = set()
         with self._lock:
@@ -349,6 +390,19 @@ class WorkPlanner:
                 self._pass_stats.pop(name, None)
                 removed.add(name)
             self._finder_order_idx = 0
+            # A cycle under way may be in one of their find_task() calls, which
+            # could read what the caller changes once this returns.
+            if not self._finding_done.wait_for(
+                lambda: not removed.intersection(self._finding),
+                timeout=self.DETACH_WAIT_S,
+            ):
+                searching = ", ".join(sorted(removed.intersection(self._finding)))
+                raise RuntimeError(
+                    f"WorkPlanner detached {searching}, but its find_task(), "
+                    "or the submit() of a task it found, is still running "
+                    f"{self.DETACH_WAIT_S}s later. A finder or the task "
+                    "runner is blocked."
+                )
         return removed
 
     def registered_finder_names(self) -> set:
@@ -507,7 +561,10 @@ class WorkPlanner:
                 )
             except _PlannerStopping:
                 return submitted_any
-            except Exception:
+            except (Exception, SystemExit):
+                # SystemExit too: a finder that asks a plugin for something
+                # (a tag plugin's batch size) runs it on this thread, and a
+                # plugin's sys.exit() would end the planner without a log line.
                 # A finder that raises must cost only its own turn. Catching
                 # this around the whole cycle instead abandoned the rest of the
                 # sweep, and _finder_order_idx advances only on a successful
@@ -561,10 +618,17 @@ class WorkPlanner:
         while True:
             with self._lock:
                 inflight_count = int(self._inflight_by_finder.get(finder_name, 0))
-            if inflight_count >= max_inflight:
-                break
-
-            task = finder.find_task()
+                # The cycle walks a snapshot, which still holds a finder that
+                # detach_finders() has since removed.
+                if inflight_count >= max_inflight or finder not in self._task_finders:
+                    break
+                self._finding.append(finder_name)
+            try:
+                task = finder.find_task()
+            finally:
+                with self._lock:
+                    self._finding.remove(finder_name)
+                    self._finding_done.notify_all()
             if task is None:
                 with self._lock:
                     self._finder_exhausted[finder_name] = True
@@ -587,33 +651,47 @@ class WorkPlanner:
 
             task_id = getattr(task, "id", None)
             with self._lock:
-                current_inflight = int(self._inflight_by_finder.get(finder_name, 0))
-                self._inflight_by_finder[finder_name] = current_inflight + 1
-                self._finder_exhausted[finder_name] = False
-                # Armed *before* submit, because a runner that completes the
-                # task synchronously calls back before submit() returns and the
-                # flag has to be visible by then. Captured so the failure path
-                # can put it back: see the rollback below.
-                previous_all_done_pending = self._all_done_pending.get(
-                    finder_name, False
-                )
-                self._all_done_pending[finder_name] = True
-                if finder_name not in self._pass_stats:
-                    self._pass_stats[finder_name] = _PassStats(
-                        started_at=time.perf_counter()
+                # detach_finders() may have removed the finder while
+                # find_task() ran. It returns once that call ends, and its
+                # caller may then cancel the queue. Checked under the lock
+                # that guards the writes below, so no detach lands between.
+                detached = finder not in self._task_finders
+                if not detached:
+                    # Until submit() returns, so a detach from here on waits
+                    # for the task to be queued, where its caller's cancel
+                    # reaches it.
+                    self._finding.append(finder_name)
+                    current_inflight = int(self._inflight_by_finder.get(finder_name, 0))
+                    self._inflight_by_finder[finder_name] = current_inflight + 1
+                    self._finder_exhausted[finder_name] = False
+                    # Armed *before* submit, because a runner that completes the
+                    # task synchronously calls back before submit() returns and the
+                    # flag has to be visible by then. Captured so the failure path
+                    # can put it back: see the rollback below.
+                    previous_all_done_pending = self._all_done_pending.get(
+                        finder_name, False
                     )
-                stalled_since = self._stalled_since.pop(finder_name, None)
-            if stalled_since is not None:
-                logger.warning(
-                    "[PIPELINE_STALL] %s refilled after %.2fs",
-                    finder_name,
-                    time.perf_counter() - stalled_since,
-                )
-            with self._lock:
-                if task_id:
-                    self._finder_by_task_id[task_id] = finder_name
-
+                    self._all_done_pending[finder_name] = True
+                    if finder_name not in self._pass_stats:
+                        self._pass_stats[finder_name] = _PassStats(
+                            started_at=time.perf_counter()
+                        )
+                    stalled_since = self._stalled_since.pop(finder_name, None)
+            if detached:
+                self._release_unsubmitted(finder, task, "its finder was detached")
+                break
+            # Everything from here runs inside the ``try``, so the ``finally``
+            # takes the name back out of ``_finding`` whatever raises.
             try:
+                if stalled_since is not None:
+                    logger.warning(
+                        "[PIPELINE_STALL] %s refilled after %.2fs",
+                        finder_name,
+                        time.perf_counter() - stalled_since,
+                    )
+                with self._lock:
+                    if task_id:
+                        self._finder_by_task_id[task_id] = finder_name
                 submitted_task_id = self._task_runner.submit(task)
             except Exception as submit_exc:
                 with self._lock:
@@ -643,6 +721,10 @@ class WorkPlanner:
                 if self._stop.is_set():
                     raise _PlannerStopping from submit_exc
                 raise
+            finally:
+                with self._lock:
+                    self._finding.remove(finder_name)
+                    self._finding_done.notify_all()
 
             if submitted_task_id and submitted_task_id != task_id:
                 with self._lock:
@@ -693,7 +775,7 @@ class WorkPlanner:
             active = list(self._pass_stats.values())
         if not active or self._gpu_util_unavailable:
             return
-        torch = sys.modules.get("torch")
+        torch = loaded_module("torch")
         if torch is None:
             # Not sticky: torch arrives with the first model load, and a burst
             # that started before it simply has fewer samples.
@@ -718,7 +800,14 @@ class WorkPlanner:
                     "device (any other accelerator is unaffected and still used)"
                 )
                 return
-            utilization = float(torch.cuda.utilization())
+            # torch reads NVML itself, which blocks until the training run
+            # ends while the CUDA context is suspended: no sample then.
+            if not cuda_checkpoint.enter_device_call():
+                return
+            try:
+                utilization = float(torch.cuda.utilization())
+            finally:
+                cuda_checkpoint.leave_device_call()
         except Exception as exc:
             # ModuleNotFoundError when pynvml is not installed, or an NVML
             # error; either way the fraction is reported as n/a for the run.

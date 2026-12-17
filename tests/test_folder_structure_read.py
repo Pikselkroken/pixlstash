@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -55,6 +57,7 @@ from pixlstash.services.folder_structure_service import (
 from pixlstash.utils.library_layout import Facet, _match_key
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 from tests.authz_guard import assert_real_route, no_spa_fallback  # noqa: F401
+from tests.utils import named_pipe
 from tests.utils import ensure_share_target
 
 API = "/api/v1"
@@ -254,6 +257,55 @@ def test_our_own_thumbnails_are_not_counted_or_sampled():
     assert _rows(result, 2)["Trip"]["direct_picture_count"] == 2
 
 
+def test_a_read_of_the_library_leaves_out_the_renders_cached_there():
+    """The picture route caches `<stem>_oriented-v2<ext>` beside a picture in
+    the library's own folder, and the import there skips it. In a reference
+    folder a file with that name is the owner's, and the scan indexes it."""
+    with _tree({"": [], "shoot": [*_CAPTIONED, "a_oriented-v2.jpg"]}) as root:
+        library = FolderStructureRead(root, in_library=True).run()
+        reference = FolderStructureRead(root).run()
+
+    assert library["picture_count"] == 3
+    proposal = _rows(library, 2)["shoot"]["proposal"]
+    assert _signal(proposal, "sidecars")["pictures"] == 3, "nor sampled"
+    assert reference["picture_count"] == 4
+
+
+def test_a_read_of_the_library_counts_a_render_name_with_no_picture_beside_it():
+    """`a_oriented.jpg` beside `a.jpg` is a render; `beach_oriented.jpg`
+    with no `beach.jpg` is the owner's."""
+    spec = {"": [], "shoot": [*_CAPTIONED, "a_oriented.jpg", "beach_oriented.jpg"]}
+    with _tree(spec) as root:
+        library = FolderStructureRead(root, in_library=True).run()
+
+    assert library["picture_count"] == 4
+
+
+def test_an_owners_file_taken_for_a_render_is_logged(caplog):
+    """`beach_oriented.jpg` beside `beach.jpg` may be the owner's own pair.
+    It is left out like a render, and the log says which file and why."""
+    spec = {"": [], "shoot": [*_CAPTIONED, "beach.jpg", "beach_oriented.jpg"]}
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.utils.media_files"):
+        with _tree(spec) as root:
+            library = FolderStructureRead(root, in_library=True).run()
+
+    assert library["picture_count"] == 4
+    [record] = [r for r in caplog.records if "beach_oriented.jpg" in r.getMessage()]
+    assert "beach.jpg" in record.getMessage().replace("beach_oriented.jpg", "")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_is_not_sampled():
+    """Opening a named pipe to read waits for a writer, so sampling one named
+    like a picture would hold the read."""
+    pictures = [f"{i}.jpg" for i in range(MIN_FACE_SAMPLE)]
+    with _tree({"": [], "Shoot": pictures}) as root:
+        with named_pipe(os.path.join(root, "Shoot", "pipe.jpg")) as freed:
+            FolderStructureRead(root).run()
+
+    assert freed == [], "the read opened the named pipe"
+
+
 def test_a_row_never_carries_an_absolute_path():
     """The rows are for a screen. Publishing one must not publish a home dir."""
     with _tree({"": [], "a": ["x.jpg"]}) as root:
@@ -407,6 +459,25 @@ def test_a_caption_file_is_paired_with_the_longest_picture_stem():
         result = FolderStructureRead(root).run()
 
     assert sorted(row["suffix"] for row in result["captions"]) == [".txt", "_tags.txt"]
+
+
+def test_a_caption_linked_out_of_the_folder_is_not_sniffed():
+    """A caption file that is a link to a file outside the folder being read
+    shows nothing of that file, neither a convention nor a sample; a link
+    that stays inside the folder is still read."""
+    with _tree({"": ["a.jpg", "b.jpg"], "notes": ["b.txt"]}) as root:
+        secret = os.path.join(os.path.dirname(root), "secret.txt")
+        with open(secret, "w", encoding="utf-8") as fh:
+            fh.write("test-hunter2 is the password\n")
+        os.symlink(secret, os.path.join(root, "a_caption.txt"))
+        os.symlink(
+            os.path.join(root, "notes", "b.txt"), os.path.join(root, "b_tags.txt")
+        )
+        result = FolderStructureRead(root).run()
+
+    rows = {row["suffix"]: row for row in result["captions"]}
+    assert set(rows) == {"_tags.txt"}
+    assert rows["_tags.txt"]["sample"] == "a caption"
 
 
 # ===========================================================================
@@ -814,20 +885,21 @@ def test_a_relative_path_is_refused_before_anything_is_walked(owner_env):
     assert r.status_code == 400, r.text
 
 
-def _relocate_to(owner, env, value):
-    """Relocate a real reference folder: a missing one 404s before the path."""
-    source = os.path.join(env["tmp"], "relocate-source")
-    os.makedirs(source, exist_ok=True)
-    created = owner.post(f"{API}/reference-folders", json={"folder": source})
-    assert created.status_code in {200, 201}, created.text
-    folder_id = created.json()["id"]
-    try:
-        return owner.post(
-            f"{API}/reference-folders/{folder_id}/relocate",
-            json={"destination_folder": value},
-        )
-    finally:
-        owner.delete(f"{API}/reference-folders/{folder_id}")
+def _on_a_reference_folder(send):
+    """A request on a real reference folder: a missing one 404s before the path."""
+
+    def request(owner, env, value):
+        source = os.path.join(env["tmp"], "reference-source")
+        os.makedirs(source, exist_ok=True)
+        created = owner.post(f"{API}/reference-folders", json={"folder": source})
+        assert created.status_code in {200, 201}, created.text
+        folder_url = f"{API}/reference-folders/{created.json()['id']}"
+        try:
+            return send(owner, folder_url, value)
+        finally:
+            owner.delete(folder_url)
+
+    return request
 
 
 _NUL_PATH_REQUESTS = {
@@ -843,7 +915,20 @@ _NUL_PATH_REQUESTS = {
     "export/folder": lambda o, e, v: o.post(
         f"{API}/pictures/export/folder", params={"destination": v}
     ),
-    "reference-folders/relocate": _relocate_to,
+    "reference-folders/relocate": _on_a_reference_folder(
+        lambda o, url, v: o.post(f"{url}/relocate", json={"destination_folder": v})
+    ),
+    "reference-folders/update": _on_a_reference_folder(
+        lambda o, url, v: o.patch(url, json={"folder": v})
+    ),
+    "reference-folders/metadata/import": _on_a_reference_folder(
+        lambda o, url, v: o.post(
+            f"{url}/metadata/import", json={"scope_path": v, "types": ["tags"]}
+        )
+    ),
+    "reference-folders/open": _on_a_reference_folder(
+        lambda o, url, v: o.post(f"{url}/open", params={"subpath": v})
+    ),
     "folder-structure/commit": lambda o, e, v: o.post(
         f"{API}/folder-structure/commit",
         json={"read_result": {"root": {"path": v}, "picture_count": 0}},
@@ -887,6 +972,36 @@ def test_a_read_completes_and_reports_its_result(owner_env):
     # in CI where the face one may not.
     shoot = _rows(body["result"], 2)["shoot"]
     assert shoot["proposal"]["kind"] == "set"
+
+
+def test_a_read_whose_worker_cannot_start_does_not_block_the_next(
+    owner_env, monkeypatch
+):
+    from pixlstash.routes import folder_structure as folder_routes
+
+    class _Unstartable:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "unstartable-read")
+    _make_tree(root, {"": ["a.jpg"]})
+    monkeypatch.setattr(
+        folder_routes, "threading", SimpleNamespace(Thread=_Unstartable)
+    )
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        owner.post(_READ, json={"path": root})
+    task_id = owner_env["server"].folder_structure_read["task_id"]
+    status = owner.get(_STATUS, params={"task_id": task_id})
+    assert status.json()["status"] == "failed", status.json()
+
+    monkeypatch.undo()
+    retried = owner.post(_READ, json={"path": root})
+    assert retried.status_code == 200, retried.text
+    _drain(owner, retried.json()["task_id"])
 
 
 def test_the_read_holds_the_planner_per_batch_and_releases_it(owner_env, monkeypatch):

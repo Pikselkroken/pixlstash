@@ -4,6 +4,7 @@
 // so somebody who has learnt one knows the others.
 
 import { nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { isImeKey } from "../utils/keyboard";
 
 /**
  * @param {() => boolean} isOpen - the v-menu keeps its content mounted, so a
@@ -68,7 +69,10 @@ export function useCascadeMenu(isOpen, focusIn) {
   }
 
   // Left arrow inside a submenu returns to its row, unless it is moving a caret
-  // (in a field it goes back only from the start of the text) or a select. Bound
+  // (in a field it goes back only from the start of the text), a select, a
+  // slider's thumb (Filters › Colour's amount) or a date field's day, month
+  // and year (Filters › Date), or an input method is composing: that Left is
+  // the composition's. Bound
   // in the capture phase so a radio group's own arrow handling never sees it
   // and changes the pick instead.
   function onLeft(event) {
@@ -76,7 +80,10 @@ export function useCascadeMenu(isOpen, focusIn) {
     const field = target?.tagName === "INPUT" ? target : null;
     if (
       !sub.value ||
+      isImeKey(event) ||
       target?.tagName === "SELECT" ||
+      field?.type === "range" ||
+      field?.type === "date" ||
       (field && (field.selectionStart || field.selectionEnd))
     ) {
       return;

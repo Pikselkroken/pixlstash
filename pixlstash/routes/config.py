@@ -1,6 +1,3 @@
-import os
-import sys
-import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -25,8 +22,9 @@ from pixlstash.db_models.tag import (
     DEFAULT_SMART_SCORE_PENALIZED_TAG_WEIGHT,
 )
 from pixlstash.pixl_logging import get_logger
-from pixlstash.routes._helpers import require_hub
+from pixlstash.routes._helpers import read_json_object, require_hub
 from pixlstash.routes.model_folders import register_comfyui_model_folders
+from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.path_utils import LibraryRootsUnavailable
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import (
@@ -37,7 +35,7 @@ from pixlstash.services import (
     scrapheap_service,
     workflow_ghost_service,
 )
-from pixlstash.services import run_log, tag_preferences, vram_history
+from pixlstash.services import display_preferences, run_log, vram_history
 from pixlstash.services.comfyui_service import live_runs
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
@@ -105,7 +103,7 @@ def create_router(server) -> APIRouter:
             server.hub, getattr(user, "id", None)
         )
         # A table of its own in the hub too.
-        payload["tag_chip_size"] = tag_preferences.read(
+        payload["font_size"] = display_preferences.read(
             server.hub, getattr(user, "id", None)
         )
         return payload
@@ -119,22 +117,6 @@ def create_router(server) -> APIRouter:
 
     def _ensure_secure_when_required(request: Request):
         server.auth.ensure_secure_when_required(request)
-
-    def _open_in_os(path: str) -> bool:
-        if not path or not os.path.exists(path):
-            return False
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(path)
-                return True
-            if sys.platform == "darwin":
-                subprocess.run(["open", path], check=False)
-                return True
-            subprocess.run(["xdg-open", path], check=False)
-            return True
-        except Exception as exc:
-            logger.warning("Failed to open path %s: %s", path, exc)
-            return False
 
     class ChangePasswordRequest(BaseModel):
         current_password: Optional[str] = None
@@ -150,6 +132,11 @@ def create_router(server) -> APIRouter:
         expires_at: Optional[datetime] = None
         include_attachments: bool = False
         watermark: bool = True
+        # A new share link sends pictures without their metadata unless the
+        # owner unticks it (#3143). Left out, it is on for a READ token tied
+        # to a resource (a share link) and off for any other, such as an AI
+        # agent's read-only key. Kept only on a READ token.
+        strip_metadata: Optional[bool] = None
 
     # ── Response models ───────────────────────────────────────────────────────
     # All response models use extra="allow" so that no field is ever silently
@@ -189,6 +176,13 @@ def create_router(server) -> APIRouter:
         show_format: Optional[bool] = None
         show_resolution: Optional[bool] = None
         show_problem_icon: Optional[bool] = None
+        show_set_tabs: Optional[bool] = Field(
+            default=None,
+            description=(
+                "When true, each grid card shows the picture's sets as "
+                "coloured tabs on its right edge."
+            ),
+        )
         compact_mode: Optional[bool] = None
         sidebar_docked: Optional[bool] = None
         sidebar_pinned: Optional[bool] = Field(
@@ -304,6 +298,21 @@ def create_router(server) -> APIRouter:
                 '"card": bool}. Null resets it.'
             ),
         )
+        guide_welcome_seen: Optional[str] = Field(
+            default=None,
+            description=(
+                "The newest New in 2.x headline the Guide's welcome was shown "
+                "for. Blank or null resets it, so the welcome shows again."
+            ),
+        )
+        stack_cover_order: Optional[list[str]] = Field(
+            default=None,
+            description=(
+                "The order a new stack is sorted in, so its first picture is "
+                "the cover: favourite, stars, smart_score, resolution and "
+                "newest or oldest, once each. Null resets it to the default."
+            ),
+        )
         embed_watermark: Optional[bool] = None
         keep_workflow_on_export: Optional[bool] = Field(
             default=None,
@@ -316,8 +325,8 @@ def create_router(server) -> APIRouter:
         smart_score_penalised_tags: Optional[dict] = None
         hidden_tags: Optional[list] = None
         tagger_settings: Optional[dict] = None
-        tag_chip_size: Optional[str] = Field(
-            default=None, description="`compact`, `comfortable` or `large`."
+        font_size: Optional[str] = Field(
+            default=None, description="`small`, `medium` or `large`."
         )
 
     class PenalisedTagsResponse(BaseModel):
@@ -354,6 +363,7 @@ def create_router(server) -> APIRouter:
         expires_at: Optional[datetime] = None
         include_attachments: bool
         watermark: bool
+        strip_metadata: bool = False
 
     class TokenListItemResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -369,6 +379,7 @@ def create_router(server) -> APIRouter:
         last_used_at: Optional[datetime] = None
         include_attachments: bool
         watermark: bool
+        strip_metadata: bool = False
         all_libraries: bool = False
         # Bound to one client address (the ComfyUI link key).
         source_bound: bool = False
@@ -385,6 +396,7 @@ def create_router(server) -> APIRouter:
         status: str
         id: int
         watermark: bool
+        strip_metadata: bool = False
 
     class WatermarkUploadResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -632,12 +644,8 @@ def create_router(server) -> APIRouter:
 
         start_time = time.time()
         logger.debug(f"[TIMING] PATCH /users/me/config called at {start_time:.3f}")
-        patch_data = await request.json()
-        refused = [
-            key
-            for key in AI_TOOLKIT_CONFIG_KEYS
-            if isinstance(patch_data, dict) and key in patch_data
-        ]
+        patch_data = await read_json_object(request)
+        refused = [key for key in AI_TOOLKIT_CONFIG_KEYS if key in patch_data]
         if refused:
             raise HTTPException(
                 status_code=422,
@@ -646,24 +654,20 @@ def create_router(server) -> APIRouter:
                     "checkout and its Python with PUT /api/v1/training/ai-toolkit/config."
                 ),
             )
-        auto_exclusive = (
-            patch_data.pop("auto_exclusive_after_oom", None)
-            if isinstance(patch_data, dict)
-            else None
-        )
+        auto_exclusive = patch_data.pop("auto_exclusive_after_oom", None)
         if auto_exclusive is not None and not isinstance(auto_exclusive, bool):
             raise HTTPException(
                 status_code=400, detail="auto_exclusive_after_oom must be true or false"
             )
-        chip_size = None
-        if isinstance(patch_data, dict) and tag_preferences.CONFIG_KEY in patch_data:
+        font_size = None
+        if display_preferences.CONFIG_KEY in patch_data:
             # Its own hub table, not the user row. Checked here, before any
             # write, and stored only once the user row has been saved, so a
             # PATCH refused for any value saves none of them.
-            require_hub(server, "No hub is attached to keep the chip size in.")
+            require_hub(server, "No hub is attached to keep the font size in.")
             try:
-                chip_size = tag_preferences.validate(
-                    patch_data.pop(tag_preferences.CONFIG_KEY)
+                font_size = display_preferences.validate(
+                    patch_data.pop(display_preferences.CONFIG_KEY)
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -703,7 +707,7 @@ def create_router(server) -> APIRouter:
             if user is None:
                 raise HTTPException(status_code=404, detail="User not found")
 
-            if isinstance(patch_data, dict) and "comfyui_url" in patch_data:
+            if "comfyui_url" in patch_data:
                 _refuse_orphaning_a_link(user, patch_data["comfyui_url"])
             old_penalised_tags = _resolved_penalised_tags(
                 user.smart_score_penalised_tags
@@ -821,8 +825,12 @@ def create_router(server) -> APIRouter:
             # After the commit, so the ping goes out with consent persisted
             # and the cohort classification above already on disk.
             server.send_telemetry_ping_after_opt_in()
-        if chip_size is not None:
-            tag_preferences.write(server.hub, user_id, chip_size)
+        # Written only when it differs, so an unchanged size is not an update.
+        font_size_changed = font_size is not None and font_size != (
+            display_preferences.read(server.hub, user_id)
+        )
+        if font_size_changed:
+            display_preferences.write(server.hub, user_id, font_size)
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
         # reload these settings.
@@ -915,7 +923,7 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or chip_size is not None
+        updated = updated or font_size_changed
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"
@@ -962,6 +970,7 @@ def create_router(server) -> APIRouter:
             expires_at=payload.expires_at,
             include_attachments=payload.include_attachments,
             watermark=payload.watermark,
+            strip_metadata=payload.strip_metadata,
         )
 
     @router.get(
@@ -983,16 +992,25 @@ def create_router(server) -> APIRouter:
         return server.auth.delete_token(request, token_id)
 
     class UpdateTokenRequest(BaseModel):
-        watermark: bool
+        watermark: Optional[bool] = None
+        strip_metadata: Optional[bool] = None
 
     @router.patch(
         "/users/me/token/{token_id}",
         summary="Update API token",
         response_model=PatchTokenResponse,
-        description="Updates mutable fields on a personal access token (currently: watermark).",
+        description=(
+            "Updates mutable fields on a personal access token: `watermark` and "
+            "`strip_metadata`. A field left out keeps its value."
+        ),
     )
     def patch_me_token(token_id: int, payload: UpdateTokenRequest, request: Request):
-        return server.auth.update_token(request, token_id, watermark=payload.watermark)
+        return server.auth.update_token(
+            request,
+            token_id,
+            watermark=payload.watermark,
+            strip_metadata=payload.strip_metadata,
+        )
 
     class TokenLibrariesRequest(BaseModel):
         all_libraries: bool
@@ -1679,7 +1697,7 @@ def create_router(server) -> APIRouter:
     def open_server_config(request: Request):
         _ensure_secure_when_required(request)
         config_path = getattr(server, "_server_config_path", None)
-        opened = _open_in_os(config_path)
+        opened = open_in_file_manager(config_path)
         return {"status": "success" if opened else "failed"}
 
     return router

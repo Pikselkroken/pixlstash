@@ -35,6 +35,8 @@ class User(SQLModel, table=True):
     show_format: Optional[bool] = Field(default=True)
     show_resolution: Optional[bool] = Field(default=True)
     show_problem_icon: Optional[bool] = Field(default=True)
+    # A picture's sets as coloured tabs on its grid card (#3320).
+    show_set_tabs: Optional[bool] = Field(default=True)
     show_stacks: Optional[bool] = Field(default=True)
     compact_mode: Optional[bool] = Field(default=True)
     # Sidebar width preference: False = full sidebar, True = narrow icon dock.
@@ -102,6 +104,12 @@ class User(SQLModel, table=True):
     # nothing to show. The frontend writes it when it finds the upgrade.
     last_seen_version: Optional[str] = Field(default=None)
     whats_changed: Optional[str] = Field(default=None)
+    # The default order a new stack is sorted in (#3318): a JSON list of the
+    # signals in stacking.DEFAULT_STACK_COVER_ORDER. NULL reads as that default.
+    stack_cover_order: Optional[str] = Field(default=None)
+    # The Guide's welcome (#2825): the newest "New in 2.x" headline id the
+    # owner was welcomed with; NULL means the welcome has never been shown.
+    guide_welcome_seen: Optional[str] = Field(default=None)
     watermark_image: Optional[bytes] = Field(
         default=None,
         sa_column=Column(LargeBinary, nullable=True),

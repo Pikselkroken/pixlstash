@@ -32,7 +32,9 @@
           placeholder="Filter models by name…"
           label="Filter models by name"
           @update:model-value="(name) => store.setFilters({ name })"
-          @keydown.down.prevent="rowRefs[rowOrder[0]]?.focus()"
+          @keydown.down.prevent="
+            !isImeKey($event) && rowRefs[rowOrder[0]]?.focus()
+          "
         />
       </div>
 
@@ -254,6 +256,7 @@ import { BASE_MODEL_UNASSIGNED } from "../../api/modelShelf";
 import { useCascadeMenu } from "../../composables/useCascadeMenu";
 import { adapterKindLabel, capabilityLabel } from "../../utils/modelShelf";
 import { useModelShelfStore } from "../../stores/useModelShelfStore";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   // The v-menu keeps its content mounted, so a closed menu says so here and

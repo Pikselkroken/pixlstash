@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 
@@ -43,9 +43,9 @@ vi.mock("../../api/taggers", () => ({
 
 import BehaviourSection from "./BehaviourSection.vue";
 
-function mountPane(stubOverrides = {}) {
+function mountPane(stubOverrides = {}, props = { open: true }) {
   return mount(BehaviourSection, {
-    props: { open: true },
+    props,
     global: {
       stubs: {
         "v-dialog": {
@@ -371,5 +371,81 @@ describe("the PixlStash tagger's settings sit in the pane", () => {
     await nextTick();
 
     expect(form(w).props("modelValue")).toEqual({ threshold_offset: 0.3 });
+  });
+});
+
+// Each loaded-state tick makes the server rescan every tagger's model cache,
+// so a tick reads only while somebody can see the result: this is the shown
+// tab and the page is visible.
+describe("the loaded-state poll reads only while the pane can be seen", () => {
+  let pageState;
+  let visibilitySpy;
+  let wrapper;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    pageState = "visible";
+    visibilitySpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => pageState);
+  });
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+    visibilitySpy.mockRestore();
+    vi.useRealTimers();
+  });
+
+  async function openPane(props) {
+    const { listTaggers } = await import("../../api/taggers");
+    wrapper = mountPane({}, { open: true, ...props });
+    await vi.advanceTimersByTimeAsync(0);
+    return listTaggers;
+  }
+
+  it("reads every five seconds on its own tab", async () => {
+    const listTaggers = await openPane({ active: true });
+    // The open-time read of the full list.
+    expect(listTaggers).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listTaggers).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not read while another tab is shown", async () => {
+    const listTaggers = await openPane({ active: false });
+    expect(listTaggers).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(listTaggers).toHaveBeenCalledTimes(1);
+
+    // Coming back to the tab reads at once, then on the next tick.
+    await wrapper.setProps({ active: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listTaggers).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listTaggers).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not read while the page is hidden", async () => {
+    const listTaggers = await openPane({ active: true });
+
+    pageState = "hidden";
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(listTaggers).toHaveBeenCalledTimes(1);
+
+    pageState = "visible";
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listTaggers).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops when the dialog closes", async () => {
+    const listTaggers = await openPane({ active: true });
+
+    // `active` stays true here, so only `open` can stop it.
+    await wrapper.setProps({ open: false });
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(listTaggers).toHaveBeenCalledTimes(1);
   });
 });

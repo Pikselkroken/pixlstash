@@ -1,5 +1,6 @@
 import os
 import shutil
+import time
 import uuid
 
 from fastapi import (
@@ -14,9 +15,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select
 from typing import Literal, Optional
 
-from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture import Picture, SortMechanism
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
+from pixlstash.utils.query.predicate_filter import (
+    PredicateFilter,
+    inbox_character_id,
+    is_truthy_flag,
+)
+from pixlstash.utils.service.export_utils import EXPORT_OPTION_PARAMS
+from pixlstash.utils.service.filter_helpers import normalize_set_mode
 from pixlstash.utils.service.share_copies import (
     make_share_copies,
     share_copies_root,
@@ -29,19 +38,16 @@ from pixlstash.utils.reference_folder_validator import (
 )
 from pixlstash.utils.sql_chunking import chunked
 
+from ._helpers import _face_cluster_ids
+from ._listing import select_pictures_for_listing
+
 
 logger = get_logger(__name__)
 
-
-class _PinnedVaultServer:
-    """Delegate machine-global state while fixing export work to one vault."""
-
-    def __init__(self, server, vault):
-        self._server = server
-        self.vault = vault
-
-    def __getattr__(self, name):
-        return getattr(self._server, name)
+# An export that ended this long ago and was never collected (a ZIP not
+# downloaded, a folder export's status not read, any failed one) is dropped
+# with its files when the next export starts. The app downloads at once.
+_UNCLAIMED_EXPORT_TTL_S = 3600
 
 
 class ExportStartResponse(BaseModel):
@@ -103,6 +109,67 @@ class ShareCopiesResponse(BaseModel):
 
 
 def register_routes(router, server):
+    def export_principal(request: Request) -> Optional[tuple[str, ...]]:
+        """Who an export started by *request* belongs to.
+
+        ``("owner",)`` for the owner (a cookie session or an unscoped ``ALL``
+        token); ``("token", public_id)`` for a scoped token, keyed on the
+        public id because the integer id is reissued after a deletion. ``None``
+        when a scoped request names no token, which then owns nothing.
+        """
+        if server.auth.is_unscoped_owner_request(request):
+            return ("owner",)
+        public_id = getattr(request.state, "token_public_id", None)
+        if public_id is None:
+            logger.warning(
+                "Scoped export request %s %s carries no token public id",
+                request.method,
+                request.url.path,
+            )
+            return None
+        return ("token", public_id)
+
+    def require_export_principal(request: Request) -> tuple[str, ...]:
+        """The principal a new export records, refusing a request with none.
+
+        An export recorded without a starter could never be polled or
+        downloaded by anybody, its creator included, so its archive would sit
+        on disk until a library switch discarded it. Refuse it up front.
+        """
+        principal = export_principal(request)
+        if principal is None:
+            raise HTTPException(
+                status_code=403,
+                detail="This credential cannot start an export",
+            )
+        return principal
+
+    def owned_export(request: Request, task_id: str) -> Optional[dict]:
+        """The export *task_id* when *request* started it, else ``None``.
+
+        Unknown, from another library or generation, or started by another
+        credential all read the same, so a refusal says nothing about whether
+        the id exists.
+        """
+        task = server.export_tasks.get(task_id)
+        lease = request.state.library_lease
+        if (
+            not task
+            or task.get("library_uuid") != lease.library_uuid
+            or task.get("generation") != lease.generation
+        ):
+            return None
+        principal = export_principal(request)
+        if principal is None or task.get("principal") != principal:
+            logger.warning(
+                "Refused export %s... to %s: started by %s",
+                task_id[:8],
+                principal,
+                task.get("principal"),
+            )
+            return None
+        return task
+
     def discard_export(task_id: str, task: dict) -> None:
         current = server.export_tasks.get(task_id)
         if current is task:
@@ -120,6 +187,77 @@ def register_routes(router, server):
                 shutil.rmtree(private_dir)
         except OSError as exc:
             logger.warning("Could not remove completed export %s: %s", private_dir, exc)
+
+    def run_export(task: dict, generate, *args) -> None:
+        try:
+            generate(*args)
+        finally:
+            task["ended_epoch_ms"] = int(time.time() * 1000)
+
+    def refuse_a_malformed_filter(request: Request) -> None:
+        """Refuse a filter the export task would fail on, before it starts.
+
+        The task reads the filter too late to answer. It reads only_deleted
+        on every export. The PredicateFilter, set_mode, sort, descending,
+        shared_only, apply_tag_filter, face_cluster and reference_character_id
+        are the listing's, read when the export names no ``id``. A ``query``
+        export reads the PredicateFilter, set_mode, sort, descending and
+        face_cluster through the search; the rest are checked as for the
+        listing, all but reference_character_id. The keys that may reach
+        ``Picture.find`` are the listing's, and the task lists only when the
+        export names no ``query`` either.
+        """
+        params = request.query_params
+        is_truthy_flag(params.get("only_deleted"))
+        if params.getlist("id"):
+            return
+        PredicateFilter.from_query_params(request)
+        normalize_set_mode(params.get("set_mode"))
+        for flag in ("descending", "shared_only", "apply_tag_filter"):
+            is_truthy_flag(params.get(flag))
+        _face_cluster_ids(
+            server,
+            request,
+            inbox_character_id(params.get("inbox"), params.get("character_id")),
+            params.get("face_cluster"),
+            params.get("face_cluster_threshold"),
+        )
+        sort = params.get("sort")
+        if sort:
+            try:
+                mechanism = SortMechanism.from_string(sort)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if (
+                mechanism.key == SortMechanism.Keys.CHARACTER_LIKENESS
+                and not params.get("query")
+                and not params.get("reference_character_id")
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id is required for CHARACTER_LIKENESS sort",
+                )
+        if params.get("query"):
+            return
+        # The listing's own key check, on the request as the task lists it.
+        select_pictures_for_listing(
+            server=server,
+            request=request,
+            sort=None,
+            descending=True,
+            offset=0,
+            limit=0,
+            metadata_fields=[],
+            exclude_query_params=EXPORT_OPTION_PARAMS,
+            check_only=True,
+        )
+
+    def discard_unclaimed_exports() -> None:
+        cutoff_ms = int((time.time() - _UNCLAIMED_EXPORT_TTL_S) * 1000)
+        for task_id, task in list(server.export_tasks.items()):
+            ended_ms = task.get("ended_epoch_ms")
+            if ended_ms is not None and ended_ms <= cutoff_ms:
+                discard_export(task_id, task)
 
     @router.get(
         "/pictures/export",
@@ -155,6 +293,9 @@ def register_routes(router, server):
             ),
         ),
     ):
+        principal = require_export_principal(request)
+        refuse_a_malformed_filter(request)
+        discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
         server.export_tasks[task_id] = {
@@ -165,6 +306,7 @@ def register_routes(router, server):
             "filename": None,
             "library_uuid": lease.library_uuid,
             "generation": lease.generation,
+            "principal": principal,
         }
 
         from pixlstash.utils.service.export_utils import (
@@ -187,8 +329,10 @@ def register_routes(router, server):
             "include_stack_members": include_stack_members,
         }
         background_tasks.add_task(
+            run_export,
+            server.export_tasks[task_id],
             PictureServiceUtils.generate_zip,
-            _PinnedVaultServer(server, lease.vault),
+            PinnedVaultServer(server, lease.vault),
             request,
             task_id,
             server.export_tasks,
@@ -303,6 +447,9 @@ def register_routes(router, server):
                 detail="Destination folder is not empty. Choose or create an empty folder.",
             )
 
+        principal = require_export_principal(request)
+        refuse_a_malformed_filter(request)
+        discard_unclaimed_exports()
         task_id = str(uuid.uuid4())
         lease = request.state.library_lease
         server.export_tasks[task_id] = {
@@ -312,6 +459,7 @@ def register_routes(router, server):
             "mode": "folder",
             "library_uuid": lease.library_uuid,
             "generation": lease.generation,
+            "principal": principal,
         }
 
         from pixlstash.utils.service.export_utils import (
@@ -334,8 +482,10 @@ def register_routes(router, server):
             "include_stack_members": include_stack_members,
         }
         background_tasks.add_task(
+            run_export,
+            server.export_tasks[task_id],
             PictureServiceUtils.generate_folder_export,
-            _PinnedVaultServer(server, lease.vault),
+            PinnedVaultServer(server, lease.vault),
             request,
             task_id,
             server.export_tasks,
@@ -411,6 +561,7 @@ def register_routes(router, server):
             [found[i] for i in ids if i in found],
             vault.image_root,
             root,
+            resolve_source=vault.library_picture_path,
             keep_generation_data=payload.keep_generation_data,
             max_long_edge=payload.max_long_edge,
             watermark_bytes=watermark_bytes,
@@ -426,17 +577,17 @@ def register_routes(router, server):
     @router.get(
         "/pictures/export/status",
         summary="Get export job status",
-        description="Returns current progress for an export task id, including completion state and download URL when ready.",
+        description=(
+            "Returns current progress for an export task id, including "
+            "completion state and download URL when ready. Only the credential "
+            "that started the export is answered; any other gets the 404 an "
+            "unknown task id gets."
+        ),
         response_model=ExportStatusResponse,
     )
     def export_status(request: Request, task_id: str):
-        task = server.export_tasks.get(task_id)
-        lease = request.state.library_lease
-        if (
-            not task
-            or task.get("library_uuid") != lease.library_uuid
-            or task.get("generation") != lease.generation
-        ):
+        task = owned_export(request, task_id)
+        if task is None:
             raise HTTPException(status_code=404, detail="Task not found")
 
         total = task.get("total") or 0
@@ -476,19 +627,17 @@ def register_routes(router, server):
     @router.get(
         "/pictures/export/download/{task_id}",
         summary="Download completed export",
-        description="Downloads the generated export file for a completed task id.",
+        description=(
+            "Downloads the generated export file for a completed task id. Only "
+            "the credential that started the export may download it; any other "
+            "gets the 404 an unknown task id gets."
+        ),
         response_class=FileResponse,
         responses={200: {"content": {"application/zip": {}}}},
     )
     def download_export(request: Request, task_id: str):
-        task = server.export_tasks.get(task_id)
-        lease = request.state.library_lease
-        if (
-            not task
-            or task["status"] != "completed"
-            or task.get("library_uuid") != lease.library_uuid
-            or task.get("generation") != lease.generation
-        ):
+        task = owned_export(request, task_id)
+        if task is None or task["status"] != "completed":
             raise HTTPException(status_code=404, detail="File not ready")
 
         filename = task.get("filename") or os.path.basename(task["file_path"])

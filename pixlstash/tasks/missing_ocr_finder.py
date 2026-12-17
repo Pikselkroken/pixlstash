@@ -57,7 +57,11 @@ class MissingOcrFinder(SimpleMissingFinder, BaseDeferringFinder):
         return OcrTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
-        pictures = OcrTask.find_unread_pictures(session, limit + len(self._deferred))
+        pictures = OcrTask.find_unread_pictures(
+            session,
+            limit + len(self._deferred),
+            self._db.unprocessable_images.active_suppressed_ids(),
+        )
         return [pic for pic in pictures if pic.id not in self._deferred]
 
     def _create_task(self, pictures: list):

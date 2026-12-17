@@ -8,6 +8,7 @@ would otherwise discover only when restoring.
 
 import json
 import os
+from pathlib import Path
 import sqlite3
 import tarfile
 
@@ -106,7 +107,7 @@ class TestWhatIsInTheArchive:
         self, registry, library, tmp_path, caplog
     ):
         """A loose-mode sidecar is warned about; the backup still runs."""
-        open(os.path.join(library.path, "vault.db-wal"), "wb").write(b"junk")
+        Path(os.path.join(library.path, "vault.db-wal")).write_bytes(b"junk")
         os.chmod(os.path.join(library.path, "vault.db-wal"), 0o666)
         destination = tmp_path / "out.tar.zst"
 
@@ -400,11 +401,11 @@ class TestConsistencyAndSafety:
 
     def test_backing_up_does_not_modify_the_library(self, registry, library, tmp_path):
         vault = os.path.join(library.path, "vault.db")
-        before = open(vault, "rb").read()
+        before = Path(vault).read_bytes()
 
         create_backup(library, str(tmp_path / "out.tar.zst"), registry.hub_path)
 
-        assert open(vault, "rb").read() == before
+        assert Path(vault).read_bytes() == before
 
     def test_the_archive_is_owner_readable_only(self, registry, library, tmp_path):
         """It contains the hub, so it contains the password and token hashes."""
@@ -529,6 +530,8 @@ class TestOrphanedFiles:
         # Not pictures, so never counted: our own thumbnail and cache files.
         with open(os.path.join(folder, "0_thumb.webp"), "wb") as handle:
             handle.write(b"thumb")
+        with open(os.path.join(folder, "0_oriented-v2.png"), "wb") as handle:
+            handle.write(b"render")
         os.makedirs(os.path.join(folder, "tmp"), exist_ok=True)
         with open(os.path.join(folder, "tmp", "cache.png"), "wb") as handle:
             handle.write(b"cache")
@@ -546,6 +549,7 @@ class TestOrphanedFiles:
         assert result.orphans_included
         archive = read_archive(result.path)
         assert "images/stray.png" in archive
+        assert "images/0_oriented-v2.png" in archive, "with the renders"
         manifest = json.loads(archive["manifest.json"])
         assert manifest["orphan_count"] == 1 and manifest["orphans_included"]
 
@@ -570,6 +574,7 @@ class TestOrphanedFiles:
         assert result.orphan_count == 1 and not result.orphans_included
         archive = read_archive(result.path)
         assert "images/stray.png" not in archive
+        assert "images/0_oriented-v2.png" not in archive, "nor the renders"
         assert "images/0.png" in archive, "catalogued pictures are untouched"
         assert not json.loads(archive["manifest.json"])["orphans_included"]
 
@@ -587,6 +592,32 @@ class TestOrphanedFiles:
             ask_orphans=never,
         )
         assert "images/stray.png" not in read_archive(result.path)
+
+    def test_a_no_leaves_out_the_renders_when_there_are_no_orphans(
+        self, registry, library, tmp_path
+    ):
+        """A render goes where the orphans go, though it is not counted as one;
+        a catalogued picture with a render's name is the owner's and stays."""
+        for name in ("0_oriented-v2.png", "1_oriented-v2.png"):
+            with open(os.path.join(library.path, name), "wb") as handle:
+                handle.write(b"render")
+        conn = sqlite3.connect(os.path.join(library.path, "vault.db"))
+        conn.execute("INSERT INTO picture (file_path) VALUES ('1_oriented-v2.png')")
+        conn.commit()
+        conn.close()
+
+        result = create_backup(
+            library,
+            str(tmp_path / "out.tar.zst"),
+            registry.hub_path,
+            include_orphans=False,
+        )
+
+        assert result.orphan_count == 0 and not result.orphans_included
+        archive = read_archive(result.path)
+        assert "images/0_oriented-v2.png" not in archive
+        assert "images/1_oriented-v2.png" in archive, "a catalogued picture stays"
+        assert not json.loads(archive["manifest.json"])["orphans_included"]
 
     def test_a_clean_library_asks_nothing(self, registry, library, tmp_path):
         def never(message):
@@ -625,6 +656,10 @@ class TestOrphanedFiles:
             in captured.err
         )
         assert "NOT included" in captured.err
+        assert (
+            "1 file(s) named like a picture's cached render are NOT in the archive"
+            in captured.err
+        )
         assert "images/stray.png" not in read_archive(str(tmp_path / "out.tar.zst"))
 
 

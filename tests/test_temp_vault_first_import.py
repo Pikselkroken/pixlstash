@@ -22,6 +22,7 @@ from pixlstash.hub.registry import (
     TEMP_VAULT_FILENAME,
     VAULT_FILENAME,
     LibraryRegistry,
+    remove_library_made_entries,
 )
 from pixlstash.services.library_switch_service import (
     LibrarySwitchError,
@@ -210,6 +211,208 @@ class TestTheStartupSweep:
 
         assert sorted(p.name for p in folder.iterdir()) == ["beach.jpg"]
         assert registry.by_uuid(library.uuid) is None
+
+    def test_an_unfinished_row_naming_someone_elses_folder_deletes_nothing(
+        self, registry, tmp_path
+    ):
+        """A row a restored archive carried in: no temporary database is in its
+        folder, so the folder is not one this import made, and nothing in it is
+        removed - the folders, the WAL and the pictures alike."""
+        folder = tmp_path / "someone-elses"
+        folder.mkdir()
+        (folder / "beach.jpg").write_bytes(b"a picture")
+        library = registry.create(str(folder), "Holiday", pending_import=True)
+        os.remove(folder / TEMP_VAULT_FILENAME)
+        owned_names = ("snapshots", "tmp", ".staging", THUMBNAIL_DIR_NAME)
+        for name in owned_names:
+            (folder / name).mkdir()
+        # The WAL the sweep would delete for this row: named for the temporary
+        # database, which is what a pending row's vault_filename is.
+        (folder / f"{TEMP_VAULT_FILENAME}-wal").write_bytes(b"wal")
+
+        _sweep_unfinished_imports(registry)
+
+        for name in owned_names:
+            assert (folder / name).is_dir(), name
+        assert (folder / f"{TEMP_VAULT_FILENAME}-wal").read_bytes() == b"wal"
+        assert (folder / "beach.jpg").is_file()
+        assert registry.by_uuid(library.uuid) is None, "the row is still dropped"
+
+    def test_the_cleanup_refuses_a_folder_without_the_temporary_database(
+        self, registry, tmp_path
+    ):
+        """The chokepoint, called directly: the temporary database is the proof."""
+        folder = tmp_path / "no-database-here"
+        folder.mkdir()
+        library = registry.create(str(folder), "Holiday", pending_import=True)
+        os.remove(folder / TEMP_VAULT_FILENAME)
+        (folder / "tmp").mkdir()
+
+        remove_library_made_entries(library)
+
+        assert (folder / "tmp").is_dir()
+
+    def test_a_restore_registers_only_the_restored_library(self, registry, tmp_path):
+        """A restore takes only the restored library's own registration. An
+        archived row for another folder - here one holding a vault.db, which the
+        sweep would mark finished - never reaches the live hub, so the sweep has
+        nothing to act on in that folder."""
+        from pixlstash.hub.db import HubDatabase as _Hub
+        from pixlstash.hub.registry import LibraryRegistry as _Registry
+        from pixlstash.services.library_restore_service import _point_hub_at
+
+        archive_path = str(tmp_path / "archive-hub.db")
+        archive_hub = _Hub(archive_path)
+        archive = _Registry(archive_hub)
+        restored_dir = tmp_path / "restored"
+        restored_dir.mkdir()
+        restored = archive.create(str(restored_dir), "Restored")
+        foreign_dir = tmp_path / "foreign"
+        foreign_dir.mkdir()
+        archive.create(str(foreign_dir), "Foreign", pending_import=True)
+        os.replace(foreign_dir / TEMP_VAULT_FILENAME, foreign_dir / VAULT_FILENAME)
+        (foreign_dir / "snapshots").mkdir()
+        archive_hub.close()
+
+        _point_hub_at(
+            archive_path,
+            SimpleNamespace(
+                library_uuid=restored.uuid,
+                library_folder=str(restored_dir),
+                config_dir=str(tmp_path / "no-live-hub-here"),
+            ),
+        )
+        live = _Registry(_Hub(archive_path))
+        assert [
+            library.uuid for library in live.list_libraries(include_detached=True)
+        ] == [restored.uuid], "the foreign registration is not carried over"
+        assert live.by_uuid(restored.uuid).is_active
+
+        _sweep_unfinished_imports(live)
+
+        assert (foreign_dir / VAULT_FILENAME).is_file()
+        assert (foreign_dir / "snapshots").is_dir()
+
+    def test_a_restore_keeps_the_live_registrations_it_does_not_replace(
+        self, registry, tmp_path
+    ):
+        """The live hub holds two libraries. Restoring a third from an archive
+        leaves both exactly as they were, adds nothing from the archive beyond the
+        restored library, and makes the restored one the active one."""
+        from pixlstash.hub.db import HubDatabase as _Hub
+        from pixlstash.hub.registry import LibraryRegistry as _Registry
+        from pixlstash.services.library_restore_service import _point_hub_at
+
+        live_a = registry.create(str(tmp_path / "live-a"), "Alpha")
+        live_b = registry.create(str(tmp_path / "live-b"), "Beta")
+        before = {
+            lib.uuid: (lib.name, lib.path, lib.attached, lib.notes)
+            for lib in (live_a, live_b)
+        }
+
+        archive_path = str(tmp_path / "archive-hub.db")
+        archive_hub = _Hub(archive_path)
+        archive = _Registry(archive_hub)
+        restored_dir = tmp_path / "restored"
+        restored_dir.mkdir()
+        restored = archive.create(str(restored_dir), "Restored")
+        foreign_dir = tmp_path / "foreign"
+        foreign_dir.mkdir()
+        foreign = archive.create(str(foreign_dir), "Foreign")
+        archive_hub.close()
+
+        _point_hub_at(
+            archive_path,
+            SimpleNamespace(
+                library_uuid=restored.uuid,
+                library_folder=str(restored_dir),
+                config_dir=str(tmp_path),
+            ),
+        )
+
+        live = _Registry(_Hub(archive_path))
+        libraries = {
+            lib.uuid: lib for lib in live.list_libraries(include_detached=True)
+        }
+        assert set(libraries) == {restored.uuid, *before}, (
+            "only the restored one is added"
+        )
+        for uuid, (name, path, attached, notes) in before.items():
+            kept = libraries[uuid]
+            assert (kept.name, kept.path, kept.attached, kept.notes) == (
+                name,
+                path,
+                attached,
+                notes,
+            ), "a live registration is unchanged"
+            assert not kept.is_active
+        assert libraries[restored.uuid].is_active
+        assert foreign.uuid not in libraries, "no archive row beyond the restored one"
+
+    def test_a_raw_sqlite_error_while_staging_the_hub_is_a_restore_error(
+        self, tmp_path, monkeypatch
+    ):
+        """A raw database error inside the staged write must reach the caller as
+        RestoreError, which is what makes perform_restore withdraw the folder it
+        published. Injected here: the carry-over raises sqlite3.OperationalError."""
+        import sqlite3
+
+        from pixlstash.hub.db import HubDatabase as _Hub
+        from pixlstash.hub.registry import LibraryRegistry as _Registry
+        from pixlstash.services import library_restore_service as restore_module
+        from pixlstash.services.library_restore_service import RestoreError
+
+        archive_path = str(tmp_path / "archive-hub.db")
+        archive_hub = _Hub(archive_path)
+        restored_dir = tmp_path / "restored"
+        restored_dir.mkdir()
+        restored = _Registry(archive_hub).create(str(restored_dir), "Restored")
+        archive_hub.close()
+
+        def _broken(*args, **kwargs):
+            raise sqlite3.OperationalError("injected write failure")
+
+        monkeypatch.setattr(restore_module, "_carry_live_registrations", _broken)
+        with pytest.raises(RestoreError, match="could not be written"):
+            restore_module._point_hub_at(
+                archive_path,
+                SimpleNamespace(
+                    library_uuid=restored.uuid,
+                    library_folder=str(restored_dir),
+                    config_dir=str(tmp_path / "no-live-hub-here"),
+                ),
+            )
+
+    def test_a_restore_refuses_a_name_a_live_library_already_has(
+        self, registry, tmp_path
+    ):
+        """Refused before anything is installed: the restored library cannot take
+        a name a live registration already carries."""
+        from pixlstash.hub.db import HubDatabase as _Hub
+        from pixlstash.hub.registry import LibraryRegistry as _Registry
+        from pixlstash.services.library_restore_service import (
+            RestoreError,
+            _point_hub_at,
+        )
+
+        registry.create(str(tmp_path / "live-clash"), "Restored")
+        archive_path = str(tmp_path / "archive-hub.db")
+        archive_hub = _Hub(archive_path)
+        archive = _Registry(archive_hub)
+        restored_dir = tmp_path / "restored"
+        restored_dir.mkdir()
+        restored = archive.create(str(restored_dir), "Restored")
+        archive_hub.close()
+
+        with pytest.raises(RestoreError, match="already registered"):
+            _point_hub_at(
+                archive_path,
+                SimpleNamespace(
+                    library_uuid=restored.uuid,
+                    library_folder=str(restored_dir),
+                    config_dir=str(tmp_path),
+                ),
+            )
 
     def test_a_previous_librarys_folders_survive_the_sweep(self, registry, tmp_path):
         folder = tmp_path / "restored"

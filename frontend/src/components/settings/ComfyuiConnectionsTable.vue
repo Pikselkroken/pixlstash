@@ -30,6 +30,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import Segmented from "../widgets/Segmented.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   // `GET /comfyui/connections`' `connections` and `current`.
@@ -427,7 +428,7 @@ function onMenuKey(event, row) {
                   v-if="editing?.id === row.id && editing.kind === 'name'"
                   class="cct-edit"
                   @submit.prevent="saveName(row)"
-                  @keydown.esc.stop.prevent="cancelEdit"
+                  @keydown.esc.stop.prevent="!isImeKey($event) && cancelEdit()"
                 >
                   <AppInput
                     v-model="nameField"
@@ -617,7 +618,7 @@ function onMenuKey(event, row) {
                   class="cct-address"
                   data-testid="comfyui-edit-address"
                   @submit.prevent="saveAddress(row)"
-                  @keydown.esc.stop.prevent="cancelEdit"
+                  @keydown.esc.stop.prevent="!isImeKey($event) && cancelEdit()"
                 >
                   <div class="cct-fields">
                     <Segmented v-model="scheme" :options="SCHEME_OPTIONS" aria-label="Scheme" />

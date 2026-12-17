@@ -1,4 +1,6 @@
 import subprocess
+import sys
+import types
 
 import pytest
 
@@ -66,3 +68,35 @@ def test_the_settable_ceiling_falls_back_without_a_card(monkeypatch):
 
     monkeypatch.setattr(subprocess, "check_output", missing)
     assert system_utils.max_vram_budget_gb() == system_utils.MAX_VRAM_BUDGET_GB
+
+
+def test_a_windows_volume_label_that_fills_its_buffer_is_read(monkeypatch):
+    """GetVolumeInformationW takes the label buffer's size in characters and
+    may fill that many, so the size passed must fit the buffer."""
+
+    def get_volume_information(root, buffer, size, *rest):
+        buffer.value = "L" * (size - 1)
+        return 1
+
+    api = types.SimpleNamespace(GetVolumeInformationW=get_volume_information)
+    monkeypatch.setattr(system_utils, "win32", lambda: api)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert system_utils.volume_label("D:") == "L" * 260
+
+
+def test_a_windows_drive_type_is_read_through_the_shared_binding(monkeypatch):
+    """GetDriveTypeW goes through the one ctypes binding, asked about the
+    drive's root."""
+    asked = []
+
+    def get_drive_type(root):
+        asked.append(root)
+        return 2
+
+    api = types.SimpleNamespace(GetDriveTypeW=get_drive_type)
+    monkeypatch.setattr(system_utils, "win32", lambda: api)
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert system_utils.device_kind("E:") == system_utils.DEVICE_KIND_REMOVABLE
+    assert asked == ["E:\\"]

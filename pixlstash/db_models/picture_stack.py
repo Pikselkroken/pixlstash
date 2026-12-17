@@ -1,14 +1,15 @@
 from datetime import datetime, timezone
 from typing import List, Optional, TYPE_CHECKING
 
-from sqlmodel import Field, Relationship, SQLModel
+from sqlmodel import Field, Relationship
+from .library import LibraryScoped
 
 
 if TYPE_CHECKING:
     from pixlstash.db_models.picture import Picture
 
 
-class PictureStack(SQLModel, table=True):
+class PictureStack(LibraryScoped, table=True):
     """
     Database model for the picturestack table.
     A stack is a collection of related pictures.

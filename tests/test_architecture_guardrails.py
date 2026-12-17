@@ -141,6 +141,7 @@ def test_services_no_direct_db_calls():
     # Add a new such file here WITH a justification; remove each file from this
     # set once it is migrated to accept a Session.
     _direct_db_call_service_allowlist = {
+        "pixlstash/services/studio_db.py",  # thin wrapper: runs the Studio routes' units of work (each takes a session) on the vault's db
         "pixlstash/services/config_service.py",  # vault-injection pattern
         # vault-injection pattern; a watcher-thread orchestrator with one read
         # (the edit's original) beside an import that is import_derived_outputs'
@@ -164,6 +165,7 @@ def test_services_no_direct_db_calls():
         "pixlstash/services/search_query_service.py",  # vault-injection pattern; DB queries for search endpoints
         "pixlstash/services/share_service.py",  # vault-injection pattern
         "pixlstash/services/character_sheet.py",  # vault-injection pattern; thin wrappers around the sheet-face read and the panel filing, beside the import of the cut panels
+        "pixlstash/services/location_angles.py",  # vault-injection pattern; thin wrappers around pictures_in_session and the frame filing, beside the import of the video's frames
         "pixlstash/services/face_clusters.py",  # vault-injection pattern; thin wrappers around read_person_in_session and the reference-cluster write, the clustering run outside the reader
         "pixlstash/services/tag_prediction_service.py",  # vault-injection pattern
         "pixlstash/services/tag_suggestion_service.py",  # vault-injection pattern; review-queue writeback
@@ -301,7 +303,10 @@ def test_finder_dependencies_resolve_to_registered_finders():
         from pixlstash.utils.path_mapper import PathMapper
 
         finders_dict = WorkPlanner.work_finders(
-            database=None, engine_getter=lambda: None, path_mapper=PathMapper()
+            database=None,
+            engine_getter=lambda: None,
+            path_mapper=PathMapper(),
+            library_picture_path=lambda stored: None,
         )
         for task_type in all_task_types:
             assert task_type in finders_dict, (
@@ -314,6 +319,19 @@ def test_finder_dependencies_resolve_to_registered_finders():
         warnings.warn(
             f"Skipped runtime finder-resolution check: {exc!r}",
             stacklevel=2,
+        )
+
+
+def test_work_finders_refuse_to_build_without_the_contained_resolver():
+    """The thumbnail sweep renders a bitmap anyone with scope is served, so it
+    reads only through ``Vault.library_picture_path``. A caller that forgets it
+    must fail here, not leave every thumbnail failing one picture at a time."""
+    from pixlstash.utils.path_mapper import PathMapper
+    from pixlstash.work_planner import WorkPlanner
+
+    with pytest.raises(TypeError, match="library_picture_path"):
+        WorkPlanner.work_finders(
+            database=None, engine_getter=lambda: None, path_mapper=PathMapper()
         )
 
 
@@ -1386,6 +1404,29 @@ _PROJECT_PARAM_RE = re.compile(r"project", re.IGNORECASE)
 # reviewable claim rather than a loosened regex.
 _NON_PROJECT_FILTER_QUERY_PARAMS: dict[str, str] = {}
 
+# A query parameter that names a picture set: ``set`` or ``sets`` as a whole
+# word of the snake_case name (``set_id``, ``picture_set_id``, ``source_set_id``,
+# ``set_mode``), never inside one (``offset``, ``asset_id``, ``preset``).
+_SET_PARAM_RE = re.compile(r"(?:^|_)sets?(?:_|$)", re.IGNORECASE)
+
+# Query parameters that name a set but are NOT the set filter the gate checks
+# (``authz.membership.SET_FILTER_QUERY_PARAMS``). Every entry needs a reason.
+_NON_SET_FILTER_QUERY_PARAMS: dict[str, str] = {
+    "source_set_id": (
+        "POST /pictures/likeness-search's query set; the handler refuses a set "
+        "the token cannot see with enforce_set_scope before reading it"
+    ),
+    "exclude_set_id": (
+        "POST /pictures/likeness-search's excluded set; checked by the same "
+        "enforce_set_scope call as source_set_id"
+    ),
+    "base_set_id": (
+        "only reorders the ids already named in set_id / set_ids for the "
+        "difference mode, and is ignored unless it is one of them"
+    ),
+    "set_mode": "how the named sets combine (union, intersection, ...); no id",
+}
+
 # Routes that take a project in a request BODY or FORM field **and declare it in
 # the annotation**, so introspection can see it. `_iter_body_project_refs` reads
 # each body parameter's declared type: it enumerates a *typed* body (a Pydantic
@@ -1421,6 +1462,10 @@ _PROJECT_REFS_IN_TYPED_BODY = frozenset(
         # The same body again, held for ComfyUI to open: `destination` is read
         # by nothing there, and the route is OWNER_ONLY like the two above.
         ("POST", "/api/v1/workflows/run/opening", "body.destination.project_id"),
+        # The Studio (#2819): the project a scene is made in or moved to. Both
+        # OWNER_ONLY, neither in READ_SAFE_POST_PATHS.
+        ("POST", "/api/v1/studio/scenes", "payload.project_id"),
+        ("PATCH", "/api/v1/studio/scenes/{scene_id}", "payload.project_id"),
     }
 )
 
@@ -1685,6 +1730,64 @@ def test_project_filter_params_are_declared(built_app):
         "Entr(y/ies) in _NON_PROJECT_FILTER_QUERY_PARAMS no longer match any "
         "mounted route's query parameters. Prune them so the exemption list "
         "cannot rot into cover for a future parameter of the same name:\n"
+        + "\n".join(f"  {name}" for name in sorted(stale))
+    )
+
+
+def test_set_filter_params_are_declared(built_app):
+    """Every set-ish QUERY parameter is known to the set-filter gate.
+
+    The set counterpart of ``test_project_filter_params_are_declared``, and
+    with the same limits (read that docstring): ``enforce_set_filter_scope``
+    refuses a scoped token's filter by a set it cannot see, but it sees only
+    the names in ``SET_FILTER_QUERY_PARAMS``. A route that took the same
+    filter as ``picture_set_id`` would answer it unchecked and tell a picture,
+    person or project token which of its pictures are in a set it cannot see
+    (§16.6). One-directional: a declared name no route takes is harmless.
+    """
+    from pixlstash.authz.membership import SET_FILTER_QUERY_PARAMS
+    from pixlstash.route_inventory import iter_api_query_params
+
+    declared = set(SET_FILTER_QUERY_PARAMS)
+
+    found: dict[str, set[str]] = {}
+    for method, path, name in iter_api_query_params(built_app):
+        if _SET_PARAM_RE.search(name):
+            found.setdefault(name, set()).add(f"{method} {path}")
+
+    # Anti-vacuity: the listing, stream, count, export, likeness groups and
+    # more take `set_id`; finding it on only a couple of routes means the
+    # enumeration broke, not that the routes changed.
+    assert len(found.get("set_id", ())) >= 5, (
+        "The query-parameter enumeration found `set_id` on "
+        f"{sorted(found.get('set_id', ()))}. It is taken by more than a dozen "
+        "routes, so pixlstash/route_inventory.py::iter_api_query_params has "
+        "stopped seeing route parameters and this guardrail is proving nothing."
+    )
+
+    undeclared = {
+        name: routes
+        for name, routes in found.items()
+        if name not in declared and name not in _NON_SET_FILTER_QUERY_PARAMS
+    }
+    assert not undeclared, (
+        "Query parameter(s) name a picture set but are NOT in "
+        "authz.membership.SET_FILTER_QUERY_PARAMS, so the authz gate will not "
+        "refuse them for a set the token cannot see - a scoped token can use "
+        "them as a set-membership oracle (§16.6).\n"
+        "Fix: take the filter as set_id / set_ids, or add the spelling to "
+        "SET_FILTER_QUERY_PARAMS; only if it is not a filter over the sets, add "
+        "it to _NON_SET_FILTER_QUERY_PARAMS in this file WITH a reason.\n"
+        + "\n".join(
+            f"  {name}: {sorted(routes)}" for name, routes in sorted(undeclared.items())
+        )
+    )
+
+    stale = set(_NON_SET_FILTER_QUERY_PARAMS) - set(found)
+    assert not stale, (
+        "Entr(y/ies) in _NON_SET_FILTER_QUERY_PARAMS no longer match any mounted "
+        "route's query parameters. Prune them so the exemption list cannot rot "
+        "into cover for a future parameter of the same name:\n"
         + "\n".join(f"  {name}" for name in sorted(stale))
     )
 
@@ -2512,6 +2615,310 @@ def test_engine_guardrail_does_not_flag_the_configured_helpers(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Guardrail: an ordered select reduced to one row carries a LIMIT
+# ---------------------------------------------------------------------------
+# ``Result.first()`` and ``Result.scalar()`` add no LIMIT to the SQL; they keep
+# the first row and discard the rest. An ORM result without ``yield_per`` is
+# buffered, so ``session.exec(select(Model).order_by(...)).first()`` fetches
+# and hydrates every matching row to return one. ``.limit(1)`` makes SQLite
+# stop after the first row. (The legacy ``Query.first()`` adds the LIMIT by
+# itself and is not a ``select``, so it is out of scope here.)
+#
+# Shapes followed: an inline chain, a statement bound to a local name and
+# refined later (``stmt = stmt.order_by(...)``), a chain that starts from such
+# a name, a name bound in an enclosing function, and a conditional expression
+# in the executed call (``session.exec(a if c else b)``).
+# Bindings are flow-insensitive per function: a name counts as limited when any
+# assignment to it in that function adds ``.limit``. The scan is a syntactic,
+# per-function tripwire for the shapes above, not a proof that every ordered
+# one-row read is limited. Shapes it does not follow, and so lets through:
+#
+# - a ``.limit`` added on only some paths (``if c: stmt = stmt.limit(1)``), or
+#   added after the execution: it counts as present;
+# - a conditional expression bound to a name (``stmt = a if c else b``);
+# - a ``Result`` stored in a name and reduced in a later statement;
+# - ``.limit(None)`` after ``.limit(1)``;
+# - a statement built in another function, passed in as a parameter, or stored
+#   on an attribute.
+
+_ROW_REDUCERS = ("first", "scalar")
+# Result adapters that sit between the execute call and the reducer.
+_RESULT_ADAPTERS = ("scalars", "mappings", "unique", "tuples")
+_STATEMENT_EXECUTORS = ("exec", "execute", "scalars")
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _own_scope_nodes(scope) -> list:
+    """Return the nodes of *scope*, stopping at (but including) nested scopes."""
+    nodes = []
+    stack = list(ast.iter_child_nodes(scope))
+    while stack:
+        node = stack.pop()
+        nodes.append(node)
+        if not isinstance(node, _SCOPE_NODES):
+            stack.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
+def _statement_methods(node, env: dict) -> set:
+    """Return the call names along a statement chain, plus its bound base's."""
+    names = set()
+    while isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            names.add(func.attr)
+            node = func.value
+            continue
+        if isinstance(func, ast.Name):
+            names.add(func.id)
+        return names
+    if isinstance(node, ast.Name):
+        names |= env.get(node.id, set())
+    return names
+
+
+def _statements_reduced_to_one_row(call: ast.Call) -> list:
+    """Return the statement expressions *call* executes and reduces to one row."""
+    func = call.func
+    if not isinstance(func, ast.Attribute):
+        return []
+    if func.attr == "scalar" and call.args:
+        # Session.scalar(stmt)
+        return [call.args[0]]
+    if func.attr not in _ROW_REDUCERS:
+        return []
+    result = func.value
+    while (
+        isinstance(result, ast.Call)
+        and isinstance(result.func, ast.Attribute)
+        and result.func.attr in _RESULT_ADAPTERS
+        and not result.args
+    ):
+        result = result.func.value
+    if (
+        isinstance(result, ast.Call)
+        and isinstance(result.func, ast.Attribute)
+        and result.func.attr in _STATEMENT_EXECUTORS
+        and result.args
+    ):
+        return [result.args[0]]
+    return []
+
+
+def _ordered_single_row_offenders(source: str) -> list[tuple[int, str]]:
+    """Return ``(lineno, snippet)`` for each ordered select reduced without LIMIT.
+
+    Args:
+        source: Python source text of a single module.
+
+    Returns:
+        Sorted ``(lineno, stripped source line)`` pairs, one per offending
+        reducer call.
+    """
+    tree = ast.parse(source)
+    lines = source.splitlines()
+    hits: dict[int, str] = {}
+
+    def _visit(scope, outer_env: dict) -> None:
+        nodes = _own_scope_nodes(scope)
+        assigns = sorted(
+            (
+                node
+                for node in nodes
+                if isinstance(node, (ast.Assign, ast.AnnAssign))
+                and node.value is not None
+            ),
+            key=lambda node: (node.lineno, node.col_offset),
+        )
+        bindings = []
+        for node in assigns:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if len(targets) == 1 and isinstance(targets[0], ast.Name):
+                bindings.append((targets[0].id, node.value))
+        own_names = {name for name, _ in bindings}
+        env = {k: v for k, v in outer_env.items() if k not in own_names}
+        for name, value in bindings:
+            methods = _statement_methods(value, env)
+            if "select" in methods:
+                env[name] = env.get(name, set()) | methods
+
+        for node in nodes:
+            if isinstance(node, _SCOPE_NODES):
+                _visit(node, env)
+                continue
+            if not isinstance(node, ast.Call):
+                continue
+            pending = _statements_reduced_to_one_row(node)
+            while pending:
+                statement = pending.pop()
+                if isinstance(statement, ast.IfExp):
+                    pending.extend((statement.body, statement.orelse))
+                    continue
+                methods = _statement_methods(statement, env)
+                if {"select", "order_by"} <= methods and "limit" not in methods:
+                    lineno = node.lineno
+                    hits.setdefault(lineno, lines[lineno - 1].strip())
+
+    _visit(tree, {})
+    return sorted(hits.items())
+
+
+def _scan_for_unlimited_ordered_reads(root: Path, base: Path) -> dict[str, list]:
+    """Walk *root* recursively and map each offending module to its hits.
+
+    Args:
+        root: Directory tree to scan.
+        base: Directory the reported keys are made relative to.
+
+    Returns:
+        ``{posix relative path: [(lineno, snippet), ...]}``.
+    """
+    found: dict[str, list] = {}
+    for path in sorted(root.rglob("*.py")):
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            pytest.fail(f"could not read {path}: {exc}")
+        try:
+            hits = _ordered_single_row_offenders(source)
+        except SyntaxError as exc:
+            pytest.fail(f"could not parse {path}: {exc}")
+        if hits:
+            found[path.relative_to(base).as_posix()] = hits
+    return found
+
+
+def test_no_ordered_select_is_reduced_to_one_row_without_a_limit():
+    """No ordered select in a followed shape is reduced to one row without a limit.
+
+    Every module under ``pixlstash/`` is scanned. The scan is a syntactic,
+    per-function tripwire, not a proof: the comment above this section lists
+    the shapes it follows and the ones it lets through.
+    """
+    found = _scan_for_unlimited_ordered_reads(PIXLSTASH_DIR, REPO_ROOT)
+    offenders = [
+        f"  {rel}:{lineno}: {snippet}"
+        for rel, hits in sorted(found.items())
+        for lineno, snippet in hits
+    ]
+    assert not offenders, (
+        "An ordered select reduced with .first()/.scalar() must carry .limit(1). "
+        "Result.first() adds no LIMIT, so SQLite returns every matching row and "
+        "the ORM hydrates all of them to keep one.\n\nOffending call sites:\n"
+        + "\n".join(offenders)
+        + "\n\nFix: add .limit(1) to the statement before executing it."
+    )
+
+
+_UNLIMITED_ORDERED_READ_SHAPES = {
+    "inline chain": (
+        "def f(session):\n"
+        "    return session.exec(\n"
+        "        select(Op).where(Op.status == 'a').order_by(Op.id.desc())\n"
+        "    ).first()\n"
+    ),
+    "bound statement": (
+        "def f(session):\n"
+        "    stmt = select(Op).order_by(Op.id.desc())\n"
+        "    return session.exec(stmt).first()\n"
+    ),
+    "refined statement": (
+        "def f(session, flag):\n"
+        "    stmt = select(Op)\n"
+        "    if flag:\n"
+        "        stmt = stmt.where(Op.flag.is_(True))\n"
+        "    stmt = stmt.order_by(Op.id)\n"
+        "    return session.exec(stmt).first()\n"
+    ),
+    "chain from a bound base": (
+        "def f(session):\n"
+        "    base = select(Face, Pic).join(Pic, Face.pic_id == Pic.id)\n"
+        "    return session.exec(base.order_by(Pic.score.desc())).first()\n"
+    ),
+    "closure over an enclosing statement": (
+        "def f(db):\n"
+        "    stmt = select(Op).order_by(Op.id)\n"
+        "    return db.run_task(lambda session: session.exec(stmt).first())\n"
+    ),
+    "result scalar": (
+        "def f(session):\n"
+        "    return session.exec(select(Op.id).order_by(Op.id.desc())).scalar()\n"
+    ),
+    "session scalar": (
+        "def f(session):\n"
+        "    return session.scalar(select(Op.id).order_by(Op.id.desc()))\n"
+    ),
+    "scalars first": (
+        "def f(session):\n"
+        "    return session.scalars(select(Op).order_by(Op.id)).first()\n"
+    ),
+    "execute then scalars": (
+        "def f(session):\n"
+        "    return session.execute(select(Op).order_by(Op.id)).scalars().first()\n"
+    ),
+    "conditional statement": (
+        "def f(session, wanted):\n"
+        "    return session.exec(\n"
+        "        select(Op).where(Op.id.in_(wanted)) if wanted\n"
+        "        else select(Op).order_by(Op.id)\n"
+        "    ).first()\n"
+    ),
+    "module-level qualified select": (
+        "import sqlmodel\n\n"
+        "ROW = SESSION.exec(sqlmodel.select(Op).order_by(Op.id)).first()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_UNLIMITED_ORDERED_READ_SHAPES))
+def test_unlimited_ordered_read_guardrail_detects_every_shape(shape, tmp_path):
+    """The guardrail's own regression test, planted in a nested subpackage."""
+    nested = tmp_path / "pkg" / "sub" / "deeper"
+    nested.mkdir(parents=True)
+    (nested / "reads.py").write_text(_UNLIMITED_ORDERED_READ_SHAPES[shape])
+
+    found = _scan_for_unlimited_ordered_reads(tmp_path, tmp_path)
+    assert "pkg/sub/deeper/reads.py" in found, (
+        f"the {shape!r} shape was not detected: {found}"
+    )
+
+
+def test_unlimited_ordered_read_guardrail_does_not_flag_bounded_or_multi_row_reads(
+    tmp_path,
+):
+    """Over-blocking is its own regression: limited, unordered and list reads pass."""
+    (tmp_path / "ok.py").write_text(
+        "def limited(session):\n"
+        "    return session.exec(select(Op).order_by(Op.id).limit(1)).first()\n"
+        "\n\n"
+        "def limited_later(session):\n"
+        "    stmt = select(Op).order_by(Op.id)\n"
+        "    stmt = stmt.limit(1)\n"
+        "    return session.exec(stmt).first()\n"
+        "\n\n"
+        "def unordered(session, op_id):\n"
+        "    return session.exec(select(Op).where(Op.id == op_id)).first()\n"
+        "\n\n"
+        "def every_row(session):\n"
+        "    return session.exec(select(Op).order_by(Op.id)).all()\n"
+        "\n\n"
+        "def legacy_query(session):\n"
+        "    return session.query(Op).order_by(Op.id).first()\n"
+        "\n\n"
+        "def outer(session):\n"
+        "    query = select(Op).order_by(Op.id)\n"
+        "    rows = session.exec(query).all()\n"
+        "\n"
+        "    def inner(name):\n"
+        "        query = select(Op).where(Op.name == name)\n"
+        "        return session.exec(query).first()\n"
+        "\n"
+        "    return rows, inner\n"
+    )
+    assert _scan_for_unlimited_ordered_reads(tmp_path, tmp_path) == {}
+
+
+# ---------------------------------------------------------------------------
 # Guardrail: the ML stack must not be imported on the server's import path
 # ---------------------------------------------------------------------------
 #
@@ -2907,15 +3314,19 @@ def test_tests_close_the_server_not_only_its_vault():
 def test_dockerfiles_install_every_runtime_dependency():
     """A dependency added to ``pyproject.toml`` must reach the images too.
 
-    All three Dockerfiles hand-maintain their ``pip install`` list and then run
-    ``pip install --no-deps -e .``, so a new dependency is silently absent from
-    the built image and only shows up as a ``ModuleNotFoundError`` at start-up.
-    That is how ``send2trash`` reached the demo image and crashed it on import.
+    The images used to hand-maintain their ``pip install`` lists, so a new
+    dependency was silently absent from the built image and only showed up as a
+    ``ModuleNotFoundError`` at start-up: that is how ``send2trash`` crashed the
+    demo image on import. Every Dockerfile now installs pyproject.toml's own
+    dependency list, so what can still go wrong is a Dockerfile that stops
+    doing that, or one that filters a name out of the list (the GPU image drops
+    torch, torchvision and onnxruntime to install its CUDA builds) without
+    installing that name explicitly.
 
-    The check is a substring one on purpose: aliases like
-    ``opencv-python-headless`` and ``onnxruntime-gpu`` legitimately satisfy a
-    plain name. Only package tokens in ``RUN pip install`` instructions count;
-    dependency names in comments must not satisfy the guardrail.
+    The explicit-install check is a substring one on purpose: aliases like
+    ``onnxruntime-gpu`` legitimately satisfy a plain name. Only package tokens
+    in ``RUN pip install`` instructions count; dependency names in comments
+    must not satisfy the guardrail.
     """
     import tomllib
 
@@ -2953,6 +3364,10 @@ def test_dockerfiles_install_every_runtime_dependency():
                 continue
             skip_next = False
             for token in tokens[install_at + 2 :]:
+                # The install ends at the next shell command: a later
+                # `&& python -c "import onnxruntime"` installs nothing.
+                if token in {"&&", "||", ";", "|"}:
+                    break
                 if skip_next:
                     skip_next = False
                 elif token in {"--index-url", "--extra-index-url", "-i"}:
@@ -2961,16 +3376,30 @@ def test_dockerfiles_install_every_runtime_dependency():
                     packages.append(token.lower().replace("_", "-"))
         return packages
 
+    # A RUN line that reads pyproject's dependency list, and the install of it.
+    reads_pyproject = re.compile(
+        r"^RUN python -c .*tomllib\.load\(.*\['project'\]\['dependencies'\]",
+        re.MULTILINE,
+    )
+    installs_list = re.compile(r"pip install .*-r /tmp/deps\.txt")
     missing = []
     for filename in ("Dockerfile", "Dockerfile.gpu", "Dockerfile.demo"):
-        packages = installed_packages(
-            (REPO_ROOT / filename).read_text(encoding="utf-8")
-        )
+        text = (REPO_ROOT / filename).read_text(encoding="utf-8")
+        if not (reads_pyproject.search(text) and installs_list.search(text)):
+            missing.append(f"{filename}: does not install pyproject.toml's list")
+            continue
+        filtered = {
+            name.lower().replace("_", "-")
+            for group in re.findall(r"grep -v -E '\^\(([^)]*)\)", text)
+            for name in group.split("|")
+        }
+        packages = installed_packages(text)
         missing += [
             f"{filename}: {name}"
-            for name in sorted(names)
+            for name in sorted(filtered & names)
             if not any(name in package for package in packages)
         ]
+        assert filtered <= names, f"{filename} filters names pyproject lacks"
 
     assert not missing, (
         "these runtime dependencies are never installed in the image, so the "
@@ -3620,3 +4049,199 @@ def test_sqlite_connection_string_guardrail_has_teeth():
         assert _hand_built_sqlite_strings(snippet), snippet
     assert not _hand_built_sqlite_strings("u = sqlite_file_uri(p, read_only=True)")
     assert not _hand_built_sqlite_strings('u = f"template-file:{name}".encode()')
+
+
+# ---------------------------------------------------------------------------
+# Guardrail: video frames are read through VideoUtils.open_capture (#3267)
+# ---------------------------------------------------------------------------
+
+# open_capture itself, and the openers that read properties, never a frame.
+_DIRECT_CAPTURE_SITES = {
+    ("pixlstash/utils/image_processing/video_utils.py", "open_capture"),
+    ("pixlstash/utils/image_processing/video_utils.py", "describe"),
+    ("pixlstash/utils/image_processing/image_utils.py", "_frame_count_cached"),
+}
+
+
+# Capture methods that decode a frame.
+_FRAME_READS = {"read", "grab", "retrieve"}
+
+
+def _calls_to(source: str, names: set[str]) -> list[tuple[int, str]]:
+    """Return (line, enclosing function) for every ``name(...)`` or
+    ``x.name(...)`` call to one of ``names``.
+
+    The enclosing function is the outermost one, so a call in a function
+    nested inside an allowed site counts as the site's own. Calls are
+    matched by name, so an alias (``VC = cv2.VideoCapture``) is not seen.
+    """
+    hits = []
+
+    def visit(node, owner):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, child.name if owner == "<module>" else owner)
+                continue
+            if isinstance(child, ast.Call) and (
+                getattr(child.func, "attr", None) in names
+                or getattr(child.func, "id", None) in names
+            ):
+                hits.append((child.lineno, owner))
+            visit(child, owner)
+
+    visit(ast.parse(source), "<module>")
+    return hits
+
+
+def _video_capture_offenders(rel: str, source: str) -> list[str]:
+    """Return a line for each VideoCapture call outside the allowed sites and
+    for each frame read inside one."""
+    return [
+        f"  {rel}:{lineno} opens a capture in {owner}"
+        for lineno, owner in _calls_to(source, {"VideoCapture"})
+        if (rel, owner) not in _DIRECT_CAPTURE_SITES
+    ] + [
+        f"  {rel}:{lineno} reads a frame in {owner}"
+        for lineno, owner in _calls_to(source, _FRAME_READS)
+        if (rel, owner) in _DIRECT_CAPTURE_SITES
+    ]
+
+
+def test_video_frames_are_read_through_open_capture():
+    """FFmpeg decodes a frame of whatever size the file declares; open_capture
+    refuses one larger than Pillow decodes a still. The functions allowed to
+    call VideoCapture directly read no frame from it."""
+    offenders = []
+    for path in sorted(PIXLSTASH_DIR.rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        offenders += _video_capture_offenders(rel, path.read_text("utf-8"))
+    assert not offenders, (
+        "Open a video with VideoUtils.open_capture, which refuses frames "
+        "larger than a picture:\n" + "\n".join(offenders)
+    )
+
+
+def test_video_capture_guardrail_has_teeth():
+    planted = "def read(p):\n    cap = cv2.VideoCapture(p)\n"
+    assert _calls_to(planted, {"VideoCapture"}) == [(2, "read")]
+    assert _calls_to("cap = VideoCapture(p)", {"VideoCapture"}) == [(1, "<module>")]
+    assert not _calls_to("cap = VideoUtils.open_capture(p)", {"VideoCapture"})
+    planted = "def describe(cap):\n    cap.grab(), cap.retrieve(), cap.read()\n"
+    assert _calls_to(planted, _FRAME_READS) == [(2, "describe")] * 3
+    planted = (
+        "class VideoUtils:\n"
+        "    def describe(cap):\n"
+        "        def peek():\n"
+        "            return cap.grab()\n"
+    )
+    assert _calls_to(planted, _FRAME_READS) == [(4, "describe")]
+    rel = "pixlstash/utils/image_processing/video_utils.py"
+    planted = (
+        "class VideoUtils:\n"
+        "    def open_capture(p):\n"
+        "        return cv2.VideoCapture(p)\n"
+        "    def describe(p):\n"
+        "        cap = cv2.VideoCapture(p)\n"
+        "        return cap.read()\n"
+        "    def first_frame(p):\n"
+        "        return cv2.VideoCapture(p).read()\n"
+    )
+    assert _video_capture_offenders(rel, planted) == [
+        f"  {rel}:8 opens a capture in first_frame",
+        f"  {rel}:6 reads a frame in describe",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Every vault table says which library its rows belong to
+# ---------------------------------------------------------------------------
+
+
+def test_every_vault_table_is_library_classified():
+    """Each vault table is classified, and each scoped one carries ``library_id``.
+
+    A table nobody classified is a table whose rows a library filter would
+    never see; a scoped table without an indexed, NOT NULL ``library_id`` cannot
+    be filtered or exported by library at all (``pixlstash/library_scope.py``).
+    """
+    import pixlstash.db_models  # noqa: F401  (registers every model)
+    from sqlmodel import SQLModel
+
+    from pixlstash.library_scope import (
+        GLOBAL,
+        GLOBAL_REASONS,
+        OWNED,
+        SCOPED,
+        TABLE_CLASSES,
+    )
+
+    # The app's own models only: a test module may map a scratch table into
+    # the same metadata (tests/test_scope_table.py), and in a shard it is
+    # imported first.
+    tables = {
+        m.local_table.name: m.local_table
+        for m in SQLModel._sa_registry.mappers
+        if m.class_.__module__.startswith("pixlstash.")
+    }
+    # Anti-vacuity: the walk must be over the real vault schema.
+    assert len(tables) >= 50 and TABLE_CLASSES.get("picture") == OWNED
+
+    assert sorted(set(tables) - set(TABLE_CLASSES)) == [], "unclassified tables"
+    assert sorted(set(TABLE_CLASSES) - set(tables)) == [], "classified, not a table"
+    assert set(GLOBAL_REASONS) == {
+        t for t, c in TABLE_CLASSES.items() if c == GLOBAL
+    }, "every GLOBAL table needs a reason, and only those"
+
+    problems = []
+    for name, table in sorted(tables.items()):
+        column = table.columns.get("library_id")
+        if TABLE_CLASSES[name] not in SCOPED:
+            if column is not None:
+                problems.append(f"{name}: not scoped but carries library_id")
+            continue
+        if column is None:
+            problems.append(f"{name}: scoped but has no library_id")
+            continue
+        if column.nullable:
+            problems.append(f"{name}: library_id is nullable")
+        if not any(
+            index.columns.keys()[:1] == ["library_id"] for index in table.indexes
+        ):
+            problems.append(f"{name}: library_id is not indexed")
+    assert problems == []
+
+
+def test_a_new_scoped_row_leaves_library_id_to_the_database():
+    """Constructing a scoped row must not put ``library_id`` in it.
+
+    ``session.merge`` copies every attribute the new instance holds onto the
+    stored row, so a Python default of None became ``UPDATE ... SET
+    library_id=NULL`` (bulk set replace, the run follower's generation rows).
+    Left unset, the INSERT takes the server default and a merge keeps the
+    stored value.
+    """
+    import pixlstash.db_models  # noqa: F401
+    from sqlalchemy import create_engine
+    from sqlmodel import Session, SQLModel
+
+    from pixlstash.db_models import Picture
+    from pixlstash.library_scope import scoped_tables
+
+    scoped = set(scoped_tables())
+    models = [
+        m.class_ for m in SQLModel._sa_registry.mappers if m.local_table.name in scoped
+    ]
+    assert len(models) == len(scoped)
+    assert [m.__name__ for m in models if "library_id" in m().__dict__] == []
+
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        picture = Picture(file_path="a.png")
+        session.add(picture)
+        session.commit()
+        merged = session.merge(Picture(id=picture.id, file_path="b.png"))
+        session.commit()
+        session.refresh(merged)
+        assert (merged.file_path, merged.library_id) == ("b.png", 1)
+    engine.dispose()

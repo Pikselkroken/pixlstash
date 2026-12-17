@@ -23,28 +23,39 @@ import contextlib
 import gc
 import glob
 import json
+import logging
 import os
 import sqlite3
 import tempfile
 from io import BytesIO
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import text
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture
+from pixlstash.image_loading_dataset_prepper import ImageLoadingDatasetPrepper
 from pixlstash.server import Server
+from pixlstash.services.folder_structure_commit_service import _build_managed_picture
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
+from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import read_orientation
+from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.likeness.likeness_parameter_utils import LikenessParameterUtils
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
-from tests.test_migrations import (
-    _MIGRATIONS_DIR,
-    _insert_minimal_row,
-    _run_alembic,
+from tests.utils import (
+    MIGRATIONS_DIR,
+    insert_minimal_row,
+    named_pipe,
+    run_alembic,
+    upload_pictures_and_wait,
 )
-from tests.utils import upload_pictures_and_wait
 
 
 class _FakeVideoCapture:
@@ -57,7 +68,7 @@ class _FakeVideoCapture:
     repository.
     """
 
-    def __init__(self, _path):
+    def __init__(self, *_args):
         self._read = False
 
     def read(self):
@@ -66,8 +77,26 @@ class _FakeVideoCapture:
         self._read = True
         return True, np.zeros((32, 48, 3), dtype=np.uint8)
 
+    def get(self, _prop):
+        return 0.0
+
     def release(self):
         return None
+
+
+@pytest.fixture
+def png_pillow_refuses(monkeypatch) -> bytes:
+    """A 64x64 PNG that ``Image.open`` refuses as a decompression bomb, with
+    Pillow's pixel limit lowered to keep the file small. ``cv2.VideoCapture``
+    is faked so that the video branch, if reached, hands back a frame."""
+    buffer = BytesIO()
+    Image.new("RGB", (64, 64)).save(buffer, "PNG")
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.cv2.VideoCapture",
+        _FakeVideoCapture,
+    )
+    return buffer.getvalue()
 
 
 class TestPictureIsVideoImport:
@@ -113,6 +142,187 @@ class TestPictureIsVideoImport:
 
         assert pic.is_video is True, "Video should have is_video=True"
         assert pic.format == "MP4"
+
+    def test_a_picture_pillow_refuses_as_too_large_is_not_imported_as_a_video(
+        self, tmp_path, png_pillow_refuses
+    ):
+        """FFmpeg, behind the video branch, has no pixel limit of its own and
+        would decode the whole picture."""
+        with pytest.raises(ValueError, match="decompression bomb"):
+            ImageUtils.create_picture_from_bytes(
+                image_root_path=str(tmp_path),
+                image_bytes=png_pillow_refuses,
+                picture_uuid="picture.png",
+            )
+
+
+def test_the_bgr_loader_reads_a_picture_under_pillows_limit(tmp_path, monkeypatch):
+    """Skin detailing reads its picture through this loader."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    path = tmp_path / "picture.png"
+    Image.new("RGB", (40, 20), (255, 0, 0)).save(path)
+
+    bgr = ImageUtils.load_image_or_video_bgr(str(path))
+
+    assert bgr.shape == (20, 40, 3)
+    assert bgr[0, 0].tolist() == [0, 0, 255]
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ImageUtils.load_image_or_video,
+        ImageUtils.load_image_or_video_bgr,
+        lambda path: ImageUtils.load_image_reduced(path, 256),
+        ImageUtils.load_metadata,
+        lambda path: FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8]),
+    ],
+    ids=[
+        "load_image_or_video",
+        "load_image_or_video_bgr",
+        "load_image_reduced",
+        "load_metadata",
+        "face_crop",
+    ],
+)
+def test_a_loader_reads_no_frame_from_a_picture_pillow_refuses_as_too_large(
+    tmp_path, png_pillow_refuses, load
+):
+    """A reference-folder scan indexes such a picture without decoding it, so
+    the loaders meet it too. Bytes Pillow cannot identify still go to the
+    video branch."""
+    refused = tmp_path / "picture.png"
+    refused.write_bytes(png_pillow_refuses)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"not-a-decodable-image")
+
+    assert load(str(refused)) is None
+    assert load(str(clip)) is not None
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        ImageUtils.load_image_or_video_bgr,
+        lambda path: ImageUtils.load_image_bgr_reduced(path, 256)[0],
+    ],
+    ids=["load_image_or_video_bgr", "load_image_bgr_reduced"],
+)
+def test_a_bgr_loader_warns_of_a_picture_pillow_refuses_as_too_large(
+    tmp_path, png_pillow_refuses, caplog, load
+):
+    """The other loaders warn of it too; their callers skip the picture
+    without saying why."""
+    refused = tmp_path / "picture.png"
+    refused.write_bytes(png_pillow_refuses)
+
+    with caplog.at_level(
+        logging.WARNING, logger="pixlstash.utils.image_processing.image_utils"
+    ):
+        assert load(str(refused)) is None
+
+    assert any(
+        record.levelno == logging.WARNING and str(refused) in record.getMessage()
+        for record in caplog.records
+    ), "expected a warning naming the refused picture"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
+    """Opening a named pipe to read waits for a writer, so one at a picture's
+    path would hold a picture route or a background task for good."""
+    path = str(tmp_path / "picture.png")
+
+    with named_pipe(path) as freed:
+        read = [
+            ImageUtils.load_image_or_video(path),
+            ImageUtils.load_image_reduced(path, 256),
+            ImageUtils.load_image_bgr_reduced(path, 256)[0],
+            ImageUtils.extract_embedded_metadata(path),
+            VideoUtils.extract_embedded_metadata(path),
+            ImageUtils.frame_count(path),
+            ImageUtils.load_metadata(path),
+            read_orientation(path),
+            VideoUtils.open_capture(path).isOpened(),
+            VideoUtils.extract_representative_video_frames(path),
+            UnprocessableImageRegistry().mark_unprocessable(1, path),
+            LikenessParameterUtils.compute_phash_from_file_static(path, None),
+            LikenessParameterUtils.compute_created_at_from_file_static(path, None),
+        ]
+
+    assert freed == [], "a reader opened the named pipe"
+    assert read == [
+        None,
+        None,
+        None,
+        {},
+        {},
+        None,
+        None,
+        1,
+        False,
+        [],
+        True,
+        None,
+        None,
+    ]
+
+
+def test_opening_a_missing_video_logs_no_warning(tmp_path, caplog):
+    """A missing video, such as one on an unplugged drive, is a capture that
+    does not open, which callers handle, not a warning on each read."""
+    path = str(tmp_path / "gone.mp4")
+
+    with caplog.at_level(logging.DEBUG):
+        opened = VideoUtils.open_capture(path).isOpened()
+
+    assert opened is False
+    assert [r.levelname for r in caplog.records if path in r.getMessage()] == ["DEBUG"]
+
+
+def _write_clip(path, side: int) -> str:
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (side, side)
+    )
+    for i in range(4):
+        writer.write(np.full((side, side, 3), i * 60, dtype=np.uint8))
+    writer.release()
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "reads_a_frame",
+    [
+        lambda path: VideoUtils.read_first_video_frame_bgr(path) is not None,
+        lambda path: bool(VideoUtils.extract_video_frames(path)),
+        lambda path: bool(VideoUtils.extract_storyboard_frames(path, 2)),
+        lambda path: ImageUtils.load_metadata(path) is not None,
+        lambda path: (
+            FaceUtils.load_and_crop_square_image_with_face(path, [0, 0, 8, 8])
+            is not None
+        ),
+        lambda path: ImageLoadingDatasetPrepper([path])[0] is not None,
+    ],
+    ids=[
+        "first_frame",
+        "video_frames",
+        "storyboard",
+        "load_metadata",
+        "face_crop",
+        "tagger_dataset",
+    ],
+)
+def test_no_frame_is_read_from_a_video_larger_than_pillow_allows_a_picture(
+    tmp_path, monkeypatch, reads_a_frame
+):
+    """FFmpeg decodes a frame of whatever size the file declares, and a
+    reference-folder video never goes through Pillow."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    within = _write_clip(tmp_path / "within.avi", 32)
+    over = _write_clip(tmp_path / "over.avi", 64)
+
+    assert reads_a_frame(within)
+    assert not reads_a_frame(over)
 
 
 class TestIsVideoColumnShape:
@@ -176,9 +386,11 @@ class TestReferenceFolderScanIsVideo:
             return task._build_picture(str(target), "sha-for-test", 1)
 
     def test_scan_marks_a_video_file(self, tmp_path):
-        """A .mp4 found on disk is indexed as a video."""
+        """A .mp4 found on disk is indexed as a video, with its format: the
+        lightbox and grid build no URL for a video without one."""
         pic = self._build(tmp_path, "clip.mp4", b"not-a-decodable-image")
         assert pic.is_video is True
+        assert pic.format == "MP4"
 
     def test_scan_marks_a_still_image(self, tmp_path):
         """A .png found on disk is not."""
@@ -188,6 +400,15 @@ class TestReferenceFolderScanIsVideo:
         Image.new("RGB", (64, 64), color="blue").save(buf, format="PNG")
         pic = self._build(tmp_path, "still.png", buf.getvalue())
         assert pic.is_video is False
+
+
+def test_local_import_stores_a_video_with_its_format(tmp_path):
+    """A folder import indexes files in place too, so it stores a video's
+    format itself; the lightbox and grid build no URL for a video without one."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"not-a-decodable-image")
+    pic = _build_managed_picture(str(clip), "clip.mp4", str(tmp_path))
+    assert (pic.is_video, pic.format) == (True, "MP4")
 
 
 # ---------------------------------------------------------------------------
@@ -223,8 +444,8 @@ def backfilled_is_video():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        stepped = _run_alembic(
-            ["upgrade", _REVISION_BEFORE_IS_VIDEO], db_url, _MIGRATIONS_DIR
+        stepped = run_alembic(
+            ["upgrade", _REVISION_BEFORE_IS_VIDEO], db_url, MIGRATIONS_DIR
         )
         assert stepped.returncode == 0, (
             f"upgrade to {_REVISION_BEFORE_IS_VIDEO} failed:\n"
@@ -234,8 +455,8 @@ def backfilled_is_video():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             conn.execute("PRAGMA foreign_keys = OFF")
             for row_id, file_path in enumerate(_BACKFILL_CASES, start=1):
-                _insert_minimal_row(conn, "picture", id=row_id, file_path=file_path)
-            _insert_minimal_row(
+                insert_minimal_row(conn, "picture", id=row_id, file_path=file_path)
+            insert_minimal_row(
                 conn,
                 "picture",
                 id=99,
@@ -252,7 +473,7 @@ def backfilled_is_video():
             _RUNTIME_CLASSIFIED_PATH: 1,
         }, f"seed state is not pre-migration: {seeded}"
 
-        result = _run_alembic(["upgrade", "head"], db_url, _MIGRATIONS_DIR)
+        result = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert result.returncode == 0, (
             f"alembic upgrade head failed:\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
@@ -344,11 +565,8 @@ def _add_rival_picture(server, *, file_path, is_video, score, pixel_sha):
 def _score_and_link(server, char_id, entries):
     """Set each picture's score and attach it to the character with a face.
 
-    ``entries`` is an ordered list of ``(picture_id, score)``. The order is the
-    face insertion order, which decides which picture the *generation* half of
-    the route crops -- deliberately independent of the ordering under test, so
-    that a regression in ``fetch_best_picture_id`` shows up as a wrong cache key
-    rather than as an unrelated thumbnail failure.
+    ``entries`` is an ordered list of ``(picture_id, score)``, linked in that
+    order.
     """
 
     def _apply(session: Session):

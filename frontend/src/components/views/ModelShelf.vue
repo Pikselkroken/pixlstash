@@ -1383,6 +1383,7 @@ import {
   isInFoldersTree,
   assignmentRing,
 } from "../../utils/modelShelf";
+import { isImeKey } from "../../utils/keyboard";
 
 // Settings lives in App.vue's sidebar dialog, so the toolbar's Settings button
 // asks for it the way the duplicates queue does. The stats toggle needs no
@@ -3825,7 +3826,7 @@ async function commitRename() {
  */
 function onRenameKeydown(event) {
   event.stopPropagation();
-  if (event.key !== "Enter" && event.key !== "Escape") return;
+  if ((event.key !== "Enter" && event.key !== "Escape") || isImeKey(event)) return;
   event.preventDefault();
   const key = editingRowKey.value;
   if (event.key === "Enter") commitRename();
@@ -4123,6 +4124,22 @@ const emptyPlaceLine = computed(() => {
   return NO_MODELS_LINE;
 });
 
+// New workflow set from the band: the sidebar has just opened the Sets place,
+// so the grid may not be mounted yet; its picker opens once it is.
+const newSetAsked = ref(false);
+watch([newSetAsked, setGridRef], ([asked, grid]) => {
+  if (!asked || !grid) return;
+  newSetAsked.value = false;
+  grid.openTemplatePicker();
+});
+// Left before the grid came up: the ask is spent, not saved for a later visit.
+watch(
+  () => store.place,
+  (place) => {
+    if (place !== "sets") newSetAsked.value = false;
+  },
+);
+
 /**
  * The shelf runs the dialogs the sidebar asks for. Each one returns focus to the
  * control that asked, which the sidebar passes along.
@@ -4137,6 +4154,8 @@ watch(
       openAddFile(request.el);
     } else if (request.what === "set-source") {
       openAddSource(request.el);
+    } else if (request.what === "new-set") {
+      newSetAsked.value = true;
     }
   },
 );
@@ -4777,8 +4796,8 @@ watch(
   container-name: shelfbar toolbar;
   /* The shell's top band, copied from the GRID toolbar
      (`.selection-bar-overlay` in Toolbar.vue), which is the point of truth for
-     the box recipe: `height: 36px` + `box-sizing: border-box` (the 1px bottom
-     border sits INSIDE the 36) + zero vertical padding, `align-items: center`
+     the box recipe: `height: var(--toolbar-height)` + `box-sizing: border-box`
+     (the 1px bottom border sits INSIDE it) + zero vertical padding, `align-items: center`
      doing the vertical work. This bar shipped at `--bar-height` (48px), so
      switching to /models moved the whole content area down 12px and back -
      which reads as a different app, not a different context. NOT
@@ -4786,7 +4805,7 @@ watch(
      separate, UI/UX-gated item in visual-language.md §5, and a bar that jumped
      there alone would be drift in the other direction. Guardrail:
      Toolbar.test.js asserts all three bars carry the same recipe. */
-  height: 36px;
+  height: var(--toolbar-height);
   box-sizing: border-box;
   /* Split inset, same as the queue's and for the same reason. RIGHT is
      --space-3, the grid bar's inset: the app-wide tail ([separator]

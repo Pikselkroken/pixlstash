@@ -11,7 +11,6 @@ according to the ``combine`` parameter before ranking.
 from __future__ import annotations
 
 import random as _random
-from io import BytesIO
 from typing import List
 
 import numpy as np
@@ -24,6 +23,13 @@ from pixlstash.inference.cpu_query_encoders import CpuQueryEncodersNotReadyError
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.likeness.likeness_utils import LikenessUtils
 from pixlstash.services import search_query_service
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    check_search_upload_bytes,
+    check_search_upload_count,
+    open_search_image,
+)
+from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.filter_helpers import (
     collect_set_filter_ids,
     combine_likeness_scores,
@@ -281,9 +287,8 @@ def register_routes(router, server):
             )
 
         if character_id is not None and character_id not in ("ALL", ""):
-            try:
-                char_id_int = int(character_id)
-            except (TypeError, ValueError):
+            char_id_int = numeric_id(character_id)
+            if char_id_int is None:
                 raise HTTPException(status_code=400, detail="Invalid character_id")
 
             char_candidate_ids = search_query_service.fetch_character_candidate_ids(
@@ -326,6 +331,7 @@ def register_routes(router, server):
         ):
             effective_source_ids.insert(0, source_picture_id)
 
+        check_search_upload_count(files)
         if source_set_id is not None and (effective_source_ids or files):
             raise HTTPException(
                 status_code=400,
@@ -338,6 +344,10 @@ def register_routes(router, server):
             set_member_ids = search_query_service.fetch_set_member_ids(
                 server.vault.db, source_set_id
             )
+            # A project's set can hold pictures outside the project: the
+            # centroid, cohesion and signature tags use only those in scope.
+            if scope_allowed is not None:
+                set_member_ids &= scope_allowed
             member_embeddings = [
                 emb
                 for _pic_id, emb in search_query_service.fetch_candidate_clip_embeddings(
@@ -415,6 +425,7 @@ def register_routes(router, server):
                 combine = "min"
         elif files:
             query_embeddings = []
+            pixels_used = 0
             for idx, file in enumerate(files):
                 content_type = file.content_type or ""
                 if not content_type.startswith("image/"):
@@ -423,26 +434,16 @@ def register_routes(router, server):
                         detail=f"File {idx + 1}: uploaded file must be an image.",
                     )
 
-                raw_bytes = file.file.read()
+                raw_bytes = check_search_upload_bytes(
+                    file.file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+                )
                 if not raw_bytes:
                     raise HTTPException(
                         status_code=400,
                         detail=f"File {idx + 1}: uploaded file is empty.",
                     )
 
-                try:
-                    pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
-                except Exception as exc:
-                    logger.warning(
-                        "likeness-search: could not open uploaded image %d (%s bytes): %s",
-                        idx + 1,
-                        len(raw_bytes),
-                        exc,
-                    )
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"File {idx + 1}: could not decode uploaded image.",
-                    ) from exc
+                pil_image, pixels_used = open_search_image(raw_bytes, idx, pixels_used)
 
                 query_embeddings.append(_encode_query_image(server, pil_image))
         else:

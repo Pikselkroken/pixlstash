@@ -413,7 +413,7 @@ def _family_of_name(hub, name: str, shelf: list) -> Optional[str]:
         by_name, by_digest, _, _ = recipe_asset_index(hub)
         shelf.extend((by_name, by_digest, sorted(by_digest)))
     ids = set(shelf[0].get(name, ())) | models_for_digest(name, shelf[1], shelf[2])
-    if name.isdigit():
+    if name.isascii() and name.isdigit():
         ids.add(int(name))
     rows = hub.fetchall(
         "SELECT base_model, base_model_canonical, filename FROM model "

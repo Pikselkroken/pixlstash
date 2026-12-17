@@ -20,6 +20,7 @@ from pixlstash.db_models.picture import Picture
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, TaskPriority
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.service.scope_table import without_ids
 
 logger = get_logger(__name__)
 
@@ -61,7 +62,19 @@ class PixelShaTask(BaseTask):
                     file_path,
                     exc,
                 )
+                # Held out of the finders until its folder is back or the file
+                # changes: a requested duplicate scan waits for this finder to
+                # run out of work.
+                registry = self._db.unprocessable_images
+                if not registry.mark_unreachable(pic.id, str(file_path)):
+                    registry.mark_unprocessable(
+                        pic.id,
+                        str(file_path),
+                        reason="file could not be read",
+                        error=exc,
+                    )
                 continue
+            self._db.unprocessable_images.read_succeeded(pic.id)
             updates.append((int(pic.id), digest))
 
         if not updates:
@@ -92,12 +105,19 @@ class PixelShaTask(BaseTask):
         return changed
 
     @staticmethod
-    def find_pictures_missing_pixel_sha(session: Session, limit: int) -> list:
-        """Return non-deleted pictures with a file but no ``pixel_sha``."""
-        return session.exec(
+    def find_pictures_missing_pixel_sha(
+        session: Session, limit: int, suppressed_ids: set[int]
+    ) -> list:
+        """Return non-deleted pictures with a file but no ``pixel_sha``.
+
+        *suppressed_ids*, the pictures whose file could not be read, are left
+        out so they cannot fill the window.
+        """
+        stmt = (
             select(Picture)
             .where(Picture.pixel_sha.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
-            .limit(limit)
-        ).all()
+        )
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(stmt.limit(limit)).all()

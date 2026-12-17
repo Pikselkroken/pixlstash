@@ -10,7 +10,6 @@ machine.
 """
 
 import subprocess
-import sys
 
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.accelerator import (
@@ -21,6 +20,7 @@ from pixlstash.utils.accelerator import (
     is_accelerated,
     is_apple_silicon,
 )
+from pixlstash.utils.model_utils import loaded_module
 
 logger = get_logger(__name__)
 
@@ -125,7 +125,7 @@ def is_vram_oom(error: BaseException) -> bool:
     Returns:
         ``True`` for a GPU OOM, which callers treat as transient and retry.
     """
-    torch = sys.modules.get("torch")
+    torch = loaded_module("torch")
     oom_type = getattr(torch, "OutOfMemoryError", None) if torch else None
     seen = set()
     current: BaseException | None = error
@@ -146,6 +146,10 @@ def is_vram_oom(error: BaseException) -> bool:
         # card (a local LLM, a ComfyUI graph) produces exactly this, and it is
         # as transient as torch's.
         if "failed to allocate memory for requested buffer" in message:
+            return True
+        # The same arena when the session's own ``gpu_mem_limit`` refuses the
+        # request: "Available memory of N is smaller than requested bytes of M".
+        if "smaller than requested bytes" in message:
             return True
         # A device word, or SQLite's SQLITE_NOMEM "out of memory" would read as
         # transient GPU pressure. Apple's OOMs say "mps"/"metal", never "gpu".

@@ -10,18 +10,26 @@ import sys
 import tempfile
 import unicodedata
 import zipfile
+from io import BytesIO
 
-from PIL import Image, ImageOps, PngImagePlugin
+from PIL import Image, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
+from pixlstash.db_models.tag import description_caption_content
+from pixlstash.services.share_service import get_user_watermark_bytes
+from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.utils.service.caption_utils import CaptionUtils
-from pixlstash.utils.service.filter_helpers import fetch_scope_allowed_picture_ids
+from pixlstash.utils.service.filter_helpers import (
+    fetch_scope_allowed_picture_ids,
+)
 from sqlmodel import select
 
 
@@ -75,8 +83,26 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
 
+# The export's own query parameters, which the listing must not read as
+# filters. The export routes' pre-check excludes the same ones.
+EXPORT_OPTION_PARAMS = frozenset(
+    {
+        "query",
+        "threshold",
+        "caption_mode",
+        "include_character_name",
+        "export_type",
+        "resolution",
+        "use_original_file_names",
+        "destination",
+        "tag_format",
+        "bbox_mode",
+        "include_stack_members",
+    }
+)
 
-def _safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -> str:
+
+def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -> str:
     """Reduce *name* to a single, safe zip member name component.
 
     Args:
@@ -113,7 +139,7 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
     """Return a member-name stem no earlier member of this export has taken.
 
     Args:
-        stem: The candidate stem, already through :func:`_safe_archive_stem`.
+        stem: The candidate stem, already through :func:`safe_archive_stem`.
         claimed: Case-folded stem -> highest suffix tried for it. Updated in
             place, so one dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
@@ -163,7 +189,7 @@ class _FolderSink:
     ``ExportUtils._write_export_pictures`` runs unchanged whether it is
     packaging a ZIP (:meth:`ExportUtils.generate_zip`) or writing straight
     into a folder (:meth:`ExportUtils.generate_folder_export`). Member names
-    are always bare filenames (``_safe_archive_stem``), so no subdirectory
+    are always bare filenames (``safe_archive_stem``), so no subdirectory
     ever needs creating.
     """
 
@@ -248,6 +274,56 @@ class _StripGenerationDataSink:
             if stripped is not None:
                 data = stripped
         self._sink.writestr(arcname, data)
+
+
+class _WatermarkSink:
+    """Wrap an export sink so every picture member carries the token's watermark.
+
+    A token the owner marked "watermark" is served watermarked originals by
+    ``GET /pictures/{id}.{ext}`` and the share link; this holds its exports to
+    the same. Text members (captions, sidecars) pass through. A picture that
+    cannot be watermarked (a video, an animated image, an unreadable file) is
+    left out rather than sent as it is.
+    """
+
+    def __init__(self, sink, watermark_bytes: bytes):
+        self._sink = sink
+        self._watermark_bytes = watermark_bytes
+
+    def _write_watermarked(self, source, arcname: str) -> None:
+        # share_copies imports this module at its top.
+        from pixlstash.utils.service.share_copies import _REENCODE_EXT, _reencode
+
+        try:
+            # Generation data is kept here and left to _StripGenerationDataSink.
+            reencoded = _reencode(
+                source, None, self._watermark_bytes, True, keep_alpha=False
+            )
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            logger.warning(
+                "Left %s out of the export: could not watermark it: %s", arcname, exc
+            )
+            return
+        if reencoded is None:
+            logger.warning(
+                "Left %s out of the export: an animated picture is not watermarked",
+                arcname,
+            )
+            return
+        data, fmt, _resized = reencoded
+        stem, ext = os.path.splitext(arcname)
+        if Image.registered_extensions().get(ext.lower()) != fmt:
+            arcname = f"{stem}{_REENCODE_EXT[fmt]}"
+        self._sink.writestr(arcname, data)
+
+    def write(self, full_path: str, arcname: str) -> None:
+        self._write_watermarked(full_path, arcname)
+
+    def writestr(self, arcname: str, data) -> None:
+        if isinstance(data, str):
+            self._sink.writestr(arcname, data)
+            return
+        self._write_watermarked(BytesIO(data), arcname)
 
 
 class ExportUtils:
@@ -359,7 +435,7 @@ class ExportUtils:
         try:
             with Image.open(full_path) as img:
                 icc_profile = img.info.get("icc_profile")
-                img = ImageOps.exif_transpose(img)
+                img = exif_transposed(img)
                 if img.mode.startswith("I;16"):
                     # 16-bit grey: convert("RGB") clips every value above 255
                     # to white, so scale it down first. Plain "I" is left
@@ -399,10 +475,15 @@ class ExportUtils:
         Boxes are pixel ``xyxy``; when the export is downscaled the box
         coordinates and reported dimensions are scaled to match the exported
         image. Florence detections carry no confidence, so ``score`` defaults
-        to ``0.0``.
+        to ``0.0``. The dimensions are the picture's as shown, as the boxes
+        are.
         """
-        width = getattr(pic, "width", None)
-        height = getattr(pic, "height", None)
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (None, None)
         objects = []
         for det in detections:
             bbox = det.bbox
@@ -448,8 +529,14 @@ class ExportUtils:
 
         See docs/integration_architecture.md §11.1 for the contract.
         """
-        width = getattr(pic, "width", None) or 0
-        height = getattr(pic, "height", None) or 0
+        # The boxes are on the picture as shown, so they are normalised by
+        # its shown size.
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (0, 0)
 
         def _norm(value, size):
             return max(0, min(1000, int(round(value / size * 1000))))
@@ -557,7 +644,10 @@ class ExportUtils:
         if export_type_d != Picture.ExportType.FULL:
             bbox_mode_d = "none"
 
-        only_deleted = request.query_params.get("character_id") == "SCRAPHEAP"
+        only_deleted = (
+            is_truthy_flag(request.query_params.get("only_deleted"))
+            or request.query_params.get("character_id") == "SCRAPHEAP"
+        )
         picture_ids = request.query_params.getlist("id")
 
         select_fields = Picture.metadata_fields()
@@ -589,17 +679,16 @@ class ExportUtils:
         The leader is the cover the grid shows, the lowest ``stack_position``;
         a stack without positions falls back to the newest picture by
         ``created_at`` (ties broken by highest ``id``). Pictures not in any
-        stack are passed through unchanged.
+        stack are passed through unchanged. The order is kept: a leader takes
+        the place of its stack's first picture in *pics*.
         """
         by_stack: dict = {}
-        result = []
         for pic in pics:
             stack_id = getattr(pic, "stack_id", None)
-            if stack_id is None:
-                result.append(pic)
-            else:
+            if stack_id is not None:
                 by_stack.setdefault(stack_id, []).append(pic)
 
+        leaders: dict = {}
         for stack_id, members in by_stack.items():
             newest = sorted(
                 members,
@@ -616,18 +705,25 @@ class ExportUtils:
                     p.stack_position or 0,
                 ),
             )
-            result.append(leader)
+            leaders[stack_id] = leader
 
+        result = []
+        for pic in pics:
+            stack_id = getattr(pic, "stack_id", None)
+            if stack_id is None:
+                result.append(pic)
+            elif stack_id in leaders:
+                result.append(leaders.pop(stack_id))
         return result
 
     @staticmethod
-    def _with_stack_members(server, pics, select_fields, only_deleted):
+    def _with_stack_members(server, pics, select_fields):
         """Replace each stack among *pics* with all of its members.
 
         The members take the place of the stack's first picture in *pics*,
-        in stack order (cover first). Live members only, or deleted ones only
-        when exporting the Scrapheap, so a stack never brings in a picture
-        from the other side of the bin.
+        in stack order (cover first). Each picture brings in the members on
+        its own side of the bin, so a binned picture brings its binned
+        members and never the live ones, and the reverse.
         """
         if not any(getattr(p, "stack_id", None) is not None for p in pics):
             return pics
@@ -636,20 +732,28 @@ class ExportUtils:
         from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 
         def fetch(session):
-            ids = expand_picture_ids_to_stacks(
-                session, [p.id for p in pics], include_deleted=only_deleted
-            )
-            return Picture.find(
-                session,
-                id=ids,
-                select_fields=select_fields,
-                only_deleted=only_deleted,
-            )
+            found = []
+            for deleted in (False, True):
+                seeds = [p.id for p in pics if bool(p.deleted) is deleted]
+                if not seeds:
+                    continue
+                ids = expand_picture_ids_to_stacks(
+                    session, seeds, include_deleted=deleted
+                )
+                found.extend(
+                    Picture.find(
+                        session,
+                        id=ids,
+                        select_fields=select_fields,
+                        only_deleted=deleted,
+                    )
+                )
+            return found
 
         members: dict = {}
         for pic in server.vault.db.run_task(fetch):
             if pic.stack_id is not None:
-                members.setdefault(pic.stack_id, []).append(pic)
+                members.setdefault((pic.stack_id, bool(pic.deleted)), []).append(pic)
         for stack in members.values():
             stack.sort(
                 key=lambda p: (p.stack_position is None, p.stack_position or 0, p.id)
@@ -661,9 +765,11 @@ class ExportUtils:
             stack_id = getattr(pic, "stack_id", None)
             if stack_id is None:
                 result.append(pic)
-            elif stack_id not in seen_stacks:
-                seen_stacks.add(stack_id)
-                result.extend(members.get(stack_id) or [pic])
+                continue
+            key = (stack_id, bool(pic.deleted))
+            if key not in seen_stacks:
+                seen_stacks.add(key)
+                result.extend(members.get(key) or [pic])
         return result
 
     @staticmethod
@@ -674,7 +780,7 @@ class ExportUtils:
         ``picture_id``; the distinct set is then filtered to the requested
         lifecycle (deleted vs. live).  Used by the training dataset builder,
         which selects by character; the ZIP/folder routes never pass a
-        ``character_id`` here (they filter by it through the list path).
+        ``character_id`` here (they filter by it through the list path or the search).
         """
 
         def _query(session, char_id):
@@ -721,17 +827,25 @@ class ExportUtils:
         threshold = background_data.get("threshold", 0.0)
 
         if picture_ids:
+            # Named pictures, in or out of the Scrapheap: a selection's ``id=``
+            # parameters come without the Scrapheap view's ``character_id``.
             pics = server.vault.db.run_task(
                 Picture.find,
                 id=picture_ids,
                 select_fields=select_fields,
-                include_deleted=only_deleted,
+                include_deleted=True,
             )
-        # A set export from the grid goes through the listing below, so the
-        # view's filters (min score, media type, ...) apply as the grid shows
-        # them. The whole set is taken only for the training builder (no
-        # request) and a search, whose query branch would leave the set.
-        elif set_id is not None and (request is None or query):
+            # Back into the order named: ``Picture.find`` answers in database
+            # order. The ids are the query string's, so they are keyed as text.
+            named_at: dict[str, int] = {}
+            for index, pid in enumerate(picture_ids):
+                named_at.setdefault(pid, index)
+            pics.sort(key=lambda pic: named_at.get(str(pic.id), len(named_at)))
+        # A set export from the grid goes through the search or the listing
+        # below, so the view's filters (min score, media type, ...) apply as
+        # the grid shows them. The whole set is taken only for the training
+        # builder (no request).
+        elif set_id is not None and request is None:
             logger.debug("Exporting pictures set {} ".format(set_id))
 
             def fetch_members(session, set_id):
@@ -762,32 +876,24 @@ class ExportUtils:
                     include_deleted=only_deleted,
                 )
         elif query:
-            logger.debug("Exporting pictures using search query: {}".format(query))
+            logger.debug("Exporting pictures using search query: %s", query)
+            # Local: the routes package imports this module.
+            from pixlstash.routes.pictures._search import find_pictures_by_text
 
-            words = re.findall(r"\b\w+\b", query.lower())
-            query_full = "A photo of " + query
-            # Encoded on this thread, never inside the database task - see
-            # ``Picture.semantic_search`` for why an encode must not hold the
-            # DB writer.
-            query_embedding = server.vault.generate_text_embedding(query_full)
-
-            def find_by_text(session):
-                return [
-                    r[0]
-                    for r in Picture.semantic_search(
-                        session,
-                        query_full,
-                        words,
-                        query_embedding=query_embedding,
-                        offset=0,
-                        limit=sys.maxsize,
-                        threshold=threshold,
-                        select_fields=select_fields,
-                        only_deleted=only_deleted,
-                    )
-                ]
-
-            pics = server.vault.db.run_task(find_by_text)
+            # The search route's own path, so a search view exports what the
+            # search returns for its set, person, project and filters (#3048).
+            pics = [
+                pic
+                for pic, _score in find_pictures_by_text(
+                    server,
+                    request,
+                    query,
+                    threshold=threshold,
+                    unassigned_by=request.query_params.get("unassigned_by"),
+                    only_deleted=only_deleted,
+                    select_fields=select_fields,
+                )
+            ]
         else:
             logger.debug("Exporting pictures using list filters")
             from pixlstash.routes.pictures import select_pictures_for_listing
@@ -799,21 +905,10 @@ class ExportUtils:
                 descending=True,
                 offset=0,
                 limit=sys.maxsize,
+                only_deleted=only_deleted,
                 metadata_fields=select_fields,
                 return_ids_only=True,
-                exclude_query_params={
-                    "query",
-                    "threshold",
-                    "caption_mode",
-                    "include_character_name",
-                    "export_type",
-                    "resolution",
-                    "use_original_file_names",
-                    "destination",
-                    "tag_format",
-                    "bbox_mode",
-                    "include_stack_members",
-                },
+                exclude_query_params=EXPORT_OPTION_PARAMS,
             )
             if ordered_ids:
                 pics = server.vault.db.run_task(
@@ -827,9 +922,7 @@ class ExportUtils:
 
         # Before the scope filter, so a member the token cannot see is dropped.
         if params.get("include_stack_members"):
-            pics = ExportUtils._with_stack_members(
-                server, pics, select_fields, only_deleted
-            )
+            pics = ExportUtils._with_stack_members(server, pics, select_fields)
 
         # Enforce token scope: remove any pictures the token is not
         # authorised to access before packaging the export.
@@ -845,8 +938,12 @@ class ExportUtils:
             "deduplication."
         )
 
+        # The Scrapheap lists every binned picture on its own, so only live
+        # stacks collapse to their cover.
         if not params.get("include_stack_members"):
-            pics = ExportUtils._deduplicate_stacks(pics)
+            binned = [p for p in pics if p.deleted]
+            live = [p for p in pics if not p.deleted]
+            pics = ExportUtils._deduplicate_stacks(live) + binned
         logger.debug(
             f"Export task {task_id}: {len(pics)} pictures after stack deduplication."
         )
@@ -902,15 +999,11 @@ class ExportUtils:
         else:
             total_items = 0
             for pic in pics:
-                if not getattr(pic, "file_path", None) or not os.path.exists(
-                    ImageUtils.resolve_picture_path(
-                        server.vault.image_root, pic.file_path
-                    )
-                ):
-                    continue
-                full_path = ImageUtils.resolve_picture_path(
-                    server.vault.image_root, pic.file_path
+                full_path = server.vault.library_picture_path(
+                    getattr(pic, "file_path", None)
                 )
+                if not full_path or not os.path.exists(full_path):
+                    continue
                 if VideoUtils.is_video_file(full_path):
                     continue
                 faces = feature_faces_by_pic.get(pic.id, [])
@@ -947,10 +1040,13 @@ class ExportUtils:
 
         ``params["keep_generation_data"]`` false strips every image member; a
         caller that never sets it (the training dataset) keeps the files as
-        they are.
+        they are. ``params["watermark_bytes"]`` (a watermark token's export)
+        watermarks every picture member.
         """
         if not params.get("keep_generation_data", True):
             sink = _StripGenerationDataSink(sink)
+        if "watermark_bytes" in params:
+            sink = _WatermarkSink(sink, params["watermark_bytes"])
         export_type_d = params["export_type_d"]
         caption_mode_d = params["caption_mode_d"]
         include_character_name_enabled = params["include_character_name_enabled"]
@@ -962,18 +1058,10 @@ class ExportUtils:
         used_names: dict = {}
 
         for idx, pic in enumerate(pics, start=1):
-            if (
-                hasattr(pic, "file_path")
-                and pic.file_path
-                and os.path.exists(
-                    ImageUtils.resolve_picture_path(
-                        server.vault.image_root, pic.file_path
-                    )
-                )
-            ):
-                full_path = ImageUtils.resolve_picture_path(
-                    server.vault.image_root, pic.file_path
-                )
+            full_path = server.vault.library_picture_path(
+                getattr(pic, "file_path", None)
+            )
+            if full_path and os.path.exists(full_path):
                 ext = os.path.splitext(full_path)[1]
                 if export_type_d == Picture.ExportType.FULL:
                     orig_name = getattr(pic, "original_file_name", None)
@@ -982,8 +1070,8 @@ class ExportUtils:
                         # The stored name is attacker-influenced; keep
                         # only a safe bare component so the member name
                         # cannot escape the extraction directory.
-                        orig_stem = _safe_archive_stem(orig_stem, f"image_{idx:05d}")
-                        file_ext = _safe_archive_stem(
+                        orig_stem = safe_archive_stem(orig_stem, f"image_{idx:05d}")
+                        file_ext = safe_archive_stem(
                             orig_ext or ext,
                             ext.lstrip(".") or "bin",
                             is_extension=True,
@@ -1057,7 +1145,7 @@ class ExportUtils:
 
                     caption_text = None
                     if caption_mode_d == "description":
-                        caption_text = pic.description or ""
+                        caption_text = description_caption_content(pic.description)
                         if not caption_text:
                             caption_text = CaptionUtils.build_tag_caption(
                                 pic, tag_format_d
@@ -1118,6 +1206,8 @@ class ExportUtils:
                         continue
                     try:
                         with Image.open(full_path) as img:
+                            # Face boxes are on the picture as shown.
+                            img = exif_transposed(img)
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
@@ -1164,10 +1254,12 @@ class ExportUtils:
         for pic in pics:
             if not getattr(pic, "file_path", None):
                 continue
-            path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, pic.file_path
-            )
-            if os.path.exists(path) and (clips or not VideoUtils.is_video_file(path)):
+            path = server.vault.library_picture_path(pic.file_path)
+            if (
+                path
+                and os.path.exists(path)
+                and (clips or not VideoUtils.is_video_file(path))
+            ):
                 kept.append(pic)
         return kept
 
@@ -1239,7 +1331,7 @@ class ExportUtils:
 
     @staticmethod
     def _captions_and_tags(pics) -> tuple[list[str], list[list[str]]]:
-        captions = [pic.description or "" for pic in pics]
+        captions = [description_caption_content(pic.description) for pic in pics]
         tags = [CaptionUtils.build_tag_caption(pic).split(", ") for pic in pics]
         return captions, [[t for t in row if t] for row in tags]
 
@@ -1499,6 +1591,23 @@ class ExportUtils:
         temp_export_dir = None
         try:
             params = ExportUtils._parse_export_params(request, background_data)
+            token_scope = getattr(request.state, "token_scope", None)
+            # A share link that removes metadata (#3143) cannot ask to keep it.
+            if token_scope is not None and token_scope.strip_metadata:
+                params["keep_generation_data"] = False
+            if token_scope is not None and token_scope.watermark:
+                watermark_bytes = get_user_watermark_bytes(
+                    server.hub_engine, request.state.auth_user_id
+                )
+                if not watermark_bytes:
+                    logger.warning(
+                        "Export task %s refused: the token requires a watermark "
+                        "and none is available",
+                        task_id,
+                    )
+                    export_tasks[task_id]["status"] = "failed"
+                    return
+                params["watermark_bytes"] = watermark_bytes
 
             pics = ExportUtils._gather_export_pictures(
                 server, request, task_id, background_data, params

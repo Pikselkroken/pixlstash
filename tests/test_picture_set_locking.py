@@ -1163,9 +1163,11 @@ def test_description_regeneration_skips_locked_pic():
             def estimate_vram_mb(self, n, plugin_name=None):
                 return 0
 
+        # Handed with the descriptions the rows hold, as a task reads them: the
+        # write goes only over the description the batch read.
         pics = [
-            types.SimpleNamespace(id=locked_pic, description="x"),
-            types.SimpleNamespace(id=free_pic, description="x"),
+            types.SimpleNamespace(id=locked_pic, description="frozen-desc"),
+            types.SimpleNamespace(id=free_pic, description=None),
         ]
         task = DescriptionTask(server.vault.db, _StubWorkflow(), pics)
         task._run_task()
@@ -1294,7 +1296,7 @@ def test_finders_exclude_stack_sibling_of_locked_member():
         tag_ids = {
             p.id
             for p in server.vault.db.run_immediate_read_task(
-                lambda s: MissingTagFinder._fetch_missing_tags(s, 100)
+                lambda s: MissingTagFinder.fetch_missing_tags(s, 100)
             )
         }
         desc_ids = {
@@ -1402,7 +1404,7 @@ def test_stacking_still_works_when_no_locked_set_would_grow():
 def test_comfyui_output_propagation_skips_locked_set():
     """A ComfyUI generation from a source picture in a locked set must not add
     its outputs to that set - but must still propagate the unlocked ones."""
-    from pixlstash.routes.comfyui import _copy_set_and_project_assignments
+    from pixlstash.services.comfyui_service import _copy_set_and_project_assignments
 
     temp_dir, client, server = _setup()
     try:
@@ -1426,7 +1428,7 @@ def test_comfyui_output_propagation_skips_locked_set():
 
 def test_comfyui_view_context_assignment_skips_locked_set():
     """Generating while viewing a locked set must not drop the outputs into it."""
-    from pixlstash.routes.comfyui import _assign_pictures_to_view_context
+    from pixlstash.services.comfyui_service import _assign_pictures_to_view_context
 
     temp_dir, client, server = _setup()
     try:

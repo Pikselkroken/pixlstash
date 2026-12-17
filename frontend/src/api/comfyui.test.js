@@ -56,6 +56,16 @@ describe("api/comfyui getPictureRecipe", () => {
     expect(apiClient.get).toHaveBeenCalledWith("/comfyui/pictures/7/recipe");
   });
 
+  it("lets a read be cancelled", async () => {
+    apiClient.get.mockResolvedValue({ data: {} });
+    const controller = new AbortController();
+    await getPictureRecipe(7, { preflight: false, signal: controller.signal });
+    expect(apiClient.get).toHaveBeenCalledWith("/comfyui/pictures/7/recipe", {
+      params: { preflight: false },
+      signal: controller.signal,
+    });
+  });
+
   // A picture without a recipe is a normal answer, so the body is returned as
   // it stands rather than being turned into an error.
   it("returns the response body", async () => {

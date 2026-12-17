@@ -106,11 +106,17 @@ from pixlstash.services.model_mover import (
     MoveRefused,
     MoveReport,
     move_directory,
+    require_as_planned,
     require_space,
     same_device,
 )
 from pixlstash.utils.insightface_model_utils import set_insightface_root
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import (
+    LibraryRootsUnavailable,
+    path_is_within,
+    real_path,
+    resolve_path_within,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -279,7 +285,9 @@ class MoveItemResult(BaseModel):
     status: str = Field(
         description=(
             "`moved`, `copied`, `skipped`, `failed`, or `cancelled` for the "
-            "queue behind a cancel. A `failed` item left its original untouched."
+            "queue behind a cancel. A `failed` item left its original untouched. "
+            "`source_kept` was copied and registered at the destination, but "
+            "its original changed or could not be removed and is still on disk."
         )
     )
     detail: Optional[str] = Field(
@@ -605,6 +613,16 @@ def _move_leftovers(source: str, destination: str) -> None:
         for name in files:
             origin = os.path.join(root, name)
             target = os.path.join(destination, os.path.relpath(origin, source))
+            if os.path.lexists(target):
+                # ``shutil.move`` would overwrite it, and across drives that
+                # is the registered copy: an original the mover kept because
+                # it changed mid-move has the same name (#2932).
+                logger.warning(
+                    "Left %s in the old download folder: %s already exists.",
+                    origin,
+                    target,
+                )
+                continue
             try:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 shutil.move(origin, target)
@@ -646,6 +664,39 @@ def _remove_if_empty(path: str) -> None:
             path,
             exc,
         )
+
+
+def _refuse_overlap_with_reference_folder(server, destination: str) -> None:
+    """Refuse a model store destination that overlaps a reference folder.
+
+    ``_validate_folder_conflicts`` checks the library folder and the registered
+    model folders, not the reference folders. A store inside a reference folder
+    would put the store's files under a root the library indexes and serves, so
+    a link copied into the store with the rest of the tree would be served as a
+    picture. The raw rows are checked: an invalid row is still a folder the store
+    must not sit in.
+
+    Raises:
+        HTTPException: 409 on overlap, 503 when the reference folders cannot be
+            listed, since "not known to overlap" is not an answer to give here.
+    """
+    try:
+        roots = server.vault.reference_folder_roots(validated=False)
+    except LibraryRootsUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="PixlStash could not list its reference folders, so it cannot "
+            "confirm the model store is outside them. Try again in a moment.",
+        ) from exc
+    for root in roots:
+        if path_is_within(destination, root) or path_is_within(root, destination):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"That folder overlaps a reference folder ({root}). A model "
+                    "store cannot sit inside one or contain one."
+                ),
+            )
 
 
 def create_router(server) -> APIRouter:
@@ -827,6 +878,7 @@ def create_router(server) -> APIRouter:
         )
         if existing is None:
             _validate_folder_conflicts(server, destination, exclude_id=relocating_id)
+            _refuse_overlap_with_reference_folder(server, destination)
 
     def _relocate_insightface_packs(
         folder: dict, payload: RelocateRequest, identity: tuple[str, str, str]
@@ -957,6 +1009,8 @@ def create_router(server) -> APIRouter:
                     )
                 else:
                     try:
+                        # Each pack waits for the copies of those before it.
+                        require_as_planned(source)
                         move_directory(source, destination)
                         outcome = MoveOutcome(int(folder["id"]), relpath, STATUS_MOVED)
                     except OSError as exc:
@@ -1117,6 +1171,7 @@ def create_router(server) -> APIRouter:
             )
         ]
 
+        listed_folder = real_path(folder["path"])
         mover = ModelMover(server.hub)
         try:
             # ``flatten=False``: the store is ``movable='root_only'`` - it moves
@@ -1141,7 +1196,11 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
         def _promote(report) -> None:
-            failed = [o for o in report.outcomes if o.status != "moved"]
+            # ``source_kept`` landed: the copy is registered at the new folder
+            # and only its original stayed behind (#2932).
+            failed = [
+                o for o in report.outcomes if o.status not in ("moved", "source_kept")
+            ]
             if failed or report.cancelled:
                 logger.warning(
                     "Relocation of %s to %s stopped with %d file(s) not moved. "
@@ -1150,6 +1209,18 @@ def create_router(server) -> APIRouter:
                     folder["path"],
                     destination_path,
                     len(failed),
+                )
+                return
+            if real_path(folder["path"]) != listed_folder:
+                # The leftovers and the tidy-up below go by name, after copies
+                # that can take minutes.
+                logger.error(
+                    "Relocation of %s to %s stopped: the folder leads elsewhere "
+                    "than when the relocation was asked for, so its remaining "
+                    "files were not moved. The folder stays where it is and the "
+                    "moved files are catalogued under the new folder.",
+                    folder["path"],
+                    destination_path,
                 )
                 return
             if is_download_folder:

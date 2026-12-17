@@ -49,7 +49,7 @@ from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME
 from pixlstash.pixl_logging import get_logger
-from pixlstash.server_config_io import SHARE_LINK_RESET_KEY
+from pixlstash.server_config_io import RETIRED_RENDER_SWEEP_KEY, SHARE_LINK_RESET_KEY
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import create_private_temp_file
 from pixlstash.services.library_backup_service import (
@@ -154,14 +154,43 @@ class RestoreResult:
     had_previous_config: bool
 
 
+class _WholeArchiveTarInfo(tarfile.TarInfo):
+    """A member header that only the end-of-archive marker may end the archive at.
+
+    Past the first member, tarfile ends the member list quietly at a header
+    that is damaged, cut short or missing, so a damaged or truncated archive
+    would read as a shorter one and restore part of a library. It also takes
+    any all-zero block for the marker, which is what a zeroed header or a
+    zero-filled tail holds, so the marker counts only where the stream ends
+    with it.
+    """
+
+    @classmethod
+    def fromtarfile(cls, tar):
+        try:
+            return super().fromtarfile(tar)
+        except tarfile.EOFHeaderError:
+            # tarfile writes the marker as two zero blocks, then pads with
+            # zeros to a whole record: at most one record after the block just
+            # read.
+            rest = tar.fileobj.read(tarfile.RECORDSIZE + 1)
+            if len(rest) > tarfile.RECORDSIZE or any(rest):
+                raise tarfile.ReadError(
+                    "it is damaged (more follows its end-of-archive marker)"
+                ) from None
+            raise
+        except tarfile.HeaderError as exc:
+            raise tarfile.ReadError(f"it is damaged or cut short ({exc})") from exc
+
+
 def _open_archive_stream(handle):
     """Return a tar stream over *handle*, transparently zstd-decompressing."""
     prefix = handle.read(len(_ZSTD_MAGIC))
     handle.seek(0)
     if prefix == _ZSTD_MAGIC:
         reader = zstandard.ZstdDecompressor().stream_reader(handle)
-        return tarfile.open(fileobj=reader, mode="r|")
-    return tarfile.open(fileobj=handle, mode="r|")
+        return tarfile.open(fileobj=reader, mode="r|", tarinfo=_WholeArchiveTarInfo)
+    return tarfile.open(fileobj=handle, mode="r|", tarinfo=_WholeArchiveTarInfo)
 
 
 def _safe_member_target(member: tarfile.TarInfo, root: str) -> Optional[str]:
@@ -296,7 +325,9 @@ def _extract(archive: str, scratch: str) -> int:
                     count += 1
     except RestoreError:
         raise
-    except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
+    # ValueError: tarfile raises it, not a TarError, on a malformed pax sparse
+    # header.
+    except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
     return count
 
@@ -310,13 +341,47 @@ def _read_manifest(scratch: str, archive: str) -> dict:
         )
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            manifest = json.load(handle)
-    except (OSError, ValueError) as exc:
+            loaded = json.load(handle)
+    # RecursionError, not ValueError, is what a deeply nested document raises.
+    except (OSError, ValueError, RecursionError) as exc:
         raise RestoreError(
             f"{archive} has an unreadable {_MANIFEST_NAME}: {exc}"
         ) from exc
-    if not isinstance(manifest, dict) or not manifest.get("library_uuid"):
+    if not isinstance(loaded, dict) or not loaded.get("library_uuid"):
         raise RestoreError(f"{archive} has a {_MANIFEST_NAME} without a library uuid.")
+    # A new dict, so validating never edits what was loaded. The defaults are
+    # what a manifest without these fields means, and built per call so no two
+    # plans share one folder list.
+    manifest = {
+        "picture_count": 0,
+        "reference_folders": [],
+        "metadata_only": False,
+        **loaded,
+    }
+    picture_count = manifest["picture_count"]
+    # bool is an int subclass, so ``true`` would pass the int check as 1.
+    if (
+        isinstance(picture_count, bool)
+        or not isinstance(picture_count, int)
+        or picture_count < 0
+    ):
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: picture_count is not "
+            "a whole number of zero or more."
+        )
+    folders = manifest["reference_folders"]
+    if not isinstance(folders, list) or not all(
+        isinstance(folder, str) for folder in folders
+    ):
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: reference_folders is "
+            "not a list of folder paths."
+        )
+    if not isinstance(manifest["metadata_only"], bool):
+        raise RestoreError(
+            f"{archive} has a malformed {_MANIFEST_NAME}: metadata_only is not "
+            "true or false."
+        )
     return manifest
 
 
@@ -460,9 +525,12 @@ def _peek(archive: str) -> tuple[dict, str, str]:
                         # Everything needed is at the front; stop rather than
                         # stream past every picture in the archive.
                         break
-    except (OSError, tarfile.TarError, zstandard.ZstdError) as exc:
+    except (OSError, tarfile.TarError, ValueError, zstandard.ZstdError) as exc:
         remove_scratch(peek_dir)
         raise RestoreError(f"Could not read the archive {archive}: {exc}") from exc
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
 
     missing = wanted - found
     if missing:
@@ -471,7 +539,11 @@ def _peek(archive: str) -> tuple[dict, str, str]:
             f"{archive} is missing {', '.join(sorted(missing))}; it is not a "
             "PixlStash backup this can restore."
         )
-    manifest = _read_manifest(peek_dir, archive)
+    try:
+        manifest = _read_manifest(peek_dir, archive)
+    except BaseException:
+        remove_scratch(peek_dir)
+        raise
     return manifest, os.path.join(peek_dir, _HUB_NAME), peek_dir
 
 
@@ -513,11 +585,11 @@ def plan_restore(
         archive=archive,
         library_name=str(manifest.get("library_name") or "(unnamed)"),
         library_uuid=str(manifest["library_uuid"]),
-        picture_count=int(manifest.get("picture_count") or 0),
+        picture_count=manifest["picture_count"],
         created_at=str(manifest.get("created_at") or "unknown"),
         source_path=str(manifest.get("source_path") or "unknown"),
-        metadata_only=bool(manifest.get("metadata_only")),
-        reference_folders=list(manifest.get("reference_folders") or []),
+        metadata_only=manifest["metadata_only"],
+        reference_folders=manifest["reference_folders"],
         library_folder=folder,
         config_dir=config_dir,
         preserved_dir=os.path.join(config_dir, f"pre-restore-{stamp}"),
@@ -560,10 +632,102 @@ def _count_other_libraries(hub_copy: str, library_uuid: str) -> int:
             "SELECT COUNT(*) FROM library WHERE uuid != ?", (library_uuid,)
         ).fetchone()
         return int(row[0]) if row else 0
-    except sqlite3.Error as exc:
+    # sqlite3 raises UnicodeDecodeError when its message quotes damaged schema
+    # text that is not UTF-8.
+    except (sqlite3.Error, UnicodeDecodeError) as exc:
         raise RestoreError(f"The archived hub is not readable: {exc}") from exc
     finally:
         conn.close()
+
+
+#: The library columns carried over from the live hub, in registry order.
+_CARRIED_LIBRARY_COLUMNS = (
+    "uuid, vault_uuid, name, path, created_at, attached_at, detached_at, "
+    "attached, notes, pending_import_at, pending_import_kept"
+)
+
+
+def _carry_live_registrations(hub, live_hub_path: str, restored_uuid: str) -> int:
+    """Re-register the live hub's other libraries in the restored hub, unchanged.
+
+    A restore replaces the hub's credentials and settings with the archive's, as
+    it always has. It must not also unregister the owner's other libraries, so
+    every live row except the restored library's is copied across as it stands:
+    same uuid, name, path, attachment and notes, and never active. The live
+    ``library_uuid_issued`` ledger is merged in too, so no uuid the live hub has
+    issued can be issued again.
+
+    Nothing from the archive's other rows is added: those were forgotten before
+    this runs. A clash that would make the copy ambiguous is refused, and
+    refused before anything is installed.
+
+    Args:
+        hub: The staged hub, already pointed at the restored library.
+        live_hub_path: The installation's hub, still in place at this point.
+        restored_uuid: The restored library's uuid, excluded from the copy.
+
+    Returns:
+        How many live registrations were carried.
+
+    Raises:
+        RestoreError: The live hub cannot be read, or a live row clashes with the
+            restored one.
+    """
+    if not os.path.isfile(live_hub_path):
+        return 0
+    try:
+        live = sqlite3.connect(
+            sqlite_file_uri(live_hub_path, read_only=True), uri=True, timeout=5
+        )
+    except sqlite3.Error as exc:
+        raise RestoreError(
+            f"The current hub at {live_hub_path} could not be read, so its library "
+            f"registrations cannot be kept: {exc}. Nothing was changed."
+        ) from exc
+    try:
+        rows = live.execute(
+            f"SELECT {_CARRIED_LIBRARY_COLUMNS} FROM library WHERE uuid != ?",
+            (restored_uuid,),
+        ).fetchall()
+        issued = live.execute(
+            "SELECT uuid, issued_at, first_path FROM library_uuid_issued"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        raise RestoreError(
+            f"The current hub at {live_hub_path} could not be read, so its library "
+            f"registrations cannot be kept: {exc}. Nothing was changed."
+        ) from exc
+    finally:
+        live.close()
+
+    with hub.transaction() as conn:
+        restored_name = conn.execute(
+            "SELECT name FROM library WHERE uuid = ?", (restored_uuid,)
+        ).fetchone()[0]
+        for row in rows:
+            if row[2] == restored_name:
+                raise RestoreError(
+                    f'A library named "{row[2]}" is already registered on this '
+                    "machine, so the restored library cannot take that name. Rename "
+                    "one of them and restore again. Nothing was changed."
+                )
+        try:
+            conn.executemany(
+                f"INSERT INTO library ({_CARRIED_LIBRARY_COLUMNS}, is_active) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                rows,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise RestoreError(
+                f"A library already registered on this machine clashes with the "
+                f"restored one ({exc}). Nothing was changed."
+            ) from exc
+        conn.executemany(
+            "INSERT OR IGNORE INTO library_uuid_issued (uuid, issued_at, first_path) "
+            "VALUES (?, ?, ?)",
+            issued,
+        )
+    return len(rows)
 
 
 def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
@@ -572,6 +736,11 @@ def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
     Done while the hub is still in scratch, so a failure here leaves the live
     installation untouched. The archived row records the path the library had on
     the machine that made the backup, which is rarely where it is being restored.
+
+    Credentials and settings come from the archive, as a restore always brings
+    them back. Library registrations do not: the live hub's other libraries are
+    carried over unchanged (:func:`_carry_live_registrations`), and only the
+    restored library's own row is taken from the archive.
     """
     # Imported here: the registry pulls the hub schema and its migrations in,
     # which the archive validation above has no use for.
@@ -592,8 +761,41 @@ def _point_hub_at(hub_copy: str, plan: RestorePlan) -> None:
             )
         registry.relocate(library.id, plan.library_folder, check_folder_overlap=False)
         registry.set_active(library.id)
+        # Only the restored library's own registration is taken from the archive.
+        # Every other row names a folder this archive does not control, and the
+        # start-up sweep and the library switch act on the folder a row names, so
+        # a foreign row is not carried into the live hub at all.
+        for other in registry.list_libraries(include_detached=True):
+            if other.id == library.id:
+                continue
+            logger.warning(
+                "Restore: not importing the archived registration of library %s "
+                "(%s) at %s. Only the restored library's own registration is taken "
+                "from an archive.",
+                other.name,
+                other.uuid,
+                other.path,
+            )
+            registry.forget(other.id)
+        _carry_live_registrations(
+            hub, os.path.join(plan.config_dir, _HUB_NAME), plan.library_uuid
+        )
     except LibraryError as exc:
         raise RestoreError(f"Could not activate the restored library: {exc}") from exc
+    except sqlite3.Error as exc:
+        # Raw database errors are a restore failure too. Left raw they escape
+        # perform_restore's `except RestoreError`, which withdraws the folder it
+        # published, and the archive's library folder is then left with no
+        # registration at all.
+        logger.error(
+            "Restore: the staged hub could not be written for %s: %s",
+            plan.library_uuid,
+            exc,
+            exc_info=True,
+        )
+        raise RestoreError(
+            f"The restored hub could not be written: {exc}. Nothing was changed."
+        ) from exc
     finally:
         hub.close()
 
@@ -652,8 +854,10 @@ def _write_server_config(plan: RestorePlan, preserved: bool) -> None:
     config["image_root"] = plan.library_folder
     # The reset marker vouches for the hub it was written beside, not for the
     # archived one replacing it, which can hold set and person links from
-    # before the reset: every library in it runs the reset again.
+    # before the reset: every library in it runs the reset again. The render
+    # sweep's marker likewise vouches for the folder the archive replaces.
     config.pop(SHARE_LINK_RESET_KEY, None)
+    config.pop(RETIRED_RENDER_SWEEP_KEY, None)
     destination = os.path.join(plan.config_dir, SERVER_CONFIG_FILENAME)
     try:
         with open(destination, "w", encoding="utf-8") as handle:
@@ -778,8 +982,12 @@ def _stage_hub_beside_config(scratch: str, plan: RestorePlan) -> str:
     except OSError as exc:
         try:
             os.unlink(temp_path)
-        except OSError:
-            pass
+        except OSError as unlink_exc:
+            logger.warning(
+                "Could not remove hub staging temp %s after a failed copy: %s",
+                temp_path,
+                unlink_exc,
+            )
         raise RestoreError(
             f"Could not stage the restored hub in {plan.config_dir}: {exc}. "
             "Your installation is unchanged."

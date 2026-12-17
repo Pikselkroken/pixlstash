@@ -7,10 +7,11 @@ picture's faces to its rows by likeness
 (:func:`pixlstash.scoring.match_faces_to_characters`) and deletes them.
 """
 
-from sqlmodel import Column, Field, ForeignKey, Integer, SQLModel
+from sqlmodel import Column, Field, ForeignKey, Integer
+from .library import LibraryScoped
 
 
-class PicturePendingPerson(SQLModel, table=True):
+class PicturePendingPerson(LibraryScoped, table=True):
     """One person a picture's faces are still to be matched to."""
 
     __tablename__ = "picture_pending_person"

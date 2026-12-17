@@ -34,13 +34,14 @@ from typing import List, Optional, Sequence
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import and_, case, exists, func, not_, or_, text
+from sqlalchemy import and_, case, exists, false, func, not_, or_, text
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
 
 from pixlstash.db_models.dedup import DedupGroup, DedupGroupMember
 from pixlstash.db_models.picture import Picture
 from pixlstash.db_models.tag import TAG_SENTINEL_LIKE_PATTERN, TAG_SENTINEL_ESCAPE_CHAR
+from pixlstash.utils.image_processing.colour_shares import SWATCH_NAMES, swatch_index
 from pixlstash.utils.query.folder_match import (
     directly_in_folder_clause,
     under_folder_clause,
@@ -53,6 +54,11 @@ from pixlstash.utils.service.person_tags import (
 )
 
 _WORKFLOW_ID_PREFIXES = (AUTO_PREFIX, MANUAL_PREFIX)
+#: A ``file_path_prefix`` ending in this takes the whole folder, sub-folders
+#: included, on every route. The sidebar's Folders tree sends it (#3830): its
+#: rows count what is filed in a folder and below it, so the grid they open
+#: has to show the same pictures.
+SUBTREE_SUFFIX = "/**"
 
 # The Inbox's periods (``?inbox=``): how far back "recently added" reaches.
 # ``all`` is the Inbox with no cutoff, every picture with no person and no set.
@@ -88,6 +94,48 @@ def inbox_cutoff(period: Optional[str]) -> Optional[datetime]:
         )
     span = INBOX_PERIODS[period]
     return None if span is None else datetime.now(timezone.utc) - span
+
+
+def inbox_character_id(inbox: Optional[str], character_id):
+    """The person filter a view reads: the Inbox reads the unassigned view.
+
+    The Inbox is the unassigned view narrowed to its period, whatever person
+    the request names. It is both halves of "unassigned", so a caller that
+    also reads ``unassigned_by`` drops it for the Inbox.
+
+    Args:
+        inbox: The request's ``inbox`` period, or ``None`` for no Inbox.
+        character_id: The person filter the request names.
+
+    Returns:
+        ``"UNASSIGNED"`` for the Inbox, else *character_id* unchanged.
+    """
+    return character_id if inbox is None else "UNASSIGNED"
+
+
+def parse_instant(name: str, raw: Optional[str]) -> Optional[datetime]:
+    """An ISO 8601 date or instant from a query param, as an aware UTC datetime.
+
+    The date filter's bounds (``created_from`` / ``created_before``). The grid
+    sends instants (the user's local midnight in UTC), so a day means the
+    user's day; a bare date or a naive time is read as UTC.
+
+    Raises:
+        HTTPException: 422 for a value that is not ISO 8601, rather than a
+            filter silently dropped.
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        value = datetime.fromisoformat(raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid {name}: must be an ISO 8601 date or time",
+        ) from exc
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 # In a workflow filter's key list, a workflow whose runs file on it and whose
@@ -206,16 +254,155 @@ _NO_REAL_FACE_SQL = (
 )
 
 
-def is_truthy_flag(raw) -> bool:
-    """Return ``True`` for the boolean query-param spellings the frontend sends.
+def parse_colour_entry(entry: str) -> tuple[int, float]:
+    """Read one ``colour=<swatch>:<min_percent>`` entry into (swatch index, bound).
 
-    ``unscored=1`` is the contract, but ``true``/``yes``/``on`` are accepted too so
-    a hand-written URL behaves the same. Anything else (including an absent param
-    and the explicit ``unscored=0``) is False.
+    A malformed entry, an unknown swatch or a percent outside 0-100 is a client
+    error: 422 with the reason, never a server fault.
     """
+    name, sep, raw_percent = entry.partition(":")
+    index = swatch_index(name.strip().lower()) if sep else None
+    if index is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid colour {entry!r}: expected <swatch>:<percent> with swatch one "
+                f"of {', '.join(SWATCH_NAMES)}"
+            ),
+        )
+    try:
+        bound = float(raw_percent)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid colour {entry!r}: percent must be a number from 0 to 100",
+        ) from exc
+    if not 0.0 <= bound <= 100.0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid colour {entry!r}: percent must be a number from 0 to 100",
+        )
+    return index, bound
+
+
+def parse_tag_confidence_entry(entry: str) -> tuple[str, float]:
+    """Read one ``tag_confidence_above``/``_below`` entry, ``<tag>:<confidence>``.
+
+    An entry with no ``:``, or a confidence that is not a number from 0 to 1,
+    is a client error: 422 with the reason, never a server fault.
+    """
+    tag, sep, raw_confidence = entry.rpartition(":")
+    try:
+        confidence = float(raw_confidence)
+    except ValueError:
+        confidence = None
+    # ``not 0 <= x <= 1`` also refuses nan, which fails every comparison.
+    if not sep or confidence is None or not 0.0 <= confidence <= 1.0:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid tag confidence {entry!r}: expected <tag>:<confidence> "
+                "with a number from 0 to 1 for the confidence"
+            ),
+        )
+    return tag, confidence
+
+
+# SQLite's INTEGER is 64-bit, so no row id is larger than this.
+_SQLITE_MAX_INT = 2**63 - 1
+
+
+def numeric_id(text: str) -> Optional[int]:
+    """The row id *text* names when it is a run of ASCII digits, else ``None``.
+
+    ``str.isdigit()`` alone also passes "³" and other Unicode digits, which
+    ``int()`` refuses, and a run longer than ``int()`` converts (4,300 digits
+    on Python 3.11+). A number past 64 bits fits no row and overflows the
+    SQLite bind. None of them names a row.
+    """
+    if not text.isascii() or not text.isdigit():
+        return None
+    # Leading zeros name the same id; past 19 significant digits no 64-bit id
+    # fits.
+    significant = text.lstrip("0") or "0"
+    if len(significant) > len(str(_SQLITE_MAX_INT)):
+        return None
+    value = int(significant)
+    return value if value <= _SQLITE_MAX_INT else None
+
+
+def json_id(value: object) -> int:
+    """The row id a JSON id-list entry names: an int, or a run of ASCII digits.
+
+    ``int()`` reads ``1.5`` and ``true`` as row 1.
+
+    Raises:
+        ValueError: For any other value, ``bool`` included.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        parsed = numeric_id(value)
+        if parsed is not None:
+            return parsed
+    raise ValueError(f"not a row id: {value!r}")
+
+
+def parse_face_cluster(
+    character_id, cluster_raw, threshold_raw
+) -> tuple[int, int, Optional[float]]:
+    """Read ``face_cluster`` and ``face_cluster_threshold`` with their person.
+
+    Returns (character id, cluster number, threshold), the threshold ``None``
+    when the request gives none. A cluster is one person's, so a
+    *character_id* that is not one person's id is a 422, as are a number
+    below 1 and a threshold outside 0.05-0.95.
+    """
+    if isinstance(character_id, str):
+        character_id = numeric_id(character_id)
+    if not isinstance(character_id, int):
+        raise HTTPException(
+            status_code=422, detail="face_cluster needs one person's character_id"
+        )
+    try:
+        number = int(cluster_raw)
+        threshold = None if threshold_raw is None else float(threshold_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid face_cluster {cluster_raw!r} or "
+            f"face_cluster_threshold {threshold_raw!r}",
+        ) from exc
+    if number < 1 or (threshold is not None and not 0.05 <= threshold <= 0.95):
+        raise HTTPException(
+            status_code=422,
+            detail="face_cluster counts from 1; face_cluster_threshold is 0.05-0.95",
+        )
+    return character_id, number, threshold
+
+
+# The spellings a route's declared ``bool`` query parameter accepts, in any case.
+_FLAG_SPELLINGS = {
+    **dict.fromkeys(("1", "true", "t", "yes", "y", "on"), True),
+    **dict.fromkeys(("0", "false", "f", "no", "n", "off"), False),
+}
+
+
+def is_truthy_flag(raw) -> bool:
+    """Read a boolean query parameter as a route's declared ``bool`` would.
+
+    ``unscored=1`` is the contract. An absent parameter is False, and a value
+    that is none of ``_FLAG_SPELLINGS`` is a 422, so a hand-written URL reads
+    the same here as on a route that declares the parameter.
+    """
+    if raw is None:
+        return False
     if isinstance(raw, bool):
         return raw
-    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    flag = _FLAG_SPELLINGS.get(str(raw).lower())
+    if flag is None:
+        raise HTTPException(status_code=422, detail=f"Invalid boolean {raw!r}")
+    return flag
 
 
 # Tag-group terms travel inside the ordinary ``tag`` / ``rejected_tag`` params:
@@ -223,9 +410,13 @@ def is_truthy_flag(raw) -> bool:
 # filed nowhere". Anything else stays a literal tag name, as it always was.
 GROUP_TERM_PREFIX = "__group:"
 GROUP_TERM_NONE = "__group:none"
-# SQLite's INTEGER is 64-bit; an id beyond it cannot name a group, so it binds to
-# a value no group can have (ids start at 1) rather than overflowing the driver.
-_SQLITE_MAX_INT = 2**63 - 1
+
+
+def _within_sqlite_int(value: int) -> int:
+    """``value`` held to SQLite's 64-bit INTEGER range, so binding it cannot
+    overflow the driver. No stored score lies outside it, so a score bound past
+    the range filters like the nearest one inside."""
+    return max(-_SQLITE_MAX_INT - 1, min(value, _SQLITE_MAX_INT))
 
 
 def _group_term_id(term: str) -> Optional[int]:
@@ -235,13 +426,10 @@ def _group_term_id(term: str) -> Optional[int]:
     digits = term[len(GROUP_TERM_PREFIX) :]
     if not digits or not digits.isascii() or not digits.isdigit():
         return None
-    # Leading zeros name the same id; past 19 significant digits no 64-bit id
-    # fits, and int() of a few thousand digits raises on Python 3.11+.
-    significant = digits.lstrip("0") or "0"
-    if len(significant) > len(str(_SQLITE_MAX_INT)):
-        return -1
-    value = int(significant)
-    return value if value <= _SQLITE_MAX_INT else -1
+    # An id past 64 bits cannot name a group, so it binds to a value no group
+    # can have (ids start at 1) rather than overflowing the driver.
+    value = numeric_id(digits)
+    return -1 if value is None else value
 
 
 def _group_term_clause(
@@ -349,6 +537,11 @@ class PredicateFilter(BaseModel):
     unscored: bool = False
     # "Favourites only": the owner's hearted pictures (``picture.favourite``).
     favourite_only: bool = False
+    # "Pictures whose colour summary has at least N% of a swatch": repeatable
+    # ``<swatch>:<min_percent>`` entries, ANDed. Read from ``picture.colour_shares``
+    # (see :mod:`pixlstash.utils.image_processing.colour_shares`). NULL and "[]"
+    # never match, because ``json_extract`` of them is NULL.
+    colour_filter: Optional[List[str]] = None
     smart_score_bucket: Optional[str] = None
     resolution_bucket: Optional[str] = None
     comfyui_models_filter: Optional[List[str]] = None
@@ -388,6 +581,11 @@ class PredicateFilter(BaseModel):
     import_source_folder: Optional[str] = None
     # Added at or after this time (the Inbox's period, see ``inbox_cutoff``).
     imported_since: Optional[datetime] = None
+    # The date filter: created at or after ``created_from`` and strictly before
+    # ``created_before``, either alone for "newer than" / "older than". A picture
+    # with no ``created_at`` matches neither.
+    created_from: Optional[datetime] = None
+    created_before: Optional[datetime] = None
 
     # --- scope / lifecycle flags ---
     include_deleted: bool = False
@@ -440,6 +638,18 @@ class PredicateFilter(BaseModel):
         target = Picture
         if self.file_path_prefix is None:
             return []
+        if self.file_path_prefix.endswith(SUBTREE_SUFFIX):
+            folder = self.file_path_prefix[: -len(SUBTREE_SUFFIX)]
+            # Library rows are stored `/`-joined, but a row written by older
+            # code may carry `\` between its levels, so both spellings match.
+            # ponytail: a row stored absolute is counted by the tree and not
+            # matched here; add the root-joined spelling if such rows show up.
+            return [
+                or_(
+                    under_folder_clause(target.file_path, folder),
+                    under_folder_clause(target.file_path, folder.replace("/", "\\")),
+                )
+            ]
         # Either separator after the folder, compared case-sensitively: the
         # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:
@@ -474,13 +684,45 @@ class PredicateFilter(BaseModel):
         """
         return [Picture.favourite.is_(True)] if self.favourite_only else []
 
-    def predicates(self) -> list[ColumnElement]:
+    def created_predicates(self) -> list[ColumnElement]:
+        """The date filter's clauses on ``created_at``.
+
+        Public for the stack-leader collapse, like :meth:`favourite_predicates`:
+        a stack's members are often made on different days.
+        """
+        preds: list[ColumnElement] = []
+        if self.created_from is not None:
+            preds.append(Picture.created_at >= self.created_from)
+        if self.created_before is not None:
+            preds.append(Picture.created_at < self.created_before)
+        return preds
+
+    def colour_predicates(self) -> list[ColumnElement]:
+        """One clause per ``colour`` entry, each a bound comparison on a JSON index."""
+        preds: list[ColumnElement] = []
+        for i, entry in enumerate(self.colour_filter or []):
+            index, bound = parse_colour_entry(entry)
+            preds.append(
+                text(
+                    f"json_extract(picture.colour_shares, '$[{index}]') >= :colour_min_{i}"
+                ).bindparams(**{f"colour_min_{i}": bound})
+            )
+        return preds
+
+    def predicates(
+        self, stack_scope: ColumnElement | None = None
+    ) -> list[ColumnElement]:
         """Compile this filter to a list of SQLAlchemy WHERE clauses.
 
         The clauses are intended to be ANDed together (``stmt.where(*predicates)``).
         ComfyUI membership is emitted as one clause per model/LoRA (AND semantics);
         ``Picture.find`` deliberately keeps its own OR + stack-expansion variant and
         therefore leaves ``comfyui_*_filter`` unset here.
+
+        ``stack_scope`` is a share link's scope clause; ``stacked`` and
+        ``unstacked`` then count only the stack members inside it (see
+        ``in_a_live_stack``), and ``unresolved`` matches nothing. It is an
+        argument, not a field, because a clause does not serialise.
         """
         preds: list[ColumnElement] = []
 
@@ -506,9 +748,9 @@ class PredicateFilter(BaseModel):
 
         score_range: list[ColumnElement] = []
         if self.min_score is not None:
-            score_range.append(Picture.score >= self.min_score)
+            score_range.append(Picture.score >= _within_sqlite_int(self.min_score))
         if self.max_score is not None:
-            score_range.append(Picture.score <= self.max_score)
+            score_range.append(Picture.score <= _within_sqlite_int(self.max_score))
         if self.unscored:
             # With a range, unscored is added to it ("3-4 plus the unrated"),
             # alone it is the unrated only.
@@ -518,6 +760,8 @@ class PredicateFilter(BaseModel):
             preds.extend(score_range)
 
         preds.extend(self.favourite_predicates())
+        preds.extend(self.colour_predicates())
+        preds.extend(self.created_predicates())
 
         preds.extend(self._smart_score_bucket_predicates())
         preds.extend(self._resolution_bucket_predicates())
@@ -561,8 +805,8 @@ class PredicateFilter(BaseModel):
 
         if self.tags_confidence_above_filter:
             for i, entry in enumerate(self.tags_confidence_above_filter):
-                tag, threshold = entry.rsplit(":", 1)
-                if float(threshold) <= 0.0:
+                tag, threshold = parse_tag_confidence_entry(entry)
+                if threshold <= 0.0:
                     # NOTE: the whole disjunction is wrapped in an extra outer pair of
                     # parentheses.  SQL ``AND`` binds tighter than ``OR``, so without
                     # the wrapper this clause leaks its ``OR`` when ANDed with the
@@ -580,7 +824,7 @@ class PredicateFilter(BaseModel):
                             f" AND NOT EXISTS (SELECT 1 FROM tag_prediction WHERE tag_prediction.picture_id = picture.id AND tag_prediction.tag = :ca_tag_{i})"
                             f"))"
                         ).bindparams(
-                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": float(threshold)}
+                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": threshold}
                         )
                     )
                 else:
@@ -590,21 +834,19 @@ class PredicateFilter(BaseModel):
                             f" AND tag_prediction.tag = :ca_tag_{i} AND tag_prediction.confidence >= :ca_thresh_{i})"
                             f" AND NOT EXISTS (SELECT 1 FROM tag WHERE tag.picture_id = picture.id AND tag.tag = :ca_tag_{i})"
                         ).bindparams(
-                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": float(threshold)}
+                            **{f"ca_tag_{i}": tag, f"ca_thresh_{i}": threshold}
                         )
                     )
 
         if self.tags_confidence_below_filter:
             for i, entry in enumerate(self.tags_confidence_below_filter):
-                tag, threshold = entry.rsplit(":", 1)
+                tag, threshold = parse_tag_confidence_entry(entry)
                 preds.append(
                     text(
                         f"EXISTS (SELECT 1 FROM tag_prediction WHERE tag_prediction.picture_id = picture.id"
                         f" AND tag_prediction.tag = :cb_tag_{i} AND tag_prediction.confidence < :cb_thresh_{i})"
                         f" AND EXISTS (SELECT 1 FROM tag WHERE tag.picture_id = picture.id AND tag.tag = :cb_tag_{i})"
-                    ).bindparams(
-                        **{f"cb_tag_{i}": tag, f"cb_thresh_{i}": float(threshold)}
-                    )
+                    ).bindparams(**{f"cb_tag_{i}": tag, f"cb_thresh_{i}": threshold})
                 )
 
         # ComfyUI membership: AND of one EXISTS per model/LoRA (used by
@@ -648,8 +890,12 @@ class PredicateFilter(BaseModel):
             # `db_models.picture` sits between this module and that one.
             from pixlstash.services.stack_membership import in_a_live_stack
 
-            live_stack = in_a_live_stack()
+            live_stack = in_a_live_stack(stack_scope)
             preds.append(live_stack if self.stack_state == "stacked" else ~live_stack)
+        elif self.stack_state == "unresolved" and stack_scope is not None:
+            # The duplicate queue is the owner's, and a group can hold pictures
+            # outside a share link's grant, so under a link nothing is undecided.
+            preds.append(false())
         elif self.stack_state == "unresolved":
             # A picture the duplicate detector grouped with others and nobody has
             # ruled on yet. Deliberately keyed on ``DedupGroup.resolved`` alone and
@@ -702,9 +948,9 @@ class PredicateFilter(BaseModel):
 
         return preds
 
-    def apply(self, stmt):
+    def apply(self, stmt, stack_scope: ColumnElement | None = None):
         """Apply every compiled predicate to ``stmt`` and return the new statement."""
-        for clause in self.predicates():
+        for clause in self.predicates(stack_scope):
             stmt = stmt.where(clause)
         return stmt
 
@@ -747,12 +993,24 @@ class PredicateFilter(BaseModel):
                     detail=f"Invalid {name}: must be an integer",
                 ) from exc
 
+        colour_filter = qp.getlist("colour") or None
+        for entry in colour_filter or []:
+            # Validated here, at the request boundary, so a bad entry is a 422
+            # and not a fault raised later inside a worker's query.
+            parse_colour_entry(entry)
+        # The clauses parse these too, but an export answers before its task
+        # builds them.
+        for name in ("tag_confidence_above", "tag_confidence_below"):
+            for entry in qp.getlist(name):
+                parse_tag_confidence_entry(entry)
+
         return cls(
             format=qp.getlist("format") or None,
             min_score=_int_or_none("min_score"),
             max_score=_int_or_none("max_score"),
             unscored=is_truthy_flag(qp.get("unscored")),
             favourite_only=is_truthy_flag(qp.get("favourite")),
+            colour_filter=colour_filter,
             smart_score_bucket=qp.get("smart_score_bucket") or None,
             resolution_bucket=qp.get("resolution_bucket") or None,
             comfyui_models_filter=qp.getlist("comfyui_model") or None,
@@ -769,4 +1027,6 @@ class PredicateFilter(BaseModel):
             file_path_prefix_children_only=children_only,
             import_source_folder=qp.get("import_source_folder") or None,
             imported_since=inbox_cutoff(qp.get("inbox")),
+            created_from=parse_instant("created_from", qp.get("created_from")),
+            created_before=parse_instant("created_before", qp.get("created_before")),
         )

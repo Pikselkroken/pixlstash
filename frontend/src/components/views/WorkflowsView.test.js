@@ -45,7 +45,12 @@ const push = vi.fn();
 // produces `from: undefined` — which is a link that does not come back.
 const route = reactive({ name: "workflows", path: "/workflows", query: {} });
 vi.mock("vue-router", () => ({
-  useRouter: () => ({ push }),
+  useRouter: () => ({
+    push,
+    replace: ({ query }) => {
+      route.query = query;
+    },
+  }),
   useRoute: () => route,
 }));
 
@@ -136,6 +141,7 @@ import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useOperationStore } from "../../stores/useOperationStore";
 
@@ -307,6 +313,19 @@ describe("Show all pictures using these workflows (#1797)", () => {
       { id: "c", name: "c" },
     ]);
     expect(push).toHaveBeenCalledWith("/");
+  });
+});
+
+describe("Shift+click ranges from the row clicked last", () => {
+  it("extends from the row clicked last, not the first one selected", async () => {
+    const wrapper = await grid(1008);
+    const store = useWorkflowsStore();
+    const rows = wrapper.findAll(".wfv-row");
+    const keys = rows.map((row) => row.attributes("data-key"));
+    await rows[0].trigger("click");
+    await rows[3].trigger("click", { ctrlKey: true });
+    await rows[1].trigger("click", { shiftKey: true });
+    expect([...store.selectedKeys].sort()).toEqual([keys[1], keys[2], keys[3]].sort());
   });
 });
 
@@ -519,6 +538,91 @@ describe("the empty state", () => {
     // Everything the folder brought in: the library, Imported from it.
     expect(useFilterStore().importedFromFilter).toBe("/srv/incoming");
     expect(push).toHaveBeenCalledWith({ name: "all-pictures" });
+  });
+});
+
+// ── An operation's page ───────────────────────────────────────────────────
+describe("an operation's page", () => {
+  it("opens from ?operation=, and taking the link away goes back to the grid", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint" };
+    const wrapper = mountView();
+    await flush();
+    expect(operations.shown).toBe("inpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
+
+    route.query = {};
+    await flush();
+    expect(operations.shown).toBe(null);
+    expect(wrapper.find(".owp").exists()).toBe(false);
+  });
+
+  it("drops the link when the sidebar leaves the linked page", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint", keep: "1" };
+    mountView();
+    await flush();
+    expect(operations.shown).toBe("inpaint");
+
+    // The sidebar's "All workflows" (pickPlace) changes only the store.
+    operations.shown = null;
+    await flush();
+    expect(route.query).toEqual({ keep: "1" });
+    expect(operations.shown).toBe(null);
+  });
+
+  it("moves the link to another operation picked in the sidebar", async () => {
+    const operations = useWorkflowOperationsStore();
+    route.query = { operation: "inpaint" };
+    const wrapper = mountView();
+    await flush();
+
+    // The sidebar's pickOperation changes only the store.
+    operations.shown = "outpaint";
+    await flush();
+    expect(route.query).toEqual({ operation: "outpaint" });
+    expect(operations.shown).toBe("outpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
+  });
+
+  it("clears the Type and Base model facets when an operation is picked", async () => {
+    const operations = useWorkflowOperationsStore();
+    const store = useWorkflowsStore();
+    mountView();
+    await flush();
+    store.setFilters({
+      type: "inpaint",
+      baseModel: "sdxl",
+      name: "keep",
+      favouritesOnly: true,
+    });
+    await flush();
+
+    // The sidebar's pickOperation changes only the store.
+    operations.shown = "outpaint";
+    await flush();
+    expect(store.filters.type).toBe(null);
+    expect(store.filters.baseModel).toBe(null);
+    expect(store.filters.name).toBe("keep");
+    expect(store.filters.favouritesOnly).toBe(true);
+  });
+
+  it("clears a facet left set when a page is opened from another screen", async () => {
+    const store = useWorkflowsStore();
+    store.setFilters({ type: "inpaint" });
+    route.query = { operation: "outpaint" };
+    mountView();
+    await flush();
+    expect(store.filters.type).toBe(null);
+  });
+
+  it("keeps a page picked in the sidebar, which has no link", async () => {
+    const operations = useWorkflowOperationsStore();
+    operations.shown = "outpaint";
+    const wrapper = mountView();
+    await flush();
+    expect(operations.shown).toBe("outpaint");
+    expect(wrapper.find(".owp").exists()).toBe(true);
   });
 });
 
@@ -1261,16 +1365,18 @@ describe("the browse toolbar", () => {
     expect(bar.find(".wfv-name-bar").exists()).toBe(false);
   });
 
-  it("keeps the active filters inside the bar, not on a row under it", async () => {
+  it("puts the active filters on their own row under the bar, not in it", async () => {
     const wrapper = await grid();
     useWorkflowsStore().setFilters({ type: "upscale" });
     await flush();
-    expect(wrapper.find(".wfv-toolbar .filter-chip").exists()).toBe(true);
-    expect(wrapper.find(".wfv-toolbar .filter-strip").exists()).toBe(true);
-    // No strip sits outside the bar any more.
-    expect(
-      wrapper.findAll(".filter-strip").filter((el) => !el.element.closest(".wfv-toolbar")),
-    ).toHaveLength(0);
+    expect(wrapper.find(".wfv-toolbar .filter-strip").exists()).toBe(false);
+    const strip = wrapper.find(".wfv > .filter-strip");
+    expect(strip.exists()).toBe(true);
+    expect(strip.find(".filter-chip").exists()).toBe(true);
+    // Straight after the bar, above the grid.
+    expect(strip.element.previousElementSibling.classList).toContain(
+      "wfv-toolbar",
+    );
   });
 
   it("Search is bound to the workflow name filter, and types into it", async () => {
@@ -1333,11 +1439,11 @@ describe("the browse toolbar", () => {
       "utf8",
     );
     expect(source).toMatch(/\.wfv-search \{[^}]*flex: 0 1 260px;[^}]*min-width: 96px;/);
-    expect(source).toMatch(/\.wfv-toolbar \{[^}]*height: 36px;/);
+    expect(source).toMatch(/\.wfv-toolbar \{[^}]*height: var\(--toolbar-height\);/);
   });
 });
 
-// ── A narrow bar (#2629): the chips leave, Sort folds into the ⋯ ─────────
+// ── A narrow bar (#2629): Sort folds into the ⋯ ──────────────────────────
 describe("the browse toolbar when narrow", () => {
   const overflow = (wrapper) => wrapper.find('[data-testid="wfv-overflow"]');
   async function openOverflow(wrapper) {
@@ -1374,9 +1480,10 @@ describe("the browse toolbar when narrow", () => {
     // Above the fold the ⋯ is not drawn.
     expect(source).toMatch(/\.wfv-toolbar \.wfv-overflow \{\s*display: none;/);
 
-    const chips = rung(source, 960);
-    expect(chips).toMatch(/\.wfv-strip \{\s*display: none;/);
-    expect(chips).not.toContain(".wfv-sort");
+    // The chips are not a rung: they have their own row, so no width hides
+    // them.
+    expect(source).not.toContain("@container wfvbar (max-width: 960px)");
+    expect(source).not.toMatch(/\.wfv-strip \{\s*display: none;/);
 
     const sort = rung(source, 700);
     expect(sort).toMatch(/\.wfv-sort \{\s*display: none;/);
@@ -1385,7 +1492,7 @@ describe("the browse toolbar when narrow", () => {
     const filter = rung(source, 480);
     expect(filter).toMatch(/\.wfv-filter-label \{\s*display: none;/);
 
-    for (const block of [chips, sort, filter]) {
+    for (const block of [sort, filter]) {
       expect(block).not.toMatch(/wfv-bar-tail|tb-stats-btn|wfv-search/);
     }
   });

@@ -8,6 +8,7 @@ import os
 import pytest
 
 from pixlstash.training import presets
+from pixlstash.training_plugins.ai_toolkit import install
 from pixlstash.training.config_render import TUNABLE_KEYS, TunableOverrideError
 
 _ZIT = presets.get_preset("zimage-turbo")
@@ -39,8 +40,10 @@ def test_every_shipped_preset_passes_its_schema():
         "zimage-turbo",
         "chroma1-base",
         "flux2-klein-9b-base",
+        "ideogram-4-6",
         "krea2-raw",
         "minimax-h3-image",
+        "minimax-h3-image-model",
         "minimax-h3-motion",
         "moss-image-base",
     ]
@@ -59,12 +62,14 @@ def test_only_the_h3_motion_recipe_trains_on_clips():
     assert motion["locked"]["datasets[*].auto_frame_count"] is True
 
 
-def test_only_h3_recipes_caption_in_prose_and_the_rest_in_tags():
-    """MiniMax H3 is prompted in sentences, so its datasets take descriptions;
-    a recipe that names no caption form keeps the tags it always had."""
+def test_only_h3_and_ideogram_recipes_caption_in_prose_and_the_rest_in_tags():
+    """MiniMax H3 and Ideogram 4.6 are prompted in sentences, so their datasets
+    take descriptions; a recipe that names no caption form keeps its tags."""
     modes = {p["id"]: presets.caption_mode(p) for p in presets.list_presets()}
     assert {pid for pid, mode in modes.items() if mode == "description"} == {
+        "ideogram-4-6",
         "minimax-h3-image",
+        "minimax-h3-image-model",
         "minimax-h3-motion",
     }
     assert set(modes.values()) == {"description", "tags"}
@@ -72,10 +77,18 @@ def test_only_h3_recipes_caption_in_prose_and_the_rest_in_tags():
 
 def test_h3_keeps_its_pre_quantised_formats_and_its_distillation_handling():
     """H3 ships int8 ConvRot and nvfp4 weights; any other qtype re-quantises
-    them on load. It is guidance-distilled, so both recipes train with
-    ai-toolkit's v3 adapter, which needs no contrastive guidance (#2295), and
-    sound is a choice only for clips."""
-    for pid in ("minimax-h3-image", "minimax-h3-motion"):
+    them on load. It is guidance-distilled, so each recipe trains with its
+    model's own training adapter, which needs no contrastive guidance (#2295),
+    and sound is a choice only for clips."""
+    adapters = {
+        "minimax-h3-image": "ostris/minimax_h3_training_adapter/"
+        "minimax_h3_training_adapter_v3.safetensors",
+        "minimax-h3-motion": "ostris/minimax_h3_training_adapter/"
+        "minimax_h3_training_adapter_v3.safetensors",
+        "minimax-h3-image-model": "ostris/minimax_h3_training_adapter/"
+        "minimax_h3_image_training_adapter_v1.safetensors",
+    }
+    for pid, adapter in adapters.items():
         preset = presets.get_preset(pid)
         values = presets.resolved_values(_resolve(preset, vram_mb=100_000, ram_mb=None))
         assert (values["model.qtype"], values["model.qtype_te"]) == (
@@ -85,10 +98,7 @@ def test_h3_keeps_its_pre_quantised_formats_and_its_distillation_handling():
         locked = preset["locked"]
         assert "train.do_guidance_loss" not in locked
         assert "train.guidance_loss_target" not in locked
-        assert locked["model.assistant_lora_path"] == (
-            "ostris/minimax_h3_training_adapter/"
-            "minimax_h3_training_adapter_v3.safetensors"
-        )
+        assert locked["model.assistant_lora_path"] == adapter
         assert ("datasets[*].do_audio" in values) == (pid == "minimax-h3-motion")
     motion = presets.get_preset("minimax-h3-motion")
     for sound in (True, False):
@@ -150,11 +160,11 @@ def test_moss_is_offered_only_by_a_checkout_with_its_model_code(tmp_path):
     moss = presets.get_preset("moss-image-base")
     root = tmp_path / "extensions_built_in" / "diffusion_models"
     (root / "z_image").mkdir(parents=True)
-    archs = presets.checkout_architectures(str(tmp_path))
-    assert not presets.offered(moss, archs, "0.13.28")
+    archs = install.checkout_architectures(str(tmp_path))
+    assert not install.offered(moss, archs, "0.13.28")
     (root / "moss_image").mkdir()
-    archs = presets.checkout_architectures(str(tmp_path))
-    assert presets.offered(moss, archs, "0.13.28")
+    archs = install.checkout_architectures(str(tmp_path))
+    assert install.offered(moss, archs, "0.13.28")
 
 
 def test_moss_needs_the_ai_toolkit_that_trains_its_base_model():
@@ -162,16 +172,78 @@ def test_moss_needs_the_ai_toolkit_that_trains_its_base_model():
     fresh-cache tokenizer fix in 0.13.28, so the folder alone is not enough."""
     moss = presets.get_preset("moss-image-base")
     archs = ["moss_image"]
-    assert presets.offered(moss, archs, "0.13.28")
-    assert presets.offered(moss, archs, "0.14.0")
-    assert presets.offered(moss, archs, "1.0")
+    assert install.offered(moss, archs, "0.13.28")
+    assert install.offered(moss, archs, "0.14.0")
+    assert install.offered(moss, archs, "1.0")
     for older in ("0.13.27", "0.12.99", None, "dev"):
-        assert not presets.offered(moss, archs, older), older
-    reason = presets.not_offered_because(moss, archs, "0.13.27")
+        assert not install.offered(moss, archs, older), older
+    reason = install.not_offered_because(moss, archs, "0.13.27")
     assert "0.13.28" in reason and "0.13.27" in reason
     # A recipe with no minimum still asks only for its model folder.
     zimage = presets.get_preset("zimage-turbo")
-    assert presets.offered(zimage, ["z_image"], None)
+    assert install.offered(zimage, ["z_image"], None)
+
+
+def test_the_h3_image_recipe_needs_the_ai_toolkit_that_ships_its_class():
+    """Its model class sits inside the minimax_h3 folder, so the folder alone
+    would offer the recipe to a checkout from before the class (0.13.41 has
+    the folder, not the class). A 2048 bucket, which no profile seats, is
+    refused on a 32 GB card rather than shrunk."""
+    recipe = presets.get_preset("minimax-h3-image-model")
+    assert recipe["requires_arch"] == "minimax_h3"
+    assert recipe["locked"]["model.arch"] == "minimax_h3_image"
+    assert recipe["locked"]["model.name_or_path"] == "Comfy-Org/MiniMax-H3-Image"
+    assert install.offered(recipe, ["minimax_h3"], "0.13.42")
+    assert install.offered(recipe, ["minimax_h3"], "0.14.0")
+    assert not install.offered(recipe, ["minimax_h3"], "0.13.41")
+    assert not install.offered(recipe, ["z_image"], "0.13.42")
+    # Six sampling steps, one output head each, at guidance 1 (ai-toolkit's UI).
+    preview = recipe["preview"][recipe["inference_target"]]
+    assert preview["sample.sample_steps"] == 6
+    assert preview["sample.guidance_scale"] == 1
+    # The default bucket is the one the derived profiles are seeded for.
+    run = _resolve(recipe, vram_mb=28_979)
+    assert run["profile"] == "q8_offload_60"
+    assert presets.resolved_values(run)["datasets[*].resolution"] == [1024]
+    with pytest.raises(presets.NoProfileFits) as raised:
+        _resolve(recipe, vram_mb=28_979, pins={"datasets[*].resolution": [2048]})
+    assert raised.value.budget == "profile"
+
+
+def test_the_ideogram_4_6_recipe_needs_the_ai_toolkit_that_loads_its_files():
+    """Ideogram 4.6 shares the ideogram4 folder with Ideogram 4, so the folder
+    alone would offer the recipe to a checkout without it. 0.14.0 and 0.14.1
+    trees exist with and without its int8 file loading; every 0.14.2 tree has
+    it. The files load as they are only under convrot8, and previews are drawn
+    as the 12-step distill draws. Ten pictures train 750 steps by default: a
+    reported character run had the likeness at 500 and overfit after 1000."""
+    recipe = presets.get_preset("ideogram-4-6")
+    assert recipe["requires_arch"] == "ideogram4"
+    assert recipe["locked"]["model.arch"] == "ideogram4.6"
+    assert recipe["locked"]["model.name_or_path"] == (
+        "ideogram-ai/Ideogram-4.6-dev-Comfy"
+    )
+    assert recipe["locked"]["model.assistant_lora_path"] == (
+        "ostris/ideogram_4_training_adapter/ideogram46_training_adapter_v1.safetensors"
+    )
+    assert install.offered(recipe, ["ideogram4"], "0.14.2")
+    assert install.offered(recipe, ["ideogram4"], "0.15.0")
+    assert not install.offered(recipe, ["ideogram4"], "0.14.1")
+    assert not install.offered(recipe, ["z_image"], "0.14.2")
+    preview = recipe["preview"][recipe["inference_target"]]
+    assert preview["sample.sample_steps"] == 12
+    assert preview["sample.guidance_scale"] == 1
+    for profile in recipe["hardware_profiles"].values():
+        settings = profile["settings"]
+        assert (settings["model.qtype"], settings["model.qtype_te"]) == (
+            "convrot8",
+            "convrot8",
+        )
+    steps = presets.resolved_values(_resolve(recipe, picture_count=10))
+    assert steps["train.steps"] == 750
+    # A 16 GB card trains it with layers in RAM; a 24 GB card does not need to.
+    assert _resolve(recipe, vram_mb=_16GB)["profile"] == "q8_offload"
+    assert _resolve(recipe, vram_mb=_24GB)["profile"] == "q8_low_vram"
 
 
 def test_a_recipe_minimum_must_be_a_version():
@@ -442,6 +514,19 @@ def test_pins_refuse_locked_and_unknown_keys_by_name():
     assert presets.validate_pins(_ZIT, {"train.steps": 10}) == {"train.steps": 10}
 
 
+def test_a_prodigy_run_drops_the_learning_rate_it_sets_itself():
+    """The request's lr is ignored beside Prodigy, not refused; the cap holds
+    for every other optimizer."""
+    pins = presets.validate_pins(_ZIT, {"train.optimizer": "prodigy", "train.lr": 0.5})
+    assert pins == {"train.optimizer": "prodigy"}
+    assert "train.lr" not in _resolve(pins=pins)["values"]
+    recipe = copy.deepcopy(_ZIT)
+    recipe["defaults"]["train.optimizer"] = "prodigy"
+    assert presets.validate_pins(recipe, {"train.lr": 0.5}) == {}
+    with pytest.raises(TunableOverrideError, match="train.lr"):
+        presets.validate_pins(_ZIT, {"train.optimizer": "adamw", "train.lr": 0.5})
+
+
 def test_to_patch_nests_flat_keys_under_process_zero():
     patch = presets.to_patch(
         {
@@ -463,12 +548,12 @@ def test_checkout_architectures_reads_the_model_code_folders(tmp_path):
     for name in ("z_image", "flux2", "__pycache__"):
         (root / name).mkdir(parents=True)
     (root / "__init__.py").write_text("")
-    archs = presets.checkout_architectures(str(tmp_path))
+    archs = install.checkout_architectures(str(tmp_path))
     assert archs == ["flux2", "z_image"]
-    assert presets.offered(_ZIT, archs)
-    assert not presets.offered(_ZIT, ["flux2"])
-    assert presets.checkout_architectures(str(tmp_path / "missing")) == []
-    assert presets.checkout_architectures(None) == []
+    assert install.offered(_ZIT, archs)
+    assert not install.offered(_ZIT, ["flux2"])
+    assert install.checkout_architectures(str(tmp_path / "missing")) == []
+    assert install.checkout_architectures(None) == []
 
 
 # ---------------------------------------------------------------------------

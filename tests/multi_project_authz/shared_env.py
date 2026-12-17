@@ -16,7 +16,6 @@ now come from the package ``conftest.py``, where dependencies resolve
 themselves and nothing has to be re-exported by hand.
 """
 
-import contextlib
 import os
 import time
 from pathlib import Path
@@ -44,16 +43,6 @@ from pixlstash.db_models.picture_stack import PictureStack
 from pixlstash.tasks import TaskType
 
 API = "/api/v1"
-
-
-@contextlib.contextmanager
-def _enforcing(server):
-    prev = server.authz._enforcing
-    server.authz._enforcing = True
-    try:
-        yield
-    finally:
-        server.authz._enforcing = prev
 
 
 def _bearer(token: str) -> dict:
@@ -147,7 +136,8 @@ def _detach_volatile_finders(server):
     planner = server.vault._work_planner
     finders = server.vault._planner_work_finders
     for task_type in _VOLATILE_TASK_TYPES:
-        assert finders.pop(task_type, None) is not None, (
+        popped = finders.pop(task_type, None)
+        assert popped is not None, (
             f"{task_type} is not registered any more; this module's seeded rows "
             f"are only stable because it is detached - re-check the new finder set"
         )

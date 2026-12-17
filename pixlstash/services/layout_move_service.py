@@ -29,11 +29,12 @@ something we cannot see.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
-from sqlalchemy import or_
+from sqlalchemy import and_, func, or_
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
@@ -57,8 +58,9 @@ from pixlstash.db_models.picture_move import (
 from pixlstash.database import DBPriority
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_mover import publish_no_clobber
-from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.image_utils import THUMBNAIL_EXTENSION, ImageUtils
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK, chunked
 from pixlstash.utils.library_layout import (
     DEFAULT_LAYOUT,
     Facet,
@@ -687,6 +689,14 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
     returned, so only sidecars that genuinely arrived are written into the row.
     """
     moved: list = []
+    # Every file has landed, so what sits at each old path's render names is
+    # final, and one lookup settles which of them are pictures.
+    pictures = pictures_at_renders(
+        session,
+        image_root,
+        [move.old_stored_path or move.source_path for move, _ in landed],
+        [move.stored_path for move, _ in landed],
+    )
     for move, carried in landed:
         picture = session.get(Picture, move.picture_id)
         if picture is None:
@@ -703,6 +713,7 @@ def record_moves(session: Session, landed: list, *, image_root: Optional[str]) -
             image_root,
             move.old_stored_path or move.source_path,
             move.stored_path,
+            lambda stored: stored.casefold() in pictures,
         ):
             # Nothing to carry, or it could not be carried. Point
             # MissingThumbnailFinder at the picture instead of leaving the
@@ -810,39 +821,110 @@ def _restore_file(current: str, original: str) -> None:
 
 
 def _carry_thumbnail(
-    image_root: Optional[str], old_stored: str, new_stored: str
+    image_root: Optional[str],
+    old_stored: str,
+    new_stored: str,
+    is_picture: Optional[Callable[[str], bool]] = None,
 ) -> bool:
-    """Move a moved picture's thumbnail to its new path-derived name.
+    """Move a moved picture's thumbnail (and derived files) to its new name.
 
-    **Both arguments are the STORED form of the path, never the absolute one**,
-    because the thumbnail's name is a hash of exactly that string
-    (``get_thumbnail_path``): a library picture is keyed by its root-relative
-    path and a reference-folder picture by its absolute one, and handing over
-    the other form looks for a name nobody wrote, finds nothing, and strands a
-    bitmap at the old name that nothing ever collects - the sweep only ever
-    looks where a row's *current* path says. ``find_thumbnail`` also brings a
-    pre-#1164 sibling bitmap home before the rename.
+    **Both arguments are the STORED form of the path**; see
+    ``ImageUtils.carry_thumbnail``, which does the work and, given
+    *is_picture*, drops the renders cached beside the old path.
     """
-    old_thumb = ImageUtils.find_thumbnail(image_root, old_stored)
-    new_thumb = ImageUtils.get_thumbnail_path(image_root, new_stored)
-    if not old_thumb or not new_thumb:
-        return False
-    if old_thumb == new_thumb:
-        return os.path.exists(new_thumb)
-    try:
-        os.makedirs(os.path.dirname(new_thumb), exist_ok=True)
-        os.replace(old_thumb, new_thumb)
-        return True
-    except OSError as exc:
-        logger.warning(
-            "Layout move: could not carry the thumbnail %s -> %s (%s); it will be "
-            "regenerated and %s may be left behind.",
-            old_thumb,
-            new_thumb,
-            exc,
-            old_thumb,
-        )
-        return False
+    return ImageUtils.carry_thumbnail(image_root, old_stored, new_stored, is_picture)
+
+
+def pictures_at_renders(
+    session: Session,
+    image_root: Optional[str],
+    old_paths: Iterable[str],
+    landing: Iterable[str] = (),
+) -> set[str]:
+    """Which renders cached beside *old_paths* are pictures; casefolded stored names.
+
+    The legacy thumbnail beside a library picture (``<stem>_thumb.webp``) is
+    asked about too, since ``ImageUtils.remove_thumbnail`` removes it with the
+    renders. A file at one of these names is a picture when one of this pass
+    lands there (*landing*, stored paths), when a row names it (ASCII letters
+    compared caselessly, as SQLite's ``lower`` does), or when it holds an
+    indexed picture's bytes: the owner renamed a picture there and no scan has
+    followed it, or the scan could not because the picture has a copy or the
+    scan never indexes the name. A render or a thumbnail is re-encoded, so it
+    never holds a picture's bytes. A file that cannot be read is kept.
+
+    A caller passes a whole batch of old paths: ``lower(file_path)`` has no
+    index, so each query reads the whole table, and there is one query per
+    few hundred renders (three bound lists each, under SQLite's cap).
+    """
+    landing_names = {path.casefold() for path in landing}
+    pictures: set[str] = set()
+    candidates: list[tuple[str, str, int]] = []
+    for old_path in old_paths:
+        cached = ImageUtils.cached_renders(image_root, old_path)
+        if old_path and not os.path.isabs(old_path):
+            stem, _ = os.path.splitext(old_path)
+            cached += [
+                (f"{stem}_thumb{THUMBNAIL_EXTENSION}", path)
+                for path in ImageUtils.legacy_thumbnail_paths(image_root, old_path)
+                if os.path.isfile(path)
+            ]
+        for stored, path in cached:
+            if stored.casefold() in landing_names:
+                pictures.add(stored.casefold())
+                continue
+            try:
+                key = ImageUtils.calculate_hash_from_file_path(path)
+                size = os.path.getsize(path)
+            except OSError as exc:
+                logger.warning(
+                    "Could not read %s to tell a cached render from a picture "
+                    "renamed there (%s); the file is kept.",
+                    path,
+                    exc,
+                )
+                pictures.add(stored.casefold())
+                continue
+            candidates.append((stored, key, size))
+    names: set[str] = set()
+    sized: set[tuple[str, int]] = set()
+    unsized: set[str] = set()
+    unhashed: set[int] = set()
+    for chunk in chunked(candidates, SQLITE_ID_CHUNK // 3):
+        rows = session.exec(
+            select(Picture.file_path, Picture.pixel_sha, Picture.size_bytes).where(
+                or_(
+                    func.lower(Picture.file_path).in_(
+                        [func.lower(stored) for stored, _, _ in chunk]
+                    ),
+                    Picture.pixel_sha.in_(sorted({key for _, key, _ in chunk})),
+                    # A row not hashed yet could hold any file of its size.
+                    and_(
+                        Picture.pixel_sha.is_(None),
+                        Picture.size_bytes.in_(sorted({size for _, _, size in chunk})),
+                    ),
+                )
+            )
+        ).all()
+        for file_path, row_key, row_size in rows:
+            if file_path:
+                names.add(file_path.casefold())
+            if row_key is None:
+                if row_size is not None:
+                    unhashed.add(row_size)
+            elif row_size is None:
+                unsized.add(row_key)
+            else:
+                sized.add((row_key, row_size))
+    for stored, key, size in candidates:
+        if (
+            stored.casefold() in names
+            or (key, size) in sized
+            or key in unsized
+            or size in unhashed
+        ):
+            pictures.add(stored.casefold())
+    return pictures
 
 
 def describe_drift(
@@ -988,10 +1070,7 @@ def _prepare_move(
         return None, "source_file_missing"
     if os.path.islink(source):
         # A symlink standing inside the library is not a file the library owns.
-        # ``publish_no_clobber`` links the TARGET, so moving one would pull
-        # whatever it points at - anywhere on the machine - into the tree under
-        # the link's name. Same read-escape-in-a-write-sink shape #1024 closed
-        # for the rotate sink, and the same answer: decline the picture and
+        # Same answer as #1024 gave for the rotate sink: decline the picture and
         # change nothing about it.
         return None, "source_is_symlink"
     destination_path = os.path.join(
@@ -1106,6 +1185,35 @@ def picture_exists(vault, picture_id: int) -> bool:
     )
 
 
+def _filed_folders(session: Session, root_path: str):
+    """Each library picture filed in a folder of *root_path*, as ``(id, parts)``.
+
+    ``parts`` are the folder's names from the root down. Read from the stored
+    paths, never the disk. Deleted and reference-folder pictures are left out,
+    and so is a picture at the root itself or one that reaches the root only
+    through a symlink.
+    """
+    for picture_id, stored in session.exec(
+        select(Picture.id, Picture.file_path).where(
+            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
+        )
+    ).all():
+        if not stored:
+            continue
+        absolute = os.path.abspath(
+            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
+        )
+        if not path_is_within(absolute, root_path):
+            continue
+        relative = os.path.relpath(os.path.dirname(absolute), root_path)
+        parts = relative.replace(os.sep, "/").split("/")
+        # The root itself, or a path that reached the root only through a
+        # symlink and so climbs out of it relatively: neither is a folder.
+        if relative in (".", os.curdir) or ".." in parts:
+            continue
+        yield picture_id, parts
+
+
 def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     """The folders of the library root that pictures are filed in (#2458).
 
@@ -1138,24 +1246,7 @@ def library_folder_tree(session: Session, image_root: Optional[str]) -> list:
     vocabulary = library_vocabulary(session, [layout])
 
     counts: dict = {}
-    for stored in session.exec(
-        select(Picture.file_path).where(
-            Picture.reference_folder_id.is_(None), Picture.deleted.is_(False)
-        )
-    ).all():
-        if not stored:
-            continue
-        absolute = os.path.abspath(
-            stored if os.path.isabs(stored) else os.path.join(root_path, stored)
-        )
-        if not path_is_within(absolute, root_path):
-            continue
-        relative = os.path.relpath(os.path.dirname(absolute), root_path)
-        parts = relative.replace(os.sep, "/").split("/")
-        # The root itself, or a path that reached the root only through a
-        # symlink and so climbs out of it relatively: neither is a folder.
-        if relative in (".", os.curdir) or ".." in parts:
-            continue
+    for _, parts in _filed_folders(session, root_path):
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             counts[path] = counts.get(path, 0) + 1
@@ -1216,6 +1307,35 @@ def library_folders(vault) -> list:
     return vault.db.run_immediate_read_task(library_folder_tree, vault.image_root)
 
 
+def library_folder_picture_ids(
+    session: Session, image_root: Optional[str], path: str
+) -> list:
+    """The pictures filed in the Folders-tree folder *path* and below it (#3831).
+
+    The same pictures the folder's count in :func:`library_folder_tree` counts.
+    *path* is a ``path`` from that tree, ``/``-joined and relative to the
+    library root.
+
+    Returns:
+        The picture ids, sorted. Empty when nothing is filed there.
+    """
+    if not image_root or not path:
+        return []
+    wanted = path.split("/")
+    return sorted(
+        picture_id
+        for picture_id, parts in _filed_folders(session, os.path.abspath(image_root))
+        if parts[: len(wanted)] == wanted
+    )
+
+
+def library_folder_pictures(vault, path: str) -> list:
+    """:func:`library_folder_picture_ids` for the open library."""
+    return vault.db.run_immediate_read_task(
+        library_folder_picture_ids, vault.image_root, path
+    )
+
+
 def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tuple:
     """Take the **Move to match** offer for *picture_ids*.
 
@@ -1233,6 +1353,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
     # module load. Nothing else in here needs the log.
     from pixlstash.services.operation_log_service import (
         capture_state_in_session,
+        enforce_batch_is_latest,
         record_operation_in_session,
     )
 
@@ -1243,6 +1364,7 @@ def move_to_match(vault, picture_ids: Iterable[int], **operation_context) -> tup
         plan, skipped = plan_match_moves(session, ids, image_root)
         if not plan:
             return [], skipped, None
+        enforce_batch_is_latest(session, operation_context.get("batch_id"))
         # Counted before it happens, in the log as well as in the response.
         logger.info(
             "Move to match: moving %d file(s) at the owner's request.", len(plan)
@@ -1760,8 +1882,14 @@ def restore_location(
     if applied is not None:
         applied.append(move)
     picture.file_path = move.stored_path
+    pictures = pictures_at_renders(
+        session, image_root, [move.old_stored_path or source], [move.stored_path]
+    )
     if not _carry_thumbnail(
-        image_root, move.old_stored_path or source, move.stored_path
+        image_root,
+        move.old_stored_path or source,
+        move.stored_path,
+        lambda stored: stored.casefold() in pictures,
     ):
         picture.thumbnail_width = None
         picture.thumbnail_height = None

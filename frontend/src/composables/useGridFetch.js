@@ -1,4 +1,4 @@
-import { ref, computed, nextTick } from "vue";
+import { ref, computed, nextTick, toRaw } from "vue";
 import { isReadOnly } from "../utils/apiClient";
 import {
   getPictureCount,
@@ -27,9 +27,13 @@ import {
   VIDEO_EXTENSIONS,
 } from "../utils/media.js";
 import { debounce } from "../utils/utils";
+import { captureScrollAnchor, resolveScrollAnchor } from "../utils/scrollAnchor";
 import {
   useFilterStore,
   workflowFilterParams,
+  colourFilterParams,
+  dateFilterParams,
+  faceClusterFilterParams,
 } from "../stores/useFilterStore";
 import { useGridStore } from "../stores/useGridStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -38,6 +42,9 @@ import { useSortStore } from "../stores/useSortStore";
 import { useProjectStore } from "../stores/useProjectStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useNoticeStore } from "../stores/useNoticeStore";
+import { useOperationStore } from "../stores/useOperationStore";
+import { errorDetail } from "../utils/apiError";
 import {
   ALL_PICTURES_ID,
   SCRAPHEAP_PICTURES_ID,
@@ -45,6 +52,7 @@ import {
 } from "../stores/useViewStore";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
+const GRID_LOAD_NOTICE_KEY = "grid-load-failed";
 
 /**
  * Manages grid image fetching: fetch state, URL query building, and the
@@ -115,6 +123,7 @@ export function useGridFetch(
     onGridFetchStart,
     onGridVisibleMetadataReady,
     onGridFetchDone,
+    gridItemTopOffset,
   },
 ) {
   const sortStore = useSortStore();
@@ -125,6 +134,8 @@ export function useGridFetch(
   const selectionStore = useSelectionStore();
   const userPrefsStore = useUserPrefsStore();
   const inboxStore = useInboxStore();
+  const noticeStore = useNoticeStore();
+  const operationStore = useOperationStore();
 
   // The three folder facets are one selection in the sidebar; the query wants
   // them as separate params.
@@ -163,6 +174,9 @@ export function useGridFetch(
   const lastFetchKey = ref("");
   const lastFetchError = ref({ key: "", at: 0 });
   const lastFetchSuccess = ref({ key: "", at: 0 });
+  // False after a load of the Scrapheap, which the server lists one row per
+  // picture; useStackOrdering's collapseStackImages reads it.
+  const loadFoldsStacks = ref(true);
   const smartScoreLoadingVisible = computed(
     () =>
       !!getActiveSortKey() &&
@@ -222,6 +236,9 @@ export function useGridFetch(
       // early-return as a no-op against the previous state's key.
       stackStateFilter: filterStore.stackStateFilter ?? "all",
       favouriteOnlyFilter: Boolean(filterStore.favouriteOnlyFilter),
+      // Changes which pictures the grid shows (#2151).
+      colourFilter: new URLSearchParams(colourFilterParams(filterStore)).toString(),
+      dateFilter: new URLSearchParams(dateFilterParams(filterStore)).toString(),
       similarityCharacter: sortStore.selectedSimilarityCharacter ?? null,
       comfyuiModelFilter: filterStore.comfyuiModelFilter ?? [],
       comfyuiLoraFilter: filterStore.comfyuiLoraFilter ?? [],
@@ -286,10 +303,9 @@ export function useGridFetch(
   // The Likeness filter's cluster: only in one person's view, which is the
   // only view whose clusters it numbers.
   function _appendFaceClusterParams(params) {
-    const pick = filterStore.faceClusterFilter;
-    if (!pick) return;
-    params.set("face_cluster", String(pick.cluster));
-    params.set("face_cluster_threshold", String(pick.threshold));
+    faceClusterFilterParams(filterStore).forEach(([name, value]) =>
+      params.set(name, value),
+    );
   }
 
   function _appendSelectionParams(
@@ -486,6 +502,12 @@ export function useGridFetch(
     (filterStore.tagConfidenceBelowFilter || []).forEach((e) =>
       params.append("tag_confidence_below", e),
     );
+    colourFilterParams(filterStore).forEach(([name, value]) =>
+      params.append(name, value),
+    );
+    dateFilterParams(filterStore).forEach(([name, value]) =>
+      params.append(name, value),
+    );
     if (userPrefsStore.applyTagFilter) {
       params.append("apply_tag_filter", "true");
     }
@@ -612,6 +634,12 @@ export function useGridFetch(
     (filterStore.tagConfidenceBelowFilter || []).forEach((e) =>
       params.append("tag_confidence_below", e),
     );
+    colourFilterParams(filterStore).forEach(([name, value]) =>
+      params.append(name, value),
+    );
+    dateFilterParams(filterStore).forEach(([name, value]) =>
+      params.append(name, value),
+    );
     if (filterStore.faceBboxFilter != null) {
       params.append("face_filter", filterStore.faceBboxFilter);
     }
@@ -646,7 +674,12 @@ export function useGridFetch(
     let fetchMode = "default";
     let fetchSucceeded = false;
     let fetchError = null;
+    // Whether this load has put pictures on screen; a later failure keeps them.
+    let picturesShown = false;
     let sortedFetchStartedAt = 0;
+    const selectionParams = new URLSearchParams();
+    _appendSelectionParams(selectionParams);
+    const foldsStacks = !selectionParams.has("only_deleted");
     const fetchPhaseTimings = {
       countMs: null,
       placeholderMs: null,
@@ -663,15 +696,23 @@ export function useGridFetch(
     };
     // Capture scroll-preservation intent *synchronously* before any await so
     // that it is not affected by the gridVersion watcher clearing it later.
-    const fetchStartedWithPreserveScroll = preserveScrollOnNextFetch.value;
+    // A debounced call brings the intent it was asked with (`preserveScroll`).
+    const fetchStartedWithPreserveScroll =
+      options?.preserveScroll === true || preserveScrollOnNextFetch.value;
+    let scrollAnchor = null;
+    const fetchKey = buildGridFetchKey();
     if (
       fetchStartedWithPreserveScroll &&
       pendingScrollTop.value === null &&
       scrollWrapper.value
     ) {
-      pendingScrollTop.value = scrollWrapper.value.scrollTop;
+      // The place belongs to the view it was recorded in: a load for another
+      // view drops it instead of restoring it.
+      pendingScrollTop.value = {
+        top: scrollWrapper.value.scrollTop,
+        key: fetchKey,
+      };
     }
-    const fetchKey = buildGridFetchKey();
     const now = Date.now();
     if (!force && imagesLoading.value && lastFetchKey.value === fetchKey) {
       const lastActivity = Math.max(
@@ -714,11 +755,14 @@ export function useGridFetch(
     gridReady.value = false;
     imagesLoading.value = true;
     imagesError.value = null;
+    noticeStore.dismissByKey(GRID_LOAD_NOTICE_KEY);
     if (isSortedFetch && options?.showProgress === true) {
       sortedFetchStartedAt = getNowMs();
       startSmartScoreProgress(loadId, activeSortKey);
     }
-    const requestId = Date.now();
+    // The load's own number, not the clock: two loads can start in one
+    // millisecond, and the older must still see that it was overtaken.
+    const requestId = loadId;
     fetchAllGridImages.lastRequestId = requestId;
     // A suggestion search's ranked list and its picture rows, cached in
     // `cache` against the subject `id` (under `key`) so neither slider costs a
@@ -940,7 +984,7 @@ export function useGridFetch(
           searchStore.textMatchesOnly === true
             ? rows.filter((row) => row?.text_match === true)
             : rows;
-      } else {
+      } else stream: {
         fetchMode = "stream";
         // Lightbox open: the streaming path rebuilds a placeholder grid and
         // re-fills allGridImages from the (now possibly narrower) filter query,
@@ -948,7 +992,11 @@ export function useGridFetch(
         // Unlike the id-list/search modes below, streaming writes allGridImages
         // through its own return paths and never reaches the shared lightboxOpen
         // guard. Defer the whole reconcile to lightbox close instead.
-        if (lightboxOpen.value) {
+        // Only a reload is deferred: the grid's first load has no sequence to
+        // protect, and a lightbox opened from the URL (a reload, the detached
+        // window) needs it for its filmstrip. The detached window's lightbox
+        // never closes, so a deferred first load would never arrive (#3713).
+        if (lightboxOpen.value && hasLoadedOnce.value) {
           pendingLightboxGridRefresh.value = true;
           // We started the sort progress bar above but are deferring this fetch
           // to lightbox-close, so it will never reach the completion below.
@@ -1182,6 +1230,13 @@ export function useGridFetch(
         (filterStore.tagConfidenceBelowFilter || []).forEach((e) =>
           _filterP.append("tag_confidence_below", e),
         );
+        // Filter params: picked colours, each at the shared amount (#2151)
+        colourFilterParams(filterStore).forEach(([name, value]) =>
+          _filterP.append(name, value),
+        );
+        dateFilterParams(filterStore).forEach(([name, value]) =>
+          _filterP.append(name, value),
+        );
         // Filter params: face bbox filter
         if (filterStore.faceBboxFilter != null)
           _filterP.set("face_filter", String(filterStore.faceBboxFilter));
@@ -1207,6 +1262,38 @@ export function useGridFetch(
         const _filterSuffix = _filterP.size ? `&${_filterP.toString()}` : "";
         const streamQuery = `fields=grid&grid_lite=true&stack_leaders_only=true${_charSuffix}${_sortSuffix}${_formatSuffix}${_filterSuffix}`;
 
+        // A refetch that keeps the person's place (after a stack, a score, a
+        // tag) reads the whole list first and swaps it in at once below, by
+        // picture id, so the grid neither drops to blank tiles nor refills
+        // from the top while the person waits (#3337). `break stream` hands
+        // the rows to the shared path after this branch. The pictures on
+        // screen now count as already seen, so nothing flashes as new.
+        // Any size (#3417): the placeholder stream blanks a grid the person
+        // is looking at and refills it from the top, and on a large library
+        // a few stacks in a row kept it blank for minutes.
+        if (
+          fetchStartedWithPreserveScroll &&
+          allGridImages.value.some((img) => img?.id != null)
+        ) {
+          fetchMode = "stream-in-place";
+          for (const img of allGridImages.value) {
+            const id = getPictureId(img?.id);
+            if (id !== null) previousImageIds.add(id);
+          }
+          const STREAM_BATCH = 5000; // the API's batch_limit cap
+          for (let offset = 0; ; offset += STREAM_BATCH) {
+            const body = await streamPictures(streamQuery, {
+              offset,
+              batchLimit: STREAM_BATCH,
+            });
+            if (fetchAllGridImages.lastRequestId !== requestId) return;
+            const pictures = body?.pictures ?? [];
+            images.push(...pictures);
+            if (pictures.length < STREAM_BATCH) break;
+          }
+          break stream;
+        }
+
         // Wraps a resource-module call (which resolves to the response BODY,
         // not the Axios envelope) so the grid can report per-batch timings.
         async function timeRequest(requestPromise) {
@@ -1218,34 +1305,39 @@ export function useGridFetch(
           };
         }
 
-        // Splice raw picture metadata into the placeholder grid at `offset`,
-        // preserving thumbnail/face data for cells already loaded.
+        // Write raw picture metadata into the placeholder grid at `offset`,
+        // preserving thumbnail/face data for cells already loaded. Each row
+        // replaces the cell at its own index, in place, so a batch costs its
+        // own rows rather than a copy of the whole grid; nothing shifts. The
+        // write reaches what reads the grid's rows, not a watcher of the grid
+        // array itself, which fires only when the array is replaced. Returns
+        // the rows written.
         const splicePictures = (pictures, offset) => {
-          if (!pictures.length) return;
-          const grid = allGridImages.value.slice();
+          const grid = allGridImages.value;
+          const written = [];
           for (let i = 0; i < pictures.length; i++) {
             const idx = offset + i;
-            if (idx < grid.length) {
-              const pic = pictures[i];
-              const existing = grid[idx];
-              grid[idx] = {
-                ...pic,
-                idx,
-                thumbnail: existing?.thumbnail ?? null,
-                faces: existing?.faces ?? [],
-                penalised_tags: existing?.penalised_tags ?? [],
-                thumbnail_width:
-                  pic.thumbnail_width ?? existing?.thumbnail_width,
-                thumbnail_height:
-                  pic.thumbnail_height ?? existing?.thumbnail_height,
-                square_crop_x: pic.square_crop_x ?? existing?.square_crop_x,
-                square_crop_y: pic.square_crop_y ?? existing?.square_crop_y,
-                square_crop_side:
-                  pic.square_crop_side ?? existing?.square_crop_side,
-              };
-            }
+            if (idx >= grid.length) break;
+            const pic = pictures[i];
+            const existing = grid[idx];
+            const row = {
+              ...pic,
+              idx,
+              thumbnail: existing?.thumbnail ?? null,
+              faces: existing?.faces ?? [],
+              penalised_tags: existing?.penalised_tags ?? [],
+              thumbnail_width: pic.thumbnail_width ?? existing?.thumbnail_width,
+              thumbnail_height:
+                pic.thumbnail_height ?? existing?.thumbnail_height,
+              square_crop_x: pic.square_crop_x ?? existing?.square_crop_x,
+              square_crop_y: pic.square_crop_y ?? existing?.square_crop_y,
+              square_crop_side:
+                pic.square_crop_side ?? existing?.square_crop_side,
+            };
+            grid[idx] = row;
+            written.push(row);
           }
-          allGridImages.value = grid;
+          return written;
         };
 
         // 1. Fast total count - single indexed SQL query.
@@ -1290,6 +1382,7 @@ export function useGridFetch(
           id: null,
           idx: i,
         }));
+        const streamGrid = allGridImages.value;
         if (!fetchStartedWithPreserveScroll) {
           visibleStart.value = 0;
           visibleEnd.value = Math.min(total, windowCount);
@@ -1330,7 +1423,7 @@ export function useGridFetch(
           total > FIRST_BATCH && backgroundGap > TAIL_THRESHOLD;
         // Effective end of the background region: extends to `total` when we
         // skip the early tail so every item is eventually fetched.
-        const lastBatchStart = shouldFetchTailEarly
+        let lastBatchStart = shouldFetchTailEarly
           ? potentialLastBatchStart
           : total;
 
@@ -1347,18 +1440,18 @@ export function useGridFetch(
           }),
         );
         // Tail batch: for collections where the gap exceeds TAIL_THRESHOLD.
-        // `.catch` keeps it from becoming an unhandled rejection if we bail out
-        // (stale requestId) before awaiting it below.
-        const tailReqPromise = (
-          shouldFetchTailEarly
-            ? timeRequest(
-                streamPictures(streamQuery, {
-                  offset: potentialLastBatchStart,
-                  batchLimit: LAST_BATCH,
-                }),
-              )
-            : Promise.resolve(null)
-        ).catch(() => null);
+        // The side `.catch` keeps it from becoming an unhandled rejection if we
+        // bail out (stale requestId, failed first batch) before awaiting it
+        // below; the await itself still throws, so a failed tail fails the load.
+        const tailReqPromise = shouldFetchTailEarly
+          ? timeRequest(
+              streamPictures(streamQuery, {
+                offset: potentialLastBatchStart,
+                batchLimit: LAST_BATCH,
+              }),
+            )
+          : Promise.resolve(null);
+        tailReqPromise.catch(() => {});
 
         const firstResTimed = await firstReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
@@ -1366,6 +1459,7 @@ export function useGridFetch(
 
         const firstPics = firstResTimed?.body?.pictures ?? [];
         splicePictures(firstPics, 0);
+        picturesShown = true;
         hasLoadedOnce.value = true;
         initialRender.value = false;
         const prefetchEnd = Math.min(
@@ -1397,12 +1491,44 @@ export function useGridFetch(
           });
         }
 
+        // A move to the Scrapheap leaves its rows in the grid, ghosted, while
+        // its undo is open, but takes them out of the server's list at once:
+        // past them, the server's offsets are lower by their count. The
+        // Scrapheap's own list keeps them, so there they shift nothing.
+        const ghostsBefore = (end) => {
+          if (
+            selectionParams.has("only_deleted") ||
+            !operationStore.ghostPictureIds.length
+          ) {
+            return 0;
+          }
+          const ghosts = new Set(
+            operationStore.ghostPictureIds.map(getPictureId),
+          );
+          const grid = toRaw(allGridImages.value);
+          let count = 0;
+          for (let i = 0; i < Math.min(end, grid.length); i++) {
+            if (ghosts.has(getPictureId(grid[i]?.id))) count += 1;
+          }
+          return count;
+        };
+
         const lastResTimed = await tailReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
         fetchPhaseTimings.tailBatchMs = lastResTimed?.elapsedMs ?? null;
         if (lastResTimed?.body) {
-          const lastPics = lastResTimed?.body?.pictures ?? [];
-          splicePictures(lastPics, potentialLastBatchStart);
+          if (
+            allGridImages.value === streamGrid &&
+            ghostsBefore(potentialLastBatchStart) === 0
+          ) {
+            const lastPics = lastResTimed?.body?.pictures ?? [];
+            splicePictures(lastPics, potentialLastBatchStart);
+          } else {
+            // Rows went or were ghosted while the tail was out, and the server
+            // may have read it on either side of that, so its cells are not
+            // known; the background stream reads to the end instead.
+            lastBatchStart = total;
+          }
         }
 
         lastFetchSuccess.value = { key: fetchKey, at: Date.now() };
@@ -1413,32 +1539,70 @@ export function useGridFetch(
         lastFetchedGridImages.value = allGridImages.value.filter(
           (img) => img && img.id != null,
         );
+        const streamFetched = lastFetchedGridImages.value;
+        loadFoldsStacks.value = foldsStacks;
 
         // 4. Background stream: fill remaining items sequentially after first
         // batch is rendered.  Sequential (not parallel) to avoid DB contention
         // that would slow the already-visible first-batch response.
         let bgOff = FIRST_BATCH;
+        // A removal replaces the grid with a copy that has k fewer loaded rows
+        // before `bgOff`, and the server's offsets past those rows drop by k
+        // too. When the grid has been replaced, step back over the placeholders
+        // to the first unfilled cell, so the next request starts there. A batch
+        // on its way during the removal may have been read on either side of
+        // it, so that batch is read again from the new offset.
+        let bgGrid = streamGrid;
+        const followRemovals = () => {
+          const grid = allGridImages.value;
+          if (grid === bgGrid) return false;
+          bgGrid = grid;
+          const from = bgOff;
+          while (bgOff > 0 && grid[bgOff - 1]?.id == null) bgOff -= 1;
+          return bgOff !== from;
+        };
         while (bgOff < lastBatchStart) {
           if (fetchAllGridImages.lastRequestId !== requestId) return;
+          followRemovals();
+          const ghosts = ghostsBefore(bgOff);
           const limit = Math.min(BG_BATCH, lastBatchStart - bgOff);
           const bgResTimed = await timeRequest(
             streamPictures(streamQuery, {
-              offset: bgOff,
+              offset: bgOff - ghosts,
               batchLimit: limit,
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
+          // A move or its undo while the batch was out: read it again.
+          if (followRemovals() || ghostsBefore(bgOff) !== ghosts) continue;
           const bgOffset = bgOff;
           bgOff += limit;
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
           const bgUiStartedAt = getNowMs();
           const bgPics = bgResTimed?.body?.pictures ?? [];
-          splicePictures(bgPics, bgOffset);
+          const bgRows = splicePictures(bgPics, bgOffset);
           updateVisibleThumbnails();
           // Keep lastFetchedGridImages current so deletes during streaming work.
-          lastFetchedGridImages.value = allGridImages.value.filter(
-            (img) => img && img.id != null,
-          );
+          // While both lists are still the ones this load wrote, the batch's
+          // rows go in ahead of the early tail's, the only rows already past
+          // them. Once anything else has replaced either list (a delete, a
+          // re-score, a stack toggle), the whole grid is read again instead.
+          if (
+            allGridImages.value === streamGrid &&
+            lastFetchedGridImages.value === streamFetched
+          ) {
+            let at = streamFetched.length;
+            while (at > 0 && streamFetched[at - 1].idx >= bgOffset) at -= 1;
+            streamFetched.splice(
+              at,
+              0,
+              ...bgRows.filter((img) => img.id != null),
+            );
+          } else {
+            lastFetchedGridImages.value = allGridImages.value.filter(
+              (img) => img && img.id != null,
+            );
+          }
           await nextTick();
           const bgUiElapsedMs = Math.max(0, getNowMs() - bgUiStartedAt);
           const bgElapsedMs = bgNetworkElapsedMs + bgUiElapsedMs;
@@ -1492,7 +1656,9 @@ export function useGridFetch(
           getNowMs() - postProcessStartedAt,
         );
         fetchSucceeded = true;
-        return;
+        // The same answer as the other paths: a caller waits on this to act
+        // on the finished grid (#3823).
+        return { success: true, fetchMode, error: null };
       }
 
       if (fetchAllGridImages.lastRequestId !== requestId) {
@@ -1501,9 +1667,12 @@ export function useGridFetch(
         return;
       }
       lastFetchedGridImages.value = Array.isArray(images) ? images.slice() : [];
+      loadFoldsStacks.value = foldsStacks;
       syncExpandAllStacksFromFetchedImages();
       images = collapseStackImages(images);
       const shouldHighlight = highlightNextFetch.value && hasLoadedOnce.value;
+      // Read before this load counts as loaded: see the streaming branch.
+      const parkForLightbox = lightboxOpen.value && hasLoadedOnce.value;
       const nextIdSet = new Set(
         Array.isArray(images)
           ? images
@@ -1528,7 +1697,21 @@ export function useGridFetch(
       hasLoadedOnce.value = true;
       const newImages = mapGridImages(images);
       resetThumbnailState();
-      if (lightboxOpen.value) {
+      // Taken from the grid as it is right before the swap, so a scroll made
+      // while the list was loading is the place that is kept.
+      if (
+        fetchStartedWithPreserveScroll &&
+        !lightboxOpen.value &&
+        scrollWrapper.value &&
+        typeof gridItemTopOffset === "function"
+      ) {
+        scrollAnchor = captureScrollAnchor(
+          allGridImages.value,
+          gridItemTopOffset,
+          scrollWrapper.value.scrollTop,
+        );
+      }
+      if (parkForLightbox) {
         // Don't replace allGridImages while the lightbox is open - the filmstrip
         // and prev/next navigation read from it directly. Store the fetched
         // result and apply it once the lightbox closes.
@@ -1615,9 +1798,24 @@ export function useGridFetch(
       fetchError = e;
       console.warn("[useGridFetch] Grid fetch failed", { fetchKey, fetchMode }, e);
       imagesError.value = e.message || String(e);
-      // Don't wipe the grid on a transient error while the lightbox is open -
-      // the user would see the grid flash empty behind the lightbox.
-      if (!lightboxOpen.value) {
+      if (picturesShown) {
+        // The pictures already shown stay, and so do the rows a delete
+        // rebuilds the grid from; the notice offers the rest.
+        lastFetchedGridImages.value = allGridImages.value.filter(
+          (img) => img && img.id != null,
+        );
+        loadFoldsStacks.value = foldsStacks;
+        noticeStore.error(`Couldn't load all pictures. ${errorDetail(e)}`, {
+          key: GRID_LOAD_NOTICE_KEY,
+          action: {
+            label: "Try again",
+            handler: () => fetchAllGridImages({ force: true }),
+          },
+        });
+      } else if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+        // Don't wipe the grid on a transient error while the lightbox is open -
+        // the user would see the grid flash empty behind the lightbox. An
+        // in-place reread keeps the cards it never replaced.
         allGridImages.value = [];
       }
       lastFetchError.value = { key: fetchKey, at: Date.now() };
@@ -1646,11 +1844,21 @@ export function useGridFetch(
     if (!initialRender.value) {
       updateVisibleThumbnails();
     }
-    if (pendingScrollTop.value !== null && scrollWrapper.value) {
-      const targetTop = pendingScrollTop.value;
+    const place = pendingScrollTop.value;
+    if (place !== null && place.key !== fetchKey) {
+      pendingScrollTop.value = null;
+    } else if (place !== null && scrollWrapper.value) {
       pendingScrollTop.value = null;
       nextTick(() => {
         if (!scrollWrapper.value) return;
+        // Back to the same picture where possible: a stack or a removal above
+        // the view moves every later picture, so the old pixel shows others.
+        const targetTop =
+          resolveScrollAnchor(
+            scrollAnchor,
+            allGridImages.value,
+            gridItemTopOffset,
+          ) ?? place.top;
         const maxScroll =
           scrollWrapper.value.scrollHeight - scrollWrapper.value.clientHeight;
         const clamped = Math.max(0, Math.min(targetTop, maxScroll));
@@ -1754,7 +1962,35 @@ export function useGridFetch(
     }
   }
 
-  const debouncedFetchAllGridImages = debounce(fetchAllGridImages, 1000);
+  // The calls a debounce window folds into one keep any force among them
+  // (#3417). A plain debounce runs with the last call's options, so an
+  // unforced call just after a stack dropped the stack's forced refetch.
+  // The same holds for `preserveScroll`: a caller that must keep the place
+  // passes it, because the `preserveScrollOnNextFetch` flag is read only
+  // when the window closes, and a live update in between can clear it.
+  let debouncedOptions = null;
+  const runDebouncedFetch = debounce(() => {
+    const options = debouncedOptions;
+    debouncedOptions = null;
+    return fetchAllGridImages(options ?? undefined);
+  }, 1000);
+  function debouncedFetchAllGridImages(options) {
+    if (options) {
+      debouncedOptions = {
+        ...debouncedOptions,
+        ...options,
+        force: debouncedOptions?.force === true || options.force === true,
+        preserveScroll:
+          debouncedOptions?.preserveScroll === true ||
+          options.preserveScroll === true,
+      };
+    }
+    runDebouncedFetch();
+  }
+  debouncedFetchAllGridImages.cancel = () => {
+    debouncedOptions = null;
+    runDebouncedFetch.cancel();
+  };
 
   return {
     imagesLoading,
@@ -1767,6 +2003,7 @@ export function useGridFetch(
     lastFetchKey,
     lastFetchError,
     lastFetchSuccess,
+    loadFoldsStacks,
     smartScoreLoadingVisible,
     buildGridFetchKey,
     buildPictureIdsQueryParams,

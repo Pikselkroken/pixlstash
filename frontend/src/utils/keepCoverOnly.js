@@ -61,7 +61,8 @@ export const KEEP_COVER_ONLY_ICON_NAME = "layers-minus";
  *
  * @param {Object} options
  * @param {Array<number|string>} options.selectedIds - the grid selection.
- * @param {Array<Object>} options.images - the grid's mounted picture objects.
+ * @param {Array<Object>} options.images - the grid's mounted picture objects:
+ *   at least the selected ones and every member of their stacks.
  * @returns {Array<{id: string, pictureIds: number[]}>} one entry per stack, in
  *   the order the selection first named it.
  */

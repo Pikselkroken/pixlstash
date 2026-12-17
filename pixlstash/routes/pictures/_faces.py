@@ -23,7 +23,10 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.field_allowlist import FACE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.image_processing.orientation import read_orientation
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 
 
 logger = get_logger(__name__)
@@ -141,7 +144,9 @@ def register_routes(router, server):
             ).all()
             return [face.to_public_dict() for face in rows]
 
-        return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
+        faces = server.vault.db.run_immediate_read_task(fetch_faces)
+        narrow_cross_object_ids(server, request, faces, FACE_CROSS_OBJECT_FIELDS)
+        return {"faces": faces}
 
     @router.post(
         "/pictures/{id}/face",
@@ -163,17 +168,53 @@ def register_routes(router, server):
             raise HTTPException(status_code=400, detail="bbox must be [x1, y1, x2, y2]")
         try:
             bbox_vals = [int(round(float(v))) for v in bbox]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail="bbox values must be numbers")
+        if any(abs(v) >= 2**31 for v in bbox_vals):
+            raise HTTPException(
+                status_code=400, detail="bbox values must be smaller than 2**31"
+            )
+        x1, y1, x2, y2 = bbox_vals
+        if x2 <= x1 or y2 <= y1:
+            raise HTTPException(
+                status_code=400,
+                detail="bbox must be [x1, y1, x2, y2], top-left corner first, with a width and a height",
+            )
+        frame_range = "frame_index must be at least 0 and below 2**31"
         try:
             frame_index = int(frame_index)
         except (TypeError, ValueError):
             frame_index = 0
+        except OverflowError:
+            raise HTTPException(status_code=400, detail=frame_range)
+        if not 0 <= frame_index < 2**31:
+            raise HTTPException(status_code=400, detail=frame_range)
 
         def create_face(session: Session):
             pic = session.get(Picture, pic_id)
             if not pic:
                 return None
+            if pic.width and pic.height:
+                # The box is in the picture as shown; a quarter turn (EXIF 5-8)
+                # swaps the file's width and height. A row stored before its
+                # orientation (a reference folder scan's) has it only in the file.
+                orientation = pic.orientation
+                if orientation is None:
+                    picture_file = server.vault.library_picture_path(pic.file_path)
+                    orientation = read_orientation(picture_file) if picture_file else 1
+                shown_w, shown_h = pic.width, pic.height
+                if orientation in (5, 6, 7, 8):
+                    # The stored size may already be turned (Pillow opens a
+                    # TIFF turned; the quality stage backfills a decoded size),
+                    # so either side may be the shown width.
+                    shown_w = shown_h = max(pic.width, pic.height)
+                if not (0 <= x1 <= shown_w and 0 <= x2 <= shown_w) or not (
+                    0 <= y1 <= shown_h and 0 <= y2 <= shown_h
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"bbox must lie within the picture's {shown_w}x{shown_h} pixels",
+                    )
             sentinel = session.exec(
                 select(Face).where(
                     Face.picture_id == pic_id,
@@ -195,6 +236,8 @@ def register_routes(router, server):
                 frame_index=frame_index,
                 face_index=next_index,
                 bbox=bbox_vals,
+                # Drawn by hand, so never rounded: the detailer redraws it as is.
+                detail_bbox=bbox_vals,
             )
             session.add(face)
             session.commit()

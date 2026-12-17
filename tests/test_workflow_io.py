@@ -66,6 +66,7 @@ from pixlstash.utils.comfyui_utilities import (
     rewritten_prompt_input,
 )
 from pixlstash.utils.workflow_ids import WORKFLOW_TAG_KEY, stamp_workflow_id
+from tests.utils import named_pipe
 
 BUILT_IN = (
     pathlib.Path(comfyui_module.__file__).parent.parent
@@ -587,6 +588,21 @@ def test_a_file_that_could_not_be_written_is_retried_and_nothing_else(
     assert workflow_bindings.BINDINGS_KEY in _load(tmp_path / "locked.json")
     assert workflow_bindings.BINDINGS_KEY not in _load(tmp_path / "new.json")
     assert _load(tmp_path / workflow_bindings.MIGRATION_MARKER) == {"retry": []}
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_the_migration_does_not_read_a_named_pipe(tmp_path):
+    """Opening a named pipe to read waits for a writer, which would hold
+    start-up for good."""
+    graph = _t2i_graph()
+    graph["2"]["inputs"]["text"] = "{{caption}}"
+    (tmp_path / "fine.json").write_text(json.dumps(graph), encoding="utf-8")
+
+    with named_pipe(str(tmp_path / "pipe.json")) as freed:
+        rewritten = workflow_bindings.migrate_workflow_folder(str(tmp_path))
+
+    assert freed == [], "the migration opened the named pipe"
+    assert rewritten == 1
 
 
 def test_server_start_up_runs_the_migration_on_the_user_folder(tmp_path, monkeypatch):
@@ -1657,6 +1673,21 @@ def test_a_broken_inbox_file_is_left_and_the_rest_imported(import_route, caplog)
     assert [name for name, _o, _d in _manual(hub).values()] == ["fine"]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_a_named_pipe_in_the_inbox_is_not_read(import_route):
+    """Opening a named pipe to read waits for a writer, and the inbox lock is
+    held while it reads."""
+    call, _user_dir, _built_in, _hub = import_route
+    call.inbox.mkdir()
+    (call.inbox / "fine.json").write_text(json.dumps(_t2i_graph()), encoding="utf-8")
+
+    with named_pipe(str(call.inbox / "pipe.json")) as freed:
+        imported = workflow_inbox.reconcile(str(call.inbox), call.store)
+
+    assert freed == [], "the inbox opened the named pipe"
+    assert imported == 1
+
+
 def test_deleting_a_workflow_trashes_it_by_way_of_the_inbox(import_route):
     call, _user_dir, _built_in, hub = import_route
     graph = _t2i_graph()
@@ -2167,6 +2198,24 @@ def test_the_list_says_which_workflows_the_selection_pill_may_offer(
     }
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+def test_the_list_does_not_read_a_named_pipe(tmp_path, monkeypatch):
+    """Opening a named pipe to read waits for a writer, which would hold the
+    request for good."""
+    (tmp_path / "t2i.json").write_text(json.dumps(_t2i_graph()), encoding="utf-8")
+    monkeypatch.setattr(comfyui_module, "_workflow_dirs", lambda: [("user", tmp_path)])
+    comfyui_module._describe_workflow.cache_clear()
+
+    with named_pipe(str(tmp_path / "pipe.json")) as freed:
+        workflows = _list_endpoint()()["workflows"]
+
+    assert freed == [], "the list opened the named pipe"
+    assert {item["name"]: item["valid"] for item in workflows} == {
+        "t2i.json": True,
+        "pipe.json": False,
+    }
+
+
 # A document check_comfy_workflow lets through carrying an editor hint: it
 # validates what is under `prompt`, so the envelope may hold anything. The
 # hint is on the envelope, which is not the graph (#1482).
@@ -2475,3 +2524,72 @@ def test_the_built_in_blank_picture_is_read_as_no_picture():
             if any(v == ["20", 0] for v in node["inputs"].values())
         ]
         assert readers == ["6"]
+
+
+def _lightning_graph(
+    title="Boolean (Enable Lightning LoRA)",
+    lora="ref2v_turbo_4step.safetensors",
+    saved=False,
+):
+    """ComfyUI's MiniMax H3 video templates: a boolean picks the model with the
+    speed LoRA, and the steps, through two switches."""
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+        "2": {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["1", 0], "lora_name": lora, "strength_model": 1},
+        },
+        "3": {
+            "class_type": "PrimitiveBoolean",
+            "inputs": {"value": saved},
+            "_meta": {"title": title},
+        },
+        "4": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {"switch": ["3", 0], "on_false": ["1", 0], "on_true": ["2", 0]},
+        },
+        "5": {"class_type": "PrimitiveInt", "inputs": {"value": 20}},
+        "6": {"class_type": "PrimitiveInt", "inputs": {"value": 4}},
+        "7": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {"switch": ["3", 0], "on_false": ["5", 0], "on_true": ["6", 0]},
+        },
+    }
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_lightning_toggle_sets_the_speed_lora_switch(asked):
+    graph = _lightning_graph(saved=not asked)
+    report = run_service.apply_prompts(graph, None, None, lightning=asked)
+    assert graph["3"]["inputs"]["value"] is asked
+    assert report["lightning"] is True
+    assert report["lightning_on"] is asked
+
+
+def test_without_a_lightning_choice_the_switch_runs_as_saved():
+    graph = _lightning_graph(saved=True)
+    report = run_service.apply_prompts(graph, None, None)
+    assert graph["3"]["inputs"]["value"] is True
+    assert (report["lightning"], report["lightning_on"]) == (True, True)
+
+
+def test_a_switch_for_a_lora_that_is_not_a_speed_lora_is_no_lightning_toggle():
+    """Krea 2's "Enable LoRA?" switches a style LoRA in: the toggle leaves it."""
+    graph = _lightning_graph(
+        title="Boolean (Enable LoRA?)", lora="watercolour.safetensors"
+    )
+    report = run_service.apply_prompts(graph, None, None, lightning=True)
+    assert graph["3"]["inputs"]["value"] is False
+    assert (report["lightning"], report["lightning_on"]) == (False, False)
+    # Named by the LoRA's file alone, it is one.
+    graph = _lightning_graph(title="Boolean", lora="qwen_lightning_8steps.safetensors")
+    assert run_service.apply_prompts(graph, None, None, lightning=True)["lightning_on"]
+    # A word merely containing one is not: "distillation" is no distil LoRA.
+    graph = _lightning_graph(
+        title="Boolean", lora="textual_distillation_mix.safetensors"
+    )
+    assert not run_service.apply_prompts(graph, None, None, lightning=True)["lightning"]
+    graph = _lightning_graph(
+        title="Boolean", lora="minimax_h3_ref2v_4step_v0.1.safetensors"
+    )
+    assert run_service.apply_prompts(graph, None, None, lightning=True)["lightning"]

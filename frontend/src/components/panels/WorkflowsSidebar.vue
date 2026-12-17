@@ -19,12 +19,15 @@
 import { computed, onMounted, ref, watch } from "vue";
 import AppButton from "../widgets/AppButton.vue";
 import ModelMark from "../widgets/ModelMark.vue";
+import SidebarFooterBand from "./SidebarFooterBand.vue";
 import SidebarResizeHandle from "./SidebarResizeHandle.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import WorkflowsComfyuiSlot from "./WorkflowsComfyuiSlot.vue";
 import { useSidebarWidth } from "../../composables/useSidebarWidth";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
+import { OPERATIONS } from "../../utils/workflowOperations";
 import { useWorkflowTemplatesStore } from "../../stores/useWorkflowTemplatesStore";
 import { isReadOnly } from "../../utils/apiClient";
 
@@ -33,6 +36,7 @@ const emit = defineEmits(["open-settings"]);
 const store = useWorkflowsStore();
 const tpl = useWorkflowTemplatesStore();
 const filterStore = useFilterStore();
+const operations = useWorkflowOperationsStore();
 // The width every workspace's sidebar shares, so a switch does not move the edge.
 const { width, narrow } = useSidebarWidth();
 
@@ -42,6 +46,7 @@ const { width, narrow } = useSidebarWidth();
 // the list with what was seen, which cannot be known without reading it.
 onMounted(() => {
   tpl.fetchTemplates();
+  void operations.load();
 });
 
 // A new address is another ComfyUI: its list, not the one read before. Not
@@ -60,7 +65,10 @@ const PLACES = [
 ];
 
 const facetLit = computed(
-  () => store.filters.type != null || store.filters.checkpoint != null,
+  () =>
+    store.filters.type != null ||
+    store.filters.checkpoint != null ||
+    store.filters.baseModel != null,
 );
 
 const placeRows = computed(() => {
@@ -75,6 +83,7 @@ const placeRows = computed(() => {
     // All workflows is the absence of a filter, so a lit facet puts it out.
     lit:
       !tpl.shown &&
+      !operations.shown &&
       store.place === place.id &&
       !(place.id === "all" && facetLit.value),
   }));
@@ -106,13 +115,15 @@ const TYPE_ICONS = {
   outpaint: "mdi-arrow-expand-all",
   upscale: "mdi-magnify-plus-outline",
   video: "mdi-video-outline",
+  // The Edit tab's Detail face button wears the same glyph.
+  detailer: "mdi-face-recognition",
 };
 
 const typeRows = computed(() =>
   store.filterOptions.types.map((option) => ({
     ...option,
     icon: TYPE_ICONS[option.id] ?? "mdi-sitemap-outline",
-    lit: !tpl.shown && store.filters.type === option.id,
+    lit: !tpl.shown && !operations.shown && store.filters.type === option.id,
   })),
 );
 
@@ -154,19 +165,42 @@ const byLabel = (a, b) =>
   }) || a.id.localeCompare(b.id);
 
 const baseRows = computed(() => {
-  const options = [...store.filterOptions.checkpoints];
+  const options = [...store.filterOptions.baseModels];
   if (baseSort.value === "name") options.sort(byLabel);
   return options.map((option) => ({
     ...option,
-    lit: !tpl.shown && store.filters.checkpoint === option.id,
+    lit: !tpl.shown && store.filters.baseModel === option.id,
   }));
 });
+
+// None lit while an operation's page is shown in place of the grid.
+const shownBaseRows = computed(() =>
+  operations.shown
+    ? baseRows.value.map((option) => ({ ...option, lit: false }))
+    : baseRows.value,
+);
+
+// One row per operation whose menu lists workflows; its count is how many
+// that menu lists. Picking one shows its page in place of the grid.
+const operationRows = computed(() =>
+  OPERATIONS.map((op) => ({
+    ...op,
+    count: operations.menu(op.id, store.cards).length,
+    lit: operations.shown === op.id,
+  })),
+);
+
+function pickOperation(id) {
+  tpl.shown = false;
+  operations.shown = id;
+}
 
 const isAdd = (event) => Boolean(event?.ctrlKey || event?.metaKey);
 
 /** A place clears the facets; Ctrl/Cmd keeps them and swaps only the place. */
 function pickPlace(id, event) {
   tpl.shown = false;
+  operations.shown = null;
   if (!isAdd(event)) {
     store.setPlace(id);
     return;
@@ -178,8 +212,34 @@ function pickPlace(id, event) {
 }
 
 function pickTemplates() {
+  operations.shown = null;
   tpl.shown = true;
 }
+
+const comfyuiSlot = ref(null);
+
+// The other ways a workflow is made today, beside Add workflow's file. A
+// shared view has no ComfyUI to reach, so it gets the key alone.
+const footerVerbs = computed(() =>
+  isReadOnly.value
+    ? []
+    : [
+        {
+          id: "template",
+          label: "From a template",
+          icon: "mdi-shape-outline",
+          mark: true,
+          run: pickTemplates,
+        },
+        {
+          id: "connection",
+          label: "New ComfyUI connection…",
+          icon: "mdi-power-plug-outline",
+          mark: true,
+          run: () => comfyuiSlot.value?.newConnection(),
+        },
+      ],
+);
 
 /**
  * A click lights this facet alone: the place goes back to All and the other
@@ -190,19 +250,21 @@ function pickTemplates() {
 function pickFacet(key, id, event) {
   // Read as drawn: under Templates a stored facet shows unlit, so a click on
   // it lights it rather than clearing it.
-  const lit = !tpl.shown && store.filters[key] === id;
+  const lit = !tpl.shown && !operations.shown && store.filters[key] === id;
   tpl.shown = false;
+  operations.shown = null;
   if (isAdd(event)) {
     store.setFilters({ [key]: lit ? null : id });
     return;
   }
-  const other = key === "type" ? "checkpoint" : "type";
+  const other = key === "type" ? "baseModel" : "type";
   const alone = lit && store.place === "all" && store.filters[other] == null;
   store.setFilters({
     favouritesOnly: false,
     recent: false,
     type: null,
     checkpoint: null,
+    baseModel: null,
     [key]: alone ? null : id,
   });
 }
@@ -219,6 +281,7 @@ function pickFacet(key, id, event) {
          always read as not set up. -->
     <WorkflowsComfyuiSlot
       v-if="!isReadOnly"
+      ref="comfyuiSlot"
       @open-settings="(section) => emit('open-settings', section)"
     />
     <nav
@@ -266,6 +329,26 @@ function pickFacet(key, id, event) {
       </button>
 
       <div class="sidebar-section-header" role="presentation">
+        <span class="sidebar-section-title">Operations</span>
+      </div>
+      <button
+        v-for="op in operationRows"
+        :key="op.id"
+        type="button"
+        class="sidebar-list-item"
+        :class="{ active: op.lit }"
+        :aria-current="op.lit ? 'page' : undefined"
+        data-guide="workflows.operations"
+        @click="pickOperation(op.id)"
+      >
+        <span class="sidebar-list-icon" aria-hidden="true"
+          ><v-icon size="16">{{ op.icon }}</v-icon></span
+        >
+        <span class="sidebar-list-label sidebar-list-label-text">{{ op.label }}</span>
+        <span v-if="store.loaded" class="sidebar-list-count">{{ op.count }}</span>
+      </button>
+
+      <div class="sidebar-section-header" role="presentation">
         <span class="sidebar-section-title">Type</span>
       </div>
       <button
@@ -273,6 +356,7 @@ function pickFacet(key, id, event) {
         :key="option.id"
         type="button"
         class="sidebar-list-item"
+        data-guide="workflows.types"
         :class="{ active: option.lit }"
         :aria-current="option.lit ? 'page' : undefined"
         @click="pickFacet('type', option.id, $event)"
@@ -303,13 +387,13 @@ function pickFacet(key, id, event) {
         </span>
       </div>
       <button
-        v-for="option in baseRows"
+        v-for="option in shownBaseRows"
         :key="option.id"
         type="button"
         class="sidebar-list-item"
         :class="{ active: option.lit }"
         :aria-current="option.lit ? 'page' : undefined"
-        @click="pickFacet('checkpoint', option.id, $event)"
+        @click="pickFacet('baseModel', option.id, $event)"
       >
         <!-- The card strip's tile for this model, so a row and the cards it
              narrows to wear the same mark. Hidden: the label names it. -->
@@ -321,16 +405,15 @@ function pickFacet(key, id, event) {
       </button>
     </nav>
 
-    <div class="sidebar-footer-band">
+    <SidebarFooterBand :verbs="footerVerbs">
       <AppButton
         class="wfs-add"
         variant="primary"
         icon-left="plus"
-        block
         @click="store.requestAdd()"
         >Add workflow</AppButton
       >
-    </div>
+    </SidebarFooterBand>
   </div>
 </template>
 
@@ -376,9 +459,5 @@ function pickFacet(key, id, event) {
    at full strength the glyph outshone the labels beside it (owner's call). */
 .wfs-sort {
   color: rgba(var(--v-theme-sidebar-text), 0.9);
-}
-
-.wfs-add {
-  height: var(--control-h-bar);
 }
 </style>

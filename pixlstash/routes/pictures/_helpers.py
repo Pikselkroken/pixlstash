@@ -2,6 +2,7 @@ import concurrent.futures
 import os
 import re
 import uuid
+from collections import defaultdict
 
 from fastapi import (
     HTTPException,
@@ -23,34 +24,20 @@ from pixlstash.db_models import (
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import face_clusters, import_dedup_service, scrapheap_service
 from pixlstash.services.layout_move_service import resolve_placement
+from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.query.predicate_filter import (
+    is_truthy_flag,
+    parse_face_cluster,
+)
 from pixlstash.utils.service.caption_utils import (
     normalize_hidden_tags,
 )
 from pixlstash.utils.service.filter_helpers import project_membership_exists_clause
+from pixlstash.utils.service.scope_table import scope_id_subquery
 
 
 logger = get_logger(__name__)
-
-
-def _score_is_good_anchor(score_value: int | None) -> bool:
-    """Return True if score belongs to the good-anchor class used by smart-score seeding."""
-    return score_value is not None and score_value >= 4
-
-
-def _score_is_bad_anchor(score_value: int | None) -> bool:
-    """Return True if score belongs to the bad-anchor class used by smart-score seeding."""
-    return score_value is not None and 0 < score_value <= 1
-
-
-def _score_anchor_membership_changed(
-    old_score: int | None,
-    new_score: int | None,
-) -> bool:
-    """Return True when a score change crosses either smart-score anchor boundary."""
-    return _score_is_good_anchor(old_score) != _score_is_good_anchor(
-        new_score
-    ) or _score_is_bad_anchor(old_score) != _score_is_bad_anchor(new_score)
 
 
 # The largest `offset`/`limit` a picture listing accepts: SQLite binds LIMIT and
@@ -72,6 +59,7 @@ MEDIA_TYPE_BY_FORMAT = {
     "gif": "image/gif",
     "bmp": "image/bmp",
     "tiff": "image/tiff",
+    "tif": "image/tiff",
     "avif": "image/avif",
     "mp4": "video/mp4",
     "webm": "video/webm",
@@ -95,28 +83,11 @@ def _face_cluster_ids(
     if cluster_raw is None:
         return None
     server.auth.require_unscoped_owner(request)
-    if isinstance(character_id, str) and character_id.isdigit():
-        character_id = int(character_id)
-    if not isinstance(character_id, int):
-        raise HTTPException(
-            status_code=422, detail="face_cluster needs one person's character_id"
-        )
-    try:
-        number = int(cluster_raw)
-        threshold = (
-            face_clusters.SAME_PERSON if threshold_raw is None else float(threshold_raw)
-        )
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Invalid face_cluster {cluster_raw!r} or "
-            f"face_cluster_threshold {threshold_raw!r}",
-        ) from exc
-    if number < 1 or not 0.05 <= threshold <= 0.95:
-        raise HTTPException(
-            status_code=422,
-            detail="face_cluster counts from 1; face_cluster_threshold is 0.05-0.95",
-        )
+    character_id, number, threshold = parse_face_cluster(
+        character_id, cluster_raw, threshold_raw
+    )
+    if threshold is None:
+        threshold = face_clusters.SAME_PERSON
     clusters = face_clusters.person_cluster_ids(server.vault, character_id, threshold)
     if clusters is None or number > len(clusters):
         return set()
@@ -124,7 +95,12 @@ def _face_cluster_ids(
 
 
 def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
-    if request.query_params.get("apply_tag_filter", "").lower() != "true":
+    # Only the owner may read the hidden tags (GET /users/me/config), so a
+    # scoped token, a share link included, must not learn them by filtering.
+    if not (
+        is_truthy_flag(request.query_params.get("apply_tag_filter"))
+        and server.auth.is_unscoped_owner_request(request)
+    ):
         return []
     try:
         user = server.auth.get_user_for_request(request)
@@ -158,7 +134,7 @@ def _fetch_hidden_picture_ids(server, request: Request, picture_ids: list[int]):
 
 
 def _create_picture_imports(
-    server, uploaded_files, dest_folder, progress_callback=None
+    server, uploaded_files, dest_folder, progress_callback=None, on_file_failed=None
 ):
     """
     Given a list of (img_bytes, ext), create Picture objects for new images,
@@ -182,6 +158,10 @@ def _create_picture_imports(
         dest_folder: Destination folder for images.
         progress_callback: Optional callable invoked after each image is written
             to disk. Receives no arguments. Used for incremental progress tracking.
+        on_file_failed: Optional callable ``(index, exc)`` for a file that could
+            not be written or read as a picture or a video. With it, the file is
+            left out of ``new_picture_map`` and the batch goes on; without it,
+            the error is raised.
 
     Returns:
         ``(fingerprints, existing_map, scrapheaped_map, new_picture_map)``.
@@ -209,9 +189,11 @@ def _create_picture_imports(
         import_dedup_service.load_match_candidates_in_session,
         [(sampled, size) for sampled, size, _full in fingerprints],
     )
+    learned: import_dedup_service.LearnedShas = {}
     existing_map, scrapheaped_map = import_dedup_service.partition_confirmed_matches(
-        candidates, fingerprints, server.vault.image_root
+        candidates, fingerprints, server.vault.image_root, learned
     )
+    import_dedup_service.save_full_shas(server.vault.db, learned)
 
     # Placement on write (v1.11 Phase 4b). Resolved once for the batch: every
     # file in it goes to the same folder, and `None` means this library has no
@@ -219,7 +201,9 @@ def _create_picture_imports(
     subfolder = resolve_placement(server.vault.db, dest_folder)
 
     new_picture_map = {}
-    for file_entry, fingerprint in zip(uploaded_files, fingerprints):
+    for index, (file_entry, fingerprint) in enumerate(
+        zip(uploaded_files, fingerprints)
+    ):
         if (
             fingerprint in existing_map
             or fingerprint in scrapheaped_map
@@ -227,8 +211,8 @@ def _create_picture_imports(
         ):
             continue
         sampled_sha, _size_bytes, _full_sha = fingerprint
+        img_bytes, ext, original_name = file_entry
         try:
-            img_bytes, ext, original_name = file_entry
             pic_uuid = str(uuid.uuid4()) + ext
             logger.debug(f"Importing picture from uploaded bytes as id={pic_uuid}")
             new_picture_map[fingerprint] = ImageUtils.create_picture_from_bytes(
@@ -239,24 +223,30 @@ def _create_picture_imports(
                 original_file_name=original_name,
                 subfolder=subfolder,
             )
+            import_dedup_service.stamp_full_sha(
+                new_picture_map[fingerprint], fingerprint, dest_folder
+            )
+        except (OSError, ValueError) as exc:
+            if on_file_failed is None:
+                raise
+            logger.warning(
+                "Import of file %d of %d (%s) failed; importing the rest: %s",
+                index + 1,
+                len(uploaded_files),
+                original_name,
+                exc,
+                exc_info=True,
+            )
+            on_file_failed(index, exc)
+        else:
             if progress_callback is not None:
                 progress_callback()
-        except Exception:
-            # Preserve the existing failure behaviour: creation errors escape to
-            # the task wrapper, which reports the import failed.
-            raise
 
     return fingerprints, existing_map, scrapheaped_map, new_picture_map
 
 
 def _normalise_sidecar_stem(filename: str) -> str:
     return os.path.splitext(os.path.basename(filename or ""))[0].strip().lower()
-
-
-def _normalise_vocab_token(value: str) -> str:
-    if not value:
-        return ""
-    return " ".join(str(value).replace("_", " ").strip().lower().split())
 
 
 def _parse_sidecar_tags(raw_text: str) -> list[str]:
@@ -278,7 +268,7 @@ def _parse_sidecar_tags(raw_text: str) -> list[str]:
             continue
         # Preserve sidecar tag semantics (e.g. "1girl") while still
         # normalising separators/spacing for storage.
-        candidate = _normalise_vocab_token(compact_raw)
+        candidate = normalise_tag(compact_raw)
         if not candidate:
             continue
         if candidate in seen:
@@ -378,14 +368,25 @@ def _token_scope_clause(request: Request):
         return None
     resource_id = token_scope.resource_id
     if token_scope.resource_type == "picture_set":
-        return exists().where(
-            PictureSetMember.picture_id == Picture.id,
-            PictureSetMember.set_id == resource_id,
+        # Correlate only Picture: a set's member query already selects from
+        # PictureSetMember, which this test must still read on its own.
+        return (
+            exists()
+            .where(
+                PictureSetMember.picture_id == Picture.id,
+                PictureSetMember.set_id == resource_id,
+            )
+            .correlate(Picture)
         )
     if token_scope.resource_type == "character":
-        return exists().where(
-            Face.picture_id == Picture.id,
-            Face.character_id == resource_id,
+        # As above: a character's count queries already select from Face.
+        return (
+            exists()
+            .where(
+                Face.picture_id == Picture.id,
+                Face.character_id == resource_id,
+            )
+            .correlate(Picture)
         )
     if token_scope.resource_type == "project":
         return project_membership_exists_clause(resource_id, Picture)
@@ -481,6 +482,58 @@ def _enrich_stack_counts(server, request: Request, pics: list[dict]) -> list[dic
             }
         )
     return enriched
+
+
+def _narrow_stack_fields(server, request: Request, pics: list[dict]) -> None:
+    """Show a resource-scoped token only the stacks it holds two members of.
+
+    ``stack_id`` and ``stack_position`` are global, so as stored they tell a
+    share link that its picture is stacked with pictures outside its scope.
+    For such a token a stack with fewer than two live members in scope reads
+    as no stack (``stack_count`` 0), and positions number only the live
+    members in scope, in stack order. Owner and unscoped rows are left as they
+    are, without a query. Mutates *pics* in place.
+    """
+    scope_clause = _token_scope_clause(request)
+    if scope_clause is None or not pics:
+        return
+    ids = [pic["id"] for pic in pics if pic.get("id") is not None]
+
+    def fetch_visible_members(session: Session):
+        row_stacks = select(Picture.stack_id).where(
+            Picture.id.in_(scope_id_subquery(session, ids))
+        )
+        return session.exec(
+            select(Picture.stack_id, Picture.id)
+            .where(
+                Picture.stack_id.in_(row_stacks),
+                Picture.deleted.is_(False),
+                scope_clause,
+            )
+            .order_by(
+                Picture.stack_position.is_(None), Picture.stack_position, Picture.id
+            )
+        ).all()
+
+    members = defaultdict(list)
+    for stack_id, picture_id in server.vault.db.run_immediate_read_task(
+        fetch_visible_members
+    ):
+        members[stack_id].append(picture_id)
+    visible = {
+        picture_id: (stack_id, position)
+        for stack_id, picture_ids in members.items()
+        if len(picture_ids) > 1
+        for position, picture_id in enumerate(picture_ids)
+    }
+    for pic in pics:
+        stack_id, position = visible.get(pic.get("id"), (None, None))
+        if "stack_id" in pic:
+            pic["stack_id"] = stack_id
+        if "stack_position" in pic:
+            pic["stack_position"] = position
+        if "stack_count" in pic and stack_id is None:
+            pic["stack_count"] = 0
 
 
 # enforce_picture_scope and its private _picture_id_in_scoped_* helpers live in

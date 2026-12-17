@@ -1,7 +1,8 @@
-from sqlmodel import Column, Field, ForeignKey, Integer, SQLModel
+from sqlmodel import Column, Field, ForeignKey, Integer
+from .library import LibraryScoped
 
 
-class PictureProjectMember(SQLModel, table=True):
+class PictureProjectMember(LibraryScoped, table=True):
     """Many-to-many membership link between pictures and projects."""
 
     picture_id: int = Field(

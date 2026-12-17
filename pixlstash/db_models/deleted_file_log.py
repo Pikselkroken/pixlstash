@@ -3,10 +3,11 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import Boolean, Column
-from sqlmodel import Field, SQLModel, UTCDateTime
+from sqlmodel import Field, UTCDateTime
+from .library import LibraryScoped
 
 
-class DeletedFileLog(SQLModel, table=True):
+class DeletedFileLog(LibraryScoped, table=True):
     """Records permanently deleted pictures so restore knows what it must never
     resurrect - using only one-way hashes, never a readable path.
 

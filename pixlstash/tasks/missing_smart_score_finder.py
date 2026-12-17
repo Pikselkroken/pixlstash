@@ -29,7 +29,9 @@ class MissingSmartScoreFinder(SimpleMissingFinder):
         return SmartScoreTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
-        return SmartScoreTask.find_pictures_missing_smart_score(session, limit)
+        return SmartScoreTask.find_pictures_missing_smart_score(
+            session, limit, self._db.unprocessable_images.active_suppressed_ids()
+        )
 
     def _create_task(self, pictures: list):
         return SmartScoreTask(vault=self._vault, pictures=pictures)

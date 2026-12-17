@@ -379,12 +379,12 @@ def enforce_project_path_scope(
     if project_id is None or project_id not in visible:
         logger.warning(
             "enforce_project_path_scope: scoped token named a project it may not "
-            "see on %s %s (resolved id %r, visible %s); refusing with the uniform "
-            "403 so existence is not disclosed",
+            "see on %s %s (resolved id %r; it may see %d project(s)); refusing "
+            "with the uniform 403 so existence is not disclosed",
             request.method,
             request.url.path,
             project_id,
-            sorted(visible),
+            len(visible),
         )
         raise HTTPException(
             status_code=403,
@@ -503,12 +503,12 @@ def enforce_project_filter_scope(server, request: Request) -> None:
             if project_id not in visible:
                 logger.warning(
                     "enforce_project_filter_scope: scoped token requested "
-                    "%s=%d on %s %s but may only see %s; refusing",
+                    "%s=%d on %s %s but may see only %d project(s); refusing",
                     param,
                     project_id,
                     request.method,
                     request.url.path,
-                    sorted(visible),
+                    len(visible),
                 )
                 raise HTTPException(
                     status_code=403,
@@ -555,16 +555,98 @@ def enforce_set_filter_scope(server, request: Request) -> None:
         if not allowed:
             logger.warning(
                 "enforce_set_filter_scope: scoped token filtered by set %r on "
-                "%s %s but may only see %s; refusing",
+                "%s %s but may see only %d set(s); refusing",
                 raw,
                 request.method,
                 request.url.path,
-                sorted(visible),
+                len(visible),
             )
             raise HTTPException(
                 status_code=403,
                 detail="Token is not authorised to filter by this set",
             )
+
+
+# ---------------------------------------------------------------------------
+# Similarity sources: query parameters naming the object a search ranks against
+# ---------------------------------------------------------------------------
+
+# Query parameters that name the picture, face or set a similarity search or
+# likeness sort is measured against. The embedding of that object is read, so it
+# needs the same membership check as the object itself. A new spelling must be
+# added here, or the gate will not see it.
+#
+# Character sources are deliberately not listed. A share link may search by any
+# character and the scope filter limits the results; whether a scoped token may
+# name a character outside its grant is an owner decision (backend architecture
+# §16.8), not something this chokepoint decides.
+SIMILARITY_SOURCE_QUERY_PARAMS: dict[str, str] = {
+    "source_picture_id": "picture",
+    "source_picture_ids": "picture",
+    "source_face_id": "face",
+    "source_set_id": "set",
+}
+
+SIMILARITY_SOURCE_REFUSAL_DETAIL = (
+    "Token is not authorised to use this similarity source"
+)
+
+
+def _face_picture_id(server, face_id: int) -> int | None:
+    """Return the picture a face belongs to, or ``None`` when no such face exists."""
+
+    def _lookup(session):
+        face = session.get(Face, face_id)
+        return face.picture_id if face is not None else None
+
+    return server.vault.db.run_immediate_read_task(_lookup)
+
+
+def enforce_similarity_source_scope(server, request: Request) -> None:
+    """Raise 403 when a scoped token names a similarity source it may not reach.
+
+    Each named object is checked with the membership helper for its kind. A
+    missing face gets the same 403 as an out-of-grant one, so a refusal never
+    tells the caller whether the id exists. A set source is reachable only as
+    :func:`enforce_set_scope` allows. An owner or unscoped token is never
+    restricted.
+
+    Args:
+        server: The server instance.
+        request: The current FastAPI request.
+    """
+    scope = getattr(request.state, "token_scope", None)
+    if scope is None or scope.resource_type is None:
+        return
+    for param, kind in SIMILARITY_SOURCE_QUERY_PARAMS.items():
+        for raw in request.query_params.getlist(param):
+            if raw == "":
+                continue
+            try:
+                obj_id = int(raw)
+            except ValueError:
+                logger.warning(
+                    "enforce_similarity_source_scope: non-numeric %s=%r on %s %s; "
+                    "refusing",
+                    param,
+                    raw,
+                    request.method,
+                    request.url.path,
+                )
+                raise HTTPException(
+                    status_code=403, detail=SIMILARITY_SOURCE_REFUSAL_DETAIL
+                )
+            if kind == "picture":
+                enforce_picture_scope(server, request, obj_id)
+            elif kind == "face":
+                picture_id = _face_picture_id(server, obj_id)
+                if picture_id is None:
+                    raise HTTPException(
+                        status_code=403, detail=SIMILARITY_SOURCE_REFUSAL_DETAIL
+                    )
+                enforce_picture_scope(server, request, picture_id)
+            else:
+                enforce_set_scope(server, request, obj_id)
 
 
 # ---------------------------------------------------------------------------
@@ -619,8 +701,10 @@ __all__ = [
     "enforce_project_scope",
     "enforce_project_filter_scope",
     "enforce_set_filter_scope",
+    "enforce_similarity_source_scope",
     "resolve_tag_suggestion_picture_id",
     "ID_RESOLVERS",
     "PROJECT_FILTER_QUERY_PARAMS",
     "SET_FILTER_QUERY_PARAMS",
+    "SIMILARITY_SOURCE_QUERY_PARAMS",
 ]

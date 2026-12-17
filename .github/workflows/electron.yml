@@ -58,7 +58,7 @@ jobs:
           # CSO hardening: untrusted fork `npm ci` scripts run after checkout,
           # and this job needs no git credentials once the tree is on disk.
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -90,7 +90,7 @@ jobs:
           persist-credentials: false
           # The wheel carries the ComfyUI-PixlStash nodes (a public submodule).
           submodules: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -147,6 +147,8 @@ jobs:
           name: wheel
           path: dist/*.whl
 
+  # Linux and Windows. macOS (~50 min) is its own job, build-electron-mac below,
+  # running the same steps, so the Windows signing jobs never wait for it.
   build-electron:
     needs: build-wheel
     permissions:
@@ -171,25 +173,15 @@ jobs:
             arch: x64
             accel: cpu
             release_files: ""
-          # macOS (Apple Silicon, Metal). Branch dispatches are always unsigned;
-          # only an exact validated release tag can reach the Apple signing step.
-          # If the tag is valid but signing secrets are absent, the artifact still
-          # receives the explicit "-unsigned" suffix.
-          # macos-15, not macos-14: GitHub retired the macos-14 image on
-          # 2026-11-02, and its brownouts cancelled this leg before it started.
-          - runner: macos-15
-            os: mac
-            arch: arm64
-            accel: metal
-            release_files: |
-              electron/release/*.dmg
     runs-on: ${{ matrix.runner }}
-    steps:
+    # Shared with build-electron-mac through this anchor, so the two jobs cannot
+    # drift. The mac-only signing steps are skipped here by their matrix.os gate.
+    steps: &build-electron-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -223,6 +215,34 @@ jobs:
             --wheel "$WHEEL" \
             --os "$TARGET_OS" --arch "$TARGET_ARCH" --accel "$TARGET_ACCEL" \
             --output-dir electron/resources
+      # The app starts its backend as `python -m pixlstash.app` with this
+      # interpreter, so import that module with it before anything is packaged
+      # or attached. -I keeps the checkout's own pixlstash/ off sys.path, so the
+      # import is of the bundled copy.
+      - name: Import the app with the bundled interpreter
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          py=electron/resources/python/bin/python3
+          if [ "$TARGET_OS" = win ]; then py=electron/resources/python/python.exe; fi
+          "$py" -I -c "import pixlstash.app as app; print('imported', app.__file__)"
+      # The LGPL ffmpeg from our mirror release (ffmpeg-mirror.yml), pinned by
+      # SHA256 in packaging/ffmpeg/ffmpeg_pin.json. Fails while the pin is a
+      # placeholder. electron-builder signs it on macOS like the bundled Python.
+      - name: Fetch bundled ffmpeg (${{ matrix.os }}/${{ matrix.arch }})
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          exe=ffmpeg
+          if [ "$TARGET_OS" = win ]; then exe=ffmpeg.exe; fi
+          python packaging/ffmpeg/fetch_ffmpeg.py \
+            --platform "$TARGET_OS-$TARGET_ARCH" \
+            --out "electron/resources/ffmpeg/$exe" \
+            --notices-dir electron/resources/ffmpeg
       # Install deps in a step WITHOUT the signing secrets in scope: npm ci runs
       # third-party dependency lifecycle scripts, which must never see the Apple
       # certificate or notarisation credentials.
@@ -316,19 +336,42 @@ jobs:
             electron/release/*.zip
       - name: Attach installers to release
         if: startsWith(needs.build-wheel.outputs.release_ref, 'refs/tags/v') && matrix.release_files != ''
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
           tag_name: ${{ needs.build-wheel.outputs.release_tag }}
           files: ${{ matrix.release_files }}
           prerelease: ${{ needs.build-wheel.outputs.is_prerelease == 'true' }}
           # The release notes ("which download do I want?"), set here because
-          # this step always runs on a tag — the linux and mac legs both attach,
-          # whatever the Windows signing state is. The other attach steps
+          # this step always runs on a tag — the linux leg and build-electron-mac
+          # both attach, whatever the Windows signing state is. The other attach steps
           # deliberately omit body_path: the action resolves the body as
           # `new || existing`, so they preserve these notes instead of clearing
           # them, and two of them have no checkout to read the file from.
           body_path: .github/release-assets.md
+
+  # macOS (Apple Silicon, Metal): build-electron's steps, in a job of its own so
+  # the Windows signing and attach jobs never wait on it. Branch dispatches are
+  # always unsigned; only an exact validated release tag can reach the Apple
+  # signing step. If the tag is valid but signing secrets are absent, the
+  # artifact still receives the explicit "-unsigned" suffix.
+  build-electron-mac:
+    needs: build-wheel
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          # macos-15, not macos-14: GitHub retired the macos-14 image on
+          # 2026-11-02, and its brownouts cancelled this leg before it started.
+          - runner: macos-15
+            os: mac
+            arch: arm64
+            accel: metal
+            release_files: |
+              electron/release/*.dmg
+    runs-on: ${{ matrix.runner }}
+    steps: *build-electron-steps
 
   # Windows Authenticode signing (Certum SimplySign). The cloud key is only
   # reachable through Certum's SimplySign Desktop GUI, so signing runs on Linux
@@ -349,11 +392,12 @@ jobs:
     concurrency:
       group: certum-simplysign-session
       cancel-in-progress: false
-    # Depends on the Windows installer artifact, not on the whole matrix: the
-    # default success() gate skipped this job whenever the macOS leg failed or
-    # was cancelled, so a mac-only problem cost the release its Windows exe.
-    # !cancelled() keeps a cancelled run from signing; a missing Windows
-    # artifact fails the download step below, loudly.
+    # Gated on the Windows installer artifact, not on the whole matrix
+    # succeeding: the default success() gate would skip this job whenever the
+    # Linux leg failed or was cancelled. macOS is not a dependency at all
+    # (build-electron-mac), so its ~50 min build no longer delays signing. !cancelled() keeps a
+    # cancelled run from signing; a missing Windows artifact fails the download
+    # step below, loudly.
     needs: [build-wheel, build-electron]
     if: >-
       !cancelled() && needs.build-wheel.result == 'success'
@@ -401,7 +445,7 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
       - name: Attach signed installer to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
           tag_name: ${{ needs.build-wheel.outputs.release_tag }}
@@ -414,7 +458,7 @@ jobs:
   # '1') then attaches no Windows exe at all — loud — instead of silently
   # shipping unsigned while the operator believes signing is on.
   attach-windows-desktop-unsigned:
-    # Same independence from the macOS leg as sign-windows-desktop above.
+    # Same independence from the other legs as sign-windows-desktop above.
     needs: [build-wheel, build-electron]
     if: >-
       !cancelled() && needs.build-wheel.result == 'success'
@@ -434,7 +478,7 @@ jobs:
           ls signing/
           echo "::warning title=Unsigned Windows build::Certum code signing is not enabled (WINDOWS_SIGNING_ENABLED repo variable / windows-signing environment secrets). Attaching the Windows installer with an '-unsigned' suffix — SmartScreen will warn users. See docs/windows-signing-setup.md."
       - name: Attach unsigned installer to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
           tag_name: ${{ needs.build-wheel.outputs.release_tag }}

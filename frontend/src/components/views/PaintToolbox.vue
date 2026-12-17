@@ -1,11 +1,20 @@
 <template>
-  <!-- The head of the Edit tab: the mark tools, seven across with each one's
+  <!-- The head of the Edit tab: the mark tools, eight across with each one's
        key on it, then the size while a brush or eraser is in hand. Pressing
        the tool in hand puts it down, as Esc does. Crop is a Quick change
        further down, and undo is the footer's Ctrl+Z. -->
   <div class="paint-toolbox">
     <div class="section-label section-label--on-dark paint-toolbox-head">
-      <span>Mark where</span>
+      <span class="paint-toolbox-title">
+        <span data-guide="edit-picture.mark-where">Mark where</span>
+        <button type="button" class="paint-toolbox-help" aria-label="About marking where">
+          <Tooltip
+            text="Mark the part to change with these tools. Without a selection the whole picture changes."
+            activator="parent"
+          />
+          <v-icon size="14" aria-hidden="true">mdi-help-circle-outline</v-icon>
+        </button>
+      </span>
       <span v-if="current" class="paint-toolbox-current">{{
         current.label
       }}</span>
@@ -130,6 +139,21 @@ const sized = computed(() => SIZED_TOOLS.has(props.paint.tool.value));
   justify-content: space-between;
 }
 
+.paint-toolbox-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.paint-toolbox-help {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  cursor: help;
+}
+
 .paint-toolbox-current {
   font-weight: var(--weight-regular);
   text-transform: none;
@@ -139,7 +163,7 @@ const sized = computed(() => SIZED_TOOLS.has(props.paint.tool.value));
 
 .paint-toolbox-grid {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: var(--space-1);
 }
 

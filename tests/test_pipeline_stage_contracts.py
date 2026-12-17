@@ -10,6 +10,7 @@ GPU, no model: these run on a bare ``Vault`` and on the source tree.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import tokenize
@@ -27,15 +28,23 @@ from pixlstash.database import DBPriority
 from pixlstash.db_models import Face, Picture, Tag
 from pixlstash.db_models.tag import make_tag_sentinel
 from pixlstash.tasks.face_extraction_task import FaceExtractionTask
+from pixlstash.tasks.layout_move_finder import LayoutMoveFinder
 from pixlstash.tasks.missing_face_extraction_finder import MissingFaceExtractionFinder
 from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
+from pixlstash.tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from pixlstash.tasks.missing_smart_score_finder import MissingSmartScoreFinder
+from pixlstash.tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from pixlstash.tasks.missing_tag_finder import MissingTagFinder
 from pixlstash.tasks.missing_tag_prediction_finder import MissingTagPredictionFinder
+from pixlstash.tasks.missing_text_embedding_finder import MissingTextEmbeddingFinder
 from pixlstash.tasks.tag_task import TagTask
 from pixlstash.tasks.task_type import TaskType
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 from pixlstash.vault import Vault
 
 PACKAGE = Path(__file__).resolve().parent.parent / "pixlstash"
@@ -128,8 +137,12 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     for rel, number, window in sites:
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
+        "inference/anime_face_detector.py",
+        "studio_figures/figures.py",
+        "studio_figures/swap.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
+        "utils/insightface_landmarks.py",
     }, sorted(by_file)
 
     def classify(window: str) -> str:
@@ -152,7 +165,12 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         for rel, entries in by_file.items()
     }
     assert kinds["tagger_plugins/wd14.py"] == ["ladder"], kinds
+    assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
+    assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
+    # The Studio's 3D-figure route reads faces on the CPU, as the research did.
+    assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
+    assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source
@@ -170,6 +188,11 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         "the budget's options have to reach the ladder, or WD14's arena is "
         "unbounded with nothing at the session to show it"
     )
+    # The drawn-face detector's one site goes through the same ladder, handed
+    # the engine's budget.
+    anime_source = (PACKAGE / "inference" / "anime_face_detector.py").read_text()
+    assert "providers = onnx_execution_providers(" in anime_source
+    assert "cuda_options=engine.vram_budget.ort_cuda_provider_options(" in anime_source
     # And the ladder puts them on the CUDA provider rather than swallowing them.
     from pixlstash.utils.accelerator import onnx_execution_providers
 
@@ -263,7 +286,7 @@ def _seed_pending(vault, tmp_path, names: list[str]) -> list[int]:
 
 def _tag_candidates(vault) -> set[int]:
     rows = vault.db.run_immediate_read_task(
-        lambda s: MissingTagFinder._fetch_missing_tags(s, 64)
+        lambda s: MissingTagFinder.fetch_missing_tags(s, 64)
     )
     return {p.id for p in rows}
 
@@ -291,7 +314,7 @@ def test_a_face_task_that_raises_leaves_its_pictures_to_the_face_stage(
         broken_a, broken_b, sibling = _seed_pending(
             vault, tmp_path, ["a.png", "b.png", "c.png"]
         )
-        finder = MissingFaceExtractionFinder(vault.db, lambda: _Engine())
+        finder = MissingFaceExtractionFinder(vault.db, _Engine)
 
         def boom(self):
             raise RuntimeError("model pack download failed")
@@ -326,7 +349,7 @@ def test_a_finished_face_batch_is_not_re_selected_while_its_rows_are_in_flight(
 ):
     with Vault(image_root=str(tmp_path)) as vault:
         ids = _seed_pending(vault, tmp_path, ["a.png", "b.png"])
-        finder = MissingFaceExtractionFinder(vault.db, lambda: _Engine())
+        finder = MissingFaceExtractionFinder(vault.db, _Engine)
         task = finder.find_task()
         assert task is not None and set(task.params["picture_ids"]) == set(ids)
 
@@ -565,6 +588,57 @@ def test_a_full_card_on_a_video_is_never_recorded_as_no_faces(tmp_path, monkeypa
         task._extract_features([pic])
 
 
+def _still_task(tmp_path, monkeypatch):
+    """A FaceExtractionTask over one preloaded still; returns ``(task, detected)``.
+
+    *detected* records the size of every batch handed to
+    ``detect_faces_in_images``.
+    """
+    pic = SimpleNamespace(id=6, file_path="still.png", description="still")
+    task = FaceExtractionTask(
+        database=SimpleNamespace(
+            image_root=str(tmp_path), run_immediate_read_task=lambda _fetch: False
+        ),
+        engine=SimpleNamespace(
+            insightface_model_pack="buffalo_l", keep_models_in_memory=True
+        ),
+        pictures=[pic],
+    )
+    task._preloaded_images = {
+        str(tmp_path / "still.png"): (np.zeros((64, 64, 3), dtype=np.uint8), 1.0)
+    }
+    detected = []
+
+    def _detect(_app, images, **_kwargs):
+        detected.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(
+        FaceExtractionTask, "detect_faces_in_images", staticmethod(_detect)
+    )
+    return task, detected
+
+
+def test_a_stop_during_model_init_skips_the_chunk_detection(tmp_path, monkeypatch):
+    """A process's first detection call can take a minute on a GPU, and the
+    picture loop discards its result once the task is stopped."""
+    task, detected = _still_task(tmp_path, monkeypatch)
+    monkeypatch.setattr(task, "_init_insightface_app", task.on_cancel)
+
+    task._run_task()
+    assert detected == []
+
+
+def test_a_stop_before_the_first_chunk_skips_model_init(tmp_path, monkeypatch):
+    task, _ = _still_task(tmp_path, monkeypatch)
+    inits = []
+    monkeypatch.setattr(task, "_init_insightface_app", lambda: inits.append(1))
+    task.on_cancel()
+
+    task._run_task()
+    assert inits == []
+
+
 # ── an animated GIF is sampled like a clip (#1487) ─────────────────────────
 
 
@@ -787,6 +861,162 @@ def test_undecodable_pictures_do_not_crowd_the_tag_candidate_window(tmp_path):
         assert task.params["picture_ids"] == [good]
 
 
+def test_held_pictures_do_not_crowd_the_face_refresh_window(tmp_path, monkeypatch):
+    """The pack refresh reads a bounded window ordered by ``Picture.id`` and
+    ``_filter_and_claim`` refuses held pictures, so held pictures that fill the
+    window must be left out at the query, or the refresh finds no work."""
+    monkeypatch.setattr(
+        "pixlstash.tasks.missing_face_model_refresh_finder.FACE_EXTRACTION_BATCH_LIMIT",
+        4,
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        names = [f"r{index}.png" for index in range(6)]
+        ids = _seed_pending(vault, tmp_path, names)
+
+        def add_stale_faces(session: Session):
+            for pid in ids:
+                session.add(
+                    Face(
+                        picture_id=pid,
+                        face_index=0,
+                        features=np.ones(512, dtype="float32").tobytes(),
+                        model_pack="buffalo_l",
+                    )
+                )
+            session.commit()
+
+        vault.db.run_task(add_stale_faces)
+        for pid, name in zip(ids[:-1], names[:-1]):
+            assert vault.db.unprocessable_images.mark_unprocessable(
+                pid, str(tmp_path / name), reason="test-corrupt fixture"
+            )
+        good = ids[-1]
+
+        finder = MissingFaceModelRefreshFinder(
+            vault.db, lambda: SimpleNamespace(insightface_model_pack="auraface")
+        )
+        task = finder.find_task()
+
+        assert task is not None, (
+            "the refresh returned no work while a stale picture was waiting "
+            "behind the held rows"
+        )
+        assert task.params["picture_ids"] == [good]
+
+
+class _PredictionWorkflow(_StubWorkflow):
+    """The PixlStash tagger, as far as the prediction backfill asks."""
+
+    is_pixlstash_tagger_enabled = True
+
+
+def _give_an_embedding(session: Session, picture_id: int):
+    session.get(Picture, picture_id).image_embedding = b"embedding"
+
+
+def _give_a_prompt(session: Session, picture_id: int):
+    picture = session.get(Picture, picture_id)
+    picture.image_embedding = b"embedding"
+    picture.comfyui_positive_prompt = "a fox"
+
+
+def _give_a_tag(session: Session, picture_id: int):
+    session.add(Tag(picture_id=picture_id, tag="fox"))
+
+
+def _give_a_source_face(session: Session, picture_id: int):
+    session.get(Picture, picture_id).source_picture_id = picture_id
+    session.add(Face(picture_id=picture_id, face_index=0, features=b"features"))
+
+
+def _make_layout_due(session: Session, picture_id: int):
+    # Due long ago, and in id order, so the held run comes first.
+    session.get(Picture, picture_id).layout_check_due_at = float(picture_id)
+
+
+# Each finder that reads a bounded window, with what a picture needs to be its
+# work. The text embedding finder needs nothing: a new picture has none.
+_WINDOWED_FINDERS = [
+    pytest.param(MissingSmartScoreFinder, _give_an_embedding, id="smart-score"),
+    pytest.param(
+        lambda vault: MissingTextEmbeddingFinder(
+            vault.db,
+            lambda: SimpleNamespace(tagger_settings={}, text_embedding_workflow=None),
+        ),
+        lambda session, picture_id: None,
+        id="text-embedding",
+    ),
+    pytest.param(
+        lambda vault: MissingPromptMatchFinder(
+            vault.db, lambda: SimpleNamespace(clip_service=None)
+        ),
+        _give_a_prompt,
+        id="prompt-match",
+    ),
+    pytest.param(
+        lambda vault: MissingTagPredictionFinder(
+            vault.db,
+            lambda: SimpleNamespace(
+                tagger_settings={"active_tag_plugin": "pixlstash_tagger"},
+                tagging_workflow=_PredictionWorkflow(),
+            ),
+        ),
+        _give_a_tag,
+        id="tag-predictions",
+    ),
+    pytest.param(
+        lambda vault: MissingSourceFaceLikenessCharacterFinder(vault.db),
+        _give_a_source_face,
+        id="source-face-likeness",
+    ),
+    pytest.param(
+        lambda vault: LayoutMoveFinder(vault.db), _make_layout_due, id="layout-move"
+    ),
+]
+
+
+@pytest.mark.parametrize("make_finder, make_work", _WINDOWED_FINDERS)
+def test_held_pictures_do_not_crowd_a_finder_window(
+    tmp_path, caplog, make_finder, make_work
+):
+    """A finder reads a window of ``batch * (inflight + 1)`` rows and
+    ``_filter_and_claim`` refuses held pictures. A held run as long as the
+    window must be left out at the query, or the finder finds no work while a
+    picture waits behind it, for as long as the drive stays unplugged."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        finder = make_finder(vault)
+        window = finder._batch_size() * (max(1, finder.max_inflight_tasks()) + 1)
+
+        def seed(session: Session) -> list[int]:
+            ids = []
+            for index in range(window + 1):
+                picture = Picture(file_path=f"{index}.png", format="png")
+                session.add(picture)
+                session.flush()
+                make_work(session, picture.id)
+                ids.append(picture.id)
+            session.commit()
+            return ids
+
+        *held, waiting = vault.db.run_task(seed)
+        # Each mark logs a warning: up to 400 lines a case.
+        caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
+        # Outside the image root: a folder missing below it is a deletion.
+        unplugged = tmp_path.with_name(tmp_path.name + "-unplugged")
+        for pid in held:
+            assert vault.db.unprocessable_images.mark_unreachable(
+                pid, str(unplugged / f"{pid}.png")
+            )
+
+        task = finder.find_task()
+
+        assert task is not None, (
+            f"{finder.finder_name()} returned no work while a picture was "
+            f"waiting behind {len(held)} held rows"
+        )
+        assert finder._claimed_picture_ids == {waiting}
+
+
 def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
     """The second door into the same starvation - closed WITHOUT deleting.
 
@@ -818,14 +1048,15 @@ def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
         # A whole directory goes away, taking the first five pictures with it.
         # The window is suggested_task_size * (TAGGER_MAX_INFLIGHT + 1) = 4
         # rows, so they fill it completely and the sixth is never reached.
-        gone = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        gone = tmp_path.with_name(tmp_path.name + "-unplugged")
         gone.mkdir()
         for name in names[:-1]:
             (tmp_path / name).rename(gone / name)
 
         def repoint(session: Session):
             for pid, name in zip(ids[:-1], names[:-1]):
-                session.get(Picture, pid).file_path = f"unplugged/{name}"
+                session.get(Picture, pid).file_path = str(gone / name)
             session.commit()
 
         vault.db.run_task(repoint)
@@ -894,7 +1125,7 @@ def test_the_tag_finder_captures_the_reset_generation_before_its_read(
             session.commit()
 
         vault.db.run_task(add_face_row)
-        fetch = MissingTagFinder._fetch_missing_tags
+        fetch = MissingTagFinder.fetch_missing_tags
 
         def fetch_then_retag(session, *args):
             pictures = fetch(session, *args)
@@ -902,7 +1133,7 @@ def test_the_tag_finder_captures_the_reset_generation_before_its_read(
             return pictures
 
         monkeypatch.setattr(
-            MissingTagFinder, "_fetch_missing_tags", staticmethod(fetch_then_retag)
+            MissingTagFinder, "fetch_missing_tags", staticmethod(fetch_then_retag)
         )
         task = MissingTagFinder(vault.db, _TagEngine).find_task()
 
@@ -914,8 +1145,8 @@ def test_a_whole_batch_transient_failure_deletes_nothing(tmp_path):
     """The trigger that makes retiring an unresolved picture unsafe.
 
     `wd14.tag_images` returns ``{}`` for the WHOLE batch when its DataLoader
-    fails, and `_run_batch` swallows any ONNX exception - an arena OOM
-    included - and returns ``None``. Every picture in the batch is then
+    fails, and `_run_batch` swallows any ONNX exception other than running
+    out of GPU memory and returns ``None``. Every picture in the batch is then
     unresolved through no fault of its own. Retiring them would delete their
     pending sentinels permanently, because only import and an explicit retag
     ever write one; the batch must simply be retried instead.

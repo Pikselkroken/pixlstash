@@ -11,6 +11,7 @@ missing.
 import http.server
 import io
 import json
+from pathlib import Path
 import datetime
 import ipaddress
 import re
@@ -18,6 +19,7 @@ import socket
 import ssl
 import tempfile
 import threading
+import urllib.error
 import urllib.parse
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -114,7 +116,14 @@ def env():
                 pic_b=ids[1],
                 scoped=_fetch(
                     bare,
-                    mint(scope="READ", resource_type="picture", resource_id=ids[0]),
+                    # Scope is under test; a share link that removes generation
+                    # data is refused the recipe (#3143).
+                    mint(
+                        scope="READ",
+                        resource_type="picture",
+                        resource_id=ids[0],
+                        strip_metadata=False,
+                    ),
                 ),
                 owner=_fetch(bare, mint(scope="ALL")),
                 # What the read-only Connect dialog mints: unscoped READ.
@@ -612,6 +621,9 @@ class _Response:
     status = 200
     headers = {"Content-Type": "application/json"}
 
+    def __init__(self, body: bytes = b"[]"):
+        self._body = body
+
     def __enter__(self):
         return self
 
@@ -619,7 +631,14 @@ class _Response:
         return False
 
     def read(self):
-        return b"[]"
+        return self._body
+
+
+class _StalledBody(io.BytesIO):
+    """An error answer's body that never comes: reading it times out."""
+
+    def read(self, *args):
+        raise TimeoutError("timed out")
 
 
 def test_every_read_tool_request_is_a_get_through_http_fetch(monkeypatch):
@@ -883,7 +902,7 @@ def _run_fetch(endings: dict[str, list[dict]], prompts=None):
     *endings*, one answer per read and the last one from then on."""
     seen = []
 
-    def fetch(path, params, method="GET", body=None):
+    def fetch(path, params, method="GET", body=None, *, deadline=None):
         seen.append((method, path, body))
         if path == "/workflows/run":
             answer = {
@@ -1017,7 +1036,7 @@ def test_a_wait_is_held_to_the_most_the_server_allows(monkeypatch):
     monkeypatch.setattr(mcp_server, "MAX_RUN_WAIT_SECONDS", 0)
     fetch, seen = _run_fetch({"p1": [dict(RUNNING)]})
 
-    def counted(path, params, method="GET", body=None):
+    def counted(path, params, method="GET", body=None, *, deadline=None):
         # An uncapped hour of zero-length polls would never come back.
         assert len(seen) < 5, "waited past the cap"
         return fetch(path, params, method, body)
@@ -1064,7 +1083,7 @@ def test_one_bad_answer_does_not_stop_a_run_being_followed(monkeypatch):
     fetch, seen = _run_fetch({"p1": [dict(FAILED)]})
     blips = [(500, "application/json", b'{"detail": "busy"}')]
 
-    def flaky(path, params, method="GET", body=None):
+    def flaky(path, params, method="GET", body=None, *, deadline=None):
         if path.startswith("/workflows/runs/") and blips:
             seen.append((method, path, body))
             return blips.pop()
@@ -1080,7 +1099,7 @@ def test_a_bad_answer_that_lasts_the_whole_wait_is_reported_unknown(monkeypatch)
     monkeypatch.setattr(mcp_server, "RUN_POLL_SECONDS", 0)
     seen = []
 
-    def broken(path, params, method="GET", body=None):
+    def broken(path, params, method="GET", body=None, *, deadline=None):
         seen.append(path)
         if path == "/workflows/run":
             answer = {"status": "success", "prompts": [{"prompt_id": "p1"}]}
@@ -1116,6 +1135,104 @@ def test_a_wait_that_is_not_a_time_is_refused_before_anything_runs(wait):
     )
     assert result["isError"] is True
     assert "wait_seconds" in result["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    "wait, delays, statuses, cut",
+    [
+        # PixlStash does not answer at all: the read is cut when the wait is up.
+        (10, [None], ["queued", "queued"], "read"),
+        # The same, cut while connecting: urllib wraps that timeout in URLError.
+        (10, [None], ["queued", "queued"], "connect"),
+        # An error's headers come at once and its body never does.
+        (10, [None], ["queued", "queued"], "error body"),
+        # No wait is still one look at each run, held to the first look.
+        (0, [None], ["queued", "queued"], "read"),
+        # An answer that uses up the wait: the next run is not asked about.
+        (10, [10], ["running", "queued"], "read"),
+        # Only the first look outlasts a short wait; later reads end with it.
+        (3, [0.25, 0.25, None], ["running", "running"], "read"),
+    ],
+)
+def test_a_slow_pixlstash_does_not_hold_the_answer_past_the_wait(
+    monkeypatch, wait, delays, statuses, cut
+):
+    """Each status read is given what is left of wait_seconds, not a full
+    timeout per run, and a run not heard from keeps what it last showed."""
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(
+        mcp_server,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock.now,
+            sleep=lambda seconds: setattr(clock, "now", clock.now + seconds),
+        ),
+    )
+    queued = [
+        {"workflow_id": WORKFLOW_ID, "prompt_id": key, "status": "queued"}
+        for key in ("p1", "p2")
+    ]
+
+    def open_(request, timeout):
+        # A socket timeout of 0 or less is not a wait: a real socket would
+        # not block, or would refuse it.
+        assert timeout > 0, timeout
+        if request.get_method() == "POST":
+            answer = {"status": "success", "prompts": queued}
+            return _Response(json.dumps(answer).encode())
+        delay = delays.pop(0) if len(delays) > 1 else delays[0]
+        if delay is None or delay > timeout:
+            clock.now += timeout
+            if cut == "connect":
+                raise urllib.error.URLError(TimeoutError("timed out"))
+            if cut == "error body":
+                raise urllib.error.HTTPError(
+                    request.full_url, 500, "busy", {}, _StalledBody()
+                )
+            raise TimeoutError("timed out")
+        clock.now += delay
+        return _Response(json.dumps(RUNNING).encode())
+
+    monkeypatch.setattr(
+        mcp_server, "_build_opener", lambda context=None: SimpleNamespace(open=open_)
+    )
+    fetch = mcp_server.http_fetch("http://127.0.0.1:9537", "example-token")
+    start = clock.now
+    result = _write(fetch, "run_workflow", workflow_id=WORKFLOW_ID, wait_seconds=wait)
+    assert clock.now - start == (wait or mcp_server.RUN_FIRST_LOOK_SECONDS)
+    assert result["isError"] is False, result
+    prompts = json.loads(result["content"][0]["text"])["prompts"]
+    assert [prompt["status"] for prompt in prompts] == statuses
+
+
+@pytest.mark.parametrize(
+    "wait, reason, kind, said",
+    [
+        # The wait set the timeout that ended the connect: the wait is over.
+        (5, TimeoutError("timed out"), mcp_server.WaitOver, "The wait was over"),
+        # The full timeout ended it: PixlStash did not answer.
+        (None, TimeoutError("timed out"), mcp_server.ToolError, "Could not reach"),
+        # Refused within the wait: an answer, not the wait running out.
+        (5, ConnectionRefusedError(), mcp_server.ToolError, "Nothing is listening"),
+    ],
+)
+def test_a_connect_ends_with_the_wait_only_when_the_wait_cut_it(
+    monkeypatch, wait, reason, kind, said
+):
+    monkeypatch.setattr(mcp_server, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+
+    def open_(request, timeout):
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr(
+        mcp_server, "_build_opener", lambda context=None: SimpleNamespace(open=open_)
+    )
+    fetch = mcp_server.http_fetch("http://127.0.0.1:9537", "example-token")
+    deadline = None if wait is None else 1000.0 + wait
+    with pytest.raises(mcp_server.ToolError) as caught:
+        fetch("/workflows/runs/p1", {}, deadline=deadline)
+    assert type(caught.value) is kind
+    assert said in str(caught.value)
 
 
 def test_import_posts_json_through_http_fetch(monkeypatch):
@@ -1352,7 +1469,7 @@ def test_the_default_export_goes_to_the_cache_under_a_safe_name(tmp_path, monkey
     path = json.loads(result["content"][0]["text"])["path"]
     # The id's colon is not a file-name character everywhere.
     assert path == str(tmp_path / "graphs" / ("auto_" + "a" * 64 + ".json"))
-    assert json.loads(open(path).read()) == {"1": {}}
+    assert json.loads(Path(path).read_text()) == {"1": {}}
 
 
 def test_main_probes_for_an_owner_token_only_with_allow_write(monkeypatch):

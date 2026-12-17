@@ -167,6 +167,17 @@ describe("the facets", () => {
   });
 });
 
+describe("opening on a project", () => {
+  it("starts on the project it is given, and on Everything without one", async () => {
+    const w = mount(PicturePicker, { props: { open: true, project: 2 } });
+    await flush(w);
+    expect(lastStreamQuery().get("project_id")).toBe("2");
+    const unscoped = await mountPicker();
+    expect(unscoped.exists()).toBe(true);
+    expect(lastStreamQuery().get("project_id")).toBe(null);
+  });
+});
+
 describe("choosing", () => {
   it("keeps exactly one picture chosen", async () => {
     const w = await mountPicker();

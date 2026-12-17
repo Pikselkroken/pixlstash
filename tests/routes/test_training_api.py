@@ -19,7 +19,6 @@ import hashlib
 import io
 import json
 import os
-import struct
 import shutil
 import sqlite3
 import sys
@@ -28,6 +27,7 @@ import threading
 import time
 import types
 import zipfile
+from pathlib import Path
 
 import psutil
 import pytest
@@ -39,10 +39,13 @@ from pixlstash.resources.arbiter import Tenant, arbiter
 from pixlstash.routes import training as training_routes
 from pixlstash.routes.training import _redact_host_paths
 from pixlstash.training import preset_updates, presets
+from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
 from pixlstash.server import Server
+from pixlstash.services import comfyui_service
 from pixlstash.services.training_service import TrainingService
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.utils import ReadRecorder, write_safetensors
 
 
 # ---------------------------------------------------------------------------
@@ -599,6 +602,48 @@ def test_get_job_detail_owner_works():
         _teardown(temp_dir, server)
 
 
+def test_a_stored_loss_that_is_not_finite_is_flagged_in_the_curve():
+    """A curve stored with a diverged step's ``Infinity`` answers that step flagged."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        stored = '[{"step": 1, "loss": 0.5}, {"step": 2, "loss": Infinity}, {"step": 3, "loss": 0.4}]'
+        job_id, _ = _seed_job(server, loss_curve=stored)
+        flagged = [
+            {"step": 1, "loss": 0.5},
+            {"step": 2, "loss": None, "non_finite": True},
+            {"step": 3, "loss": 0.4},
+        ]
+
+        for path in (f"/training/jobs/{job_id}", f"/training/jobs/{job_id}/live"):
+            r = owner.get(path)
+            assert r.status_code == 200, r.text
+            assert r.json()["loss_curve"] == flagged, path
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_a_stored_loss_curve_of_another_shape_does_not_break_the_run():
+    """A curve that is not a list, or holds a point that is not an object, still answers."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        mixed = [0.5, {"step": 2, "loss": 0.4}]
+        cases = [
+            ('{"step": 1, "loss": 0.5}', None, []),
+            (json.dumps(mixed), mixed, mixed),
+        ]
+        for stored, detail, live in cases:
+            job_id, _ = _seed_job(server, loss_curve=stored)
+            for path, expected in (
+                (f"/training/jobs/{job_id}", detail),
+                (f"/training/jobs/{job_id}/live", live),
+            ):
+                r = owner.get(path)
+                assert r.status_code == 200, r.text
+                assert r.json()["loss_curve"] == expected, path
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_get_job_detail_missing_is_404():
     temp_dir, owner, server, read_token = _setup()
     try:
@@ -634,6 +679,7 @@ def test_job_status_owner_works():
         assert body["step"] == 1500
         assert body["progress"] == 0.5
         assert body["latest_loss"] == 0.4
+        assert body["latest_step_non_finite"] is False
     finally:
         _teardown(temp_dir, server)
 
@@ -645,6 +691,26 @@ def test_job_status_progress_stops_at_one_past_the_planned_total():
         r = owner.get(f"/training/jobs/{job_id}/status")
         assert r.status_code == 200, r.text
         assert r.json()["progress"] == 1.0
+    finally:
+        _teardown(temp_dir, server)
+
+
+def test_job_status_reports_the_last_finite_loss_after_a_diverged_step():
+    """A latest step whose loss is not finite is said; the loss is the last finite one."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        head = '{"step": 1, "loss": 0.5}, {"step": 2, "loss": 0.4}'
+        # As stored before such a step was flagged, and as the loss reader stores it now.
+        for last in (
+            '{"step": 3, "loss": Infinity}',
+            '{"step": 3, "loss": null, "non_finite": true}',
+        ):
+            job_id, _ = _seed_job(server, loss_curve=f"[{head}, {last}]")
+            r = owner.get(f"/training/jobs/{job_id}/status")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["latest_loss"] == 0.4, last
+            assert body["latest_step_non_finite"] is True, last
     finally:
         _teardown(temp_dir, server)
 
@@ -834,6 +900,61 @@ def test_live_view_draws_a_run_from_its_folder_and_its_logs():
         _teardown(temp_dir, server)
 
 
+def test_live_view_shows_the_cover_of_the_stack_its_run_made():
+    """A final already on the shelf keeps the stack it was in, so once a step
+    is chosen the run's models are the cover of two stacks. The live view
+    shows the cover of the stack the run's import made, unless the owner last
+    chose the other one, here or on the shelf."""
+    temp_dir, owner, server, read_token = _setup()
+    try:
+        job_id, _, _, _ = _live_run(server, temp_dir)
+        stacks = {}
+        with server.vault.hub.transaction() as conn:
+            for name, members in (
+                ("elsewhere", [(None, "feed")]),
+                ("my_run", [(750, "f00d"), (1000, "c0de")]),
+            ):
+                stack_id = stacks[name] = conn.execute(
+                    "INSERT INTO adapter_stack (name, created_at, updated_at) "
+                    "VALUES (?, '2026-10-26T00:00:00+00:00', "
+                    "'2026-10-26T00:00:00+00:00')",
+                    (name,),
+                ).lastrowid
+                for position, (step, sha) in enumerate(members):
+                    conn.execute(
+                        "INSERT INTO model (file_kind, kind, sha256, provenance, "
+                        "training_run_id, training_step, stack_id, stack_position) "
+                        "VALUES ('adapter', 'lora', ?, 'trained', ?, ?, ?, ?)",
+                        (sha, job_id, step, stack_id, position),
+                    )
+
+        body = owner.get(f"/training/jobs/{job_id}/live").json()
+
+        assert body["imported"] is True
+        assert body["cover_step"] == 750
+        for step in (1500, 750):
+            r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": step})
+            assert r.status_code == 200, r.text
+            live = owner.get(f"/training/jobs/{job_id}/live")
+            assert live.status_code == 200, live.text
+            assert live.json()["cover_step"] == step
+
+        r = owner.put(f"/training/jobs/{job_id}/cover", json={"step": 1500})
+        assert r.status_code == 200, r.text
+        step_1000 = server.vault.hub.fetchone(
+            "SELECT id FROM model WHERE sha256 = 'c0de'"
+        )["id"]
+        r = owner.patch(
+            f"/model-stacks/{stacks['my_run']}/cover", json={"model_id": step_1000}
+        )
+        assert r.status_code == 200, r.text
+        live = owner.get(f"/training/jobs/{job_id}/live")
+        assert live.status_code == 200, live.text
+        assert live.json()["cover_step"] == 1000
+    finally:
+        _teardown(temp_dir, server)
+
+
 def test_live_view_scores_a_character_runs_previews(monkeypatch):
     """#2522: each preview against the character, and each step's mean."""
     import numpy as np
@@ -948,6 +1069,11 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
         lease = arbiter().request(
             Tenant.AITOOLKIT, "probe", need_mb=0, device=None, job_id=queued_uuid
         )
+        # The lease is all the view and the list need. A ComfyUI read is up to
+        # a 5 s timeout each when ComfyUI hangs, and held them for it.
+        comfy = ReadRecorder()
+        registered = arbiter().probe(Tenant.COMFYUI)
+        arbiter().register_probe(Tenant.COMFYUI, comfy)
         try:
             live = owner.get(f"/training/jobs/{queued_id}/live").json()
             assert live["phase"] == "waiting_gpu"
@@ -955,12 +1081,14 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
             live = owner.get(f"/training/jobs/{queued_id}/live").json()
             assert live["phase"] == "checking"
             assert live["downloading"] is False  # the probe has no log yet
+            assert comfy.readers == [], "the live view waited on a ComfyUI read"
             # The job list says so too, for the runs grid's card.
             listed = {j["uuid"]: j for j in owner.get("/training/jobs").json()}
             assert listed[queued_uuid]["phase"] == "checking"
+            assert comfy.readers == [], "the job list waited on a ComfyUI read"
             # The probe's log ends on a model download: the view says so, and
             # stops once the download is complete.
-            probe_log = LocalAiToolkit.handle_for(
+            probe_log = AiToolkitPlugin.handle_for(
                 os.path.join(server.vault.image_root, "training", queued_uuid, "probe"),
                 queued_uuid,
                 "seeded-job",
@@ -978,6 +1106,7 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
             live = owner.get(f"/training/jobs/{queued_id}/live").json()
             assert live["downloading"] is False
         finally:
+            arbiter().register_probe(Tenant.COMFYUI, registered)
             lease.release()
         assert owner.get(f"/training/jobs/{queued_id}/live").json()["phase"] == (
             "waiting_gpu"
@@ -1163,6 +1292,51 @@ def test_a_runs_snapshot_reads_back_and_exports_what_it_trained_on():
         _teardown(temp_dir, server)
 
 
+def test_a_snapshot_export_names_no_member_outside_the_zip():
+    """A snapshot row restored from someone else's backup can carry any file
+    name; the caption beside it is still written, under that name's last
+    component, so no member climbs out of the folder it is unzipped into."""
+    temp_dir, owner, server, _read_token = _setup()
+    try:
+        set_id = _make_picture_set(owner)
+        job_id, job_uuid = _seed_job(server, set_id=set_id, name="Crafted")
+        dataset_snapshots.record_snapshot(
+            server.vault.hub,
+            library_uuid=server.vault.library_uuid,
+            run_uuid=job_uuid,
+            set_id=set_id,
+            character_id=None,
+            trigger_word="ohwx",
+            caption_mode="tags",
+            items=[
+                {
+                    "picture_id": 7,
+                    "file_name": "../../escaped.png",
+                    "sha256": "0" * 64,
+                    "caption": "ohwx, red hat",
+                },
+                {
+                    "picture_id": 8,
+                    "file_name": "..\\..\\escaped_too.png",
+                    "sha256": "0" * 64,
+                    "caption": "ohwx, blue coat",
+                },
+            ],
+        )
+
+        r = owner.get(f"/training/jobs/{job_id}/snapshot/export")
+        assert r.status_code == 200, r.text
+        with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
+            assert sorted(archive.namelist()) == [
+                "escaped.txt",
+                "escaped_too.txt",
+                "snapshot.json",
+            ]
+            assert archive.read("escaped.txt") == b"ohwx, red hat\n"
+    finally:
+        _teardown(temp_dir, server)
+
+
 # ---------------------------------------------------------------------------
 # POST /training/jobs/{id}/cancel
 # ---------------------------------------------------------------------------
@@ -1248,6 +1422,13 @@ def test_a_queued_run_points_the_arbiter_at_comfyui(monkeypatch):
         monkeypatch.setattr(comfyui_tenant, "_probe", None)
         # Bound only when background workers run, as they do in the app.
         monkeypatch.setattr(server.vault, "_arbiter", arbiter(), raising=False)
+
+        # The save's model-folder registration thread would otherwise read
+        # ComfyUI's folders from that port for real.
+        def refuse(url, **kwargs):
+            raise comfyui_service.requests.ConnectionError("refused")
+
+        monkeypatch.setattr(comfyui_service, "comfyui_folder_paths", refuse)
         r = owner.patch(
             "/users/me/config", json={"comfyui_url": "http://127.0.0.1:18188/"}
         )
@@ -1452,8 +1633,10 @@ def test_list_presets_offers_only_what_the_saved_checkout_can_run(tmp_path):
         assert others == {
             "chroma1-base": False,
             "flux2-klein-9b-base": False,
+            "ideogram-4-6": False,
             "krea2-raw": False,
             "minimax-h3-image": False,
+            "minimax-h3-image-model": False,
             "minimax-h3-motion": False,
             "moss-image-base": False,
         }
@@ -1778,7 +1961,7 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
     """The preview resolves exactly as a job would, gives the pin-free value
     a reset returns to, each value's rule, and a fit verdict per recipe; it
     queues nothing and a run that fits nowhere answers 200 with the reason."""
-    from pixlstash.training import measurements, presets
+    from pixlstash.training import measurements
 
     temp_dir, owner, server, read_token = _setup()
     try:
@@ -1817,8 +2000,10 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
                 for pid, label in (
                     ("chroma1-base", "Chroma1 Base"),
                     ("flux2-klein-9b-base", "FLUX.2 Klein 9B Base"),
+                    ("ideogram-4-6", "Ideogram 4.6"),
                     ("krea2-raw", "Krea 2 Raw"),
                     ("minimax-h3-image", "MiniMax H3 · from stills"),
+                    ("minimax-h3-image-model", "MiniMax H3 Image"),
                     ("minimax-h3-motion", "MiniMax H3 · motion"),
                     ("moss-image-base", "MOSS-Image Base"),
                 )
@@ -1868,12 +2053,12 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
         assert r.json()["steps_clamp"] == "floor"
 
         # A checkout without the model code cannot train the recipe.
-        archs = presets.checkout_architectures
-        presets.checkout_architectures = lambda repo: []
+        archs = ai_toolkit_install.checkout_architectures
+        ai_toolkit_install.checkout_architectures = lambda repo: []
         try:
             r = owner.post("/training/resolve", json=body)
         finally:
-            presets.checkout_architectures = archs
+            ai_toolkit_install.checkout_architectures = archs
         assert r.json()["presets"][0]["verdict"] == "needs_checkout"
         assert r.json()["presets"][0]["offered"] is False
 
@@ -2957,8 +3142,6 @@ def test_ai_toolkit_check_with_no_python_finds_the_checkouts_own_and_reports_fol
 ):
     """Omitted python: the checkout's .venv is used, the probe and the trial run
     through it, and the response carries the folders /status would report."""
-    from pixlstash.training import ai_toolkit_install
-
     monkeypatch.setattr(ai_toolkit_install, "run_host_process", _probe_ok_runner)
     # No checkout linked yet, so the shelf has no ai-toolkit folder: linking one
     # would put its output folder there, and runs would land in that instead.
@@ -2990,8 +3173,6 @@ def test_ai_toolkit_check_with_no_python_finds_the_checkouts_own_and_reports_fol
 
 
 def test_ai_toolkit_check_folders_match_status_for_the_same_checkout(monkeypatch):
-    from pixlstash.training import ai_toolkit_install
-
     monkeypatch.setattr(ai_toolkit_install, "run_host_process", _probe_ok_runner)
     temp_dir, owner, server, read_token = _setup()
     try:
@@ -3014,8 +3195,6 @@ def test_ai_toolkit_check_folders_match_status_for_the_same_checkout(monkeypatch
 
 
 def test_ai_toolkit_check_says_when_no_python_can_be_found(monkeypatch):
-    from pixlstash.training import ai_toolkit_install
-
     monkeypatch.setattr(ai_toolkit_install, "run_host_process", _probe_ok_runner)
     monkeypatch.setattr(ai_toolkit_install, "find_python", lambda repo: None)
     temp_dir, owner, server, read_token = _setup()
@@ -3030,8 +3209,6 @@ def test_ai_toolkit_check_says_when_no_python_can_be_found(monkeypatch):
 
 def test_ai_toolkit_check_refuses_paths_that_are_not_real(monkeypatch):
     """Each bad value is a 422 with a message and no process is started."""
-    from pixlstash.training import ai_toolkit_install
-
     started = []
 
     def runner(argv, cwd, timeout):
@@ -3061,8 +3238,6 @@ def test_ai_toolkit_check_refuses_paths_that_are_not_real(monkeypatch):
 def test_ai_toolkit_check_runs_one_at_a_time(monkeypatch):
     """#2295: a check can hold a worker thread for minutes, so a second one while
     it runs is a 409 and starts nothing; once it ends, the next one runs."""
-    from pixlstash.training import ai_toolkit_install
-
     started = []
     release = threading.Event()
 
@@ -3278,11 +3453,7 @@ def test_delete_job_removes_its_dataset_and_work_dir_never_the_shelf_run():
 
 def _whole_checkpoint(path, step):
     """A tensorless safetensors that records its step, as ai-toolkit's do."""
-    header = json.dumps(
-        {"__metadata__": {"training_info": json.dumps({"step": step})}}
-    ).encode()
-    with open(path, "wb") as fh:
-        fh.write(struct.pack("<Q", len(header)) + header)
+    write_safetensors(Path(path), {}, {"training_info": json.dumps({"step": step})})
 
 
 def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():
@@ -3306,8 +3477,9 @@ def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():
             server.vault.image_root,
             request_gpu=None,
             import_run=None,
+            settle_cover=None,
             notify=lambda *args: None,
-            config_provider=dict,
+            config_provider=lambda *_: {},
             dataset_builder=None,
             disable_background_workers=True,
         )

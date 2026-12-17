@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import pathlib
 import tempfile
 import time
@@ -18,7 +19,8 @@ from pixlstash.server import Server
 from pixlstash.event_types import EventType
 from pixlstash.routes.comfyui import WORKFLOW_BUILTIN_DIR
 from pixlstash.services import character_sheet, comfyui_service, scrapheap_service
-from pixlstash.services import workflow_run_service
+from pixlstash.routes import workflows as workflows_routes
+from pixlstash.services import prompt_llm, workflow_run_service
 from pixlstash.services.comfyui_recipe_service import plan_lora_insertion
 from pixlstash.services.prompt_assist import assemble
 from pixlstash.services.workflow_hash import reduce_api_graph
@@ -32,12 +34,21 @@ from pixlstash.services.workflow_parameters import BLANK_PICTURE_CLASSES
 from pixlstash.services.workflow_run_service import run_seed_targets
 from pixlstash.utils.insightface_model_utils import DEFAULT_MODEL_PACK
 from pixlstash.services.character_sheet import (
+    ITEM_AGREEMENT,
+    ITEM_PHOTO_LOOK,
     PHOTO_LOOK,
     SHEET_HEIGHT,
+    STYLES,
     SHEET_WIDTH,
     agreement,
     agreement_words,
     closeness,
+    colour_agreement,
+    item_agreement_words,
+    item_canvas,
+    item_sheet_cells,
+    item_sheet_prompt,
+    location_view_prompt,
     panel_of,
     panel_scores,
     sheet_cells,
@@ -1440,6 +1451,153 @@ def test_a_sheet_that_fails_to_import_leaves_the_earlier_panels_filed(monkeypatc
     assert filed == [([10, 11], 3)]
 
 
+def test_each_item_sheet_names_its_four_views_and_the_item_once():
+    outfit = item_sheet_prompt(kind="outfit", description="A mustard raincoat.")
+    assert "four photos of equal size, two by two" in outfit
+    assert "(4) bottom right, back view" in outfit
+    assert "The outfit is a mustard raincoat." in outfit
+    # Nobody inside it, and nothing the description does not name: a jumper
+    # gets no trousers, and trousers no top (a collar asked for drew a shirt).
+    assert "invisible mannequin" in outfit and "no head, neck, skin" in outfit
+    assert "show only the garments the outfit names" in outfit
+    assert "no top, shirt, jacket, trousers, skirt, shoes" in outfit
+    assert "collar" not in outfit
+    assert "soles of the shoes" not in outfit
+    assert "worn by" not in outfit and "cropped at the chin" not in outfit
+    location = item_sheet_prompt(kind="location", description="a pine trail")
+    assert "two by two" in location and "(2) top right, the reverse view" in location
+    assert "no people" in location and "Plain daylight" in location
+    prop = item_sheet_prompt(kind="prop", description="a red umbrella")
+    assert "a red umbrella, on its own" in prop and "no hands" in prop
+    for prompt in (outfit, location, prop):
+        assert prompt.endswith(ITEM_PHOTO_LOOK) and "photorealistic" not in prompt
+
+
+def _every_sheet_prompt(style, custom_style=""):
+    """Every prompt a sheet is drawn with, in *style*: a character's in each
+    layout and framing, each item's, and a location's single view."""
+    for layout in ("moss", "prose", "regions"):
+        for framing in ("waist_up", "full_body"):
+            yield sheet_prompt(
+                description="x",
+                layout=layout,
+                framing=framing,
+                style=style,
+                custom_style=custom_style,
+            )
+    yield sheet_prompt(
+        description="x",
+        layout="prose",
+        reference=True,
+        style=style,
+        custom_style=custom_style,
+    )
+    for kind in ("outfit", "location", "prop"):
+        yield item_sheet_prompt(
+            kind=kind, description="x", style=style, custom_style=custom_style
+        )
+    yield location_view_prompt("x", style, custom_style)
+
+
+def test_only_a_photo_sheet_says_photo():
+    """Any other style names no photo anywhere, adds no photo look, and closes
+    the summary with its own sentence; a photo sheet is as it was."""
+    assert set(STYLES) == {"render_3d", "anime", "cartoon", "claymation"}
+    for style, sentence in STYLES.items():
+        assert "photo" not in sentence.lower(), style
+        for prompt in _every_sheet_prompt(style):
+            assert "photo" not in prompt.lower(), (style, prompt)
+            assert "passport" not in prompt.lower(), (style, prompt)
+            assert sentence in prompt, (style, prompt)
+            assert "digitals" not in prompt and "unedited" not in prompt
+        moss = json.loads(sheet_prompt(description="x", style=style))
+        assert moss["summary"]["caption"].endswith(sentence)
+        assert all(sentence not in item["caption"] for item in moss["items"])
+        # Whatever the photo look says.
+        assert sheet_prompt(
+            description="x", layout="prose", photo_look=True, style=style
+        ) == sheet_prompt(
+            description="x", layout="prose", photo_look=False, style=style
+        )
+    for photo in _every_sheet_prompt("photo"):
+        assert "photo" in photo.lower()
+        assert not any(sentence in photo for sentence in STYLES.values())
+    assert sheet_prompt(description="x", style="photo") == sheet_prompt(description="x")
+    assert item_sheet_prompt(kind="prop", description="x").endswith(ITEM_PHOTO_LOOK)
+
+
+def test_a_custom_style_closes_with_the_owners_words_and_needs_some():
+    words = "heraldic art: flat tinctures, bold black outlines."
+    said = "Every picture is drawn in this style: heraldic art: flat tinctures, bold black outlines."
+    for prompt in _every_sheet_prompt("custom", words):
+        assert said in prompt and "photo" not in prompt.lower(), prompt
+    # Only Custom reads the words.
+    assert words[:-1] not in sheet_prompt(
+        description="x", style="anime", custom_style=words
+    )
+    for blank in ("", "  "):
+        with pytest.raises(ValueError):
+            location_view_prompt("x", "custom", blank)
+
+
+def test_an_outfit_sheet_is_cut_two_by_two_on_its_4_5_canvas():
+    width, height = item_canvas("outfit", "large")
+    assert (width, height) == (1792, 2240) and width * 5 == height * 4
+    image = _sheet(
+        [("x", 900, 0, height), ("y", 1100, 0, 900), ("y", 1140, 900, width)],
+        size=(width, height),
+    )
+    cells, clean = item_sheet_cells(image, "outfit")
+    assert clean
+    (a, b, c, d) = cells
+    assert a[2] < 900 < b[0] and a[3] < 1100 < c[1] and b[3] < 1140 < d[1]
+    assert (a[0], c[0], b[2], d[2], c[3], d[3]) == (0, 0, width, width, height, height)
+
+
+def test_a_location_sheet_is_cut_two_by_two_each_column_on_its_own_row():
+    image = _sheet(
+        [
+            ("x", 1300, 0, 1536),
+            ("y", 740, 0, 1300),
+            ("y", 800, 1300, 2560),
+        ]
+    )
+    cells, clean = item_sheet_cells(image, "location")
+    assert clean
+    (a, b, c, d) = cells
+    assert a[2] < 1300 < b[0] and a[3] < 740 < c[1] and b[3] < 800 < d[1]
+    assert (a[0], c[0], b[2], d[2]) == (0, 0, 2560, 2560)
+
+
+def test_a_seamless_item_sheet_is_cut_on_the_grid_and_not_clean():
+    cells, clean = item_sheet_cells(_sheet(), "prop")
+    assert not clean
+    assert cells == [
+        (0, 0, 1280, 768),
+        (1280, 0, 2560, 768),
+        (0, 768, 1280, 1536),
+        (1280, 768, 2560, 1536),
+    ]
+
+
+def _panel(colour, backdrop=(220, 220, 220)) -> Image.Image:
+    image = Image.new("RGB", (120, 200), backdrop)
+    ImageDraw.Draw(image).rectangle([30, 30, 90, 170], fill=colour)
+    return image
+
+
+def test_a_panel_drawn_in_another_colour_drifts_from_the_other_three():
+    mustard = (200, 160, 40)
+    same = colour_agreement([_panel(mustard)] * 4)
+    assert all(value > 0.99 for value in same)
+    # The backdrop is left out: a grey studio shared by every panel does not
+    # make a blue coat agree with a mustard one.
+    drift = colour_agreement([_panel(mustard)] * 3 + [_panel((30, 60, 200))])
+    assert drift[3] < ITEM_AGREEMENT <= min(drift[:3])
+    assert item_agreement_words("outfit", drift) == "the back drifts in colour"
+    assert item_agreement_words("location", same) == "the four views agree"
+
+
 @pytest.fixture(scope="module")
 def client():
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -1514,6 +1672,86 @@ def test_prompt_route_hands_out_the_canvas(client):
         )
         assert drawn.status_code == 200, drawn.text
         assert (drawn.json()["width"], drawn.json()["height"]) == canvas
+    # An outfit's sheet is 4:5, so its 2x2 panels are; a prop's is the 5:3.
+    for kind, canvas in (("outfit", (2688, 3360)), ("prop", (3840, 2304))):
+        drawn = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={"kind": kind, "description": "x", "size": "4k", "layout": "prose"},
+        ).json()
+        assert (drawn["width"], drawn["height"]) == canvas
+    # A location's single wide picture, which More angles films the rest from.
+    wide = client.post(
+        f"{API_PREFIX}/character-sheets/prompt",
+        json={"kind": "location", "description": "a walled garden", "single": True},
+    ).json()
+    assert (wide["width"], wide["height"]) == (2720, 1536)
+    # The owner's size picks the canvas; 16 is Restore a Frame's own.
+    for megapixels, canvas in ((8, (3840, 2176)), (16, (5440, 3072))):
+        sized = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": megapixels,
+            },
+        ).json()
+        assert (sized["width"], sized["height"]) == canvas
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": 2,
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        "wide establishing photograph of one place, a walled garden" in wide["prompt"]
+    )
+    assert "four photos" not in wide["prompt"]
+    # The style reaches every kind's prompt, the single view's included.
+    for body in (
+        {"description": "x", "layout": "prose"},
+        {"description": "x"},
+        {"kind": "prop", "description": "x"},
+        {"kind": "location", "description": "x", "single": True},
+    ):
+        styled = client.post(
+            f"{API_PREFIX}/character-sheets/prompt", json={**body, "style": "anime"}
+        )
+        assert styled.status_code == 200, styled.text
+        assert STYLES["anime"] in styled.json()["prompt"], body
+        assert "photo" not in styled.json()["prompt"].lower(), body
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={"description": "x", "style": "oil_painting"},
+        ).status_code
+        == 422
+    )
+    # Custom is the owner's words, and is refused without any.
+    for body in ({"description": "x"}, {"kind": "prop", "description": "x"}):
+        heraldic = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={**body, "style": "custom", "custom_style": "heraldic art"},
+        )
+        assert heraldic.status_code == 200, heraldic.text
+        assert "this style: heraldic art." in heraldic.json()["prompt"], body
+        bare = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={**body, "style": "custom", "custom_style": " "},
+        )
+        assert bare.status_code == 422, bare.text
+    for kind in ("prop", "character"):
+        refused = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={"kind": kind, "description": "x", "single": True},
+        )
+        assert refused.status_code == 422, (kind, refused.text)
     prose = client.post(
         f"{API_PREFIX}/character-sheets/prompt",
         json={"description": "x", "reference": True, "layout": "prose"},
@@ -1541,6 +1779,203 @@ def test_prompt_route_hands_out_the_canvas(client):
         json={"description": "x", "proportions": "giant"},
     )
     assert giant.status_code == 422
+
+
+def test_a_workflow_llm_rewrites_a_prompt_through_generate_text(client, monkeypatch):
+    sent = {}
+
+    def submit(base_url, graph, client_id=None):
+        sent["graph"] = graph
+        return {"prompt_id": "p1"}
+
+    answers = iter(
+        [
+            {},  # still queued
+            {
+                "p1": {
+                    "status": {"status_str": "success"},
+                    "outputs": {"3": {"text": ["  A richer pub.  "]}},
+                }
+            },
+        ]
+    )
+    monkeypatch.setattr(prompt_llm, "_submit_comfyui_prompt", submit)
+    monkeypatch.setattr(prompt_llm, "_fetch_comfyui_history", lambda *_: next(answers))
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0)
+    # The route reads ComfyUI's node map to load off the shelf as a run does.
+    monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    loader = {
+        "class_type": "CLIPLoader",
+        # A number as the node holds it is taken, and dropped with the rest.
+        "inputs": {
+            "clip_name": "qwen3vl.safetensors",
+            "type": "krea2",
+            "evil": "x",
+            "strength": 1.0,
+        },
+    }
+    resp = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"prompt": "A richer pub."}
+    graph = sent["graph"]
+    # Only the loader's own inputs travel; the words go to Generate Text with
+    # the rewrite instruction as its system prompt, read back from a preview.
+    assert graph["1"] == {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "qwen3vl.safetensors", "type": "krea2"},
+    }
+    assert graph["2"]["class_type"] == "TextGenerateV2"
+    assert graph["2"]["inputs"]["clip"] == ["1", 0]
+    assert graph["2"]["inputs"]["prompt"] == "a pub"
+    assert graph["2"]["inputs"]["system_prompt"] == prompt_llm.EMBELLISH_INSTRUCTION
+    assert graph["3"] == {"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}}
+
+    for bad in (
+        {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "x"}},
+        {"class_type": "CLIPLoader", "inputs": {"type": "krea2"}},
+        # Its file stops before the layers that write: it answers commas.
+        {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": "q.safetensors", "type": "minimax"},
+        },
+    ):
+        refused = client.post(
+            f"{API_PREFIX}/item-sheets/prompt/embellish",
+            json={"loader": bad, "prompt": "a pub"},
+        )
+        assert refused.status_code == 409, (bad, refused.text)
+
+
+def test_embellish_prepares_the_graph_before_it_is_sent(monkeypatch):
+    order = []
+
+    def submit(_base_url, graph, client_id=None):
+        order.append(("submit", graph["1"]["class_type"]))
+        return {"prompt_id": "p2"}
+
+    def prepare(graph):
+        order.append(("prepare", graph["1"]["class_type"]))
+        graph["1"]["class_type"] = "PixlStashClipLoader"
+
+    monkeypatch.setattr(prompt_llm, "_submit_comfyui_prompt", submit)
+    monkeypatch.setattr(
+        prompt_llm,
+        "_fetch_comfyui_history",
+        lambda *_: {
+            "p2": {
+                "status": {"status_str": "success"},
+                "outputs": {"3": {"text": ["ok"]}},
+            }
+        },
+    )
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    assert prompt_llm.embellish("http://x", loader, "a pub", prepare=prepare) == "ok"
+    # The shelf's loader is what ComfyUI is sent.
+    assert order == [("prepare", "CLIPLoader"), ("submit", "PixlStashClipLoader")]
+
+
+def test_a_stopped_embellish_is_dropped_from_comfyui_and_answers_409(
+    client, monkeypatch
+):
+    dropped = []
+    polls = []
+
+    def history(_base_url, prompt_id):
+        # The owner presses Abort while it is still queued. The ask is kept
+        # under its library: the same id from another library stops nothing.
+        polls.append(prompt_id)
+        (scope,) = [k[0] for k in prompt_llm._asks if k[1] == "ask-1"]
+        assert scope
+        assert prompt_llm.stop("ask-1", scope="another-library") is False
+        assert prompt_llm.stop("ask-1", scope=scope) is True
+        return {}
+
+    monkeypatch.setattr(
+        prompt_llm, "_submit_comfyui_prompt", lambda *_a, **_k: {"prompt_id": "p3"}
+    )
+    monkeypatch.setattr(prompt_llm, "_fetch_comfyui_history", history)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    resp = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "ask-1"},
+    )
+    assert resp.status_code == 409, resp.text
+    assert polls == ["p3"]
+    assert [d[1] for d in dropped] == ["p3"]
+    # Over: stopping it again stops nothing.
+    again = client.post(f"{API_PREFIX}/item-sheets/prompt/embellish/ask-1/stop")
+    assert again.status_code == 200, again.text
+    assert again.json() == {"stopped": False}
+    bad = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "../x"},
+    )
+    assert bad.status_code == 422
+
+
+def test_an_embellish_stopped_before_it_is_sent_is_taken_back(monkeypatch):
+    dropped = []
+
+    def submit(_base_url, _graph, client_id=None):
+        # A second ask under the same id is refused: it would leave this one
+        # with no way to stop it.
+        with pytest.raises(prompt_llm.PromptLlmUnavailable):
+            prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+        prompt_llm.stop("ask-2")
+        return {"prompt_id": "p4"}
+
+    monkeypatch.setattr(prompt_llm, "_submit_comfyui_prompt", submit)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    with pytest.raises(prompt_llm.PromptLlmStopped):
+        prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+    assert dropped == [("http://x", "p4")]
+    assert prompt_llm.stop("ask-2") is False
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_stopped_embellish_is_interrupted_only_while_it_runs(monkeypatch, running):
+    posted = []
+    queue = {
+        "queue_running": [[1, "p5" if running else "someone-else", {}]],
+        "queue_pending": [[2, "someone-else" if running else "p5", {}]],
+    }
+    fake = SimpleNamespace(
+        get=lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: queue
+        ),
+        post=lambda url, json=None, **_k: (
+            posted.append((url, json)) or SimpleNamespace(status_code=200, text="")
+        ),
+        RequestException=prompt_llm.requests.RequestException,
+    )
+    monkeypatch.setattr(prompt_llm, "requests", fake)
+    prompt_llm._drop_prompt("http://x", "p5")
+    deleted = ("http://x/queue", {"delete": ["p5"]})
+    # Another's run is never interrupted: an older ComfyUI stops whatever runs.
+    if running:
+        assert posted == [("http://x/interrupt", {"prompt_id": "p5"}), deleted]
+    else:
+        assert posted == [deleted]
 
 
 def test_using_a_sheet_files_six_panels_on_the_character(client, sheet_id):
@@ -1633,6 +2068,10 @@ def test_a_sheet_is_cut_before_its_faces_are_read(tmp_path, monkeypatch):
     )
     vault = SimpleNamespace(
         image_root=str(tmp_path),
+        # A stand-in for Vault.library_picture_path: lexical, under tmp_path.
+        library_picture_path=lambda stored: (
+            stored if os.path.isabs(stored) else os.path.join(str(tmp_path), stored)
+        ),
         db=SimpleNamespace(run_immediate_read_task=lambda fn, *args: fn(*args)),
     )
     [unread], _ = character_sheet.rank_sheets(vault, 1, [5])
@@ -2027,6 +2466,100 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     # Each member carries its shape, so the view can keep its aspect ratio.
     member = body["clusters"][0]["members"][0]
     assert (member["width"], member["height"]) == (640, 384)
+    assert body["centred"] is None
+
+    # Centred on one face of B: every face, ranked by likeness to it.
+    centred = client.get(f"{clusters_url}&centre={b_centre}").json()["centred"]
+    assert sorted(m["picture_id"] for m in centred) == sorted(ids)
+    assert centred[0]["picture_id"] == b_centre and centred[0]["centrality"] == 1.0
+    values = [m["centrality"] for m in centred]
+    assert values == sorted(values, reverse=True)
+    order = [m["picture_id"] for m in centred]
+    assert max(order.index(pid) for pid in b_ids) < min(
+        order.index(pid) for pid in a_ids
+    )
+    assert centred[0]["width"] == 640
+    missing = client.get(f"{clusters_url}&centre=999999")
+    assert missing.status_code == 422, missing.text
+
+    # #2738: seeded from picked pictures. Two more pictures, neither hers: one
+    # with an unassigned look-alike of B, one with another person's B-like face.
+    files = []
+    for n in range(2):
+        buffer = io.BytesIO()
+        _sheet([("x", 60 + 50 * n, 0, 300)], size=(640, 384)).save(buffer, "PNG")
+        files.append(("file", (f"seedextra{n}.png", buffer.getvalue(), "image/png")))
+    status = upload_pictures_and_wait(client, files)
+    assert status["status"] == "completed", status
+    look_alike, others = (r["picture_id"] for r in status["results"])
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        read = client.post(url, json={"picture_ids": [look_alike, others]}).json()
+        if all(sheet["faces_read"] for sheet in read["sheets"]):
+            break
+        time.sleep(0.5)
+    other_id = _new_character(client, "Cluster Ida's double")
+
+    def add_look_alikes(session):
+        for pid, character, owner in (
+            (look_alike, None, look_alike),
+            (others, other_id, others),
+            # Beside her own face: already ranked, never "probably" too.
+            (b_ids[0], None, b_ids[0]),
+        ):
+            session.add(
+                Face(
+                    picture_id=owner,
+                    face_index=101,
+                    character_id=character,
+                    features=(b + rng.normal(size=512) * 0.3)
+                    .astype(np.float32)
+                    .tobytes(),
+                    model_pack=DEFAULT_MODEL_PACK,
+                )
+            )
+        session.commit()
+
+    client.server.vault.db.run_task(add_look_alikes)
+    seeds = [b_ids[0], b_ids[1], others]
+    seeded_body = client.get(
+        clusters_url + "".join(f"&seed={pid}" for pid in seeds)
+    ).json()
+    # The automatic clusters keep their order: "Cluster N" is still the filter's.
+    assert seeded_body["clusters"] == client.get(clusters_url).json()["clusters"]
+    assert seeded_body["seeds_ignored"] == [others]
+    seeded = seeded_body["seeded"]
+    assert seeded["is_reference"] is False and seeded["size"] == 9
+    by_pid = {m["picture_id"]: m for m in seeded["members"]}
+    assert {pid for pid, m in by_pid.items() if m["pinned"]} == set(b_ids[:2])
+    order = [m["picture_id"] for m in seeded["members"]]
+    assert max(order.index(pid) for pid in b_ids) < min(
+        order.index(pid) for pid in a_ids
+    )
+    values = [m["centrality"] for m in seeded["members"]]
+    assert values == sorted(values, reverse=True)
+    probable = by_pid[look_alike]
+    assert probable["probable"] and not probable["pinned"]
+    face_id = client.server.vault.db.run_task(
+        lambda session: session.exec(
+            select(Face.id).where(Face.picture_id == look_alike, Face.face_index == 101)
+        ).one()
+    )
+    assert probable["face_id"] == face_id
+    assert others not in by_pid
+    assert not by_pid[b_ids[0]]["probable"] and by_pid[b_ids[0]]["face_id"] is None
+    assert all(
+        m["probable"] is False for m in by_pid.values() if m["picture_id"] in ids
+    )
+    # A picked look-alike is left out, never also "probably" theirs.
+    picked = client.get(f"{clusters_url}&seed={b_ids[0]}&seed={look_alike}").json()
+    assert picked["seeds_ignored"] == [look_alike]
+    assert look_alike not in {m["picture_id"] for m in picked["seeded"]["members"]}
+    assert client.get(clusters_url).json()["seeded"] is None
+    nobody = client.get(f"{clusters_url}&seed={look_alike}&seed=999999")
+    assert nobody.status_code == 422, nobody.text
+    too_many = client.get(clusters_url + "&seed=1" * 501)
+    assert too_many.status_code == 422, too_many.text
 
     cluster_url = f"{API_PREFIX}/characters/{character_id}/reference-cluster"
     put = client.put(cluster_url, json={"picture_ids": b_ids})
@@ -2060,6 +2593,9 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
     set_deleted(True)
     try:
         assert client.get(clusters_url).json()["reference_cluster"] is None
+        # A picture on the Scrapheap is no centre: the same 422.
+        scrapped = client.get(f"{clusters_url}&centre={b_centre}")
+        assert scrapped.status_code == 422, scrapped.text
         refs = client.get(refs_url).json()["reference_picture_ids"]
         assert set(refs[:4]) == set(a_ids)
     finally:
@@ -2110,3 +2646,77 @@ def test_a_reference_cluster_chooses_the_reference_faces(client):
         )
 
     assert client.server.vault.db.run_task(stored) == sorted(b_ids[1:])
+
+
+def test_item_sheets_are_prompted_ranked_and_cut_into_four_pictures(client):
+    prompt = client.post(
+        f"{API_PREFIX}/character-sheets/prompt",
+        json={"kind": "prop", "description": "a brass lantern", "size": "4k"},
+    )
+    assert prompt.status_code == 200, prompt.text
+    body = prompt.json()
+    assert (body["width"], body["height"]) == (3840, 2304)
+    assert body["prompt"].startswith("Prop reference sheet")
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={"kind": "vehicle", "description": "x"},
+        ).status_code
+        == 422
+    )
+    sheet = _upload_sheet(client, [("x", 1300, 0, 1536), ("y", 760, 0, 2560)])
+    ranked = client.post(
+        f"{API_PREFIX}/item-sheets/rank",
+        json={"kind": "location", "picture_ids": [sheet]},
+    )
+    assert ranked.status_code == 200, ranked.text
+    (row,) = ranked.json()["sheets"]
+    assert row["readable"] and row["cuts_cleanly"] is True
+    assert len(row["cells"]) == 4 and [p["panel"] for p in row["panels"]] == [
+        0,
+        1,
+        2,
+        3,
+    ]
+    assert row["agreement_words"] == "the four views agree"
+    # Owner only: a READ token, and one scoped to the sheet itself, are refused
+    # both routes, which the owner reaches here (so they resolve). The refusal
+    # is the READ write-belt's, ahead of the gate: no mintable token but the
+    # owner's can POST, so the registry row is not what this exercises.
+    for restriction in ({}, {"resource_type": "picture", "resource_id": sheet}):
+        guest = bearer_client(
+            client.server, mint_read_token(client, "item sheets", **restriction)
+        )
+        for route in ("rank", "use"):
+            refused = guest.post(
+                f"{API_PREFIX}/item-sheets/{route}",
+                json={"kind": "location", "picture_ids": [sheet]},
+            )
+            assert refused.status_code == 403, (route, restriction)
+    used = client.post(
+        f"{API_PREFIX}/item-sheets/use",
+        json={"kind": "location", "picture_ids": [sheet]},
+    )
+    assert used.status_code == 200, used.text
+    panel_ids = used.json()["picture_ids"]
+    assert len(panel_ids) == 4 and sheet not in panel_ids
+
+    def read(session):
+        return session.exec(select(Picture).where(Picture.id.in_(panel_ids))).all()
+
+    pictures = client.server.vault.db.run_task(read)
+    assert all(p.source_picture_id is None for p in pictures)
+    six = client.post(
+        f"{API_PREFIX}/item-sheets/use",
+        json={
+            "kind": "outfit",
+            "picture_ids": [sheet],
+            "boxes": {str(sheet): _HAND_BOXES},
+        },
+    )
+    assert six.status_code == 422
+    missing = client.post(
+        f"{API_PREFIX}/item-sheets/rank",
+        json={"kind": "prop", "picture_ids": [sheet, 999999]},
+    )
+    assert missing.status_code == 404

@@ -57,7 +57,10 @@ import requests
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import comfyui_templates
-from pixlstash.services.managed_model_store import find_download_folder
+from pixlstash.services.managed_model_store import (
+    find_download_folder,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_folder_scanner import (
     SHELF_MODEL_SUFFIXES,
     ModelFolderScanner,
@@ -72,7 +75,7 @@ from pixlstash.services.model_mover import (
     require_space,
 )
 from pixlstash.utils.adapter_header import folder_name_role
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import real_path, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -109,6 +112,12 @@ _downloads: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
+def _listed_files():
+    """Every file entry the template list links."""
+    for template in load_templates().get("templates") or []:
+        yield from template.get("files") or []
+
+
 class DownloadRefused(ValueError):
     """The download was refused before a byte was fetched."""
 
@@ -130,19 +139,18 @@ def _sources() -> dict[str, dict]:
     template's variant displace the file every other workflow means.
     """
     by_name: dict[str, dict[Optional[str], list[dict]]] = {}
-    for template in load_templates().get("templates") or []:
-        for entry in template.get("files") or []:
-            name, url = entry.get("name"), entry.get("url")
-            if name and isinstance(url, str) and url.startswith("https://"):
-                by_name.setdefault(name.casefold(), {}).setdefault(
-                    entry.get("sha256"), []
-                ).append(
-                    {
-                        "url": url,
-                        "directory": entry.get("directory"),
-                        "sha256": entry.get("sha256"),
-                    }
-                )
+    for entry in _listed_files():
+        name, url = entry.get("name"), entry.get("url")
+        if name and isinstance(url, str) and url.startswith("https://"):
+            by_name.setdefault(name.casefold(), {}).setdefault(
+                entry.get("sha256"), []
+            ).append(
+                {
+                    "url": url,
+                    "directory": entry.get("directory"),
+                    "sha256": entry.get("sha256"),
+                }
+            )
     # max() keeps the first on a tie, so an unambiguous name is unchanged.
     return {name: max(files.values(), key=len)[0] for name, files in by_name.items()}
 
@@ -232,21 +240,20 @@ def digest_source(sha256: str) -> Optional[dict]:
     states for each link (``scripts/build_template_suggestions.py``).
     """
     digest = (sha256 or "").strip().lower()
-    for template in load_templates().get("templates") or []:
-        for entry in template.get("files") or []:
-            url = entry.get("url")
-            if (
-                digest
-                and entry.get("sha256") == digest
-                and entry.get("name")
-                and isinstance(url, str)
-                and url.startswith("https://")
-            ):
-                return {
-                    "name": entry["name"],
-                    "url": url,
-                    "directory": entry.get("directory"),
-                }
+    for entry in _listed_files():
+        url = entry.get("url")
+        if (
+            digest
+            and entry.get("sha256") == digest
+            and entry.get("name")
+            and isinstance(url, str)
+            and url.startswith("https://")
+        ):
+            return {
+                "name": entry["name"],
+                "url": url,
+                "directory": entry.get("directory"),
+            }
     return None
 
 
@@ -333,6 +340,9 @@ def start_download(
         raise DownloadRefused(
             "There is no folder to download into. Add a model folder first.", 409
         )
+    refusal = refused_by_path_rules(folder)
+    if refusal is not None:
+        raise DownloadRefused(f"{folder['path']} is not allowed now ({refusal}).", 409)
     if not os.path.isdir(folder["path"]):
         raise DownloadRefused(
             f"{folder['path']} is not a readable directory right now.", 409
@@ -685,7 +695,20 @@ def _create_partial(partial: str):
     never its target, and the name is PixlStash's own (``PARTIAL_SUFFIX``, and
     ``start_download`` refuses a second download of it). Anything put back in
     between fails the second create rather than being followed.
+
+    ``O_NOFOLLOW`` covers the last component only, and the folders above it
+    were created after ``start_download`` checked containment. *partial* was
+    resolved then, so a folder on it that has since become a link no longer
+    resolves to itself, and the download is refused. That narrows the window
+    to this check and the open rather than closing it, and the publish still
+    goes by path; a swap needs write access to the model folder (#2979).
     """
+    parent = os.path.dirname(partial)
+    if real_path(parent) != parent:
+        raise ValueError(
+            f"{parent} changed after the download was checked and now leads "
+            "elsewhere, so nothing was written there."
+        )
     try:
         fd = os.open(partial, _PARTIAL_FLAGS, 0o666)
     except FileExistsError:

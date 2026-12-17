@@ -18,6 +18,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from pixlstash.utils.image_processing.video_utils import VideoUtils
+
 ProgressCallback = Callable[[dict[str, Any]], None]
 ErrorCallback = Callable[[dict[str, Any]], None]
 
@@ -72,6 +74,16 @@ class ImagePlugin(ABC):
             weights it downloads.
         supports_images: Whether the plugin handles still images via ``run``.
         supports_videos: Whether the plugin handles video files via ``run_video``.
+        needs_picture_context: Whether ``run`` takes a ``picture_context``
+            keyword. A plugin that sets this True is called with one context
+            dict per image, in the same order as ``images``, built by the
+            service: it carries whatever the picture's database rows say the
+            plugin needs, so the plugin itself never opens the database.
+            False (the default) leaves the call exactly as it was.
+        keeps_faces: Whether every output has its input's faces where they
+            were, at the same size (it draws on them, never moves them). The
+            service then gives a new output a copy of the input's face rows,
+            people included, at once, instead of detecting them again.
     """
 
     name: str = ""
@@ -84,6 +96,8 @@ class ImagePlugin(ABC):
     models: list[dict[str, str]] = []
     supports_images: bool = True
     supports_videos: bool = False
+    needs_picture_context: bool = False
+    keeps_faces: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.
@@ -220,7 +234,7 @@ class ImagePlugin(ABC):
         parameters: dict[str, Any] | None = None,
         progress_callback: ProgressCallback | None = None,
         error_callback: ErrorCallback | None = None,
-    ) -> bytes | tuple[bytes, str]:
+    ) -> bytes | tuple[bytes, str] | Image.Image:
         """Apply the plugin transform to a video file.
 
         Override this method when ``supports_videos = True``. The default
@@ -235,7 +249,9 @@ class ImagePlugin(ABC):
 
         Returns:
             Encoded video bytes, or a ``(bytes, extension)`` tuple where
-            ``extension`` is the output file extension (e.g. ``".mp4"``).
+            ``extension`` is the output file extension (e.g. ``".mp4"``), or
+            a PIL image: a still taken from the video, which is saved as a
+            JPEG dated like the video.
         """
         raise NotImplementedError(
             f"Plugin '{self.name or self.__class__.__name__}' does not support video processing"
@@ -340,7 +356,7 @@ class ImagePlugin(ABC):
             ValueError: The source cannot be opened, reports invalid dimensions,
                 yields no frames, or no output writer could be opened.
         """
-        cap = cv2.VideoCapture(source_path)
+        cap = VideoUtils.open_capture(source_path)
         if not cap.isOpened():
             raise ValueError(f"Failed to open video file: {source_path}")
 

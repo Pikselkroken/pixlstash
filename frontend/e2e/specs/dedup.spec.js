@@ -137,14 +137,33 @@ test.describe.serial('duplicates queue (§21)', () => {
     await expect(duplicates.focusedCandidates()).toHaveCount(SEED_COPIES + 1)
     expect(await duplicates.focusedStackSize()).toBe(SEED_COPIES + 1)
 
-    // The first exclusion is allowed: three members can spare one.
+    const separate = duplicates.focusedRow.locator(
+      '[data-testid="dedup-lane-out"] .gthumb',
+    )
+
+    // The first exclusion is allowed: three members can spare one. It moves
+    // the picture under the cursor to the Stays separate lane.
     await duplicates.pressKey('x')
-    await expect(duplicates.focusedRow.locator('.gthumb--out')).toHaveCount(1)
+    await expect(separate).toHaveCount(1)
     expect(await duplicates.focusedStackSize()).toBe(SEED_COPIES)
 
-    // The second is refused, and said out loud rather than dropped silently.
+    // X again acts on the same picture: the cursor stayed on it, so it goes
+    // back rather than a second picture going out.
     await duplicates.pressKey('x')
-    await expect(duplicates.focusedRow.locator('.gthumb--out')).toHaveCount(1)
+    await expect(separate).toHaveCount(0)
+    expect(await duplicates.focusedStackSize()).toBe(SEED_COPIES + 1)
+
+    // Out again, then the cursor onto a picture still in the frame: leaving
+    // that one out too is refused, and said out loud rather than dropped.
+    await duplicates.pressKey('x')
+    await expect(separate).toHaveCount(1)
+    const stillIn = await duplicates.focusedRow
+      .locator('[data-testid="dedup-lane-in"] .gnum')
+      .first()
+      .innerText()
+    await duplicates.pressKey(stillIn.trim())
+    await duplicates.pressKey('x')
+    await expect(separate).toHaveCount(1)
     expect(await duplicates.focusedStackSize()).toBe(SEED_COPIES)
     await expect(duplicates.announcement).toContainText(
       'A stack needs at least two',

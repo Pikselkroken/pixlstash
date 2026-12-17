@@ -29,16 +29,35 @@ vi.mock("../../api/config", () => ({ getUserConfig: vi.fn(async () => ({})) }));
 vi.mock("../../api/users", () => ({ getPenalisedTags: vi.fn(async () => ({})) }));
 vi.mock("../../api/taggers", () => ({ listTaggers: vi.fn(async () => ({})) }));
 const bulkFetchTags = vi.fn(async () => []);
+// As the server answers when every listed picture lacked the tag.
+const bulkAddTag = vi.fn(async (ids) => ({
+  count: ids.length,
+  picture_ids: ids,
+  skipped_locked: [],
+}));
 vi.mock("../../api/tags", () => ({
   bulkFetchTags: (...args) => bulkFetchTags(...args),
+  bulkAddTag: (...args) => bulkAddTag(...args),
   listTags: vi.fn(async () => []),
   listTagPredictions: vi.fn(async () => ({ tag_predictions: [], meta: {} })),
   addPictureTag: vi.fn(),
   removePictureTag: vi.fn(),
   confirmTagPrediction: vi.fn(),
   rejectTagPrediction: vi.fn(),
+  bulkRemoveTag: vi.fn(),
+  fetchTagSummary: vi.fn(),
+}));
+// As the server answers for a library with no tag groups.
+vi.mock("../../api/tagGroups", () => ({
+  getTagGroups: vi.fn(async () => ({
+    groups: [],
+    tags: {},
+    ungrouped_count: 0,
+    all_count: 0,
+  })),
 }));
 
+import RailTags from "./RailTags.vue";
 import StatsSidebar from "./StatsSidebar.vue";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
@@ -49,13 +68,15 @@ import { SCRAPHEAP_PICTURES_ID } from "../../stores/useViewStore";
 import { useSelectionTags } from "../../composables/useSelectionTags";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
+import { useWsStore } from "../../stores/useWsStore";
+import { useSectionCollapse } from "../../composables/useSectionCollapse";
 import { sessionContext } from "../../utils/apiClient";
 import { fitWords, pictureTitle } from "../../composables/useRailPicture";
 import {
-  addPictureTag,
+  bulkRemoveTag,
   confirmTagPrediction,
+  fetchTagSummary,
   listTagPredictions,
-  rejectTagPrediction,
 } from "../../api/tags";
 
 enableAutoUnmount(afterEach);
@@ -226,11 +247,111 @@ describe("the rail's head row", () => {
     const wrapper = mountRail();
     await flush();
     let buttons = wrapper.findAll(".inspector-head button");
-    expect(buttons.map((b) => b.classes("rail-close"))).toEqual([true]);
+    expect(buttons.map((b) => b.classes("rail-close"))).toEqual([false, true]);
+    expect(buttons.at(0).classes()).toContain("rail-refresh");
     await select(wrapper, [7, 8, 9]);
     buttons = wrapper.findAll(".inspector-head button");
     expect(buttons.at(-1).classes()).toContain("rail-close");
     expect(buttons.at(-2).classes()).toContain("rail-clear");
+    // The refresh button reads the view's stats, which a selection replaces.
+    expect(wrapper.find(".rail-refresh").exists()).toBe(false);
+  });
+
+  it("reads the view's stats again from the refresh button after a failed read", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail();
+    await flush();
+    expect(wrapper.find(".stats-error__message").text()).toBe(
+      "Failed to load stats",
+    );
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(wrapper.findAll(".stats-tile").map((tile) => tile.text())).toEqual([
+      "111Pictures",
+      "1,987Tags",
+      "17.9Tags / picture",
+    ]);
+  });
+
+  it("reads the view's stats again from the failed read's own Look again", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail();
+    await flush();
+    await wrapper.find(".stats-error button").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(false);
+    expect(wrapper.findAll(".stats-tile")).toHaveLength(3);
+  });
+
+  it("hands focus to the head's refresh button from the failed read's Look again", async () => {
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    const wrapper = mountRail({}, { attachTo: document.body });
+    await flush();
+    const lookAgain = wrapper.find(".stats-error button");
+    lookAgain.element.focus();
+    await lookAgain.trigger("click");
+    await flush();
+    expect(document.activeElement).toBe(wrapper.find(".rail-refresh").element);
+  });
+
+  it("reads no open section when the refresh button's stats read fails", async () => {
+    const wrapper = mountRail();
+    await flush();
+    await wrapper
+      .findAll(".inspector-tab")
+      .find((tab) => tab.text() === "Pictures")
+      .trigger("click");
+    await flush();
+    getPictureStats
+      .mockClear()
+      .mockRejectedValueOnce(new Error("timeout of 60000ms exceeded"));
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    expect(wrapper.find(".stats-error").exists()).toBe(true);
+    // The stats read alone: the Pictures tab's read waits for one that answers.
+    expect(getPictureStats.mock.calls.map(([, options]) => options)).toEqual([
+      undefined,
+    ]);
+  });
+
+  it("reads the open sections once when a view change supersedes a refresh", async () => {
+    const wrapper = mountRail();
+    await flush();
+    await wrapper
+      .findAll(".inspector-tab")
+      .find((tab) => tab.text() === "Pictures")
+      .trigger("click");
+    await flush();
+    const statsAnswers = [];
+    const answer = await getPictureStats.getMockImplementation()();
+    getPictureStats
+      .mockClear()
+      .mockImplementation((qs, options) =>
+        options
+          ? Promise.resolve({})
+          : new Promise((resolve) => statsAnswers.push(resolve)),
+      );
+    await wrapper.find(".rail-refresh").trigger("click");
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    // The refresh's read answers after the view's has begun, while the panel
+    // still shows the earlier stats: the view's read owns what comes next.
+    statsAnswers[0](answer);
+    await flush();
+    statsAnswers[1](answer);
+    await flush();
+    expect(getPictureStats.mock.calls.map(([, options]) => options)).toEqual([
+      undefined,
+      undefined,
+      { include: "picture" },
+    ]);
   });
 
   it("closes the rail, keeps the selection and focuses the grid's toggle", async () => {
@@ -256,6 +377,35 @@ describe("the rail's head row", () => {
 describe("the view's stats", () => {
   const tiles = (wrapper) =>
     wrapper.findAll(".stats-tile").map((t) => t.text());
+
+  it("are read only while the rail is open, once for the view it opens on", async () => {
+    const sidebar = useSidebarStore();
+    sidebar.statsOpen = false;
+    mountRail();
+    await flush();
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    expect(getPictureStats).not.toHaveBeenCalled();
+    sidebar.statsOpen = true;
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "favourite=1",
+    ]);
+  });
+
+  it("count one face cluster of the person, as the grid shows", async () => {
+    useSelectionStore().selectedCharacter = "5";
+    useFilterStore().faceClusterFilter = {
+      cluster: 2,
+      threshold: 0.6,
+      label: "Cluster 2",
+    };
+    mountRail();
+    await flush();
+    expect(getPictureStats.mock.calls.map(([qs]) => qs)).toEqual([
+      "character_id=5&face_cluster=2&face_cluster_threshold=0.6",
+    ]);
+  });
 
   it("keep a newer answer when an older read fails after it started", async () => {
     let failOlder;
@@ -289,6 +439,206 @@ describe("the view's stats", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+});
+
+describe("a refresh's section read", () => {
+  const coocSection = () =>
+    useSectionCollapse("cooccurrences", { scope: "rail" });
+  beforeEach(() => {
+    coocSection().value = false;
+  });
+  afterEach(() => {
+    coocSection().value = true;
+  });
+
+  it("is dropped when it answers after a newer view's", async () => {
+    const statsRead = getPictureStats.getMockImplementation();
+    const coocAnswers = [];
+    getPictureStats.mockImplementation((qs, options) =>
+      options
+        ? new Promise((resolve) => coocAnswers.push(resolve))
+        : statsRead(),
+    );
+    const pairs = (a, b) => ({
+      top_cooccurrences: [{ tags: [a, b], count: 2 }],
+    });
+    const wrapper = mountRail();
+    await flush();
+    coocAnswers[0](pairs("hat", "coat"));
+    await flush();
+    await wrapper.find(".rail-refresh").trigger("click");
+    await flush();
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    expect(coocAnswers).toHaveLength(3);
+    coocAnswers[2](pairs("new", "view"));
+    await flush();
+    coocAnswers[1](pairs("old", "view"));
+    await flush();
+    expect(wrapper.findAll(".cooc-tags").map((t) => t.text())).toEqual([
+      "new + view",
+    ]);
+  });
+});
+
+describe("a chosen confidence tag", () => {
+  const confSection = () =>
+    useSectionCollapse("tagConfidence", { scope: "rail" });
+  const HAT = [{ label: "80%", count: 4 }];
+  const confHistogram = (wrapper) =>
+    wrapper
+      .findAllComponents({ name: "StatsHistogram" })
+      .find((h) => h.props("ariaLabel") === "Tag confidence distribution")
+      .props("buckets");
+  let statsRead;
+  // The stats read answers through `stats`; the section reads at once.
+  function answerReads(stats) {
+    getPictureStats.mockImplementation((qs, options) => {
+      if (!options) return stats();
+      if (options.confidence_tag === "hat") {
+        return Promise.resolve({ confidence_histogram: HAT });
+      }
+      if (options.include === "conf") {
+        return Promise.resolve({
+          confidence_histogram: [],
+          regular_tags: ["hat"],
+        });
+      }
+      return Promise.resolve({});
+    });
+  }
+
+  // The tag select is the activator of its Tooltip.
+  const TOOLTIP_WITH_ACTIVATOR = {
+    props: ["text"],
+    template: '<span><slot name="activator" :props="{}" /></span>',
+  };
+
+  async function mountWithHatChosen() {
+    const wrapper = mountRail(
+      {},
+      { global: { stubs: { ...STUBS, Tooltip: TOOLTIP_WITH_ACTIVATOR } } },
+    );
+    await flush();
+    await wrapper.find(".conf-tag-select").setValue("hat");
+    await flush();
+    expect(confHistogram(wrapper)).toEqual(HAT);
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    confSection().value = false;
+    statsRead = getPictureStats.getMockImplementation();
+    answerReads(statsRead);
+  });
+  afterEach(() => {
+    confSection().value = true;
+  });
+
+  it("charts the tag picked last when an earlier tag's read answers after it", async () => {
+    const tagAnswers = {};
+    getPictureStats.mockImplementation((qs, options) => {
+      if (!options) return statsRead();
+      if (options.confidence_tag) {
+        return new Promise((resolve) => {
+          tagAnswers[options.confidence_tag] = resolve;
+        });
+      }
+      if (options.include === "conf") {
+        return Promise.resolve({
+          confidence_histogram: [],
+          regular_tags: ["cat", "dog"],
+        });
+      }
+      return Promise.resolve({});
+    });
+    const wrapper = mountRail(
+      {},
+      { global: { stubs: { ...STUBS, Tooltip: TOOLTIP_WITH_ACTIVATOR } } },
+    );
+    await flush();
+    const picker = wrapper.find(".conf-tag-select");
+    await picker.setValue("dog");
+    await picker.setValue("cat");
+    const CAT = [{ label: "80%", count: 4 }];
+    tagAnswers.cat({ confidence_histogram: CAT });
+    await flush();
+    tagAnswers.dog({ confidence_histogram: [{ label: "80%", count: 9 }] });
+    await flush();
+    expect(confHistogram(wrapper)).toEqual(CAT);
+  });
+
+  it("keeps its spinner until the tag picked last has answered", async () => {
+    const tagAnswers = {};
+    getPictureStats.mockImplementation((qs, options) => {
+      if (!options) return statsRead();
+      if (options.confidence_tag) {
+        return new Promise((resolve) => {
+          tagAnswers[options.confidence_tag] = resolve;
+        });
+      }
+      return Promise.resolve({
+        confidence_histogram: [],
+        regular_tags: ["cat", "dog"],
+      });
+    });
+    const wrapper = mountRail(
+      {},
+      { global: { stubs: { ...STUBS, Tooltip: TOOLTIP_WITH_ACTIVATOR } } },
+    );
+    await flush();
+    const picker = wrapper.find(".conf-tag-select");
+    await picker.setValue("dog");
+    await picker.setValue("cat");
+    tagAnswers.dog({ confidence_histogram: [] });
+    await flush();
+    expect(wrapper.find(".conf-tag-spinner").exists()).toBe(true);
+    tagAnswers.cat({ confidence_histogram: [] });
+    await flush();
+    expect(wrapper.find(".conf-tag-spinner").exists()).toBe(false);
+
+    await picker.setValue("dog");
+    await picker.findAll("option")[0].setSelected();
+    tagAnswers.dog({ confidence_histogram: [] });
+    await flush();
+    expect(wrapper.find(".conf-tag-spinner").exists()).toBe(false);
+  });
+
+  it("is read again by Look again after the view's read failed", async () => {
+    const wrapper = await mountWithHatChosen();
+    getPictureStats.mockRejectedValueOnce(
+      new Error("timeout of 60000ms exceeded"),
+    );
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    await wrapper.find(".stats-error button").trigger("click");
+    await flush();
+    expect(wrapper.find(".conf-tag-select").element.value).toBe("hat");
+    expect(confHistogram(wrapper)).toEqual(HAT);
+  });
+
+  it("is read again when a tag change's refresh supersedes the view's read", async () => {
+    const wrapper = await mountWithHatChosen();
+    const answer = await statsRead();
+    const statsAnswers = [];
+    answerReads(() => new Promise((resolve) => statsAnswers.push(resolve)));
+    useFilterStore().favouriteOnlyFilter = true;
+    await flush();
+    vi.useFakeTimers();
+    try {
+      useWsStore().wsTagUpdate = { key: 1, pictureIds: [7] };
+      await vi.advanceTimersByTimeAsync(2000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(statsAnswers).toHaveLength(2);
+    statsAnswers[0](answer);
+    await flush();
+    statsAnswers[1](answer);
+    await flush();
+    expect(wrapper.find(".conf-tag-select").element.value).toBe("hat");
+    expect(confHistogram(wrapper)).toEqual(HAT);
   });
 });
 
@@ -450,6 +800,106 @@ describe("under the lightbox", () => {
   });
 });
 
+describe("a step to another picture", () => {
+  // As axios answers: a read stays out until it is aborted, then rejects.
+  const outUntilAborted = (signal) =>
+    new Promise((_, reject) =>
+      signal?.addEventListener("abort", () =>
+        reject(new DOMException("canceled", "AbortError")),
+      ),
+    );
+  const reads = () => [
+    getPictureMetadata,
+    listPictureFaces,
+    getPictureRecipe,
+    bulkFetchTags,
+    listTagPredictions,
+  ];
+
+  afterEach(() => {
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    listTagPredictions.mockReset().mockImplementation(async () => ({
+      tag_predictions: [],
+      meta: {},
+    }));
+    vi.restoreAllMocks();
+  });
+
+  it("aborts the last picture's reads, quietly", async () => {
+    const warn = vi.spyOn(console, "warn");
+    const error = vi.spyOn(console, "error");
+    for (const read of reads()) {
+      read
+        .mockReset()
+        .mockImplementation((_, options) => outUntilAborted(options?.signal));
+    }
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    await select(wrapper, [8]);
+    for (const read of reads()) {
+      const signals = read.mock.calls.map(([, options]) => options?.signal);
+      expect(read.mock.calls.map(([id]) => id).flat()).toEqual([7, 8]);
+      expect(signals.map((s) => s?.aborted)).toEqual([true, false]);
+    }
+    // Vue's own warnings (the stubbed menus) are not the rail's.
+    const said = [...warn.mock.calls, ...error.mock.calls]
+      .map(([message]) => String(message))
+      .filter((message) => !message.startsWith("[Vue warn]"));
+    expect(said).toEqual([]);
+  });
+
+  // #3341: the next picture's details and tags are cleared while they are
+  // read; a column that shrank meanwhile would pull the scroll to the top.
+  it("keeps the rail's height until the next picture's details and tags land", async () => {
+    // Tall while a picture is settled, short while its tags are read: a hold
+    // measured after the column emptied would be the short height.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function height() {
+        return this.textContent.includes("Reading tags") ? 300 : 900;
+      },
+    );
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    const railHeight = () =>
+      wrapper.find(".rail-picture").element.style.minHeight;
+    expect(railHeight()).toBe("");
+
+    let landDetails;
+    getPictureMetadata.mockImplementationOnce(
+      () => new Promise((resolve) => (landDetails = resolve)),
+    );
+    let landTags;
+    bulkFetchTags.mockImplementationOnce(
+      () => new Promise((resolve) => (landTags = resolve)),
+    );
+    await select(wrapper, [8]);
+    expect(railHeight()).toBe("900px");
+
+    landDetails(DETAILS[8]);
+    await flush();
+    expect(railHeight()).toBe("900px");
+
+    landTags([]);
+    await flush();
+    expect(railHeight()).toBe("");
+  });
+
+  it("aborts the picture's reads when the rail goes instead", async () => {
+    for (const read of reads()) {
+      read
+        .mockReset()
+        .mockImplementation((_, options) => outUntilAborted(options?.signal));
+    }
+    const wrapper = mountRail();
+    await select(wrapper, [7]);
+    wrapper.unmount();
+    for (const read of reads()) {
+      const signals = read.mock.calls.map(([, options]) => options?.signal);
+      expect(signals.map((s) => s?.aborted)).toEqual([true]);
+    }
+  });
+});
+
 // The task list is the title bar's pill: a notice's *Show* opens that, and
 // neither opens this rail nor takes it off the selection.
 describe("the Tasks deep link", () => {
@@ -546,29 +996,27 @@ describe("the selection's tag reads", () => {
   });
 
   it("count a picture that took one tag of several as changed", async () => {
-    addPictureTag.mockReset().mockImplementation(async (id, tag) => {
-      if (id === 2 && tag === "sea") throw new Error("refused");
-      return {};
+    bulkAddTag.mockImplementation(async (ids, tag) => {
+      if (tag === "sea") throw new Error("refused");
+      return { count: 2, picture_ids: [1, 2], skipped_locked: [] };
     });
     const applied = vi.fn();
     const tags = useSelectionTags(() => [1, 2, 3], { onApplied: applied });
     expect(await tags.addTagsToAll(["sun", "sea"])).toBe(false);
     expect(applied).toHaveBeenCalledWith({
       tag: "sun, sea",
-      pictureIds: [1, 2, 3],
+      pictureIds: [1, 2],
       action: "add",
     });
-    expect(tags.tagError.value).toMatch(/^1 of 6 tags were not added/);
-    addPictureTag.mockReset();
+    expect(tags.tagError.value).toMatch(/^sea was not added: refused/);
+    bulkAddTag.mockReset();
   });
 
   it("skip a locked set's picture in a transient warning, not the rail's error", async () => {
-    const locked = Object.assign(new Error("locked"), {
-      response: { status: 423, data: { detail: { code: "pictures_locked" } } },
-    });
-    addPictureTag.mockReset().mockImplementation(async (id) => {
-      if (id === 1) throw locked;
-      return {};
+    bulkAddTag.mockResolvedValue({
+      count: 2,
+      picture_ids: [2, 3],
+      skipped_locked: [1],
     });
     const applied = vi.fn();
     const tags = useSelectionTags(() => [1, 2, 3], { onApplied: applied });
@@ -594,31 +1042,22 @@ describe("the selection's tag reads", () => {
     expect(notices.notices[0].text).toBe(
       "Tagged 2 pictures; 1 is in a locked set and was skipped.",
     );
-    addPictureTag.mockReset();
+    bulkAddTag.mockReset();
   });
 
-  it("say nothing was tagged when every picture is locked, and not twice for a drop", async () => {
-    const locked = Object.assign(new Error("locked"), {
-      response: { status: 423 },
+  it("say nothing was tagged when every picture is locked", async () => {
+    bulkAddTag.mockResolvedValue({
+      count: 0,
+      picture_ids: [],
+      skipped_locked: [1, 2],
     });
-    addPictureTag.mockReset().mockRejectedValue(locked);
     const tags = useSelectionTags(() => [1, 2]);
     expect(await tags.addTagsToAll(["sun", "sea"])).toBe(true);
     const notices = useNoticeStore();
     expect(notices.notices.map((n) => n.text)).toEqual([
       "Nothing was tagged; 2 pictures are in a locked set.",
     ]);
-    // The reject after a removal is the same gesture: it reports nothing.
-    notices.clear();
-    rejectTagPrediction.mockReset().mockRejectedValue(locked);
-    await tags.rejectTagOnAll({
-      name: "sun",
-      tagsByImageId: new Map([[1, 10]]),
-    });
-    expect(notices.notices).toHaveLength(0);
-    expect(tags.tagError.value).toBe("");
-    addPictureTag.mockReset();
-    rejectTagPrediction.mockReset();
+    bulkAddTag.mockReset();
   });
 
   it("say a failed rejected-tag read failed, rather than show none", async () => {
@@ -658,16 +1097,107 @@ describe("the selection's tag reads", () => {
     );
     const tags = useSelectionTags(() => ids);
     await tags.fetchSelectedImageTags();
-    addPictureTag.mockClear();
+    bulkAddTag.mockClear();
     await tags.addTagToRemaining(tags.tagsOnSome.value[0]);
-    const tagged = addPictureTag.mock.calls.map(([id]) => id);
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    const [tagged] = bulkAddTag.mock.calls[0];
     expect(tagged).toHaveLength(104);
     expect(tagged).toContain(105);
     expect(tagged).not.toContain(1);
     bulkFetchTags.mockReset().mockResolvedValue([]);
   });
 
-  it("add as one undo step: every request shares one batch id", async () => {
+  it("count coverage over the whole selection past the read cap", async () => {
+    const ids = Array.from({ length: 40000 }, (_, i) => i + 1);
+    bulkFetchTags.mockResolvedValue(
+      ids.slice(0, 100).map((id) => ({ id, tags: [{ id: id + 1e6, tag: "output" }] })),
+    );
+    fetchTagSummary.mockReset().mockResolvedValue({
+      total: 40000,
+      tags: [
+        { tag: "output", count: 40000, locked: 38 },
+        { tag: "night", count: 2140, locked: 0 },
+      ],
+    });
+    const tags = useSelectionTags(() => ids);
+    await tags.fetchSelectedImageTags();
+    expect(fetchTagSummary).toHaveBeenCalledWith(ids, expect.anything());
+    expect(tags.totalWithTagData.value).toBe(40000);
+    expect(tags.tagsOnAll.value.map((t) => [t.name, t.count, t.locked])).toEqual(
+      [["output", 40000, 38]],
+    );
+    // A tag the first 100 do not carry still shows, with its true count.
+    expect(tags.tagsOnSome.value.map((t) => [t.name, t.count])).toEqual([
+      ["night", 2140],
+    ]);
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    fetchTagSummary.mockReset();
+  });
+
+  it("keep a tag the summary missed, counted from the pictures read", async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => i + 1);
+    bulkFetchTags.mockResolvedValue(
+      ids.slice(0, 100).map((id) => ({
+        id,
+        tags: id <= 3 ? [{ id: id + 1e6, tag: "fresh" }] : [],
+      })),
+    );
+    fetchTagSummary.mockReset().mockResolvedValue({ total: 150, tags: [] });
+    const tags = useSelectionTags(() => ids);
+    await tags.fetchSelectedImageTags();
+    expect(tags.tagsOnSome.value.map((t) => [t.name, t.count])).toEqual([
+      ["fresh", 3],
+    ]);
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+    fetchTagSummary.mockReset();
+  });
+
+  it("do not read the summary under the cap", async () => {
+    fetchTagSummary.mockReset();
+    bulkFetchTags.mockResolvedValue([{ id: 1, tags: [] }]);
+    const tags = useSelectionTags(() => [1]);
+    await tags.fetchSelectedImageTags();
+    expect(fetchTagSummary).not.toHaveBeenCalled();
+    bulkFetchTags.mockReset().mockResolvedValue([]);
+  });
+
+  it("remove a tag from every selected picture in one request", async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => i + 1);
+    bulkRemoveTag.mockReset().mockResolvedValue({
+      count: 148,
+      picture_ids: ids.slice(0, 148),
+      skipped_locked: [149, 150],
+    });
+    const applied = vi.fn();
+    const tags = useSelectionTags(() => ids, { onApplied: applied });
+    await tags.removeTagFromAll({ name: "output" }, { batchId: "cli-g" });
+    expect(bulkRemoveTag).toHaveBeenCalledTimes(1);
+    expect(bulkRemoveTag).toHaveBeenCalledWith(ids, "output", {
+      batchId: "cli-g",
+    });
+    expect(applied).toHaveBeenCalledWith({
+      tag: "output",
+      pictureIds: ids.slice(0, 148),
+      action: "remove",
+    });
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      "Untagged 148 pictures; 2 are in a locked set and were skipped.",
+    ]);
+    expect(tags.tagError.value).toBe("");
+    bulkRemoveTag.mockReset();
+  });
+
+  it("say a failed bulk remove failed", async () => {
+    bulkRemoveTag.mockReset().mockRejectedValue(new Error("offline"));
+    const applied = vi.fn();
+    const tags = useSelectionTags(() => [1, 2], { onApplied: applied });
+    await tags.removeTagFromAll({ name: "output" });
+    expect(applied).not.toHaveBeenCalled();
+    expect(tags.tagError.value).toMatch(/^output was not removed/);
+    bulkRemoveTag.mockReset();
+  });
+
+  it("add in one request per tag, as one undo step", async () => {
     bulkFetchTags.mockResolvedValue([
       { id: 1, tags: [{ id: 900, tag: "rain" }] },
       { id: 2, tags: [] },
@@ -676,14 +1206,18 @@ describe("the selection's tag reads", () => {
     const tags = useSelectionTags(() => [1, 2, 3]);
     await tags.fetchSelectedImageTags();
     const batchesOf = () =>
-      new Set(addPictureTag.mock.calls.map(([, , opts]) => opts?.batchId));
-    addPictureTag.mockClear();
+      new Set(bulkAddTag.mock.calls.map(([, , opts]) => opts?.batchId));
+    bulkAddTag.mockClear();
     await tags.addTagToRemaining(tags.tagsOnSome.value[0]);
-    expect(addPictureTag).toHaveBeenCalledTimes(2);
-    expect([...batchesOf()]).toEqual([expect.any(String)]);
-    addPictureTag.mockClear();
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[2, 3], "rain"],
+    ]);
+    bulkAddTag.mockClear();
     await tags.addTagsToAll(["sun", "sea"]);
-    expect(addPictureTag).toHaveBeenCalledTimes(6);
+    expect(bulkAddTag.mock.calls.map(([ids, tag]) => [ids, tag])).toEqual([
+      [[1, 2, 3], "sun"],
+      [[1, 2, 3], "sea"],
+    ]);
     expect([...batchesOf()]).toEqual([expect.any(String)]);
     bulkFetchTags.mockReset().mockResolvedValue([]);
   });
@@ -735,12 +1269,13 @@ describe("adding a tag to several", () => {
     await selectAndRead(wrapper, [7, 8, 9]);
     const input = wrapper.find(".rail-tags__input");
     await input.setValue("rain");
-    addPictureTag.mockClear();
+    bulkAddTag.mockClear();
     input.trigger("keydown", { key: "Enter" });
     input.trigger("keydown", { key: "Enter" });
     await flush();
-    expect(addPictureTag).toHaveBeenCalledTimes(3);
-    expect(wrapper.emitted("tags-applied")).toEqual([
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    // The tag panel reports one add; the grid no longer listens (#3332).
+    expect(wrapper.findComponent(RailTags).emitted("tags-applied")).toEqual([
       [{ tag: "rain", pictureIds: [7, 8, 9], action: "add" }],
     ]);
     // The field empties for the next tag.
@@ -850,7 +1385,10 @@ describe("one picture's Recipe tab", () => {
   it("offers Info | Recipe and shows the picture's recipe in its panel", async () => {
     const wrapper = mountRail({}, { attachTo: document.body });
     await select(wrapper, [7]);
-    expect(getPictureRecipe).toHaveBeenCalledWith(7, { preflight: false });
+    expect(getPictureRecipe).toHaveBeenCalledWith(7, {
+      preflight: false,
+      signal: expect.any(AbortSignal),
+    });
     expect(tabNames(wrapper)).toEqual(["Info", "Recipe"]);
     expect(wrapper.find(".recipe-stub").exists()).toBe(false);
     expect(infoShown(wrapper)).toBe(true);

@@ -32,10 +32,12 @@ from pixlstash.hub.registry import (
     NotAVaultError,
     UntrustedVaultError,
     VAULT_FILENAME,
+    owns_pending_import_folder,
     remove_library_made_entries,
     resolve_path,
     validate_vault_folder,
 )
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.startup_permissions import makedirs_private
 from pixlstash.trusted_sqlite import (
@@ -283,6 +285,7 @@ _USER_COLUMNS_TO_COPY = (
     "show_format",
     "show_resolution",
     "show_problem_icon",
+    "show_set_tabs",
     "show_stacks",
     "show_keyboard_hint",
     "grid_open_gesture",
@@ -307,6 +310,8 @@ _USER_COLUMNS_TO_COPY = (
     "keep_workflow_on_export",
     "last_seen_version",
     "whats_changed",
+    "guide_welcome_seen",
+    "stack_cover_order",
 )
 
 _TOKEN_COLUMNS_TO_COPY = (
@@ -464,23 +469,32 @@ def _sweep_unfinished_imports(registry: LibraryRegistry) -> None:
             )
             registry.finish_pending_import(library.id)
             continue
-        logger.info(
-            "Clearing away an unfinished import into %s: its database never "
-            "became a library, so the folder is given back",
-            folder,
-        )
-        for name in (
-            library.vault_filename,
-            f"{library.vault_filename}-wal",
-            f"{library.vault_filename}-shm",
-        ):
-            path = os.path.join(folder, name)
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError as exc:
-                logger.warning("Could not remove %s: %s", path, exc)
-        remove_library_made_entries(library)
+        if owns_pending_import_folder(library):
+            logger.info(
+                "Clearing away an unfinished import into %s: its database never "
+                "became a library, so the folder is given back",
+                folder,
+            )
+            # Before the database goes: it is what makes the folder ours.
+            remove_library_made_entries(library)
+            for name in (
+                library.vault_filename,
+                f"{library.vault_filename}-wal",
+                f"{library.vault_filename}-shm",
+            ):
+                path = os.path.join(folder, name)
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                except OSError as exc:
+                    logger.warning("Could not remove %s: %s", path, exc)
+        else:
+            logger.warning(
+                "Not clearing %s: it holds no temporary database from this "
+                "library's own first import, so its files are not ours to "
+                "remove. The registration is dropped and the folder left as it is.",
+                folder,
+            )
         try:
             # `forget`, not `detach`: a detached row revives when the folder
             # is added again, and it would come back still pending.
@@ -1188,6 +1202,16 @@ def prevalidate_opened_library(connection, library: Library) -> None:
     known = known_vault_revisions()
     unknown = [rev for rev in _opened_revision_rows(connection) if rev not in known]
     if unknown:
+        # A newer build's vault is still usable here when that build knew all
+        # of this one's revisions and left a floor this one knows (schema_compat).
+        try:
+            blocking = schema_compat.blocking_revisions(connection, known)
+        except Exception as exc:
+            raise HubBootstrapError(
+                f"Could not read the library's schema floor: {exc}"
+            ) from exc
+        if not blocking:
+            return
         raise HubBootstrapError(
             newer_library_message(
                 unknown, library=f'The library "{library.name}" ({library.path})'

@@ -29,6 +29,7 @@
           <template #activator="{ props: menuProps }">
             <div
               class="bar-split-button"
+              data-guide="filters-smart-sets.sort"
               :class="{ 'bar-split-button--open': gbSortMenuOpen }"
             >
               <AppBarButton
@@ -227,6 +228,7 @@
               :badge="filterChipCount || null"
               tooltip="Filters"
               aria-label="Filters"
+              data-guide="filters-smart-sets.filter-grid"
               ><span class="tb-label">Filter</span></AppBarButton
             >
           </template>
@@ -253,6 +255,7 @@
               :open="gbViewMenuOpen"
               tooltip="View options"
               aria-label="View options"
+              data-guide="browse-inspect.grid-layouts"
               ><span class="tb-label">View</span></AppBarButton
             >
           </template>
@@ -316,7 +319,7 @@
 
             <div class="tbm-section">
               <span class="tbm-label">Overlays</span>
-              <div class="tbm-grid-3">
+              <div class="tbm-grid-2">
                 <button
                   v-for="ovl in gbOverlayOptions"
                   :key="ovl.key"
@@ -411,8 +414,10 @@
              and drops its list; View (and, in a bar of 700px or less, Sort's
              value) steps aside meanwhile. -->
         <SearchTokenField
+          data-guide="search.search-field"
           ref="searchInputRef"
           :all-pictures-view="isAllPicturesView"
+          :count-base-query="props.filterCountBaseQuery"
           @update:open="gbSearchOpen = $event"
         />
         <!-- ── The app-wide tail: undo/redo + History and the rail toggle
@@ -681,6 +686,8 @@ const sortRowOptions = computed(() =>
   filteredSortOptions.value.map((opt) => ({
     id: opt.value,
     label: opt.label,
+    // The Guide rings one order by it (catalogue.js).
+    testid: `sort-${opt.value}`,
   })),
 );
 
@@ -852,6 +859,13 @@ const gbShowProblemIconModel = computed({
   },
 });
 
+const gbShowSetTabsModel = computed({
+  get: () => gridStore.showSetTabs,
+  set: (v) => {
+    gridStore.showSetTabs = Boolean(v);
+  },
+});
+
 const gbOverlayOptions = computed(() => [
   {
     key: "faces",
@@ -892,6 +906,19 @@ const gbOverlayOptions = computed(() => [
       },
     },
   },
+  {
+    key: "sets",
+    label: "Sets",
+    icon: "mdi-bookmark-outline",
+    model: {
+      get value() {
+        return gbShowSetTabsModel.value;
+      },
+      set value(v) {
+        gbShowSetTabsModel.value = v;
+      },
+    },
+  },
 ]);
 
 const gbExpandAllStacksDisabled = computed(() => {
@@ -918,9 +945,9 @@ const gbCollapseAllStacksDisabled = computed(
   background: rgba(var(--v-theme-toolbar), 0.95);
   padding: 0 var(--space-3);
   margin: 0;
-  height: 36px;
-  /* 1px divider along the bottom. box-sizing:border-box keeps the bar at 36px
-     (the border sits inside), so this doesn't grow the toolbar.
+  height: var(--toolbar-height);
+  /* 1px divider along the bottom. box-sizing:border-box keeps the bar at
+     --toolbar-height (the border sits inside), so this doesn't grow the toolbar.
      POINT OF TRUTH for the shell band's box recipe: `.dq-toolbar`
      (DuplicateQueue.vue) copies `height`/`box-sizing`/zero vertical padding
      from here so the two bars never step (guardrail in Toolbar.test.js).

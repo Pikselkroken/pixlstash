@@ -21,6 +21,7 @@ import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import SettingsSection from "./SettingsSection.vue";
 import { errorDetail } from "../../utils/apiError";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -41,6 +42,8 @@ const savingLabel = ref({});
 const saveLabelError = ref({});
 
 // ── Fetch on open ──────────────────────────────────────────────────────────
+// Immediate: Settings mounts its panes on each open with `open` already true,
+// so a watcher that waits for a change would never read.
 watch(
   () => props.open,
   (isOpen) => {
@@ -50,6 +53,7 @@ watch(
       store.fetchSnapshotSettings();
     }
   },
+  { immediate: true },
 );
 
 // ── Computed ──────────────────────────────────────────────────────────────
@@ -290,7 +294,7 @@ function handleRestore(cp) {
               aria-label="Snapshot label"
               class="snapshot-edit-field"
               @enter="saveLabel(cp.id)"
-              @keydown.esc="cancelEditing(cp.id)"
+              @keydown.esc="!isImeKey($event) && cancelEditing(cp.id)"
               @blur="saveLabel(cp.id)"
             />
             <div v-if="saveLabelError[cp.id]" class="snapshot-inline-error">

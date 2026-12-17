@@ -21,6 +21,8 @@ import { errorDetail } from "../../utils/apiError";
 import {
   beginFullRestoreRequest,
   endFullRestoreRequest,
+  isFullRestoreSocketClosed,
+  keepFullRestoreFailure,
   reloadAfterFullRestore,
 } from "../../utils/fullRestoreTransition";
 import AppButton from "./AppButton.vue";
@@ -53,6 +55,11 @@ const selectedSnapshotId = ref(null);
 const preview = ref(null);
 const previewLoading = ref(false);
 const previewError = ref("");
+/**
+ * Bumped per preview read, so a preview read for a snapshot picked earlier
+ * never lands over the one picked since: Restore runs the latest pick.
+ */
+let previewSeq = 0;
 
 // Restore execution state.
 const restoring = ref(false);
@@ -130,16 +137,29 @@ watch(
 );
 
 async function fetchPreview(cpId) {
+  previewSeq += 1;
+  const seq = previewSeq;
   previewLoading.value = true;
   previewError.value = "";
   preview.value = null;
   try {
-    preview.value = await store.previewRestore(cpId, props.resources);
+    const answer = await store.previewRestore(cpId, props.resources);
+    // A later pick asked for its own preview, so this one describes a restore
+    // the Restore button would not run.
+    if (seq !== previewSeq) return;
+    preview.value = answer;
   } catch (err) {
+    if (seq !== previewSeq) {
+      console.warn(
+        "Dropped a failed restore preview that was superseded:",
+        err,
+      );
+      return;
+    }
     previewError.value =
       errorDetail(err) || err?.message || "Failed to load preview.";
   } finally {
-    previewLoading.value = false;
+    if (seq === previewSeq) previewLoading.value = false;
   }
 }
 
@@ -221,9 +241,19 @@ async function handleRestore(opts = {}) {
       err?.message ||
       "Restore failed.";
     if (closeOnDispatch && err?.response?.status === 503) {
-      // The restore gate is still closed. Reloading re-runs authentication
-      // once the backend is available instead of issuing stale incremental
-      // reads from this app instance.
+      // A 503 means the restore gate is still closed. Reloading re-runs
+      // authentication once the backend is available instead of issuing
+      // stale incremental reads from this app instance.
+      reloadAfterFullRestore();
+      return;
+    }
+    if (closeOnDispatch && isFullRestoreSocketClosed()) {
+      // A socket closed during the request left this tab with no live
+      // updates to recover. The reload alone would look like a success, so
+      // the reloaded tab shows the message. With no answer from the server
+      // (a timeout, a dropped connection) the restore may have succeeded,
+      // so nothing is kept.
+      if (err?.response) keepFullRestoreFailure(message);
       reloadAfterFullRestore();
       return;
     }

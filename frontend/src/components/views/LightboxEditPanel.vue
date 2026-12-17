@@ -58,8 +58,11 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
-          <div class="section-label section-label--on-dark edit-sec">
-            <span>{{ hasSelection ? "Refine selection" : "Where" }}</span>
+          <div
+            v-if="hasSelection || hasExtension || extending"
+            class="section-label section-label--on-dark edit-sec"
+          >
+            <span>{{ hasSelection ? "Refine selection" : "Extend" }}</span>
             <span v-if="hasSelection" class="edit-sec-end">
               <button
                 class="edit-sec-act"
@@ -90,12 +93,78 @@
                 >
               </button>
             </span>
+            <span v-else-if="hasExtension" class="edit-sec-end">
+              <button
+                class="edit-sec-act edit-sec-act--clear"
+                type="button"
+                :aria-keyshortcuts="paint.tool.value ? undefined : 'Escape'"
+                @click="paint.clear()"
+              >
+                Clear
+                <kbd v-if="!paint.tool.value" class="edit-kbd" aria-hidden="true"
+                  >Esc</kbd
+                >
+              </button>
+            </span>
           </div>
-          <p v-if="!hasSelection" class="edit-note edit-note--lead">
-            Mark where with the tools above. Without a selection the whole
-            picture changes.
-          </p>
-          <template v-else>
+          <!-- Extend: each side's field on its side of a small drawing of
+               the new canvas, as a box model is drawn. -->
+          <template v-if="extending">
+            <div class="edit-extend" role="group" aria-label="Extend by">
+              <label
+                v-for="side in EXTEND_FIELDS"
+                :key="side.id"
+                class="edit-extend-side"
+                :class="`edit-extend-side--${side.id}`"
+              >
+                <span class="edit-extend-cap">{{ side.label }}</span>
+                <span class="edit-num">
+                  <input
+                    class="edit-num-field"
+                    :class="{ 'edit-num-field--zero': !paint.extension[side.id] }"
+                    type="number"
+                    min="0"
+                    :max="sideMax(side.id)"
+                    :step="EXTEND_STEP"
+                    :value="paint.extension[side.id]"
+                    @change="onSide(side.id, $event)"
+                  />
+                  <span class="edit-num-unit" aria-hidden="true">px</span>
+                </span>
+              </label>
+              <div class="edit-extend-mini" :style="miniStyle" aria-hidden="true">
+                <img
+                  class="edit-extend-pic"
+                  :style="miniPictureStyle"
+                  :src="pictureThumbnailUrl(pictureId)"
+                  alt=""
+                />
+              </div>
+            </div>
+            <label class="edit-slider">
+              <span>Feather</span>
+              <input
+                :value="paint.extension.feather"
+                type="range"
+                min="0"
+                :max="EXTEND_FEATHER_MAX"
+                step="1"
+                @input="paint.setExtendFeather($event.target.value)"
+              />
+              <output>{{ paint.extension.feather }} px</output>
+            </label>
+            <p class="edit-note">
+              <template v-if="hasExtension"
+                >Becomes {{ paint.extendedSize.value.width }} ×
+                {{ paint.extendedSize.value.height }}.</template
+              >
+              <template v-else
+                >Drag an edge of the picture out, or type a side.</template
+              >
+              Zoom stays at fit while Extend is in hand.
+            </p>
+          </template>
+          <template v-else-if="hasSelection">
             <label
               v-for="row in refineRows"
               :key="row.key"
@@ -126,7 +195,7 @@
             <span>Apply to</span>
           </div>
           <Segmented
-            :model-value="hasSelection ? 'this' : applyTo"
+            :model-value="handMark ? 'this' : applyTo"
             full
             aria-label="Apply to"
             :options="applyToOptions"
@@ -134,6 +203,10 @@
           />
           <p v-if="hasSelection" class="edit-note">
             A hand selection stays on the picture it was drawn on. Clear it to
+            run on all {{ applyToIds.length }}.
+          </p>
+          <p v-else-if="hasExtension" class="edit-note">
+            An extension stays on the picture it was dragged on. Clear it to
             run on all {{ applyToIds.length }}.
           </p>
         </template>
@@ -171,6 +244,7 @@
           location="bottom start"
           :offset="4"
           :min-width="10000"
+          @after-enter="onPickerAfterEnter"
           @after-leave="onPickerAfterLeave"
         >
           <template #activator="{ props: menuProps }">
@@ -191,44 +265,91 @@
               >
             </button>
           </template>
-          <div
-            class="ctx-menu ctx-menu--on-dark"
-            role="menu"
-            aria-label="Workflow"
-            tabindex="-1"
-            @keydown="onMenuKeydown"
-          >
-            <button
-              v-for="card in menuCards"
-              :key="card.id"
-              class="ctx-item edit-option"
-              type="button"
-              role="menuitemradio"
-              :aria-checked="card.id === workflowId ? 'true' : 'false'"
-              @click="choose(card.id)"
-            >
-              <!-- The ellipsis: this one opens the Run popup. -->
-              <span class="ctx-label-text"
-                >{{ card.name || "Untitled workflow"
-                }}{{ fillInPopup.has(card.id) ? "…" : "" }}</span
-              >
-              <!-- Listed though it cannot run yet: a model download away. -->
-              <span v-if="missing.has(card.id)" class="edit-missing">
-                <Tooltip
-                  :text="missingTip(card.id)"
-                  activator="parent"
-                  :describe="false"
+          <!-- A list long enough to scroll gets a find field over it, which
+               makes the popup a panel (a menu holds no control): the rows
+               below are the same menu. -->
+          <div :class="{ 'tbm edit-picker': findable }">
+            <div v-if="findable" class="tbm-section">
+              <div class="tbm-input-wrap">
+                <v-icon size="16" class="tbm-input-icon" aria-hidden="true"
+                  >mdi-magnify</v-icon
+                >
+                <!-- Space and Enter stop here: the menu closes on either. -->
+                <input
+                  ref="findRef"
+                  v-model="pickerQuery"
+                  class="tbm-input tbm-input--with-icon"
+                  placeholder="Find a workflow…"
+                  aria-label="Find a workflow"
+                  autocomplete="off"
+                  @keydown.space.stop
+                  @keydown.enter.stop.prevent="
+                    !isImeKey($event) && chooseFirstFound()
+                  "
+                  @keydown.down.prevent="!isImeKey($event) && focusRow(0)"
                 />
-                <v-icon size="14" aria-hidden="true">mdi-alert-outline</v-icon>
-                <span class="visually-hidden">, {{ missingTip(card.id) }}</span>
-              </span>
-              <span class="visually-hidden">, </span>
-              <span class="edit-kind">{{ card.type_label }}</span>
-            </button>
-            <div class="ctx-sep" role="separator"></div>
-            <p class="edit-menu-note">
-              Upscalers are not listed here. Use More settings… for those.
+              </div>
+            </div>
+            <p v-if="!foundCards.length" class="edit-menu-note" role="status">
+              No workflow matches.
             </p>
+            <div
+              ref="menuRef"
+              class="ctx-menu ctx-menu--on-dark"
+              :class="{ 'edit-menu--in-panel': findable }"
+              role="menu"
+              aria-label="Workflow"
+              tabindex="-1"
+              @keydown="onMenuKeydown"
+            >
+              <div class="edit-menu-rows">
+                <button
+                  v-for="card in foundCards"
+                  :key="card.id"
+                  class="ctx-item edit-option"
+                  type="button"
+                  role="menuitemradio"
+                  :aria-checked="card.id === workflowId ? 'true' : 'false'"
+                  @click="choose(card.id)"
+                >
+                  <!-- The ellipsis: this one opens the Run popup. -->
+                  <span class="ctx-label-text"
+                    >{{ card.name || "Untitled workflow"
+                    }}{{ fillInPopup.has(card.id) ? "…" : "" }}</span
+                  >
+                  <!-- Listed though it cannot run yet: a model download away. -->
+                  <span v-if="missing.has(card.id)" class="edit-missing">
+                    <Tooltip
+                      :text="missingTip(card.id)"
+                      activator="parent"
+                      :describe="false"
+                    />
+                    <v-icon size="14" aria-hidden="true">mdi-alert-outline</v-icon>
+                    <span class="visually-hidden">, {{ missingTip(card.id) }}</span>
+                  </span>
+                  <span class="visually-hidden">, </span>
+                  <span class="edit-kind">{{ card.type_label }}</span>
+                </button>
+              </div>
+              <div class="ctx-sep" role="separator"></div>
+              <!-- Opens the operation's page in Workflows, where the owner
+                   chooses which workflows of the mode's type are listed. -->
+              <button
+                class="ctx-item edit-choose"
+                type="button"
+                role="menuitem"
+                @click="operations.openPage(router, chooseOperation)"
+              >
+                <v-icon size="16" aria-hidden="true">mdi-playlist-edit</v-icon>
+                <span class="ctx-label-text"
+                  >Choose {{ operationById(chooseOperation).label }}
+                  workflows…</span
+                >
+              </button>
+              <p class="edit-menu-note">
+                Upscalers are not listed here. Use More settings… for those.
+              </p>
+            </div>
           </div>
         </v-menu>
         <!-- The Run popup's notice: each missing file, with its download
@@ -241,6 +362,14 @@
         <p v-if="hasSelection && chosenCard && !usesMask" class="edit-note">
           {{ chosenCard.type_label }} workflows do not use a mask, so this
           would change the whole picture. Choose an Inpaint workflow.
+        </p>
+        <p v-if="hasExtension && chosenCard && !usesExtend" class="edit-note">
+          {{ chosenCard.type_label }} workflows do not extend pictures.
+          <template v-if="hasExtendCard">Choose an Outpaint workflow.</template>
+          <template v-else>
+            Make one with Convert to Outpainting workflow in a workflow's menu
+            on the Workflows page.
+          </template>
         </p>
 
         <div class="section-label section-label--on-dark edit-sec">
@@ -266,11 +395,6 @@
         <div v-show="helpOpen" :id="helpId" class="edit-help">
           <p v-for="(tip, index) in promptHelp.tips" :key="index">{{ tip }}</p>
         </div>
-
-        <label class="edit-check">
-          <input v-model="stack" type="checkbox" />
-          Stack with the original
-        </label>
 
         <slot name="quick-changes" />
 
@@ -298,7 +422,7 @@
               >You can keep browsing.
               {{
                 run.stack
-                  ? "The result joins the original's stack when it lands."
+                  ? "The result becomes the cover of the original's stack when it lands."
                   : "The result is saved to your library when it lands."
               }}
             </p>
@@ -319,16 +443,17 @@
               </div>
               <div class="edit-note">
                 {{ run.workflowName }}
-                <template v-if="run.stack">· added to the original's stack</template>
+                <template v-if="run.stack && run.resultId"
+                  >· now the cover of its stack</template
+                >
               </div>
-              <button
-                v-if="run.stack && run.resultId"
-                type="button"
-                class="edit-link"
-                @click="showResult"
-              >
-                Show it
-              </button>
+              <template v-if="run.stack && run.resultId">
+                <div class="edit-last-actions">
+                  <button type="button" class="edit-link" @click="showResult">
+                    Show it
+                  </button>
+                </div>
+              </template>
               <p v-else-if="run.stack && run.lookedInVain" class="edit-note">
                 It has not reached the stack yet. It will be there once it is
                 imported.
@@ -352,13 +477,22 @@
           Cropping. Set the frame on the picture and press Crop to a new
           picture there, or press Crop again to stop.
         </p>
+        <p v-else-if="facePicking" class="edit-note">
+          Picking a face. Click one on the picture and press Detail face…
+          there, or press Detail face here again to stop.
+        </p>
+        <p v-else-if="needsExtension" id="edit-run-extend-why" class="edit-note">
+          Drag an edge out to say where.
+        </p>
         <AppButton
           on-dark
           variant="primary"
           size="sm"
           block
           :loading="submitting"
-          :disabled="!!chosenMissing || cropping"
+          :disabled="!!chosenMissing || cropping || facePicking"
+          :aria-disabled="needsExtension ? 'true' : undefined"
+          :aria-describedby="needsExtension ? 'edit-run-extend-why' : undefined"
           key-hint="ctrl+enter"
           @click="submit"
         >
@@ -369,18 +503,23 @@
         </AppButton>
         <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
              focus is while this tab is on screen. -->
-        <AppButton
-          on-dark
-          variant="ghost"
-          size="sm"
-          block
-          icon-left="cog-outline"
-          tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
-          :disabled="cropping"
-          @click="onMoreOptions()"
-        >
-          More settings…
-        </AppButton>
+        <div class="edit-foot-row">
+          <label class="edit-check">
+            <input v-model="stack" type="checkbox" />
+            Stack with the original
+          </label>
+          <AppButton
+            on-dark
+            variant="ghost"
+            size="sm"
+            icon-left="cog-outline"
+            tooltip="Open the Run window with this filled in, for LoRAs, seed, size and more"
+            :disabled="cropping || facePicking"
+            @click="onMoreOptions()"
+          >
+            More settings…
+          </AppButton>
+        </div>
         <!-- The selection's undo, which the floating toolbox used to hold. -->
         <button
           v-if="hasSelection"
@@ -455,6 +594,7 @@ import { pictureThumbnailUrl } from "../../api/pictures";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { errorMessage } from "../../utils/apiError";
 import {
   MISSING_MODELS,
@@ -464,11 +604,17 @@ import {
   UNCHECKED_CODES,
   readReason,
 } from "../../utils/runReasons";
+import { isImeKey } from "../../utils/keyboard";
 import { onMenuKeydown } from "../../utils/menuKeyboard";
 import { runTaskLabel } from "../../utils/runTaskLabel";
 import { withRef } from "../../utils/withRef";
+import { operationById } from "../../utils/workflowOperations";
 import { selectNewestStackMember } from "../../utils/stack";
 import { stackMemberIds } from "../../utils/stackMembers";
+import {
+  EXTEND_FEATHER_MAX,
+  EXTEND_STEP,
+} from "../../composables/usePaintSelection";
 
 const props = defineProps({
   /** The open picture. */
@@ -480,6 +626,8 @@ const props = defineProps({
   comfyuiProgressPercent: { type: Number, default: 0 },
   /** The lightbox's Paint selection (`usePaintSelection`), or null. */
   paint: { type: Object, default: null },
+  /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
+  facePicking: { type: Boolean, default: false },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
   /**
@@ -491,14 +639,33 @@ const props = defineProps({
 
 const emit = defineEmits(["show-picture", "more-options", "running"]);
 const router = useRouter();
-
-/** The card types this tab lists, as `workflow_type` spells them. */
-const EDIT_TYPES = new Set(["img2img", "inpaint", "outpaint"]);
+const operations = useWorkflowOperationsStore();
 /**
- * The ones whose graph reads a mask (`workflow_type` says so by its nodes).
+ * The operation the menu's last row opens: Outpaint while extending, Inpaint
+ * with a selection, else Image to Image.
+ */
+const chooseOperation = computed(() => {
+  if (extending.value) return "outpaint";
+  return hasSelection.value ? "inpaint" : "img2img";
+});
+
+/**
+ * The edit card types whose graph reads a mask (`workflow_type` says so by its nodes).
  * Not outpaint: it makes its own mask from the padding it adds.
  */
 const MASK_TYPES = new Set(["inpaint"]);
+/** The ones whose graph pads the picture, which a run's `extend` sets. */
+const EXTEND_TYPES = new Set(["outpaint"]);
+
+/** Extend's side fields, in the margin box's reading order. */
+const EXTEND_FIELDS = [
+  { id: "top", label: "Top" },
+  { id: "left", label: "Left" },
+  { id: "right", label: "Right" },
+  { id: "bottom", label: "Bottom" },
+];
+// The margin box's drawing of the new canvas fits in this, in px.
+const MINI_BOX = { width: 104, height: 72 };
 
 const refineRows = [
   { key: "grow", label: "Grow", min: -100, max: 100 },
@@ -509,6 +676,8 @@ const refineRows = [
 const LAST_KEY_PREFIX = "pixlstash:editTabWorkflow:";
 // The last workflow run on a selection, which a new selection goes back to.
 const LAST_MASKED_KEY_PREFIX = "pixlstash:editTabMaskedWorkflow:";
+// The same for an extension.
+const LAST_EXTEND_KEY_PREFIX = "pixlstash:editTabExtendWorkflow:";
 
 /**
  * What the instruction box asks for. An inpaint run regenerates only the
@@ -518,7 +687,7 @@ const LAST_MASKED_KEY_PREFIX = "pixlstash:editTabMaskedWorkflow:";
  */
 const PROMPT_HELP = {
   masked: {
-    label: "What goes there?",
+    label: "Prompt",
     placeholder: "A red knitted scarf, soft window light",
     tips: [
       "Describe what should be there, not the change: “a red knitted scarf”, not “add a scarf”.",
@@ -528,13 +697,22 @@ const PROMPT_HELP = {
     ],
   },
   edit: {
-    label: "What should change?",
+    label: "Prompt",
     placeholder: "Make the sky stormy",
     tips: [
       "Say the change in plain words, one at a time: “make the sky stormy”, “turn the jacket red”.",
       "Say what must stay if it matters: “keep her face the same”.",
       "An ordinary checkpoint reads this as the whole picture, not a change: describe the finished picture instead.",
       "To change only part of it, mark it with the tools beside the picture and choose an Inpaint workflow.",
+    ],
+  },
+  extend: {
+    label: "Prompt",
+    placeholder: "The rest of the room, same light",
+    tips: [
+      "Describe what surrounds the picture, not the change: “the rest of the beach, the sea to the horizon”, not “make it wider”.",
+      "A Qwen Image 2.1 or FLUX.2 Klein outpaint workflow takes an instruction: keep “Outpaint the image. Remove the white rectangles.” and add what goes there.",
+      "Left empty, the workflow's own prompt is used.",
     ],
   },
 };
@@ -603,19 +781,74 @@ const hasSelection = computed(() => !!props.paint?.hasSelection.value);
 // The crop tool in hand: Run edit waits until it is put down.
 const cropping = computed(() => props.paint?.tool.value === "crop");
 const usesMask = computed(() => MASK_TYPES.has(chosenCard.value?.type));
-const promptHelp = computed(() =>
-  hasSelection.value && usesMask.value ? PROMPT_HELP.masked : PROMPT_HELP.edit,
+// Extend in hand, or an extension made; one made is what a run sends.
+const extending = computed(() => !!props.paint?.extending?.value);
+const hasExtension = computed(() => !!props.paint?.hasExtension?.value);
+const usesExtend = computed(() => EXTEND_TYPES.has(chosenCard.value?.type));
+const hasExtendCard = computed(() =>
+  cards.value.some((card) => EXTEND_TYPES.has(card.type)),
 );
+// A hand mark of either kind belongs to the picture it was made on.
+const handMark = computed(() => hasSelection.value || hasExtension.value);
+// An outpaint card pads by what a run sends, so it waits for an extension.
+const needsExtension = computed(
+  () => !!props.paint && usesExtend.value && !hasExtension.value,
+);
+const promptHelp = computed(() => {
+  if (hasSelection.value && usesMask.value) return PROMPT_HELP.masked;
+  if (extending.value && usesExtend.value) return PROMPT_HELP.extend;
+  return PROMPT_HELP.edit;
+});
 
-// With a selection the workflows that read it come first.
-const menuCards = computed(() =>
-  hasSelection.value
-    ? [
-        ...cards.value.filter((card) => MASK_TYPES.has(card.type)),
-        ...cards.value.filter((card) => !MASK_TYPES.has(card.type)),
-      ]
-    : cards.value,
-);
+// With a selection only the workflows that read it are listed; extending,
+// only the ones that extend. The card in use stays listed, so a card chosen
+// by hand still shows as chosen. With none of that kind every card stays, so
+// the picker is never empty and the note under it says what to do.
+const menuCards = computed(() => {
+  const only = hasSelection.value
+    ? MASK_TYPES
+    : extending.value
+      ? EXTEND_TYPES
+      : null;
+  if (!only || !cards.value.some((card) => only.has(card.type))) {
+    return cards.value;
+  }
+  return cards.value.filter(
+    (card) => only.has(card.type) || card.id === workflowId.value,
+  );
+});
+
+/** The most a side can take: the picture's own size on its axis. */
+function sideMax(side) {
+  const cap = props.paint.extendCap.value;
+  return side === "left" || side === "right" ? cap.width : cap.height;
+}
+
+/** A typed side, snapped and capped; the field shows what was kept. */
+function onSide(side, event) {
+  props.paint.setExtension(side, event.target.value);
+  event.target.value = props.paint.extension[side];
+}
+
+// The margin box's drawing: the new canvas fitted in MINI_BOX, the picture
+// where it sits in it.
+const miniStyle = computed(() => {
+  const { width, height } = props.paint.extendedSize.value;
+  const scale = Math.min(MINI_BOX.width / width, MINI_BOX.height / height);
+  return { width: `${width * scale}px`, height: `${height * scale}px` };
+});
+const miniPictureStyle = computed(() => {
+  const { left, top } = props.paint.extension;
+  const { width, height } = props.paint.extendedSize.value;
+  const pictureWidth = width - left - props.paint.extension.right;
+  const pictureHeight = height - top - props.paint.extension.bottom;
+  return {
+    left: `${(left / width) * 100}%`,
+    top: `${(top / height) * 100}%`,
+    width: `${(pictureWidth / width) * 100}%`,
+    height: `${(pictureHeight / height) * 100}%`,
+  };
+});
 
 // *Apply to*: this picture, or every one the grid's *Edit…* named. A hand
 // selection belongs to its picture, so it holds the choice on this one.
@@ -625,14 +858,14 @@ const applyToOptions = computed(() => [
   {
     id: "all",
     label: `${props.applyToIds.length} selected`,
-    disabled: hasSelection.value,
+    disabled: handMark.value,
   },
 ]);
 const runsOnAll = computed(
   () =>
     props.applyToIds.length > 1 &&
     applyTo.value === "all" &&
-    !hasSelection.value,
+    !handMark.value,
 );
 watch(
   () => props.applyToIds,
@@ -645,30 +878,43 @@ watch(
 // late library key below must not overrule.
 let choseByHand = false;
 
-// The card a selection moved the tab off, to go back to when it is cleared;
-// empty once the reader chooses a card themselves.
+// The card a selection (or an extension) moved the tab off, to go back to
+// when it is cleared; empty once the reader chooses a card themselves.
 let beforeSelection = "";
+let beforeExtension = "";
 
-/** The workflow a selection runs with: the last one run on one, else the first. */
-function maskedCard() {
-  const last = readRemembered(LAST_MASKED_KEY_PREFIX);
-  const masked = cards.value.filter((card) => MASK_TYPES.has(card.type));
-  const usable = masked.filter((card) => runsHere(card.id));
-  // One a download would fix beats staying on a card that ignores the mask.
+/**
+ * The workflow a selection runs with (*types* MASK_TYPES, remembered under
+ * *prefix*), or an extension (EXTEND_TYPES): the last one run on one, else
+ * the first.
+ */
+function markCard(types = MASK_TYPES, prefix = LAST_MASKED_KEY_PREFIX) {
+  const last = readRemembered(prefix);
+  const marked = cards.value.filter((card) => types.has(card.type));
+  const usable = marked.filter((card) => runsHere(card.id));
+  // One a download would fix beats staying on a card that ignores the mark.
   return (
     usable.find((card) => card.id === last) ||
     usable[0] ||
-    masked.find((card) => missing.value.has(card.id)) ||
+    marked.find((card) => missing.value.has(card.id)) ||
     null
   );
 }
 
 function moveToMasked() {
   if (usesMask.value) return;
-  const masked = maskedCard();
+  const masked = markCard();
   if (!masked) return;
   beforeSelection = workflowId.value;
   workflowId.value = masked.id;
+}
+
+function moveToExtend() {
+  if (usesExtend.value) return;
+  const card = markCard(EXTEND_TYPES, LAST_EXTEND_KEY_PREFIX);
+  if (!card) return;
+  beforeExtension = workflowId.value;
+  workflowId.value = card.id;
 }
 
 // A selection moves the tab onto a workflow that reads it, unless the reader
@@ -683,6 +929,17 @@ watch(hasSelection, (has) => {
   }
 });
 
+// Taking up Extend moves the tab onto a workflow that extends, the same way,
+// and putting it down with nothing dragged goes back.
+watch(extending, (on) => {
+  if (on) {
+    moveToExtend();
+  } else if (beforeExtension) {
+    if (runsHere(beforeExtension)) workflowId.value = beforeExtension;
+    beforeExtension = "";
+  }
+});
+
 function choose(key) {
   pickerOpen.value = false;
   if (fillInPopup.value.has(key)) {
@@ -693,10 +950,46 @@ function choose(key) {
   refocusPicker = true;
   choseByHand = true;
   beforeSelection = "";
+  beforeExtension = "";
   workflowId.value = key;
 }
 
+// The list shows this many rows before it scrolls; past it, a find field.
+const FIND_FROM = 10;
+const pickerQuery = ref("");
+const findRef = ref(null);
+const menuRef = ref(null);
+const findable = computed(() => menuCards.value.length > FIND_FROM);
+const foundCards = computed(() => {
+  const query = pickerQuery.value.trim().toLowerCase();
+  if (!findable.value || !query) return menuCards.value;
+  return menuCards.value.filter((card) =>
+    (card.name || "Untitled workflow").toLowerCase().includes(query),
+  );
+});
+
+function focusRow(index) {
+  menuRef.value?.querySelectorAll(".ctx-item")[index]?.focus();
+}
+
+/** Enter in the find field takes the first workflow it found, once typed. */
+function chooseFirstFound() {
+  if (pickerQuery.value.trim() && foundCards.value.length) {
+    choose(foundCards.value[0].id);
+  }
+}
+
+// The chosen row in view, however far down a long list it is, and the find
+// field ready to type in.
+function onPickerAfterEnter() {
+  menuRef.value
+    ?.querySelector('[aria-checked="true"]')
+    ?.scrollIntoView({ block: "nearest" });
+  findRef.value?.focus();
+}
+
 function onPickerAfterLeave() {
+  pickerQuery.value = "";
   if (!refocusPicker) return;
   refocusPicker = false;
   pickerTriggerRef.value?.focus?.();
@@ -716,6 +1009,7 @@ watch(libraryKey, () => {
   }
   // A card chosen by hand stays chosen, with a selection up or not.
   if (hasSelection.value && !choseByHand) moveToMasked();
+  else if (extending.value && !choseByHand) moveToExtend();
 });
 
 // The run belongs to the picture it started from (and the picture it made);
@@ -752,14 +1046,23 @@ function readRemembered(prefix = LAST_KEY_PREFIX) {
   }
 }
 
-/** The card just run; one run on a selection is also the next selection's. */
-function remember(key, masked) {
+/**
+ * The card just run; one run on a selection is also the next selection's, and
+ * one run on an extension the next extension's.
+ */
+function remember(key, masked, extended = false) {
   rememberedKey.value = key;
   try {
     window.localStorage?.setItem(`${LAST_KEY_PREFIX}${libraryKey.value}`, key);
     if (masked) {
       window.localStorage?.setItem(
         `${LAST_MASKED_KEY_PREFIX}${libraryKey.value}`,
+        key,
+      );
+    }
+    if (extended) {
+      window.localStorage?.setItem(
+        `${LAST_EXTEND_KEY_PREFIX}${libraryKey.value}`,
         key,
       );
     }
@@ -783,8 +1086,28 @@ async function loadCards({ cached = true } = {}) {
     // The Workflows grid's own list: one card per workflow, and no
     // one-offs. Every variant and every pulled experiment made the picker too
     // long to be any use.
-    const { cards: all } = await listWorkflowCards();
-    const edits = all.filter((card) => EDIT_TYPES.has(card.type));
+    const [{ cards: all }] = await Promise.all([
+      listWorkflowCards(),
+      operations.load(),
+    ]);
+    // Only what each type's operation menu lists (its page in Workflows):
+    // each card is pre-flighted below, and pre-flighting every Image to Image
+    // workflow in a large library took the tab many seconds to appear. Each
+    // type keeps the places it has in the grid's order, filled in its menu's
+    // order.
+    const menus = {
+      img2img: operations.menu("img2img", all),
+      inpaint: operations.menu("inpaint", all),
+      outpaint: operations.menu("outpaint", all),
+    };
+    const ticked = new Set(
+      Object.values(menus)
+        .flat()
+        .map((card) => card.id),
+    );
+    const edits = all
+      .filter((card) => ticked.has(card.id))
+      .map((card) => menus[card.type]?.shift() || card);
     const landed = tasksStore.downloadsLanded;
     const runs = await Promise.all(
       edits.map((card) => wouldRun(card, { cached })),
@@ -812,6 +1135,7 @@ async function loadCards({ cached = true } = {}) {
         : defaultKey();
       // Drawn before the tab was first shown.
       if (hasSelection.value) moveToMasked();
+      else if (extending.value) moveToExtend();
     }
     loaded.value = true;
     // A download that landed during the read may postdate its answers.
@@ -1006,7 +1330,7 @@ async function recheckMissing() {
 async function findResult(current) {
   const { members } = await stackMemberIds(current.sourceId);
   const fresh = members.filter((row) => !current.beforeIds.has(String(row.id)));
-  return selectNewestStackMember(fresh)?.id ?? null;
+  return selectNewestStackMember(fresh) ?? null;
 }
 
 let resolveTimer = null;
@@ -1025,7 +1349,8 @@ async function resolveResult(current, attempt = 1) {
     return;
   }
   try {
-    current.resultId = await findResult(current);
+    const result = await findResult(current);
+    current.resultId = result?.id ?? null;
   } catch (err) {
     console.warn(
       `Could not look up the result of the edit on picture ${current.sourceId}:`,
@@ -1106,8 +1431,8 @@ function openInWorkflows() {
  */
 function onMoreOptions(key = workflowId.value, edit = false) {
   // The Run popup is a run too: not while crop is in hand (the picker's
-  // fill-in cards come through here).
-  if (cropping.value) return;
+  // fill-in cards come through here), nor while a face is being picked.
+  if (cropping.value || props.facePicking) return;
   const id = Number(props.pictureId);
   if (!Number.isFinite(id) || id <= 0) return;
   emit("more-options", {
@@ -1127,7 +1452,8 @@ function onMoreOptions(key = workflowId.value, edit = false) {
 async function submit() {
   const id = Number(props.pictureId);
   if (submitting.value || !workflowId.value || chosenMissing.value) return;
-  if (cropping.value) return;
+  if (cropping.value || props.facePicking) return;
+  if (needsExtension.value) return;
   if (!Number.isFinite(id) || id <= 0) return;
   submitting.value = true;
   submitError.value = "";
@@ -1153,6 +1479,8 @@ async function submit() {
       target: workflowId.value,
       // Where on the picture: rendered server-side into its MASK.
       ...(hasSelection.value ? { selection: props.paint.selection.value } : {}),
+      // How far each side grows: written into the workflow's pad.
+      ...(hasExtension.value ? { extend: props.paint.extend.value } : {}),
       // An empty box leaves the workflow's own prompt alone: `""` would blank
       // every positive prompt node in the graph.
       prompt: text || null,
@@ -1171,7 +1499,11 @@ async function submit() {
         : "Nothing was queued.";
       return;
     }
-    remember(workflowId.value, hasSelection.value && usesMask.value);
+    remember(
+      workflowId.value,
+      hasSelection.value && usesMask.value,
+      hasExtension.value && usesExtend.value,
+    );
     follow(id, card?.name, text, stack.value, before, pictureIds.length);
     // No picture ids: see the component's docstring.
     runDialog.started(prompts, []);
@@ -1217,7 +1549,14 @@ watch(
   },
 );
 
-defineExpose({ submit });
+// The typed instruction travels with the Lightbox between windows (#3331).
+defineExpose({
+  submit,
+  instruction: () => instruction.value,
+  setInstruction: (text) => {
+    instruction.value = text;
+  },
+});
 </script>
 
 <style scoped>
@@ -1313,7 +1652,8 @@ defineExpose({ submit });
 }
 
 .edit-select,
-.edit-textarea {
+.edit-textarea,
+.edit-num-field {
   width: 100%;
   border-radius: var(--radius-sm);
   border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.2);
@@ -1388,6 +1728,46 @@ defineExpose({ submit });
   background: rgba(var(--v-theme-on-dark-surface), 0.1);
 }
 
+/* Ten rows (FIND_FROM), then the list scrolls, with the bar a dark panel's
+   bounded list draws (visual-language.md, Scrollbars). */
+.edit-menu-rows {
+  max-height: calc(var(--control-h-bar) * 10);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.4) transparent;
+  scrollbar-gutter: stable;
+}
+
+.edit-menu-rows:hover {
+  scrollbar-color: rgba(var(--v-theme-on-dark-surface), 0.55) transparent;
+}
+
+/* The find field's panel on the lightbox's dark ground, as the Faces panel
+   there takes it. */
+.edit-picker {
+  --v-theme-panel: var(--v-theme-dark-surface);
+  --v-theme-on-panel: var(--v-theme-on-dark-surface);
+  border-color: rgba(var(--v-theme-on-dark-surface), 0.14);
+  overflow: hidden;
+}
+
+.edit-picker .tbm-section {
+  border-color: rgba(var(--v-theme-on-dark-surface), 0.1);
+}
+
+.edit-picker .tbm-input {
+  background: rgba(var(--v-theme-shadow), 0.35);
+  border-color: rgba(var(--v-theme-on-dark-surface), 0.2);
+}
+
+/* The rows under the find field: the panel is the surface. */
+.edit-menu--in-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .edit-menu-note {
   margin: 0;
   padding: var(--space-2) var(--space-4);
@@ -1429,8 +1809,109 @@ defineExpose({ submit });
   margin-top: var(--space-2);
 }
 
-.edit-note--lead {
-  margin-top: 0;
+/* Extend's margin box: Top above a drawing of the new canvas, Left and Right
+   beside it, Bottom below. */
+.edit-extend {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr) 60px;
+  grid-template-areas:
+    ". top ."
+    "left mini right"
+    ". bottom .";
+  align-items: center;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: rgba(var(--v-theme-on-dark-surface), 0.05);
+}
+
+.edit-extend-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.edit-extend-side--top {
+  grid-area: top;
+}
+
+.edit-extend-side--left {
+  grid-area: left;
+}
+
+.edit-extend-side--right {
+  grid-area: right;
+}
+
+/* Its caption under the field, as the design reads it from the canvas out. */
+.edit-extend-side--bottom {
+  grid-area: bottom;
+  flex-direction: column-reverse;
+}
+
+.edit-extend-cap {
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+}
+
+.edit-num {
+  position: relative;
+  display: block;
+  width: 60px;
+}
+
+.edit-num-field {
+  display: block;
+  height: var(--control-h-sm);
+  padding: 0 calc(var(--space-2) + 2ch) 0 var(--space-2);
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.edit-num-field::-webkit-inner-spin-button,
+.edit-num-field::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+.edit-num-field--zero {
+  color: rgba(var(--v-theme-on-dark-surface), 0.5);
+}
+
+.edit-num-unit {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  transform: translateY(-50%);
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-dark-surface), 0.55);
+  pointer-events: none;
+}
+
+/* The new canvas: the dark surface's ink checkerboard, as on the stage. */
+.edit-extend-mini {
+  grid-area: mini;
+  position: relative;
+  border: 1px solid rgb(var(--v-theme-on-dark-surface));
+  background-color: rgba(var(--v-theme-on-dark-surface), 0.12);
+  background-image:
+    linear-gradient(45deg, rgba(var(--v-theme-on-dark-surface), 0.08) 25%, transparent 25%, transparent 75%, rgba(var(--v-theme-on-dark-surface), 0.08) 75%),
+    linear-gradient(45deg, rgba(var(--v-theme-on-dark-surface), 0.08) 25%, transparent 25%, transparent 75%, rgba(var(--v-theme-on-dark-surface), 0.08) 75%);
+  background-size: var(--space-3) var(--space-3);
+  background-position:
+    0 0,
+    var(--space-2) var(--space-2);
+}
+
+.edit-extend-pic {
+  position: absolute;
+  object-fit: cover;
 }
 
 /* Grow, feather, fill holes: label, slider, value (mono). */
@@ -1554,6 +2035,13 @@ defineExpose({ submit });
   color: rgb(var(--v-theme-on-dark-surface));
 }
 
+.edit-last-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
 .edit-foot {
   flex: none;
   display: flex;
@@ -1566,6 +2054,19 @@ defineExpose({ submit });
 
 .edit-foot .edit-note {
   margin: 0;
+}
+
+/* Stack with the original sits beside More settings…, under Run. */
+.edit-foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.edit-foot-row .edit-check {
+  margin-top: 0;
 }
 
 .edit-undo {

@@ -135,6 +135,29 @@ describe("SelectionBar - the verbs on the selection (#2160)", () => {
     expect(wrapper.find(".ate-btn").text()).toBe("Add to set");
   });
 
+  // The grid hands over only the selection's own cards, never the whole grid
+  // (#3336), so the label is decided from those alone.
+  it("offers Unfavourite only when every selected picture is a favourite", () => {
+    wrapper = mountBar({
+      selectedPictures: [
+        { id: 1, favourite: true },
+        { id: 2, favourite: true },
+      ],
+    });
+    expect(verb(wrapper, "favourite").attributes("aria-pressed")).toBe("true");
+    wrapper.unmount();
+    wrapper = mountBar({
+      selectedPictures: [
+        { id: 1, favourite: true },
+        { id: 2, favourite: false },
+      ],
+    });
+    expect(verb(wrapper, "favourite").attributes("aria-pressed")).toBe("false");
+    wrapper.unmount();
+    wrapper = mountBar({ selectedPictures: [] });
+    expect(verb(wrapper, "favourite").attributes("aria-pressed")).toBe("false");
+  });
+
   it("names the export by the selection and forwards its confirm", async () => {
     wrapper = mountBar();
     expect(verb(wrapper, "export").attributes("aria-label")).toBe(

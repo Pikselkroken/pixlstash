@@ -21,6 +21,9 @@ import { useFilterStore } from "./stores/useFilterStore";
 import { useGridStore } from "./stores/useGridStore";
 import { useSidebarStore } from "./stores/useSidebarStore";
 import { useWorkflowTemplatesStore } from "./stores/useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "./stores/useWorkflowOperationsStore";
+import { useStudioStore } from "./stores/useStudioStore";
+import { useLocationDrawStore } from "./stores/useLocationDrawStore";
 import { useTrainingStore } from "./stores/useTrainingStore";
 import { useUserPrefsStore } from "./stores/useUserPrefsStore";
 import { useRunDialogStore } from "./stores/useRunDialogStore";
@@ -33,11 +36,12 @@ import { useSnapshotsStore } from "./stores/useSnapshotsStore";
 import { useTasksStore } from "./stores/useTasksStore";
 import { useOperationStore } from "./stores/useOperationStore";
 import { useEntityListsStore } from "./stores/useEntityListsStore";
+import { useLightboxWindowStore } from "./stores/useLightboxWindowStore";
 import { createPictureSet } from "./api/pictureSets";
 import { errorDetail } from "./utils/apiError";
 import { buildingSetOf, freeTrainingSetName } from "./utils/trainingSetBuild";
 import { DEFAULT_TIMEOUTS, useNoticeStore } from "./stores/useNoticeStore";
-import { useWhatsChangedStore } from "./stores/useWhatsChangedStore";
+import { useGuideStore } from "./stores/useGuideStore";
 import {
   useLibrariesStore,
   useLibrarySwitchStore,
@@ -61,6 +65,7 @@ import { useSearchBarSync } from "./composables/useSearchBarSync";
 import { libraryDocumentTitle } from "./utils/libraryChrome";
 import { markEnd, markStart } from "./utils/perfMarks";
 import { LIGHTBOX_HOST_ID } from "./utils/dom";
+import { takeFullRestoreFailure } from "./utils/fullRestoreTransition";
 
 import SideBar from "./components/panels/SideBar.vue";
 import WorkflowsSidebar from "./components/panels/WorkflowsSidebar.vue";
@@ -70,8 +75,8 @@ import RestoreConfirmDialog from "./components/widgets/RestoreConfirmDialog.vue"
 import TelemetryConsentDialog from "./components/dialogs/TelemetryConsentDialog.vue";
 import ImageGrid from "./components/views/ImageGrid.vue";
 import StatsSidebar from "./components/panels/StatsSidebar.vue";
-import WhatsChangedRail from "./components/panels/WhatsChangedRail.vue";
-import WhatsChangedTour from "./components/widgets/WhatsChangedTour.vue";
+import GuideWelcome from "./components/guide/GuideWelcome.vue";
+import GuideWizard from "./components/guide/GuideWizard.vue";
 import InspectorEdgeTab from "./components/widgets/InspectorEdgeTab.vue";
 import NoticeHost from "./components/widgets/NoticeHost.vue";
 import ShortcutsDialog from "./components/widgets/ShortcutsDialog.vue";
@@ -80,6 +85,7 @@ import ModelDropFolderDialog from "./components/dialogs/ModelDropFolderDialog.vu
 import TrainLoraDialog from "./components/io/TrainLoraDialog.vue";
 import TrainingSetBuild from "./components/views/TrainingSetBuild.vue";
 import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
+import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
 import FaceClustersDialog from "./components/io/FaceClustersDialog.vue";
 import LibrarySwitchOverlay from "./components/settings/LibrarySwitchOverlay.vue";
 import Tooltip from "./components/widgets/Tooltip.vue";
@@ -115,6 +121,24 @@ const WorkflowsView = defineAsyncComponent(
 // Its right rail (v1.12 F3), a component of its own rather than a branch
 // inside StatsSidebar: that panel fetches on watchers, so a
 // hidden-but-mounted copy would keep asking for numbers nobody is looking at.
+// The Studio (#2819): its sidebar and its screen, loaded when it is opened.
+// The screen draws its own inspector in a lightbox, so the rail stays empty.
+const StudioSidebar = defineAsyncComponent(
+  () => import("./components/panels/StudioSidebar.vue"),
+);
+// The Guide (#2825), async like the other places of its own.
+const GuideSidebar = defineAsyncComponent(
+  () => import("./components/guide/GuideSidebar.vue"),
+);
+const GuideView = defineAsyncComponent(
+  () => import("./components/guide/GuideView.vue"),
+);
+const StudioView = defineAsyncComponent(
+  () => import("./components/views/StudioView.vue"),
+);
+const OperationInspector = defineAsyncComponent(
+  () => import("./components/panels/OperationInspector.vue"),
+);
 const TemplateInspector = defineAsyncComponent(
   () => import("./components/panels/TemplateInspector.vue"),
 );
@@ -150,6 +174,8 @@ const filterStore = useFilterStore();
 const gridStore = useGridStore();
 const sidebarStore = useSidebarStore();
 const workflowTemplatesStore = useWorkflowTemplatesStore();
+const workflowOperationsStore = useWorkflowOperationsStore();
+const studioStore = useStudioStore();
 const trainingStore = useTrainingStore();
 const userPrefsStore = useUserPrefsStore();
 const runDialogStore = useRunDialogStore();
@@ -167,7 +193,8 @@ const { activeLibrary, importingName } = storeToRefs(librariesStore);
 const { overlayOpen: librarySwitchOverlayOpen } =
   storeToRefs(librarySwitchStore);
 const noticeStore = useNoticeStore();
-const whatsChanged = useWhatsChangedStore();
+const guide = useGuideStore();
+const guideViewRef = ref(null);
 // Owns route → view resolution (the app's single route watcher). Route pushing
 // stays here in App.vue; see stores/useViewStore.js.
 // Keycap labels for the shortcuts dialog. The binding accepts Ctrl and Meta
@@ -250,6 +277,8 @@ const {
   isMovesView,
   isInboxView,
   isWorkflowsView,
+  isStudioView,
+  isGuideView,
   handleSelectInsights,
   handleSelectMoves,
   handleSelectInbox,
@@ -286,8 +315,12 @@ const {
 } = useUpdatesSocket({
   gridContainer,
   refreshSidebar: (options) => refreshSidebar(options),
+  refreshSidebarDebounced: () => refreshSidebarDebounced(),
   refreshSidebarPicturesDebounced: (flash) =>
     refreshSidebarPicturesDebounced(flash),
+  onCharactersChanged: () => {
+    if (isStudioView.value) studioStore.refreshSoon();
+  },
   // `?model=` scrolls the shelf to that row and selects it.
   openModel: (modelId) =>
     router.push({ name: "models", query: { model: String(modelId) } }),
@@ -310,7 +343,15 @@ const {
 
 useSearchBarSync();
 
-useGlobalKeydown({ gridContainer, sidebarRef, shortcutsDialogOpen });
+useGlobalKeydown({
+  gridContainer,
+  sidebarRef,
+  shortcutsDialogOpen,
+  openGuide: () =>
+    isGuideView.value
+      ? guideViewRef.value?.focusSearch?.()
+      : router.push("/guide"),
+});
 useWindowFileImport({ sidebarRef });
 
 const {
@@ -443,6 +484,8 @@ const tagReviewBackLabel = computed(() => {
   if (isInboxView.value) return "Inbox";
   if (isWorkflowsView.value) return "Workflows";
   if (isModelsView.value) return "Models";
+  if (isStudioView.value) return "Studio";
+  if (isGuideView.value) return "Guide";
   return activeCategoryLabel.value;
 });
 
@@ -580,11 +623,133 @@ async function handleTrainLora(scope) {
 // SideBar context-menu "Faces and reference cluster…".
 const faceClustersCharacter = ref(null);
 
-// SideBar context-menu "Generate character sheets…".
+// SideBar context-menu "Generate character sheets…", and the outfit,
+// location and prop sheets drawn in the same dialog.
 const sheetsCharacter = ref(null);
+const sheetsKind = ref("character");
 
-function onSheetsCut({ character, pictureIds }) {
+const sheetsOpen = ref(false);
+const sheetsLocationDraft = ref(null);
+const sheetsReturnFocus = ref(null);
+// The Studio's "Generate new person": the dialog makes the person first.
+const sheetsNewPerson = ref(false);
+const sheetsProjectId = ref(null);
+
+// The one location draw (LocationAnglesDialog): New location, from a video of
+// one wide picture, and More angles of a location. Mounted here, not where it
+// is opened, so a draw goes on when it closes and the Studio moves on; the
+// store opens it and shows how far it has got. Its "Draw a 2×2 sheet
+// instead" opens the sheet dialog.
+const locationDraw = useLocationDrawStore();
+// Opened from code, so focus goes back to what opened it by hand: Vuetify
+// restores only to an activator (#overlays-drop-focus).
+let newLocationTrigger = null;
+watch(
+  () => locationDraw.dialogOpen,
+  (open) => {
+    // Opened from a menu, the item that had focus is gone by now: body is no trigger.
+    const active = document.activeElement;
+    if (open && !newLocationTrigger && active && active !== document.body) {
+      newLocationTrigger = active;
+    }
+    // However it closed, the trigger is spent: none is left stale for the next open.
+    if (!open) newLocationTrigger = null;
+  },
+);
+
+function closeNewLocation() {
+  const location = locationDraw.dialogLocation;
+  locationDraw.closeDialog();
+  const trigger = newLocationTrigger;
+  newLocationTrigger = null;
+  nextTick(() => {
+    // Focus never falls to body: back to what opened the dialog, else to the
+    // Studio's row for the location it drew for, else (a new location has no
+    // row yet) to the Locations row its draw shows under.
+    const row =
+      (location &&
+        document.querySelector(`[data-testid="studio-item-location-${location.id}"]`)) ||
+      document.querySelector(
+        '[data-testid="studio-row-locations"], [data-testid="studio-all-locations"]',
+      );
+    (trigger?.isConnected ? trigger : row)?.focus?.();
+  });
+}
+
+function newLocationToSheet(locationDraft) {
+  const trigger = newLocationTrigger;
+  newLocationTrigger = null;
+  locationDraw.closeDialog();
+  openSheets({ kind: "location", sheet: true, locationDraft, returnFocusTo: trigger });
+}
+
+function onLocationDrawn(n, set, ids) {
+  if (set) onSheetsCut({ kind: "location", pictureIds: ids, set });
+  else studioStore.refresh();
+}
+
+function openSheets({
+  kind = "character",
+  character = null,
+  returnFocusTo = null,
+  sheet = false,
+  locationDraft = null,
+  newPerson = false,
+  projectId = null,
+}) {
+  if (kind === "location" && !sheet) {
+    newLocationTrigger = returnFocusTo ?? character?.returnFocusTo ?? document.activeElement;
+    locationDraw.openFor(null);
+    return;
+  }
+  sheetsKind.value = kind;
+  sheetsLocationDraft.value = locationDraft;
+  sheetsCharacter.value = character;
+  sheetsNewPerson.value = newPerson;
+  sheetsProjectId.value = projectId;
+  sheetsReturnFocus.value = returnFocusTo ?? character?.returnFocusTo ?? null;
+  sheetsOpen.value = true;
+}
+
+/** The wizard made or deleted a person: Media's sidebar and the Studio. */
+function onSheetsPeopleChanged() {
+  sidebarRef.value?.refreshSidebar();
+  if (isStudioView.value) studioStore.refresh();
+}
+
+function closeSheets() {
+  sheetsOpen.value = false;
+  sheetsLocationDraft.value = null;
+  sheetsCharacter.value = null;
+}
+
+function onSheetsCut({ kind, character, pictureIds, set }) {
   const n = pictureIds.length;
+  if (kind && kind !== "character") {
+    if (!set) return;
+    if (isStudioView.value) {
+      // Already where it is listed: the Studio reads it again.
+      studioStore.refresh();
+      noticeStore.push({
+        level: "success",
+        text: `Made ${set.name} from ${n} ${n === 1 ? "picture" : "pictures"}.`,
+        key: `item-sheets-cut-${set.id}`,
+      });
+      return;
+    }
+    noticeStore.push({
+      level: "success",
+      text: `Made ${set.name}: ${n} ${n === 1 ? "picture" : "pictures"} in a new set.`,
+      action: {
+        label: "Show them",
+        handler: () => handleSelectSet({ id: set.id, label: set.name }),
+      },
+      key: `item-sheets-cut-${set.id}`,
+    });
+    return;
+  }
+  // The person's Studio card shows the new panels.
+  if (isStudioView.value) studioStore.refresh();
   noticeStore.push({
     level: "success",
     text: `Added ${n} ${n === 1 ? "picture" : "pictures"} to ${character.name}.`,
@@ -641,7 +806,8 @@ const buildingSet = computed(() =>
 );
 
 function onTrainingSetFinished(set) {
-  entityLists.invalidate(["sets"]);
+  // The refresh rereads the sets list: invalidating it here as well would read
+  // it twice.
   refreshSidebar();
   noticeStore.push({
     level: "success",
@@ -660,7 +826,7 @@ async function onTrainingSetCancelled({ characterId }) {
   await handleSelectCharacter({ id: characterId, label: person?.name });
 }
 
-/** The empty library's "Choose a folder…" / "Import them…".
+/** The empty library's "Use existing folder…" / "Import them…".
  *
  * The sidebar picks the route: the local_import wizard over the library's own
  * folder when it already holds pictures (the way back in once the offer was
@@ -676,50 +842,24 @@ function offerLoosePictures() {
   return sidebarRef.value?.offerLoosePictures?.();
 }
 
-// ── What's changed in 2.0 (#2145) ──────────────────────────────────────────
-// Whether this launch is the upgrade needs the stored config, the running
-// version and whether the library holds pictures; decided once all three are
-// in. The upgrade launch puts both rails on screen, so the checklist and the
-// tour card are seen: the one time the app opens a rail by itself.
+// ── The Guide's welcome (#2825) ─────────────────────────────────────────────
+// Decided once the owner's config and the library's first count are in, and
+// only once nothing else is asking for the screen: the library mapping
+// wizard and the telemetry question come first.
 const libraryEmpty = ref(null);
 watch(
-  [() => whatsChanged.loaded, appVersion, libraryEmpty],
-  ([loaded, version, empty]) => {
-    if (!loaded || !version || empty === null) return;
-    whatsChanged.evaluate({ version, libraryEmpty: empty });
+  [
+    () => guide.configLoaded,
+    libraryEmpty,
+    librarySettled,
+    telemetryConsentOpen,
+    () => mappingStore.wizardOpen,
+  ],
+  ([loaded, empty, settled, consentOpen, mapping]) => {
+    if (!loaded || empty === null || !settled || consentOpen || mapping) return;
+    guide.evaluateWelcome({ libraryEmpty: empty });
   },
 );
-
-// Settings' What's new: the checklist lives on the media rail, which the
-// Workflows and Models workspaces do not have.
-watch(
-  () => whatsChanged.reopened,
-  () => {
-    if (isModelsView.value || isWorkflowsView.value) router.push("/");
-  },
-);
-
-// The training tour's moves through the app (WhatsChangedTour.vue).
-const tourActions = {
-  select: (s) =>
-    s.type === "character"
-      ? handleSelectCharacter({ id: s.id, label: s.name })
-      : handleSelectSet({ id: s.id, label: s.name }),
-  openMenu: (s) => sidebarRef.value?.openEntityMenu?.(s),
-  closeMenu: () => sidebarRef.value?.closeEntityMenu?.(),
-  openTrain: (s) => {
-    sidebarRef.value?.closeEntityMenu?.();
-    return handleTrainLora({ type: s.type, id: s.id, name: s.name });
-  },
-  closeTrain: () => trainingStore.closeDialog(),
-  goModels: () => router.push("/models/runs"),
-  isSelected: (s) =>
-    s.type === "character"
-      ? selectionStore.selectedCharacter === s.id
-      : selectionStore.selectedSet === s.id,
-  trainOpen: () => trainingStore.trainDialogOpen,
-  onModels: () => isModelsView.value,
-};
 
 /** The first count is in; an empty library gets its import offer first. */
 async function onLibraryLoaded({ empty, pictures }) {
@@ -761,6 +901,14 @@ watch(
 // modifier there so a white card does not read as foreign chrome (§2.5).
 const lightboxOpen = ref(false);
 const noticeOnDark = computed(() => lightboxOpen.value);
+// The detached Lightbox (#3331). In its own window the grid's sidebar is not
+// drawn: the Lightbox covers the rest. In the main window the rail is told
+// which picture is out there, so it does not show that picture twice.
+const lightboxWindow = useLightboxWindowStore();
+function attachLightbox() {
+  if (lightboxWindow.isLightboxWindow) gridContainer.value?.attachLightboxToMain();
+  else lightboxWindow.attach();
+}
 
 // ── The grid's closed stats rail (visual-language "Closed inspector") ─────
 //
@@ -778,6 +926,8 @@ const isGridView = computed(
     !isInsightsView.value &&
     !isMovesView.value &&
     !isWorkflowsView.value &&
+    !isStudioView.value &&
+    !isGuideView.value &&
     !buildingSet.value,
 );
 watch(
@@ -793,7 +943,6 @@ watch(
 
 /** What the closed rail would describe: the rail's own head, or `N pictures`. */
 const statsEdgeTabLabel = computed(() => {
-  if (whatsChanged.railShown) return "What's changed";
   const count = selectionStore.selectedImageIds.length;
   if (count > 1) return `${count.toLocaleString()} pictures`;
   if (count === 0) return "";
@@ -893,6 +1042,13 @@ watch(
 // --- Lifecycle ---
 onMounted(async () => {
   markStart("pixlstash:app-mounted-to-interactive");
+  // A full restore that failed after its socket closed reloaded this tab.
+  const restoreFailure = takeFullRestoreFailure();
+  if (restoreFailure) {
+    noticeStore.error(`Restore failed: ${restoreFailure}`, {
+      key: "full-restore-failure",
+    });
+  }
   // Start the app-wide tasks poll so the title bar's Tasks pill is live
   // everywhere, not only while its list is open. The store self-throttles when idle and pauses on a hidden tab.
   tasksStore.startPolling();
@@ -998,10 +1154,14 @@ defineExpose({
         :install-type="installType"
         :check-for-updates="userPrefsStore.checkForUpdates"
         :active-library-name="activeLibraryName"
+        :lightbox-open="lightboxOpen"
         @open-settings="openSettingsDialog"
+        @detach-lightbox="gridContainer?.detachLightbox()"
+        @attach-lightbox="attachLightbox"
       />
       <div
         class="file-manager"
+        :class="{ 'file-manager--lightbox-window': lightboxWindow.isLightboxWindow }"
         :inert="librarySwitchOverlayOpen"
         :aria-hidden="librarySwitchOverlayOpen ? 'true' : undefined"
       >
@@ -1056,9 +1216,15 @@ defineExpose({
             v-if="isWorkflowsView"
             @open-settings="openSettingsDialog"
           />
+          <GuideSidebar v-else-if="isGuideView" />
           <ModelsSideBar v-else-if="isModelsView" />
+          <StudioSidebar
+            v-else-if="isStudioView"
+            @item-sheets="openSheets($event)"
+            @new-person="(project, done) => sidebarRef?.createCharacter(project, done)"
+          />
           <div
-            v-show="!isWorkflowsView && !isModelsView"
+            v-show="!isWorkflowsView && !isModelsView && !isStudioView && !isGuideView"
             style="display: contents"
           >
           <SideBar
@@ -1080,7 +1246,8 @@ defineExpose({
             @open-tag-review="reviewSessionsStore.overlayOpen = true"
             @train-lora="handleTrainLora"
             @create-training-set="handleCreateTrainingSet"
-            @character-sheets="sheetsCharacter = $event"
+            @character-sheets="openSheets({ character: $event })"
+            @item-sheets="openSheets($event)"
             @face-clusters="faceClustersCharacter = $event"
             @images-assigned-to-character="handleImagesAssignedToCharacter"
             @images-moved="handleImagesMoved"
@@ -1183,6 +1350,15 @@ defineExpose({
                 v-else-if="isWorkflowsView"
                 @open-settings="openSettingsDialog"
               />
+              <GuideView
+                v-else-if="isGuideView"
+                ref="guideViewRef"
+              />
+              <StudioView
+                v-else-if="isStudioView"
+                @item-sheets="openSheets($event)"
+                @new-person="(project, done) => sidebarRef?.createCharacter(project, done)"
+              />
               <!-- A training set still being built shows its build, not its
                    grid; created, it is an ordinary set and the grid returns. -->
               <TrainingSetBuild
@@ -1223,6 +1399,8 @@ defineExpose({
                 @update:match-count="gridStore.matchCount = $event"
                 @update:lightbox-open="lightboxOpen = $event"
                 @open-duplicates="handleSelectDuplicates({})"
+                @face-clusters="faceClustersCharacter = $event"
+                @open-set="handleSelectSet({ id: $event.id, label: $event.name })"
                 @open-settings="openSettingsDialog"
                 @open-import="openImportDialog"
                 @local-import="handleLocalImport"
@@ -1265,23 +1443,30 @@ defineExpose({
              stats rail to inspect, so on any route it rides over the rail is
              its Reviews inspector (open reviews, archived receipts, stickers)
              instead. -->
-        <!-- The 2.0 What's changed checklist (#2145) is a second pane on the
-             media rail, beside Details in the band both panes draw, so it
-             sits just ahead of the stats panel. -->
         <ReviewsInspector v-if="reviewSessionsStore.overlayOpen" />
+        <!-- The Studio draws its inspector inside its own lightboxes. -->
+        <template v-else-if="isStudioView || isGuideView"></template>
         <template v-else>
+        <!-- An operation's page has its own too: what its menu lists. -->
         <TemplateInspector
           v-if="isWorkflowsView && workflowTemplatesStore.shown"
         />
+        <OperationInspector
+          v-else-if="isWorkflowsView && workflowOperationsStore.shown"
+        />
         <WorkflowTab v-else-if="isWorkflowsView" />
         <ModelsRail v-else-if="isModelsView" />
-        <WhatsChangedRail v-else-if="whatsChanged.railShown" />
         <StatsSidebar v-else
           v-show="!buildingSet"
           ref="statsSidebarRef"
           :view-name="activeCategoryLabel"
           :pictures="railPictures"
           :covered="lightboxOpen"
+          :detached-picture-id="
+            lightboxWindow.detached && lightboxWindow.live
+              ? lightboxWindow.shownId
+              : null
+          "
           :score-of="(card) => gridContainer?.scoreOf(card) ?? card.score ?? 0"
           @set-score="(card, n) => gridContainer?.setScore(card, n)"
           @toggle-favourite="(ids) => gridContainer?.toggleFavourite(ids)"
@@ -1289,7 +1474,6 @@ defineExpose({
             (id, text) => gridContainer?.updateDescriptionForImage(id, text)
           "
           @lightbox-change="(change) => gridContainer?.handleLightboxChange(change)"
-          @tags-applied="(change) => gridContainer?.handleTagsApplied(change)"
         />
         </template>
         <!-- Lightbox teleports here: it lies over the centre column and
@@ -1343,28 +1527,42 @@ defineExpose({
       :disabled="librarySwitchOverlayOpen"
       @click="shortcutsDialogOpen = true"
     >
-      <Tooltip text="Keyboard shortcuts (F1)" activator="parent" />
-      <v-icon size="18">mdi-keyboard</v-icon><span>F1</span>
+      <Tooltip text="Keyboard shortcuts (?)" activator="parent" />
+      <v-icon size="18">mdi-keyboard</v-icon><span>?</span>
     </button>
     <ShortcutsDialog v-model="shortcutsDialogOpen" />
     <ConfirmDialog />
     <ModelDropFolderDialog />
     <TrainLoraDialog />
+    <LocationAnglesDialog
+      :open="locationDraw.dialogOpen"
+      :location="locationDraw.dialogLocation"
+      @close="closeNewLocation"
+      @sheet="newLocationToSheet"
+      @done="onLocationDrawn"
+    />
     <CharacterSheetsDialog
-      :open="!!sheetsCharacter"
+      :open="sheetsOpen"
+      :kind="sheetsKind"
+      :location-draft="sheetsLocationDraft"
       :character="sheetsCharacter"
-      :return-focus-to="sheetsCharacter?.returnFocusTo ?? null"
-      @close="sheetsCharacter = null"
+      :new-person="sheetsNewPerson"
+      :project-id="sheetsProjectId"
+      :return-focus-to="sheetsReturnFocus"
+      @close="closeSheets"
       @done="onSheetsCut"
+      @people-changed="onSheetsPeopleChanged"
     />
     <FaceClustersDialog
       :open="!!faceClustersCharacter"
       :character="faceClustersCharacter"
       :return-focus-to="faceClustersCharacter?.returnFocusTo ?? null"
+      :seeds="faceClustersCharacter?.seeds ?? null"
       @close="faceClustersCharacter = null"
     />
     <LibrarySwitchOverlay />
-    <WhatsChangedTour v-if="whatsChanged.tourStep" :actions="tourActions" />
+    <GuideWelcome />
+    <GuideWizard v-if="guide.wizard" :open-settings="openSettingsDialog" />
   </v-app>
 </template>
 <style src="./App.css"></style>

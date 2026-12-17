@@ -1,27 +1,37 @@
 import asyncio
+import json
 import tempfile
 import os
+from io import BytesIO
 
 import numpy as np
 import pytest
+from PIL import Image
 from fastapi.testclient import TestClient
 from sqlmodel import select, func
 
 from pixlstash.server import Server
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture
+from pixlstash.db_models.picture_likeness import PictureLikeness
 from pixlstash.db_models.tag import Tag
 from pixlstash.routes.pictures import _likeness_search as _likeness_search_module
+from pixlstash.routes import _helpers as search_helpers
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    SEARCH_UPLOAD_MAX_FILES,
+    SearchUploadLengthMiddleware,
+)
 from pixlstash.scoring.character_likeness import count_pictures_by_character_likeness
 from pixlstash.services import search_query_service
 from pixlstash.tasks import TaskType
 from tests.utils import (
+    API_PREFIX,
+    poll_until_zero,
+    random_png,
     upload_pictures_and_wait,
     wait_for_faces,
-    poll_until_zero,
-    API_PREFIX,
 )
-from tests.test_server import random_images
 
 
 def _wait_for_image_embeddings(server, picture_ids, timeout_s=120):
@@ -51,8 +61,8 @@ def test_likeness_search_basic():
             assert response.status_code == 200
 
             images = [
-                ("file", ("img1.png", random_images[0], "image/png")),
-                ("file", ("img2.png", random_images[1], "image/png")),
+                ("file", ("img1.png", random_png(0), "image/png")),
+                ("file", ("img2.png", random_png(1), "image/png")),
             ]
             import_status = upload_pictures_and_wait(client, images)
             assert import_status["status"] == "completed"
@@ -93,8 +103,8 @@ def test_score_character_likeness_basic():
             character_id = resp.json()["character"]["id"]
 
             files = [
-                ("files", ("a.png", random_images[0], "image/png")),
-                ("files", ("b.png", random_images[1], "image/png")),
+                ("files", ("a.png", random_png(0), "image/png")),
+                ("files", ("b.png", random_png(1), "image/png")),
             ]
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
@@ -149,7 +159,7 @@ def test_score_character_likeness_combine_param():
             # test_score_character_likeness_basic.)
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
-                files=[("files", ("a.png", random_images[0], "image/png"))],
+                files=[("files", ("a.png", random_png(0), "image/png"))],
                 data={"reference_character_id": character_id, "combine": "max"},
             )
             assert resp.status_code != 400, resp.text
@@ -158,7 +168,7 @@ def test_score_character_likeness_combine_param():
             # scoring or inference is attempted.
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
-                files=[("files", ("a.png", random_images[0], "image/png"))],
+                files=[("files", ("a.png", random_png(0), "image/png"))],
                 data={"reference_character_id": character_id, "combine": "bogus"},
             )
             assert resp.status_code == 400, resp.text
@@ -202,7 +212,7 @@ def test_score_character_likeness_requires_auth():
             client = TestClient(server.api)
             resp = client.post(
                 f"{API_PREFIX}/pictures/score_character_likeness",
-                files=[("files", ("a.png", random_images[0], "image/png"))],
+                files=[("files", ("a.png", random_png(0), "image/png"))],
                 data={"reference_character_id": 1},
             )
             assert resp.status_code == 401, resp.text
@@ -250,7 +260,7 @@ def _seed_likeness_stack_scenario(client, server):
         (x_id, ref_id, ids) where ids is a dict of picture ids by key a-e, r.
     """
     images = [
-        ("file", (f"{key}.png", random_images[i], "image/png"))
+        ("file", (f"{key}.png", random_png(i), "image/png"))
         for i, key in enumerate(["a", "b", "c", "d", "e", "r"])
     ]
     import_status = upload_pictures_and_wait(client, images)
@@ -403,8 +413,8 @@ def test_face_search_basic():
             assert response.status_code == 200
 
             images = [
-                ("file", ("img1.png", random_images[0], "image/png")),
-                ("file", ("img2.png", random_images[1], "image/png")),
+                ("file", ("img1.png", random_png(0), "image/png")),
+                ("file", ("img2.png", random_png(1), "image/png")),
             ]
             import_status = upload_pictures_and_wait(client, images)
             assert import_status["status"] == "completed"
@@ -480,7 +490,7 @@ def _seed_character_face_search_scenario(client, server):
     """
     keys = ["ref1", "ref2", "near", "far", "two_faces"]
     images = [
-        ("file", (f"{key}.png", random_images[i], "image/png"))
+        ("file", (f"{key}.png", random_png(i), "image/png"))
         for i, key in enumerate(keys)
     ]
     import_status = upload_pictures_and_wait(client, images)
@@ -628,7 +638,7 @@ def test_face_search_reference_scores_expose_per_reference_agreement():
 
             keys = ["ref_x", "ref_y", "only_x", "both"]
             images = [
-                ("file", (f"{key}.png", random_images[i], "image/png"))
+                ("file", (f"{key}.png", random_png(i), "image/png"))
                 for i, key in enumerate(keys)
             ]
             import_status = upload_pictures_and_wait(client, images)
@@ -915,7 +925,7 @@ def set_env():
             assert resp.status_code == 200
 
             images = [
-                ("file", (f"{key}.png", random_images[i], "image/png"))
+                ("file", (f"{key}.png", random_png(i), "image/png"))
                 for i, key in enumerate(_SET_KEYS)
             ]
             import_status = upload_pictures_and_wait(client, images)
@@ -1139,6 +1149,65 @@ def test_likeness_search_by_set_still_scope_filters_results_for_a_share_token(
     assert ids["far"] not in returned, "out-of-scope picture leaked"
 
 
+def test_likeness_search_by_set_uses_only_the_members_a_project_token_sees(set_env):
+    """A picture taken out of a project stays in the project's sets. For a
+    project token, the centroid, cohesion and signature tags come from the
+    members in the project, so ``m3`` changes nothing the link is told."""
+    client, server, ids, _sets = set_env
+    resp = client.post(f"{API_PREFIX}/projects", json={"name": "Shoot"})
+    assert resp.status_code == 200, resp.text
+    project_id = resp.json()["id"]
+    set_id = _create_set(client, "Shoot picks", [ids[k] for k in ("m1", "m2", "m3")])
+    resp = client.patch(
+        f"{API_PREFIX}/picture_sets/{set_id}", json={"project_ids": [project_id]}
+    )
+    assert resp.status_code == 200, resp.text
+    for key, mode in (("near", "add"), ("m3", "remove")):
+        resp = client.patch(
+            f"{API_PREFIX}/pictures/project",
+            json={"picture_ids": [ids[key]], "project_id": project_id, "mode": mode},
+        )
+        assert resp.status_code == 200, resp.text
+    resp = client.post(
+        f"{API_PREFIX}/users/me/token",
+        json={
+            "description": "project share",
+            "scope": "READ",
+            "resource_type": "project",
+            "resource_id": project_id,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    headers = {"Authorization": f"Bearer {resp.json()['token']}"}
+
+    def near(search_client, headers=None):
+        resp = _likeness_search(
+            search_client,
+            headers,
+            source_set_id=set_id,
+            exclude_set_id=set_id,
+            include_tag_counts=True,
+            top_n=500,
+        )
+        assert resp.status_code == 200, resp.text
+        row = next(r for r in resp.json() if r["picture_id"] == ids["near"])
+        return row["likeness"], row["cohesion"], row["tags_total"]
+
+    # m1 and m2: the centroid leans towards m2, the two agree at 0.9, and
+    # `dog` is on half of them.
+    assert near(TestClient(server.api), headers) == (
+        pytest.approx(0.955, abs=1e-3),
+        pytest.approx(0.9, abs=1e-3),
+        3,
+    )
+    # All three: the centroid is +x and `dog` is on one member of three.
+    assert near(client) == (
+        pytest.approx(0.98, abs=1e-3),
+        pytest.approx(0.78, abs=1e-2),
+        2,
+    )
+
+
 def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     """A set (and a library) spanning a CLIP model change still searches: the
     odd-width member is left out of the centroid and out of the candidates."""
@@ -1153,10 +1222,88 @@ def test_likeness_search_by_set_survives_mixed_embedding_widths(set_env):
     assert ids["odd"] not in returned
 
 
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_character_likeness_answers_a_person_id_that_is_no_number(set_env, person):
+    """A person filter that names no one answers as an unknown id does. A
+    reference that names no one is refused, as "nobody" already was. The
+    filter, and a reference past 64 bits, were a 500."""
+    client, _server, ids, _sets = set_env
+    path = f"{API_PREFIX}/pictures/{ids['m1']}/character_likeness"
+    answers = []
+    for character_id in (person, "987654321"):
+        r = client.get(
+            path, params={"reference_character_id": 1, "character_id": character_id}
+        )
+        assert r.status_code == 200, r.text
+        answers.append(r.json())
+    assert answers[0] == answers[1]
+    batch = f"{API_PREFIX}/pictures/character_likeness/batch"
+    for r in (
+        client.get(path, params={"reference_character_id": person}),
+        client.post(
+            batch, json={"reference_character_id": person, "picture_ids": [ids["m1"]]}
+        ),
+        client.post(
+            batch,
+            json={
+                "reference_character_id": 1,
+                "picture_ids": [ids["m1"]],
+                "character_id": person,
+            },
+        ),
+        client.post(
+            f"{API_PREFIX}/pictures/score_character_likeness",
+            files=[("files", ("a.png", random_png(0), "image/png"))],
+            data={"reference_character_id": person},
+        ),
+    ):
+        assert r.status_code == 422, (r.request.url, r.text)
+
+
+def test_batch_character_likeness_reads_a_zero_padded_person_id(set_env):
+    """Leading zeros name the same person, however many, even past the 4,300
+    digits int() accepts."""
+    client, _server, ids, _sets = set_env
+    answers = []
+    for character_id in ("1", "0" * 5000 + "1"):
+        r = client.post(
+            f"{API_PREFIX}/pictures/character_likeness/batch",
+            json={
+                "reference_character_id": 1,
+                "picture_ids": [ids["m1"]],
+                "character_id": character_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        answers.append(r.json())
+    assert answers[0] == answers[1]
+
+
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_face_and_likeness_search_refuse_a_person_id_that_is_no_number(set_env, person):
+    """Each refuses "nobody" already. Past 64 bits each was a 500."""
+    client, _server, ids, _sets = set_env
+    face = f"{API_PREFIX}/pictures/face-search"
+    likeness = f"{API_PREFIX}/pictures/likeness-search"
+    source = {"source_picture_id": ids["m1"]}
+    for path, params, status in (
+        (face, {**source, "character_id": person}, 400),
+        (face, {**source, "exclude_character_id": person}, 422),
+        (face, {"source_character_id": person}, 422),
+        (likeness, {**source, "character_id": person}, 400),
+    ):
+        r = client.post(path, params=params)
+        assert r.status_code == status, (path, params, r.text)
+
+
 def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
     """``face_cluster=N`` narrows a person's grid to the cluster view's
     "Cluster N", in the view's order (reference first), on both the plain and
-    the likeness-sorted path, and the count agrees."""
+    the likeness-sorted path, and the count and the stats agree."""
     client, server, ids, sets = set_env
     resp = client.post(f"{API_PREFIX}/characters", json={"name": "Ida"})
     assert resp.status_code == 200, resp.text
@@ -1230,10 +1377,14 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert sorted(p["id"] for p in resp.json()["pictures"]) == sorted(
             ids[k] for k in small
         )
-        # Search and the likeness groups read it too: without a person they
-        # refuse it rather than ignore it. (The fixture's embeddings are not
-        # CLIP's, so a text search finds nothing to narrow.)
-        for path, extra in (("search", {"query": "picture"}), ("likeness-groups", {})):
+        # Search, the likeness groups and the stats read it too: without a
+        # person they refuse it rather than ignore it. (The fixture's
+        # embeddings are not CLIP's, so a text search finds nothing to narrow.)
+        for path, extra in (
+            ("search", {"query": "picture"}),
+            ("likeness-groups", {}),
+            ("stats", {}),
+        ):
             resp = client.get(
                 f"{API_PREFIX}/pictures/{path}", params={"face_cluster": 1, **extra}
             )
@@ -1262,6 +1413,25 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             headers=shared,
         )
         assert resp.status_code == 403, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida},
+            headers=shared,
+        )
+        assert resp.status_code == 200, resp.text
+        resp = anon.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 1},
+            headers=shared,
+        )
+        assert resp.status_code == 403, resp.text
+        # Cached before the swap below, after which Cluster 2 is other pictures.
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(small)
 
         # Picking the small cluster as the reference moves it to Cluster 1.
         resp = client.put(
@@ -1272,7 +1442,7 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         assert view_clusters()[0] == listed(face_cluster=1)
         assert listed(face_cluster=1) == sorted(ids[k] for k in small)
 
-        # The likeness sort reads no ``id`` list; it narrows all the same.
+        # The likeness sort narrows to the cluster too.
         likeness = {
             "sort": "CHARACTER_LIKENESS",
             "reference_character_id": ida,
@@ -1285,6 +1455,12 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["count"] == len(big)
+        resp = client.get(
+            f"{API_PREFIX}/pictures/stats",
+            params={"character_id": ida, "face_cluster": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["total"] == len(big)
 
         # A cluster belongs to one person.
         resp = client.get(f"{API_PREFIX}/pictures", params={"face_cluster": 1})
@@ -1297,6 +1473,60 @@ def test_face_cluster_filter_lists_the_cluster_views_clusters(set_env):
             session.commit()
 
         server.vault.db.run_task(_drop)
+
+
+def test_likeness_groups_in_the_scrapheap_group_only_the_heap():
+    """``only_deleted=true`` (what the Scrapheap view sends) or ``1`` groups
+    the heap's pictures; without it the groups are the live library's.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with open(server_config_path, "w") as f:
+            json.dump({"port": 8000, "disable_background_workers": True}, f)
+        with Server(server_config_path=server_config_path) as server:
+            client = TestClient(server.api)
+            resp = client.post(
+                "/login", json={"username": "testuser", "password": "testpassword"}
+            )
+            assert resp.status_code == 200
+
+            def seed(session):
+                ids = {}
+                for key, deleted in (
+                    ("live", False),
+                    ("live_b", False),
+                    ("gone", True),
+                    ("gone_b", True),
+                ):
+                    pic = Picture(
+                        file_path=f"{key}.png", width=64, height=64, deleted=deleted
+                    )
+                    session.add(pic)
+                    session.flush()
+                    ids[key] = pic.id
+                for x, y in (("live", "live_b"), ("gone", "gone_b")):
+                    a, b = sorted((ids[x], ids[y]))
+                    session.add(
+                        PictureLikeness(
+                            picture_id_a=a, picture_id_b=b, likeness=0.95, metric="test"
+                        )
+                    )
+                session.commit()
+                return ids
+
+            ids = server.vault.db.run_task(seed)
+
+            def grouped(**params):
+                resp = client.get(
+                    f"{API_PREFIX}/pictures/likeness-groups",
+                    params={"threshold": 0.9, **params},
+                )
+                assert resp.status_code == 200, resp.text
+                return sorted(row["id"] for row in resp.json())
+
+            assert grouped(only_deleted="true") == sorted((ids["gone"], ids["gone_b"]))
+            assert grouped(only_deleted="1") == sorted((ids["gone"], ids["gone_b"]))
+            assert grouped() == sorted((ids["live"], ids["live_b"]))
 
 
 def _on_event_loop() -> bool:
@@ -1336,7 +1566,7 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     resp = client.post(
         f"{API_PREFIX}/pictures/likeness-search",
         params={"top_n": 500},
-        files=[("files", ("query.png", random_images[0], "image/png"))],
+        files=[("files", ("query.png", random_png(0), "image/png"))],
     )
 
     assert resp.status_code == 200, resp.text
@@ -1346,3 +1576,166 @@ def test_likeness_search_runs_off_the_event_loop(set_env, monkeypatch):
     rows = resp.json()
     assert rows[0]["picture_id"] == ids["m1"], rows[:3]
     assert rows[0]["likeness"] == pytest.approx(1.0, abs=1e-3), rows[0]
+
+
+# ---------------------------------------------------------------------------
+# Upload caps on the READ-reachable similarity routes (DC-1)
+# ---------------------------------------------------------------------------
+
+_CAPPED_SEARCH_PATHS = (
+    "/pictures/face-search",
+    "/pictures/likeness-search",
+    "/characters/likeness-search",
+)
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_count_is_capped(set_env, path):
+    """More files than the cap is refused before any file is read, and a single
+    file under the cap still gets past the cap (over-blocking is a regression)."""
+    client, _server, _ids, _sets = set_env
+    too_many = [
+        ("files", (f"q{i}.png", b"x", "image/png"))
+        for i in range(SEARCH_UPLOAD_MAX_FILES + 1)
+    ]
+    resp = client.post(f"{API_PREFIX}{path}", files=too_many)
+    assert resp.status_code == 413, resp.text
+
+    resp = client.post(
+        f"{API_PREFIX}{path}", files=[("files", ("q.png", b"x", "image/png"))]
+    )
+    assert resp.status_code != 413, resp.text
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_bytes_are_capped(set_env, path):
+    """One byte past the per-file cap is refused; a file of exactly the cap is
+    read and then fails on decoding (a 400), not on size."""
+    client, _server, _ids, _sets = set_env
+    over = b"x" * (SEARCH_UPLOAD_MAX_BYTES + 1)
+    resp = client.post(
+        f"{API_PREFIX}{path}", files=[("files", ("big.png", over, "image/png"))]
+    )
+    assert resp.status_code == 413, resp.text
+
+    at_cap = b"x" * SEARCH_UPLOAD_MAX_BYTES
+    resp = client.post(
+        f"{API_PREFIX}{path}", files=[("files", ("cap.png", at_cap, "image/png"))]
+    )
+    assert resp.status_code != 413, resp.text
+
+
+def _png(width: int, height: int) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (width, height), (120, 80, 40)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_image_pixel_cap_is_checked_before_decode(set_env, path, monkeypatch):
+    """N3. An image over the per-image pixel cap is refused on its header size,
+    so a small file that inflates to a huge bitmap is never decoded. Tested with a
+    lowered cap so the image stays small."""
+    client, _server, _ids, _sets = set_env
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_PIXELS", 10_000)
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        files=[("files", ("wide.png", _png(200, 200), "image/png"))],
+    )
+    assert resp.status_code == 413, resp.text
+    assert "too large in pixels" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_pixel_budget_is_per_request(set_env, path, monkeypatch):
+    """N3. Images within the per-image cap are still refused once their running
+    total exceeds the per-request budget; two that fit the budget still pass."""
+    client, _server, _ids, _sets = set_env
+    monkeypatch.setattr(search_helpers, "SEARCH_UPLOAD_MAX_TOTAL_PIXELS", 50_000)
+    small = _png(150, 150)  # 22,500 px each
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        files=[
+            ("files", ("a.png", small, "image/png")),
+            ("files", ("b.png", small, "image/png")),
+        ],
+    )
+    assert resp.status_code != 413, resp.text
+    resp = client.post(
+        f"{API_PREFIX}{path}",
+        files=[("files", (f"{i}.png", small, "image/png")) for i in range(3)],
+    )
+    assert resp.status_code == 413, resp.text
+
+
+def _run_upload_middleware(path: str, headers: list, method: str = "POST"):
+    """Drive the Content-Length gate on a fake ASGI scope; return (reached_app, sent)."""
+    reached = []
+    sent = []
+
+    async def app(scope, receive, send):
+        reached.append(True)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": method, "path": path, "headers": headers}
+    asyncio.run(SearchUploadLengthMiddleware(app)(scope, receive, send))
+    return bool(reached), sent
+
+
+def _status(sent):
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_refuses_missing_or_oversize_content_length(path):
+    """N3. A search upload must declare a length, and the declared length must fit
+    the count and per-file caps, before the multipart body is parsed. Refused
+    requests never reach the app."""
+    full = f"/api/v1{path}"
+    reached, sent = _run_upload_middleware(full, [])
+    assert not reached and _status(sent) == 411
+    limit = SEARCH_UPLOAD_MAX_FILES * SEARCH_UPLOAD_MAX_BYTES
+    reached, sent = _run_upload_middleware(
+        full, [(b"content-length", str(limit + 10_000_000).encode())]
+    )
+    assert not reached and _status(sent) == 413
+    reached, sent = _run_upload_middleware(full, [(b"content-length", b"abc")])
+    assert not reached and _status(sent) == 400
+    reached, sent = _run_upload_middleware(
+        full, [(b"content-length", str(limit // 2).encode())]
+    )
+    assert reached and not sent
+
+
+@pytest.mark.parametrize("path", _CAPPED_SEARCH_PATHS)
+def test_search_upload_refuses_a_transfer_encoding(path):
+    """A chunked body is framed by its chunks, not by a Content-Length sent
+    beside it, so that length bounds nothing. httptools refuses the pair, but
+    h11 hands both headers to the app."""
+    full = f"/api/v1{path}"
+    length = (b"content-length", b"10")
+    reached, sent = _run_upload_middleware(
+        full, [length, (b"transfer-encoding", b"chunked")]
+    )
+    assert not reached and _status(sent) == 411
+    reached, sent = _run_upload_middleware(full, [length])
+    assert reached and not sent
+
+
+def test_search_upload_length_gate_leaves_other_routes_alone():
+    """N3. Imports and every other route stream large bodies on purpose, so the
+    length gate must not touch them, even without a declared length."""
+    reached, sent = _run_upload_middleware("/api/v1/pictures/import", [])
+    assert reached and not sent
+
+
+def test_search_upload_gate_ignores_a_trailing_slash():
+    """Hardening. A trailing slash must not step round the length gate if routing
+    stops redirecting it."""
+    reached, sent = _run_upload_middleware("/api/v1/pictures/face-search/", [])
+    assert not reached and _status(sent) == 411

@@ -1,4 +1,4 @@
-"""Tests for the Stacks API: create, read, reorder, and auto-delete on last removal."""
+"""Tests for the Stacks API: create, read, reorder, auto-delete, and what it announces."""
 
 import gc
 import json
@@ -10,6 +10,7 @@ from sqlmodel import select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models import Picture, PictureStack
+from pixlstash.event_types import EventType
 from pixlstash.server import Server
 from tests.utils import upload_pictures_and_wait
 
@@ -345,6 +346,236 @@ def test_reorder_needs_only_the_live_members_of_a_stack_with_a_scrapheaped_one()
             f"/stacks/{stack_id}/order", json={"picture_ids": [ids[0], ids[2]]}
         )
         assert resp.status_code == 400
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_reading_a_stack_names_only_its_live_members():
+    """A stack read counts what ``/stacks/{id}/pictures`` lists.
+
+    Skin detail scrapheaps each earlier result and keeps it in the stack. The
+    lightbox reads the stack's count from ``picture_ids`` and hid its stack
+    arrows while that count disagreed with the members it could show.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        stack_id, ids = _make_stack_directly(server, 3, deleted_positions={1})
+        live = [ids[0], ids[2]]
+
+        resp = client.get(f"/stacks/{stack_id}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == live
+
+        resp = client.get(f"/pictures/{ids[0]}/stack")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == live
+
+        resp = client.get(f"/stacks/{stack_id}/pictures")
+        assert [row["id"] for row in resp.json()] == live
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _insert_loose(server, kinds):
+    """Insert unstacked pictures, one per entry of *kinds* (``"video"``/``"still"``)."""
+
+    def insert(session):
+        ids = []
+        for i, kind in enumerate(kinds):
+            picture = Picture(
+                file_path=f"/vault/loose_{i}.{'mp4' if kind == 'video' else 'jpg'}",
+                format="mp4" if kind == "video" else "jpeg",
+                width=100,
+                height=100,
+                size_bytes=100,
+                is_video=kind == "video",
+            )
+            session.add(picture)
+            session.flush()
+            ids.append(int(picture.id))
+        session.commit()
+        return ids
+
+    return server.vault.db.run_task(insert, priority=DBPriority.IMMEDIATE)
+
+
+def test_a_still_leads_a_stack_it_shares_with_a_video():
+    """A camera's photo and its clip of the same moment: the photo is the face.
+
+    Without the rule the lower id leads a new stack, and the clip is imported
+    first here, so every assertion on position 0 fails with it removed.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        clip, photo, clip_b, photo_b, late_photo, clip_c, photo_c = _insert_loose(
+            server, ["video", "still", "video", "still", "still", "video", "still"]
+        )
+
+        # A new stack, whatever order the request names them in.
+        resp = client.post("/stacks", json={"picture_ids": [clip, photo]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == [photo, clip]
+
+        # A still joining a clip-only stack takes the lead.
+        resp = client.post("/stacks", json={"picture_ids": [clip_b]})
+        assert resp.status_code == 200, resp.text
+        stack_b = resp.json()["id"]
+        resp = client.post(
+            f"/stacks/{stack_b}/members", json={"picture_ids": [photo_b]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"] == [photo_b, clip_b]
+
+        # A clip put in front of a still by hand keeps its place on both routes.
+        resp = client.patch(f"/stacks/{stack_b}/members/{clip_b}", json={"position": 0})
+        assert resp.status_code == 200, resp.text
+        resp = client.post(
+            f"/stacks/{stack_b}/members", json={"picture_ids": [late_photo]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"][0] == clip_b
+        resp = client.post("/stacks", json={"picture_ids": [clip_b, clip_c, photo_c]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["picture_ids"][0] == clip_b
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def _capture_stack_events(server) -> list[dict]:
+    """Record the payload of every stack-membership announcement, in order."""
+    emitted: list[dict] = []
+    original = server.vault.notify
+
+    def record(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and "stack_id" in (data.get("fields") or [])
+        ):
+            emitted.append(data)
+        return original(event_type, data)
+
+    server.vault.notify = record
+    return emitted
+
+
+def test_stacking_names_the_pictures_whose_set_tabs_may_change():
+    """Stacking gives every member the union of the stack's sets, so the
+    routes that stack name the members for a ``set_ids`` re-read (#3701)."""
+    temp_dir, client, server = _setup_direct()
+    try:
+        emitted: list[dict] = []
+        original = server.vault.notify
+
+        def record(event_type, data=None):
+            if (
+                event_type == EventType.CHANGED_PICTURES
+                and isinstance(data, dict)
+                and data.get("fields") == ["set_ids"]
+            ):
+                emitted.append(data)
+            return original(event_type, data)
+
+        server.vault.notify = record
+        a, b, c = _insert_loose(server, ["still"] * 3)
+
+        resp = client.post(
+            "/stacks", json={"picture_ids": [a, b]}, headers={"X-Client-Id": "tab-1"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert [e["picture_ids"] for e in emitted] == [sorted([a, b])]
+        assert emitted[0]["origin_client_id"] == "tab-1"
+        emitted.clear()
+
+        resp = client.post(
+            f"/stacks/{resp.json()['id']}/members", json={"picture_ids": [c]}
+        )
+        assert resp.status_code == 200, resp.text
+        assert [e["picture_ids"] for e in emitted] == [sorted([a, b, c])]
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_the_stacks_routes_announce_every_picture_whose_stack_changed():
+    """Other tabs learn about a stack change, for the whole affected stack.
+
+    A merge moves every member of the stacks merged in, and a removal
+    renumbers or unstacks every member, Scrapheap ones included. Announcing
+    only the ids the request named would leave those cards stale in another
+    tab. One server for the whole contract: a stand-up is the expensive part.
+    """
+    temp_dir, client, server = _setup_direct()
+    try:
+        emitted = _capture_stack_events(server)
+        a, b, c, d, e = _insert_loose(server, ["still"] * 5)
+
+        # Create from loose pictures. No X-Client-Id: the envelope says so.
+        resp = client.post("/stacks", json={"picture_ids": [a, b]})
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b])
+        assert emitted[0]["fields"] == ["stack_count", "stack_id"]
+        assert emitted[0]["change_kind"] == "updated"
+        assert emitted[0]["source"] == "external"
+        assert emitted[0]["origin_client_id"] is None
+        emitted.clear()
+
+        # Append through POST /stacks, from a tab: the origin is echoed, and
+        # the existing member is named too because its badge count changed.
+        resp = client.post(
+            "/stacks",
+            json={"picture_ids": [a, c]},
+            headers={"X-Client-Id": "tab-1"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c])
+        assert emitted[0]["source"] == "ui"
+        assert emitted[0]["origin_client_id"] == "tab-1"
+        emitted.clear()
+
+        # Add members through POST /stacks/{id}/members.
+        stack_abc = resp.json()["id"]
+        resp = client.post(f"/stacks/{stack_abc}/members", json={"picture_ids": [d]})
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c, d])
+        emitted.clear()
+
+        # A merge names every member of both stacks, the Scrapheap one too,
+        # not just the two pictures the request named.
+        _other, other_ids = _make_stack_directly(server, 3, deleted_positions={2})
+        resp = client.post("/stacks", json={"picture_ids": [a, other_ids[0]]})
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c, d, *other_ids])
+        emitted.clear()
+
+        # Remove one member, plus a loose picture that is in no stack: the
+        # loose one changes nothing, so only the stack's rows are named.
+        merged = resp.json()["id"]
+        resp = _delete_members(client, merged, [b, e])
+        assert resp.status_code == 200, resp.text
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted([a, b, c, d, *other_ids])
+        emitted.clear()
+
+        # Dissolve: the set is read before the change, so the members the
+        # dissolve unstacks are still named.
+        stack_id, pair = _make_stack_directly(server, 2)
+        resp = _delete_members(client, stack_id, pair)
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("stack_id") is None
+        assert len(emitted) == 1, emitted
+        assert emitted[0]["picture_ids"] == sorted(pair)
     finally:
         server.close()
         temp_dir.cleanup()

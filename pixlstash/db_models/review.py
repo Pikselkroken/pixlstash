@@ -2,10 +2,11 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import sqlalchemy as sa
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class Review(SQLModel, table=True):
+class Review(LibraryScoped, table=True):
     """A review session: one tag + an optional frozen scope + one queue (a scan's
     results, or a supplied picture list - see ``source``).
 

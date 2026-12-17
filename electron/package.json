@@ -2,7 +2,7 @@
   "name": "pixlstash-desktop",
   "productName": "PixlStash",
   "desktopName": "pixlstash.desktop",
-  "version": "2.0.4",
+  "version": "2.1.0-rc.2",
   "description": "PixlStash desktop app: a native window around the local PixlStash server, with downloadable, hardware-matched compute backends.",
   "author": {
     "name": "Gaute Lindkvist",
@@ -35,7 +35,9 @@
   },
   "overrides": {
     "brace-expansion@5": "^5.0.8",
-    "fast-uri": "^3.1.7"
+    "fast-uri": "^3.1.7",
+    "minimatch@>=7 <11.0.8": "^11.0.10",
+    "tar": "^8.0.2"
   },
   "build": {
     "appId": "dev.pixlstash.desktop",
@@ -58,6 +60,10 @@
       {
         "from": "resources/runtime.json",
         "to": "runtime.json"
+      },
+      {
+        "from": "resources/ffmpeg",
+        "to": "ffmpeg"
       }
     ],
     "win": {

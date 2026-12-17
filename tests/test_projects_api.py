@@ -3,7 +3,9 @@
 import gc
 import json
 import os
+import re
 import tempfile
+import tracemalloc
 import zipfile
 from io import BytesIO
 
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from pixlstash.db_models.project import ProjectAttachment
 from pixlstash.server import Server
-from tests.utils import upload_pictures_and_wait
+from tests.utils import API_PREFIX, upload_pictures_and_wait
 
 PICTURES_DIR = os.path.join(os.path.dirname(__file__), "..", "pictures")
 
@@ -176,6 +178,77 @@ def test_project_export_is_valid_zip():
         with zipfile.ZipFile(buf) as zf:
             names = zf.namelist()
         assert any("project.json" in n for n in names)
+
+        # Header values are Latin-1: a name outside it is sent percent-encoded.
+        other = client.post("/projects", json={"name": "写真"}).json()["id"]
+        resp = client.get(f"/projects/{other}/export")
+        assert resp.status_code == 200
+        assert resp.headers["content-disposition"] == (
+            "attachment; filename*=utf-8''%E5%86%99%E7%9C%9F.zip"
+        )
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_member_names_stay_inside_the_archive_root():
+    """Project and attachment names become member paths, and whoever extracts
+    the archive resolves `..` in them, so each must be one plain component."""
+    temp_dir, client, server = _setup()
+    try:
+        project_id = client.post("/projects", json={"name": ".."}).json()["id"]
+        _attach(client, project_id, "../../../evil.txt")
+        _attach(client, project_id, "..\\..\\..\\win.txt")
+        _attach(client, project_id, "CON.txt")
+        _attach(client, project_id, "Report (final).pdf")
+
+        resp = client.get(f"/projects/{project_id}/export")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            names = zf.namelist()
+        for name in names:
+            parts = re.split(r"[/\\]", name)
+            assert not {"", ".", ".."} & set(parts), names
+        assert {n.split("/")[0] for n in names} == {"unnamed"}, names
+        assert {n.split("/attachments/")[1] for n in names if "/attachments/" in n} == {
+            "evil.txt",
+            "win.txt",
+            "CON_.txt",
+            "Report (final).pdf",
+        }
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_project_export_does_not_hold_the_archive_in_memory():
+    """The archive holds every picture the project reaches, so it is built on
+    disk: memory stays far below its size. It is sent in blocks, not lines."""
+    temp_dir, client, server = _setup()
+    try:
+        resp = client.post("/projects", json={"name": "LargeExport"})
+        project_id = resp.json()["id"]
+        size = 4 << 20
+        _attach(client, project_id, "noise.bin", os.urandom(size))
+
+        received = chunks = 0
+        tracemalloc.start()
+        try:
+            # The suite's TestClient adds API_PREFIX to get/post/..., not to stream.
+            url = f"{API_PREFIX}/projects/{project_id}/export"
+            with client.stream("GET", url) as resp:
+                assert resp.status_code == 200
+                for chunk in resp.iter_raw():
+                    received += len(chunk)
+                    chunks += 1
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert received > size
+        assert peak < size // 2, f"{peak} bytes allocated for a {received}-byte zip"
+        assert received / chunks >= 16 * 1024, f"{chunks} chunks for {received} bytes"
     finally:
         server.close()
         temp_dir.cleanup()
@@ -282,9 +355,9 @@ def test_project_attachment_upload_list_delete():
         gc.collect()
 
 
-def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
-    """A new project takes the deleted one's id (ids are reused) and uploads
-    before the delete's file cleanup runs: its file stays."""
+def test_deleting_a_project_keeps_the_files_of_a_project_created_meanwhile():
+    """A new project is created and uploads before the delete's file cleanup
+    runs: it gets a fresh id (ids are never reused, #2909) and its file stays."""
     temp_dir, client, server = _setup()
     try:
         old_id = client.post("/projects", json={"name": "Old"}).json()["id"]
@@ -305,7 +378,7 @@ def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
         finally:
             del server.vault.db.run_task
         ((new_id, att_id),) = reused
-        assert new_id == old_id, "the id was not reused"
+        assert new_id != old_id, "a deleted project's id was reused"
         resp = client.get(f"/projects/{new_id}/attachments/{att_id}")
         assert resp.status_code == 200
         assert resp.content == b"new"
@@ -317,10 +390,10 @@ def test_deleting_a_project_keeps_the_files_of_a_project_reusing_its_id():
         gc.collect()
 
 
-@pytest.mark.parametrize("replaced", [False, True], ids=["deleted", "id-reused"])
+@pytest.mark.parametrize("replaced", [False, True], ids=["deleted", "replaced"])
 def test_an_attachment_whose_project_is_deleted_mid_upload_leaves_no_file(replaced):
     """The project is deleted after the file is written and before its row is
-    inserted, and with *replaced* a new project takes its id meanwhile. The
+    inserted, and with *replaced* a new project is created meanwhile. The
     upload is refused, filed under neither, and its written file goes."""
     temp_dir, client, server = _setup()
     try:
@@ -349,8 +422,9 @@ def test_an_attachment_whose_project_is_deleted_mid_upload_leaves_no_file(replac
             del server.vault.db.run_task
         assert resp.status_code == 404, resp.text
         if replaced:
-            assert replacement == [project_id], "the id was not reused"
-            listed = client.get(f"/projects/{project_id}/attachments")
+            (new_id,) = replacement
+            assert new_id != project_id, "a deleted project's id was reused"
+            listed = client.get(f"/projects/{new_id}/attachments")
             assert listed.status_code == 200
             assert listed.json() == []
         assert not os.path.exists(att_dir) or os.listdir(att_dir) == []

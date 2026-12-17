@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class TagHealth(SQLModel, table=True):
+class TagHealth(LibraryScoped, table=True):
     """Cached per-tag health signals for the tag health board (landing view).
 
     One row per tag, rebuilt on demand by

@@ -1,9 +1,9 @@
 import { test, expect } from '../fixtures/test.js'
 
 // The lightbox filmstrip is a band under the picture that scrolls natively and
-// on its own: the wheel never changes the picture, a click never moves the
-// strip, and the strip only follows the picture on screen when that would
-// leave view. Read-only.
+// on its own: the wheel and a mouse drag never change the picture, a click
+// never moves the strip, and the strip only follows the picture on screen
+// when that would leave view. Read-only.
 
 /** Where the highlighted thumb sits in the strip's viewport, in px. */
 function activePlacement(page) {
@@ -89,5 +89,32 @@ test.describe('lightbox filmstrip', () => {
     // up 40px off; that drift failed only on CI's slower runners.
     await page.waitForTimeout(750)
     expect((await activePlacement(page))?.centreOffset ?? Infinity).toBeLessThan(2)
+  })
+
+  test('pans with a mouse drag, which opens no picture', async ({ page, lightbox }) => {
+    await lightbox.openFromGrid()
+    const viewport = page.locator('.filmstrip-viewport')
+    await expect(page.locator('.filmstrip-thumb--active')).toBeVisible()
+    const scrollLeft = () => viewport.evaluate((el) => el.scrollLeft)
+    const shown = await lightbox.mainImage.getAttribute('src')
+    const before = await scrollLeft()
+
+    // Dragged leftwards across the thumbs, the strip follows the hand.
+    const start = await thumbAt(page, 0.7)
+    expect(start).not.toBeNull()
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    await page.mouse.move(start.x - 100, start.y, { steps: 5 })
+    await page.mouse.move(start.x - 200, start.y, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(scrollLeft).toBe(before + 200)
+    await page.waitForTimeout(300)
+    expect(await lightbox.mainImage.getAttribute('src')).toBe(shown)
+
+    // The next plain click is a click again.
+    const target = await thumbAt(page, 0.5)
+    expect(target).not.toBeNull()
+    await page.mouse.click(target.x, target.y)
+    await expect.poll(() => lightbox.mainImage.getAttribute('src')).not.toBe(shown)
   })
 })

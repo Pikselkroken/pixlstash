@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import threading
 from dataclasses import asdict
 from typing import Optional
@@ -21,7 +22,7 @@ import numpy as np
 # startup and every single test pay that cost before doing any work.
 
 from pixlstash.utils.accelerator import is_device_error, supports_fp16
-from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK
+from pixlstash.utils.model_utils import MODEL_CONSTRUCTION_LOCK, locked_ml_import
 from pixlstash.utils.vram_utils import empty_device_cache, is_vram_oom
 
 logger = logging.getLogger(__name__)
@@ -39,13 +40,14 @@ def _unloaded_first_resize():
     image size. ``tests/test_image_embedding_worker.py`` holds it to the
     transform a real load returns.
     """
-    import open_clip
-    from open_clip.pretrained import get_pretrained_cfg
-    from open_clip.transform import (
-        PreprocessCfg,
-        image_transform_v2,
-        merge_preprocess_dict,
-    )
+    with locked_ml_import():
+        import open_clip
+        from open_clip.pretrained import get_pretrained_cfg
+        from open_clip.transform import (
+            PreprocessCfg,
+            image_transform_v2,
+            merge_preprocess_dict,
+        )
 
     cfg = merge_preprocess_dict(
         asdict(PreprocessCfg()),
@@ -55,6 +57,53 @@ def _unloaded_first_resize():
         "image_size"
     ]
     return image_transform_v2(PreprocessCfg(**cfg), is_train=False).transforms[0]
+
+
+# The commit of laion/CLIP-ViT-B-32-laion2B-s34B-b79K, the repo of
+# CLIP_MODEL_WEIGHTS, the weights are taken from, so a move of its `main` to
+# new weights cannot change the embeddings a fresh install computes (`main`
+# has been here since 2025-01-22). A new tag needs a new pin.
+CLIP_HF_REVISION = "1a25a446712ba5ee05982a381eed697ef9b435cf"
+
+# The names open_clip downloads a checkpoint under when the tag names no file,
+# in the order it tries them.
+_HF_WEIGHT_FILES = ("open_clip_model.safetensors", "open_clip_pytorch_model.bin")
+
+
+def _pinned_weights(hf_hub: str) -> str:
+    """The tag's checkpoint at :data:`CLIP_HF_REVISION`, downloaded if not cached.
+
+    Looked up with ``local_files_only=True`` first: given the tag, open_clip
+    asks the hub for the checkpoint's metadata on every load, cached or not,
+    and its own download takes no revision.
+
+    Args:
+        hf_hub: The tag's ``hf_hub`` entry: ``"org/repo/"``, or
+            ``"org/repo/file"`` for a tag that names its checkpoint.
+    """
+    from huggingface_hub import hf_hub_download
+
+    # Split as open_clip's download_pretrained does.
+    repo_id, named = os.path.split(hf_hub)
+    filenames = (named,) if named else _HF_WEIGHT_FILES
+    for filename in filenames:
+        try:
+            return hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                revision=CLIP_HF_REVISION,
+                local_files_only=True,
+            )
+        except OSError as exc:
+            # A miss, as from_pretrained_local_first reads one.
+            logger.debug("CLIP weights %s/%s not cached: %s", repo_id, filename, exc)
+            continue
+    logger.info(
+        "Downloading the CLIP weights (%s) for the first time...", CLIP_MODEL_WEIGHTS
+    )
+    return hf_hub_download(
+        repo_id=repo_id, filename=filenames[0], revision=CLIP_HF_REVISION
+    )
 
 
 class ClipService:
@@ -101,12 +150,18 @@ class ClipService:
             self._tokenizer = None
 
     def _load(self) -> None:
-        import open_clip
-
-        # Built under the process-wide lock; see MODEL_CONSTRUCTION_LOCK.
+        # Imported and built under the process-wide lock; see
+        # MODEL_CONSTRUCTION_LOCK.
         with MODEL_CONSTRUCTION_LOCK:
+            import open_clip
+
+            tag = open_clip.get_pretrained_cfg(CLIP_MODEL_NAME, CLIP_MODEL_WEIGHTS)
+            # Given a path, open_clip takes nothing from the tag; this tag's
+            # preprocessing is open_clip's default, so both loads match
+            # (tests/test_image_embedding_worker.py holds them equal).
+            pretrained = _pinned_weights(tag["hf_hub"])
             model, _, preprocess = open_clip.create_model_and_transforms(
-                CLIP_MODEL_NAME, pretrained=CLIP_MODEL_WEIGHTS
+                CLIP_MODEL_NAME, pretrained=pretrained
             )
         model = model.to(self._device)
         if supports_fp16(self._device):

@@ -244,6 +244,7 @@ const emit = defineEmits([
   "export",
   "duplicate",
   "inpaint-copy",
+  "outpaint-copy",
   "use-set",
   "download-missing",
   "delete",
@@ -642,6 +643,7 @@ const NOT_CONVERTIBLE = {
   outpaint: "This workflow already works on part of a picture",
   video: "A video workflow cannot be converted to inpainting",
   upscale: "An upscale workflow has no sampler to inpaint with",
+  detailer: "This workflow already works on a selection",
 };
 const inpaintRefusal = computed(() =>
   single.value && Object.hasOwn(NOT_CONVERTIBLE, cards.value[0]?.type ?? "")
@@ -653,6 +655,26 @@ const inpaintTitle = computed(() =>
     ? "Select one workflow to convert it to inpainting"
     : (inpaintRefusal.value ??
       "Make a new manual workflow from this one that redraws only a selection"),
+);
+
+/** *Convert to Outpainting workflow*: the same gate, worded for outpainting. */
+const NOT_OUTPAINTABLE = {
+  inpaint: "This workflow already inpaints",
+  outpaint: "This workflow already outpaints",
+  video: "A video workflow cannot be converted to outpainting",
+  upscale: "An upscale workflow has no sampler to outpaint with",
+  detailer: "A face detailer redraws a face, so it cannot outpaint",
+};
+const outpaintRefusal = computed(() =>
+  single.value && Object.hasOwn(NOT_OUTPAINTABLE, cards.value[0]?.type ?? "")
+    ? NOT_OUTPAINTABLE[cards.value[0].type]
+    : undefined,
+);
+const outpaintTitle = computed(() =>
+  !single.value
+    ? "Select one workflow to convert it to outpainting"
+    : (outpaintRefusal.value ??
+      "Make a new manual workflow that extends the picture past its edges: on Qwen Image 2.1 or FLUX.2 Klein for one of theirs, on FLUX.1 Fill with this one's prompt for any other"),
 );
 
 /**
@@ -1044,6 +1066,11 @@ const VerbMenu = () => {
         verb: "inpaint-copy",
         disabled: !single.value || Boolean(inpaintRefusal.value),
         title: inpaintTitle.value,
+      }),
+      item("mdi-arrow-expand-all", "Convert to Outpainting workflow", {
+        verb: "outpaint-copy",
+        disabled: !single.value || Boolean(outpaintRefusal.value),
+        title: outpaintTitle.value,
       }),
       sep(),
       item("mdi-delete-outline", "Delete…", {

@@ -266,8 +266,9 @@ describe("Toolbar - the shell band's one box recipe", () => {
   // rendered 41px next to the grid's exact 36px once the 32px app-wide tail
   // buttons landed, and the shelf bar shipped at `--bar-height` (48px), which
   // stepped the whole content area 12px on every switch to /models.
-  // (Tokenising the shipped 36px is a recorded lead-designer follow-up;
-  // until then this test is the shared source of truth.)
+  // The band is `--toolbar-height` (36px at Medium), a rem token so it
+  // follows the Font size setting with the bar buttons inside it; a bar that
+  // spelled 36px would step against the sidebar's slot at Small or Large.
   it("every view bar declares the identical height-determining recipe", async () => {
     const { readFileSync } = await import("node:fs");
     // Vitest serves modules from a virtual scheme, so the SFC sources are
@@ -313,7 +314,7 @@ describe("Toolbar - the shell band's one box recipe", () => {
     );
 
     for (const block of [grid, dq, shelf, insights, workflows, moves]) {
-      expect(block).toContain("height: 36px");
+      expect(block).toContain("height: var(--toolbar-height)");
       expect(block).toContain("box-sizing: border-box");
       // min-height + vertical padding is exactly the recipe that drifted.
       expect(block).not.toContain("min-height");

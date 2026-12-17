@@ -288,8 +288,9 @@ class DeclaredEntry:
 
 # Mirrors `pixlstash_tagger.PIXLSTASH_TAGGER_FILENAME` /
 # `..._META_FILENAME` / `..._CONFIG_FILENAME` / `..._LICENSE_FILENAME`,
-# `wd14.WD14_CSV_FILE`, and
-# `ImageEmbeddingTask.AESTHETIC_MODELS`. Pinned by tests/test_builtin_models.py.
+# `wd14.WD14_CSV_FILE`, `anime_face_detector.ANIME_FACE_FILENAME`,
+# `ImageEmbeddingTask.AESTHETIC_MODELS` and `face_parser.PARSER_FILENAME`.
+# Pinned by tests/test_builtin_models.py.
 BUILTIN_ENGINES: tuple[BuiltinEngine, ...] = (
     BuiltinEngine(
         key="pixlstash-anomaly-tagger",
@@ -316,6 +317,14 @@ BUILTIN_ENGINES: tuple[BuiltinEngine, ...] = (
         ),
     ),
     BuiltinEngine(
+        key="anime-face-detector-v1.4-n",
+        display_name="Drawn-face detector (deepghs YOLOv8n)",
+        role="face",
+        relpath=os.path.join(
+            "deepghs_anime_face_detection", "face_detect_v1.4_n", "model.onnx"
+        ),
+    ),
+    BuiltinEngine(
         key="aesthetic-vit-b-32",
         display_name="Aesthetic scorer (ViT-B/32)",
         role="scorer",
@@ -326,6 +335,12 @@ BUILTIN_ENGINES: tuple[BuiltinEngine, ...] = (
         display_name="Aesthetic scorer (ViT-L/14)",
         role="scorer",
         relpath="sac+logos+ava1-l14-linearMSE.pth",
+    ),
+    BuiltinEngine(
+        key="face-parser-bisenet",
+        display_name="Face parser (BiSeNet), finds the hairline for freckles",
+        role="face",
+        relpath="parsing_bisenet.pth",
     ),
 )
 

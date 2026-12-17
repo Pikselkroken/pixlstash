@@ -1,7 +1,8 @@
-from sqlmodel import SQLModel, Field, Relationship, select
+from sqlmodel import Field, Relationship, select
 from typing import Optional, List, TYPE_CHECKING
 
 from .face import Face
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
@@ -9,7 +10,7 @@ if TYPE_CHECKING:
     from .project import Project
 
 
-class Character(SQLModel, table=True):
+class Character(LibraryScoped, table=True):
     id: int = Field(default=None, primary_key=True)
     name: str = Field(index=True, nullable=False)
     description: Optional[str] = Field(default=None)

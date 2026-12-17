@@ -34,6 +34,40 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* Holds the chrome hint over the filmstrip's band. */
+  position: relative;
+}
+
+/* A click on the picture hides the chrome: the toolbar and the inspector fade
+   with the filmstrip (LightboxFilmstrip `.hidden`). Each keeps its room, so
+   the picture stays where it is. `visibility` takes the faded controls out of
+   the tab order and the accessibility tree; it switches at the end of the
+   fade out and at the start of the fade in. Full screen has its own chrome
+   rules. */
+.lightbox-topbar {
+  transition:
+    opacity var(--dur-2) var(--ease-standard),
+    visibility var(--dur-2);
+}
+
+/* AppInspector's own width transition, with the fade added: one `transition`
+   would replace the other. */
+.lightbox-shell .lightbox-sidebar {
+  transition:
+    width var(--dur-2) var(--ease-standard),
+    min-width var(--dur-2) var(--ease-standard),
+    max-width var(--dur-2) var(--ease-standard),
+    border-color var(--dur-1) var(--ease-standard),
+    opacity var(--dur-2) var(--ease-standard),
+    visibility var(--dur-2);
+}
+
+.lightbox-shell.chrome-hidden:not(.lightbox-shell--fullscreen) .lightbox-topbar,
+.lightbox-shell.chrome-hidden:not(.lightbox-shell--fullscreen) .lightbox-sidebar,
+.lightbox-shell.chrome-hidden:not(.lightbox-shell--fullscreen) .inspector-edge-tab {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* The grid toolbar's band (Toolbar.vue `.selection-bar-overlay` is the point
@@ -64,6 +98,12 @@
 .lightbox-topbar :deep(:focus-visible) {
   outline: none;
   box-shadow: var(--focus-ring-inset);
+}
+
+/* Set and Project are toolbar commands like their neighbours, so they take the
+   bar button's label size, not the stand-alone trigger's smaller one. */
+.lightbox-topbar :deep(.ate-btn) {
+  font-size: var(--text-base);
 }
 
 .lightbox-topbar-spacer {
@@ -512,6 +552,14 @@
   border-radius: var(--radius-lg);
 }
 
+/* Incoming media behind the outgoing picture or video frame until it is ready
+   (#3774): out of the flow, so what is held keeps its place, and still
+   loading. */
+.lightbox-incoming--held {
+  position: absolute;
+  visibility: hidden;
+}
+
 .lightbox-video-error {
   display: flex;
   flex-direction: column;
@@ -524,13 +572,44 @@
   color: rgb(var(--v-theme-on-dark-surface));
   text-align: center;
   min-width: 280px;
+  max-width: 420px;
+}
+
+.lightbox-video-error-head {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
 }
 
 .lightbox-video-error-msg {
   margin: 0;
   font-size: var(--text-sm);
   opacity: 0.75;
-  max-width: 300px;
+}
+
+/* The heading and its sentence read as one block inside the box's rhythm. */
+.lightbox-video-error-head + .lightbox-video-error-msg {
+  margin-top: calc(-1 * var(--space-4));
+}
+
+.lightbox-video-error-acts {
+  display: flex;
+  gap: var(--space-3);
+}
+
+/* Bottom right of the stage, over the band whose frames it explains (#2807). */
+.lightbox-copy-hint {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-4);
+  font-size: var(--text-xs);
+  color: rgba(var(--v-theme-on-dark-surface), var(--opacity-text-secondary));
+  pointer-events: none;
+  transition: opacity var(--dur-2) var(--ease-standard);
+}
+
+.lightbox-copy-hint.hidden {
+  opacity: 0;
 }
 
 .lightbox-image-error {
@@ -551,23 +630,6 @@
   margin: 0;
   font-size: var(--text-sm);
   opacity: 0.75;
-}
-
-.lightbox-video-download-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: var(--space-3) 20px;
-  border-radius: var(--radius-sm);
-  background: rgb(var(--v-theme-primary));
-  color: rgb(var(--v-theme-on-primary));
-  text-decoration: none;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-}
-
-.lightbox-video-download-btn:hover {
-  background-image: var(--hover-shade);
 }
 
 /* Round arrows at the stage's edges, shown while the pointer is over the
@@ -682,11 +744,14 @@
   font-size: var(--text-xs);
   z-index: var(--z-raised);
 }
+/* In the hidden filmstrip's band, centred on its 112px height
+   (LightboxFilmstrip `.lightbox-rail`); a clip's taller band holds it near
+   its foot. In full screen there is no band: the stage's foot. */
 .lightbox-chrome-hint {
   position: absolute;
-  bottom: 12px;
+  bottom: 56px;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate(-50%, 50%);
   padding: 3px 10px;
   background: rgba(var(--v-theme-scrim), 0.35);
   color: rgba(var(--v-theme-on-dark-surface), 0.55);
@@ -695,6 +760,10 @@
   pointer-events: none;
   z-index: var(--z-raised);
   white-space: nowrap;
+}
+.lightbox-shell--fullscreen .lightbox-chrome-hint {
+  bottom: var(--space-3);
+  transform: translateX(-50%);
 }
 .lightbox-chrome-hint kbd {
   font-family: inherit;
@@ -773,6 +842,79 @@
   position: absolute;
   pointer-events: none;
   z-index: var(--z-raised) !important;
+}
+
+/* ── Detail face's pick mode ─────────────────────────────────────────────────
+   Every face is a button over the picture. A photo can be any colour, so each
+   ring pairs a light line with a dark halo; the picked face takes the olive
+   selected ring and its wash, as the word boxes' selected mark does. A face
+   that cannot be detailed stays clickable (its label says why) but dashed. */
+.face-pick-box {
+  box-sizing: border-box;
+  position: absolute;
+  z-index: var(--z-raised);
+  padding: 0;
+  background: transparent;
+  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.8);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px rgb(var(--v-theme-dark-surface));
+  cursor: pointer;
+}
+
+.face-pick-box--blocked {
+  border-style: dashed;
+}
+
+.face-pick-box--picked {
+  border: 2px solid rgb(var(--v-theme-dark-surface-primary));
+  background: rgba(var(--v-theme-dark-surface-primary), 0.28);
+  box-shadow: 0 0 0 2px rgb(var(--v-theme-dark-surface));
+}
+
+.face-pick-box:focus-visible {
+  outline: var(--focus-width) solid var(--focus-stroke);
+  outline-offset: 2px;
+}
+
+.face-pick-label {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  margin-bottom: var(--space-2);
+  padding: 1px var(--space-2);
+  background: rgba(var(--v-theme-scrim), 0.6);
+  color: rgb(var(--v-theme-on-dark-surface));
+  font-size: var(--text-2xs);
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+}
+
+/* The finishing bar, where the paint options float: the pill Crop's
+   options take, holding the mode's one amber action. */
+.face-pick-bar {
+  position: absolute;
+  top: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-floating);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-9));
+  padding: var(--space-2);
+  background: rgb(var(--v-theme-dark-surface));
+  color: rgb(var(--v-theme-on-dark-surface));
+  border: 1px solid rgba(var(--v-theme-on-dark-surface), 0.12);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--elevation-4);
+  white-space: nowrap;
+}
+
+.face-pick-bar-text {
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ── Word boxes (Text tab, #1197) ──────────────────────────────────────────
@@ -867,6 +1009,27 @@
 .paint-input-layer--brush,
 .paint-input-layer--eraser {
   cursor: cell;
+}
+
+/* Extend: an arrow until the pointer is on an edge it can take hold of. */
+.paint-input-layer--extend {
+  cursor: default;
+}
+
+.paint-input-layer--extend-ew {
+  cursor: ew-resize;
+}
+
+.paint-input-layer--extend-ns {
+  cursor: ns-resize;
+}
+
+.paint-input-layer--extend-nwse {
+  cursor: nwse-resize;
+}
+
+.paint-input-layer--extend-nesw {
+  cursor: nesw-resize;
 }
 
 /* Before / after: the original laid over the result, cut at the slider. */
@@ -1065,17 +1228,8 @@
   background-image: var(--hover-shade);
 }
 
-/* Narrow: no rail (the rating comes back to the toolbar as a menu), and the
-   toolbar sheds its words. */
+/* Narrow: the toolbar sheds its words. */
 @media (max-width: 900px) {
-  .lightbox-sidebar {
-    display: none !important;
-  }
-
-  .lightbox-topbar-sidebar-toggle {
-    display: none !important;
-  }
-
   .bar-btn-kbd {
     display: none;
   }
@@ -1091,8 +1245,19 @@
   }
 }
 
+/* Narrower than the desktop app's smallest window (800 px): no rail (the
+   rating comes back to the toolbar as a menu). RAIL_BREAKPOINT in Lightbox.vue
+   is the same width. */
 @media (max-width: 720px) {
   .lightbox-nav {
     display: none;
+  }
+
+  .lightbox-sidebar {
+    display: none !important;
+  }
+
+  .lightbox-topbar-sidebar-toggle {
+    display: none !important;
   }
 }

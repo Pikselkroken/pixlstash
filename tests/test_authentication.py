@@ -1,13 +1,18 @@
+import ipaddress
 import logging
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 
 from pixlstash import auth as auth_module
+from pixlstash.auth import _MAX_LOGIN_SOURCES
 from pixlstash.server import Server
 from tests.network_vectors import LAN_IPV4, PRIVATE_172_IPV4
 from tests.utils import ensure_share_target, reset_owner_auth
@@ -756,6 +761,43 @@ def test_change_password_on_claimed_account_allowed_from_lan(server, monkeypatch
     assert result["status"] == "success"
 
 
+def test_a_refused_password_change_does_not_echo_the_passwords_sent(server):
+    """A 422 names the field that failed, never the values the caller sent.
+
+    Pydantic's error carries the submitted ``input``, and for a missing field
+    that is the whole body, so a browser's network panel or a proxy log would
+    keep both passwords.
+    """
+    with TestClient(server.api) as client:
+        _claim_owner(client)
+        missing = client.post(
+            f"{API_PREFIX}/users/me/auth",
+            json={"current_password": "testpassword", "password": "example-new-pw"},
+        )
+        too_short = client.post(
+            f"{API_PREFIX}/users/me/auth",
+            json={"current_password": "testpassword", "new_password": "fake-pw"},
+        )
+        accepted = client.post(
+            f"{API_PREFIX}/users/me/auth",
+            json={"current_password": "testpassword", "new_password": "example-new-pw"},
+        )
+
+    for response, sent, error_type in (
+        (missing, "example-new-pw", "missing"),
+        (too_short, "fake-pw", "string_too_short"),
+    ):
+        assert response.status_code == 422, response.text
+        assert "testpassword" not in response.text
+        assert sent not in response.text
+        errors = response.json()["detail"]
+        assert [(e["type"], e["loc"]) for e in errors] == [
+            (error_type, ["body", "new_password"])
+        ]
+        assert [sorted(e) for e in errors] == [["loc", "msg", "type"]]
+    assert accepted.status_code == 200, accepted.text
+
+
 # --- WebSocket desktop-session backstop (must match the HTTP path) -----------
 
 
@@ -981,6 +1023,201 @@ def test_registration_still_allowed_from_loopback_in_docker(server, monkeypatch)
     assert server.auth.get_user().password_hash is not None
 
 
+def test_uvicorn_forwarded_allow_ips_keeps_loopback_and_adds_configured_proxies():
+    """AN-2. uvicorn trusts forwarded headers from both loopback peers, so a
+    same-machine proxy on IPv6 does not turn every client into ``::1``, plus
+    exactly the configured proxies, and from nothing else."""
+    from pixlstash.auth import uvicorn_forwarded_allow_ips
+
+    assert uvicorn_forwarded_allow_ips([]) == "127.0.0.1,::1"
+    assert uvicorn_forwarded_allow_ips([LAN_IPV4]) == f"127.0.0.1,::1,{LAN_IPV4}"
+
+
+def test_concurrent_login_failures_each_count_once(server, monkeypatch):
+    """N1. Failures that run at the same time from one source each add one.
+
+    The burst starts together, so every attempt is in flight before any failure
+    is recorded. Whatever the threads interleave, the stored count must equal the
+    number of 401s, and the next attempt must be refused with a 429.
+    """
+
+    verifications = []
+    verify_lock = threading.Lock()
+
+    def _slow_fail(request, http_request=None):
+        with verify_lock:
+            verifications.append(1)
+        time.sleep(0.05)
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    monkeypatch.setattr(server.auth, "_do_login", _slow_fail)
+    http_request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/login",
+            "headers": [],
+            "client": (LAN_IPV4, 5000),
+        }
+    )
+    creds = SimpleNamespace(token=None)
+    workers = 20
+    barrier = threading.Barrier(workers)
+
+    def _attempt(_):
+        barrier.wait()
+        try:
+            server.auth.login(creds, http_request)
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    server.auth.reset_login_failures()
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            statuses = list(pool.map(_attempt, range(workers)))
+        unauthorised = statuses.count(401)
+        stored, _lockout = server.auth._login_failures[LAN_IPV4]
+        assert unauthorised > 0
+        assert stored == unauthorised, (stored, statuses)
+        assert stored >= 5
+        # The limit bounds password checks, not just the stored count: a burst
+        # of any size runs no more checks than the lockout allows.
+        assert len(verifications) <= auth_module._LOGIN_SOURCE_FAILURES, len(
+            verifications
+        )
+        assert server.auth._login_inflight == {}
+        with pytest.raises(HTTPException) as refused:
+            server.auth.login(creds, http_request)
+        assert refused.value.status_code == 429
+    finally:
+        server.auth.reset_login_failures()
+
+
+def _always_401(request, http_request=None):
+    raise HTTPException(status_code=401, detail="Invalid username or password")
+
+
+def _login_from(server, source: str):
+    """One password login attempt from *source*, through the real login path."""
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/login",
+            "headers": [],
+            "client": (source, 5000),
+        }
+    )
+    return server.auth.login(SimpleNamespace(token=None), request)
+
+
+def _lan_sources(count: int) -> list[str]:
+    """Distinct private addresses, built at run time from the test vector."""
+    base = ipaddress.ip_address(LAN_IPV4)
+    return [str(base + i) for i in range(1, count + 1)]
+
+
+def test_rotating_sources_trip_the_login_floor(server, monkeypatch):
+    """N2. Failures spread over many sources, each well under its own lockout,
+    pause password login for every source once the process-wide count is reached."""
+    server.auth.reset_login_failures()
+    monkeypatch.setattr(server.auth, "_do_login", _always_401)
+    try:
+        for source in _lan_sources(auth_module._LOGIN_FLOOR_FAILURES):
+            with pytest.raises(HTTPException) as refused:
+                _login_from(server, source)
+            assert refused.value.status_code == 401
+        assert server.auth._login_floor_until > time.monotonic()
+        fresh = _lan_sources(auth_module._LOGIN_FLOOR_FAILURES + 1)[-1]
+        with pytest.raises(HTTPException) as paused:
+            _login_from(server, fresh)
+        assert paused.value.status_code == 429
+    finally:
+        server.auth.reset_login_failures()
+
+
+def test_one_source_alone_does_not_trip_the_login_floor(server, monkeypatch):
+    """N2. A single source is held by its own lockout and never reaches the
+    process-wide count, however many times it keeps trying."""
+    server.auth.reset_login_failures()
+    monkeypatch.setattr(server.auth, "_do_login", _always_401)
+    source, other = _lan_sources(2)
+    try:
+        statuses = []
+        for _ in range(40):
+            try:
+                _login_from(server, source)
+            except HTTPException as exc:
+                statuses.append(exc.status_code)
+        assert statuses.count(401) == 5, statuses
+        assert server.auth._login_floor_until == 0.0
+        with pytest.raises(HTTPException) as other_attempt:
+            _login_from(server, other)
+        assert other_attempt.value.status_code == 401
+    finally:
+        server.auth.reset_login_failures()
+
+
+def test_login_floor_expires_after_its_pause(server, monkeypatch):
+    """N2. The process-wide pause ends by itself; password login is open again."""
+    server.auth.reset_login_failures()
+    monkeypatch.setattr(auth_module, "_LOGIN_FLOOR_PAUSE_SECONDS", 1.5)
+    monkeypatch.setattr(server.auth, "_do_login", _always_401)
+    sources = _lan_sources(auth_module._LOGIN_FLOOR_FAILURES + 1)
+    try:
+        for source in sources[:-1]:
+            with pytest.raises(HTTPException):
+                _login_from(server, source)
+        with pytest.raises(HTTPException) as paused:
+            _login_from(server, sources[-1])
+        assert paused.value.status_code == 429
+        time.sleep(1.7)
+        with pytest.raises(HTTPException) as reopened:
+            _login_from(server, sources[-1])
+        assert reopened.value.status_code == 401
+    finally:
+        server.auth.reset_login_failures()
+
+
+def test_login_failure_table_is_capped_oldest_first(server):
+    """N8. Rotating source addresses cannot grow the login table without limit;
+    the least recently failing source is the one forgotten."""
+    server.auth.reset_login_failures()
+    try:
+        now = time.monotonic()
+        total = _MAX_LOGIN_SOURCES + 50
+        for i in range(total):
+            server.auth._record_login_failure(f"100.64.{i // 256}.{i % 256}", now)
+        assert len(server.auth._login_failures) == _MAX_LOGIN_SOURCES
+        assert "100.64.0.0" not in server.auth._login_failures
+        assert (
+            f"100.64.{(total - 1) // 256}.{(total - 1) % 256}"
+            in server.auth._login_failures
+        )
+    finally:
+        server.auth.reset_login_failures()
+
+
+def test_login_cookie_is_secure_only_when_served_over_tls(server):
+    """AN-5. The session cookie carries Secure when the login is answered over
+    TLS, whatever ``cookie_secure`` says, and stays unmarked over plain HTTP so
+    the loopback window keeps working."""
+    body = {"username": "owner", "password": "ownerpassword"}
+    setup = TestClient(server.api).post(f"{API_PREFIX}/login", json=body)
+    assert setup.status_code == 200, setup.text
+
+    https = TestClient(server.api, base_url="https://testserver")
+    r = https.post(f"{API_PREFIX}/login", json=body)
+    assert r.status_code == 200, r.text
+    assert "secure" in r.headers["set-cookie"].lower(), r.headers["set-cookie"]
+
+    http = TestClient(server.api)
+    r = http.post(f"{API_PREFIX}/login", json=body)
+    assert r.status_code == 200, r.text
+    assert "secure" not in r.headers["set-cookie"].lower(), r.headers["set-cookie"]
+
+
 def test_secure_endpoint_works_on_loopback_with_require_ssl(server, monkeypatch):
     """require_ssl drives the external listener - it must NOT 403 the HTTP loopback.
 
@@ -1035,7 +1272,7 @@ def test_login_lockout_response_carries_retry_after(server):
     response, and proving Retry-After survives *alongside* the CORS pair is
     the whole point of deleting the handler that used to overwrite it.
     """
-    server.auth._login_lockout_until = time.monotonic() + 30
+    server.auth._login_failures["testclient"] = (5, time.monotonic() + 30)
 
     client = TestClient(server.api)
     response = client.post(
@@ -1052,6 +1289,69 @@ def test_login_lockout_response_carries_retry_after(server):
     assert "Origin" in response.headers["vary"]
 
 
+def test_login_lockout_is_per_source_address(server):
+    """AN-3. Five wrong passwords from one address lock that address only.
+
+    A second address keeps getting an ordinary 401 for a wrong password, not a
+    429, so one source cannot hold the owner's login closed for everyone.
+    """
+    setup = TestClient(server.api).post(
+        f"{API_PREFIX}/login",
+        json={"username": "owner", "password": "ownerpassword"},
+    )
+    assert setup.status_code == 200, setup.text
+    bad = {"username": "owner", "password": "wrong-password-for-lockout"}
+    server.auth.reset_login_failures()
+    try:
+        locked = TestClient(server.api)
+        for _ in range(5):
+            assert locked.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+        assert locked.post(f"{API_PREFIX}/login", json=bad).status_code == 429
+
+        other = TestClient(server.api, client=(LAN_IPV4, 5000))
+        assert other.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+    finally:
+        server.auth.reset_login_failures()
+
+
+def test_login_lockout_ends_after_its_minute(server, monkeypatch):
+    """AN-3. Five failures lock a source for 60 s, not until restart.
+
+    Past the lockout the source gets one check: a wrong password is a 401 that
+    re-arms the lockout, and the right password is a 200 that clears the count.
+    """
+    setup = TestClient(server.api).post(
+        f"{API_PREFIX}/login",
+        json={"username": "owner", "password": "ownerpassword"},
+    )
+    assert setup.status_code == 200, setup.text
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(
+        auth_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock["now"], time=time.time),
+    )
+    bad = {"username": "owner", "password": "wrong-password-for-lockout"}
+    good = {"username": "owner", "password": "ownerpassword"}
+    client = TestClient(server.api)
+    server.auth.reset_login_failures()
+    try:
+        for _ in range(5):
+            assert client.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+        assert client.post(f"{API_PREFIX}/login", json=good).status_code == 429
+
+        clock["now"] += 61
+        assert client.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+        assert client.post(f"{API_PREFIX}/login", json=good).status_code == 429
+
+        clock["now"] += 61
+        assert client.post(f"{API_PREFIX}/login", json=good).status_code == 200
+        assert "testclient" not in server.auth._login_failures
+        assert client.post(f"{API_PREFIX}/login", json=bad).status_code == 401
+    finally:
+        server.auth.reset_login_failures()
+
+
 def test_login_lockout_denies_cors_to_a_disallowed_origin(server):
     """Forwarding exc.headers must not become a way to widen CORS.
 
@@ -1059,7 +1359,7 @@ def test_login_lockout_denies_cors_to_a_disallowed_origin(server):
     that re-adds one has to keep this false, or an error body becomes readable
     cross-origin with credentials attached.
     """
-    server.auth._login_lockout_until = time.monotonic() + 30
+    server.auth._login_failures["testclient"] = (5, time.monotonic() + 30)
 
     client = TestClient(server.api)
     response = client.post(

@@ -30,6 +30,11 @@ re-scan refreshes the evidence on existing ``PENDING`` rows **in place** - it is
 deliberately a diff/refresh, **not** a delete-and-rebuild purge, so the row's
 identity and history survive a re-scan.
 
+A review scan also tops its page up from the vote's *uncut* ranking (see
+:func:`_fill_review_page`): the cut-off and twin gate still decide the shipped
+cards, which stay on top, and the next-best untagged pictures fill in below
+them, so a newly taught tag's review is not empty.
+
 Suppression of previously-reviewed suspects is therefore **per-review** (the
 explicit ``include_reviewed`` toggle), not the old permanent ``reviewed_pids``
 skip. Runs synchronously - fast enough for an interactive click on a typical
@@ -66,6 +71,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.set_lock_service import locked_picture_id_subquery
 from pixlstash.services.tag_health_service import EST_MISSING_MIN_CONF
 from pixlstash.utils.service.anomaly_thresholds import load_label_thresholds
+from pixlstash.utils.service.label_ledger import HUMAN, NEG
 from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.near_neighbor import (
     EMBEDDING_BYTES,
@@ -209,6 +215,13 @@ _BASE_RATE_CLAMP_HIGH = 0.95
 _LEGACY_ADD_THRESHOLD = 0.55
 _LEGACY_REMOVE_THRESHOLD = 0.45
 
+# A review scan tops its add cards up to this many from the vote's plain
+# ranking (see :func:`_fill_review_page`). Research idea 18 (#2678): after ~100
+# verdicts the cut-off plus the twin gate ship nothing in 327 of 391 draws, yet
+# the uncut ranking's top 100 is the list the owner judged best (hand 94/98).
+# Matches the default ``limit`` of ``review_service.list_review_suggestions``.
+REVIEW_PAGE_SIZE = 100
+
 
 def scan_tag(
     vault: "Vault",
@@ -277,6 +290,8 @@ def scan_tag(
         *detected*, ``new`` is how many rows this call actually added to the
         queue/review (inserted + adopted + re-included), and ``prev_reviewed``
         is how many detected suspects were already decided in earlier reviews.
+        With a ``review_id`` the counts include the cards filled from the uncut
+        vote (see :func:`_fill_review_page`).
     """
     # Child tags that PixlTagger merges into this one count as "has the tag" for voting
     # and the "missing" direction (but not for "remove" - see has_literal vs has_concept).
@@ -319,7 +334,31 @@ def scan_tag(
             int(locked_id)
             for locked_id in session.exec(locked_picture_id_subquery()).all()
         }
-        return emb_rows, literal, concept, locked
+        # Pictures a person already said no to, kept off the review fill (see
+        # _fill_review_page): a human NEG on the ledger, or - unless the caller
+        # asked to re-include them - a suggestion row decided earlier.
+        judged: set[int] = set()
+        if review_id is not None:
+            judged = set(
+                session.exec(
+                    select(TagPrediction.picture_id).where(
+                        TagPrediction.tag == tag,
+                        TagPrediction.label_state == NEG,
+                        TagPrediction.label_source == HUMAN,
+                    )
+                ).all()
+            )
+            if not include_reviewed:
+                judged |= set(
+                    session.exec(
+                        select(TagSuggestion.picture_id).where(
+                            TagSuggestion.tag == tag,
+                            TagSuggestion.source == SOURCE,
+                            TagSuggestion.status.not_in(["PENDING", "SKIPPED"]),
+                        )
+                    ).all()
+                )
+        return emb_rows, literal, concept, locked, judged
 
     def _load_confidence_fallback(session: Session) -> list[tuple[int, float]]:
         """Fix 1's bootstrap candidates: literal-tag ``TagPrediction`` rows at or
@@ -387,7 +426,9 @@ def scan_tag(
             q = q.where(Picture.project_id == pid)
         return session.exec(q).all()
 
-    emb_rows, literal, concept, locked_ids = vault.db.run_immediate_read_task(_load)
+    emb_rows, literal, concept, locked_ids, judged_ids = (
+        vault.db.run_immediate_read_task(_load)
+    )
 
     ids: list[int] = []
     blobs: list[bytes] = []
@@ -588,6 +629,20 @@ def scan_tag(
     # same review - keep one per pair so the queue doesn't show it twice.
     suspects = dedupe_by_pair(suspects)
 
+    # Review scans only: the legacy queue's growth under a fill was never measured.
+    if review_id is not None and n_ground_truth >= MIN_GROUND_TRUTH_FOR_VOTE:
+        suspects += _fill_review_page(
+            suspects,
+            ids,
+            has_concept,
+            pos_frac,
+            neighbor_idx,
+            locked_ids | judged_ids,
+            floor=min(
+                [effective_add_threshold] + [float(s["score"]) for s in suspects]
+            ),
+        )
+
     write_stats = vault.db.run_task(
         _write_suspects, tag, SOURCE, suspects, review_id, include_reviewed
     )
@@ -603,6 +658,66 @@ def scan_tag(
         "new": write_stats["new"],
         "prev_reviewed": write_stats["prev_reviewed"],
     }
+
+
+def _fill_review_page(
+    suspects: list[dict],
+    ids: list[int],
+    has_concept: np.ndarray,
+    pos_frac: np.ndarray,
+    neighbor_idx: np.ndarray,
+    excluded_ids: set[int],
+    *,
+    floor: float,
+) -> list[dict]:
+    """Add cards from the vote's uncut ranking until the page holds
+    :data:`REVIEW_PAGE_SIZE` add cards.
+
+    The cut-off and twin gate decide the shipped list; this only shows the
+    ranking beneath it. Candidates are untagged, not in ``excluded_ids``
+    (locked, or already judged no), not already on the page as a suspect or a
+    suspect's twin, and have a non-zero vote, taken in descending ``pos_frac``. Each is
+    scored ``pos_frac * floor * 0.99`` - ``floor`` being the lowest shipped
+    score (or the add threshold) - so every filled card sorts strictly below
+    every shipped one while keeping the vote's order among themselves. The
+    reason text carries the real vote fraction.
+    """
+    room = REVIEW_PAGE_SIZE - sum(1 for s in suspects if s["direction"] == "add")
+    if room <= 0:
+        return []
+    # A shipped card's twin is already on the page: dedupe_by_pair keeps one
+    # card per disagreeing pair, so the dropped half must not come back here.
+    taken = {s["picture_id"] for s in suspects} | {
+        s["twin_picture_id"] for s in suspects
+    }
+    filled: list[dict] = []
+    for i in np.argsort(-pos_frac, kind="stable"):
+        if len(filled) >= room or pos_frac[i] <= 0:
+            break
+        pic_id = int(ids[i])
+        if has_concept[i] or pic_id in excluded_ids or pic_id in taken:
+            continue
+        frac = float(pos_frac[i])
+        filled.append(
+            {
+                "picture_id": pic_id,
+                "direction": "add",
+                "score": round(frac * floor * 0.99, 4),
+                "twin_picture_id": None,
+                "twin_sim": None,
+                "pos_frac": round(frac, 4),
+                "reason": (
+                    f"{frac:.0%} of nearest neighbours have the tag; "
+                    "no disagreeing near-twin"
+                ),
+                "neighbors": [
+                    {"picture_id": int(ids[m]), "has": bool(has_concept[m])}
+                    for m in neighbor_idx[i]
+                    if m >= 0
+                ],
+            }
+        )
+    return filled
 
 
 def _write_suspects(

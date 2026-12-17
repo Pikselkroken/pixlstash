@@ -5,7 +5,7 @@
     aria-label="Moves made outside PixlStash"
     data-testid="moves-review"
   >
-    <!-- The shell's top band, the same 36px recipe as Insights/Duplicates/the
+    <!-- The shell's top band, the same --toolbar-height recipe as Insights/Duplicates/the
          model shelf. -->
     <div class="mv-toolbar">
       <h2 class="mv-title">Moves made outside PixlStash</h2>
@@ -362,15 +362,24 @@ async function load() {
   if (store.error) error.value = store.error;
 }
 
-/** A row cleared from the queue whose change could not actually be made -
- * most commonly a set or person name that stopped being unique between the
- * GET and the click. The row is gone either way (it was acted on by id); this
- * is what stops that from looking identical to a change that worked. */
+/** How many distinct reasons the notice quotes before it only counts them. */
+const SKIP_REASONS_SHOWN = 3;
+
+/** A row cleared from the queue with a change it could not make. The row is
+ * gone either way (it was acted on by id), and its other changes may have
+ * been made. The server says why for each row, so the notice quotes those
+ * reasons rather than guessing; this is what stops a change that was left
+ * out from looking identical to one that worked. */
 function warnIfSkipped(result) {
-  const skipped = result?.skipped_review_ids?.length || 0;
-  if (skipped) {
-    error.value = `${skipped} move${skipped === 1 ? "" : "s"} could not be applied - the name it would have used is no longer unique.`;
-  }
+  const skipped = result?.skipped_moves || [];
+  if (!skipped.length) return;
+  const reasons = [...new Set(skipped.flatMap((move) => move.reasons))];
+  const hidden = reasons.length - SKIP_REASONS_SHOWN;
+  error.value = [
+    `${skipped.length} move${skipped.length === 1 ? " was" : "s were"} not applied in full.`,
+    ...reasons.slice(0, SKIP_REASONS_SHOWN),
+    ...(hidden > 0 ? [`${hidden} more reason${hidden === 1 ? " is" : "s are"} not shown.`] : []),
+  ].join(" ");
 }
 
 async function applyOne(reviewId) {
@@ -438,7 +447,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  height: 36px;
+  height: var(--toolbar-height);
   box-sizing: border-box;
   padding: 0 var(--space-3) 0 var(--space-5);
   background: rgb(var(--v-theme-toolbar));

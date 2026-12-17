@@ -264,6 +264,31 @@ describe("ShelfShowPanel", () => {
     expect(store.activeCount).toBe(1);
   });
 
+  it("keeps an input method's Esc in the empty name field from the menu", async () => {
+    const { wrapper } = await mountPanel([adapter({ id: 1 })]);
+    const reached = [];
+    wrapper.element.addEventListener("keydown", (e) => reached.push(e.key));
+    // Safari ends the composition, emptying the field, before the Esc that
+    // cancelled it arrives with keyCode 229.
+    const field = wrapper.find('input[aria-label="Filter models by name"]');
+    await field.trigger("keydown", { key: "Escape", keyCode: 229 });
+    expect(reached).toEqual([]);
+    await field.trigger("keydown", { key: "Escape" });
+    expect(reached).toEqual(["Escape"]);
+  });
+
+  it("leaves an input method's ↓ in the name field to it", async () => {
+    const { wrapper } = await mountPanel([adapter({ id: 1 })]);
+    const field = wrapper.find('input[aria-label="Filter models by name"]');
+    field.element.focus();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await field.trigger("keydown", { key: "ArrowDown", ...init });
+      expect(document.activeElement).toBe(field.element);
+    }
+    await field.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rootRow(wrapper, "type").element);
+  });
+
   it("wires Only duplicates to the filter the store actually reads", async () => {
     const { wrapper, store } = await mountPanel([adapter()]);
     const sub = await openSub(wrapper, "copies");

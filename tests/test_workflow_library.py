@@ -45,9 +45,12 @@ from pixlstash.hub import workflow_card_reads, workflow_cards, workflow_versions
 from pixlstash.hub import workflows as hub_workflows
 from pixlstash.services import workflow_hash, workflow_identity
 from pixlstash.hub.workflow_card_reads import (
+    card_index,
+    find_card,
     find_workflow,
     picture_keys,
     run_filed_workflow_ids,
+    workflow_index,
     workflow_of_variant,
 )
 from pixlstash.hub.workflow_group_writes import (
@@ -102,6 +105,7 @@ from pixlstash.services.model_shelf_service import (
 )
 from pixlstash.services.model_workflow_sets import create_set, delete_set, set_declines
 from pixlstash.services.workflow_library_service import (
+    picture_shapes,
     read_card_picture_ids,
     recipe_picture_counts,
 )
@@ -1528,7 +1532,7 @@ def reset(request):
     if "store" not in request.fixturenames:
         return
     shared = request.getfixturevalue("store")
-    shared.vault.run_task(lambda session: _wipe_pictures(session))
+    shared.vault.run_task(_wipe_pictures)
     with shared.hub.transaction() as conn:
         # Children first: every table here references the one above it.
         for table in WORKFLOW_WIPE_ORDER:
@@ -1614,6 +1618,25 @@ def test_ingest_files_the_workflow_and_stamps_the_picture(store):
     assert picture.workflow_instance_hash == instance_hash(api_graph(TXT2IMG))
     # The hub holds the graph the vault is now pointing at.
     assert get_document(store.hub, picture.workflow_structural_hash) is not None
+
+
+def test_a_turned_tiff_is_shaped_at_its_stored_size(store):
+    """Pillow opens a TIFF already turned, so the size stored from it is as shown."""
+    picture_id = add_picture(store, "turned.tif")
+
+    def write(session):
+        picture = session.get(Picture, picture_id)
+        picture.width, picture.height = 3000, 4000
+        picture.orientation = 6
+        # The quality stage names a backfilled format after the extension.
+        picture.format = "TIF"
+        session.add(picture)
+        session.commit()
+
+    store.vault.run_task(write)
+
+    shapes = store.vault.run_immediate_read_task(picture_shapes, [picture_id])
+    assert shapes == {picture_id: (3000, 4000)}
 
 
 def _box(kind, *payload):
@@ -2075,6 +2098,31 @@ def test_the_finder_announces_the_workflows_a_batch_filed_pictures_on(store):
 # ── #1849: an automatic workflow the owner saved over files its own runs ────
 
 
+def test_one_workflow_or_card_reads_as_the_whole_index_has_it(store, manual_flow):
+    """``find_card`` and ``find_workflow`` read only the rows they need (a
+    preflight per edit card made each read the whole library), and answer
+    exactly what the full index does, for an automatic and a manual one alike."""
+    record_api_graph(store.hub, api_graph(TXT2IMG), LIBRARY)
+    record_api_graph(store.hub, api_graph(UPSCALE), LIBRARY)
+    other = create_manual_workflow(store.hub, "other", ui_workflow(UPSCALE), "import")
+    try:
+        cards = card_index(store.hub)
+        workflows = workflow_index(store.hub)
+        assert sum(card.manual for card in cards) == 2
+        assert sum(not card.manual for card in cards) >= 2
+        assert {manual_flow, other} <= {w.workflow_id for w in workflows}
+        for card in cards:
+            assert find_card(store.hub, card.workflow_key) == card
+        for workflow in workflows:
+            assert find_workflow(store.hub, workflow.workflow_id) == workflow
+    finally:
+        delete_manual_workflow(store.hub, other)
+    assert find_card(store.hub, "manual:" + "0" * 32) is None
+    assert find_card(store.hub, "0" * 64) is None
+    assert find_workflow(store.hub, "manual:" + "0" * 32) is None
+    assert find_workflow(store.hub, "auto:" + "0" * 64) is None
+
+
 @pytest.fixture
 def save_over(store):
     """Save a graph over an automatic workflow, as its first overwrite does;
@@ -2408,6 +2456,11 @@ def test_a_revisit_never_rewrites_what_the_first_extraction_stored(store):
     the "[]" sentinel. The extraction happened once; the revisit adds keys and
     touches nothing else.
     """
+    # The file moved out of a folder that is still there. A folder that is gone
+    # is an unplugged drive, and its picture is held instead.
+    moved_from = Path(store.image_root) / "moved-since"
+    moved_from.mkdir(exist_ok=True)
+    write_png(moved_from, "stayed.png")
 
     def insert(session):
         picture = Picture(
@@ -3647,7 +3700,7 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
     A ``SimpleNamespace`` rather than a real ``Vault`` for the same reason the
     rest of this section uses a bare ``VaultDatabase``: standing a Vault up
     loads an inference engine and a work planner, and the purge only ever
-    reaches these six members. ``revoke_share_links`` is a no-op here: these
+    reaches these eight members. ``revoke_share_links`` is a no-op here: these
     tests mint no share links, and the revoke has its own tests in
     ``test_read_token_security``.
     """
@@ -3658,6 +3711,7 @@ def purge(store, picture_ids, *, retention, library_uuid=LIBRARY):
         library_uuid=library_uuid,
         ghost_retention=retention,
         reference_folder_roots=lambda: (),
+        reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
     )
     return purge_scrapheap_pictures(vault, picture_ids, include_protected=False)
@@ -3962,6 +4016,7 @@ def test_a_vault_with_no_hub_purges_without_reaching_for_one(store):
         library_uuid=None,
         ghost_retention=GHOST_RETENTION_ON,
         reference_folder_roots=lambda: (),
+        reference_folder_mount_points=lambda: (),
         revoke_share_links=lambda resource_type, ids: None,
     )
     outcome = purge_scrapheap_pictures(hubless, [picture_id], include_protected=False)
@@ -5498,7 +5553,6 @@ def test_a_digest_no_row_matches_yet_makes_the_whole_set_uncertain(store, set_sh
     hash, a recipe naming a digest may name THAT row, so every member of the
     combination is a guess about which files ran - including the ones matched by
     an exact filename."""
-    set_shelf
     graph = generation_graph(
         "ckpt_a.safetensors", "vae_a.safetensors", "clip_shared.safetensors"
     )
@@ -5566,7 +5620,6 @@ def test_one_uncertain_witness_is_not_unmade_by_a_cleaner_one(store, set_shelf):
 def test_the_member_order_is_the_whole_ranking_not_only_its_head(store, set_shelf):
     """The card's title is the first THREE members joined, so the order past the
     head is on screen too: checkpoint, unclassified, VAE, text encoder, adapter."""
-    set_shelf
     mystery = shelf_file(store.hub, "mystery_x.safetensors", "unknown")
     assert mystery
     graph = generation_graph(

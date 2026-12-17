@@ -1,4 +1,9 @@
-import { MODEL_SHELF_ROUTES, WORKFLOW_ROUTES } from "../router/routeNames";
+import {
+  GUIDE_ROUTES,
+  MODEL_SHELF_ROUTES,
+  STUDIO_ROUTES,
+  WORKFLOW_ROUTES,
+} from "../router/routeNames";
 import { computed, nextTick, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { isReadOnly } from "../utils/apiClient";
@@ -82,7 +87,6 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     // Times a sidebar click through to the DOM update it causes (nextTick),
     // i.e. click-to-visible-response for the app's most common navigation.
     markStart("pixlstash:interaction-navigate");
-    selectionStore.selectedFolderFilter = null;
     const {
       id: charId,
       label,
@@ -90,6 +94,34 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
       projectIds,
       projectContext,
     } = SelectionPayload(payload);
+    // Re-clicking the view already showing is not a navigation (#3321). The
+    // grid keys its view by value and no longer refetches for it, so clearing
+    // the "new pictures" / "re-sorted" pills here would drop them with nothing
+    // to bring their pictures in. Worked out before any store write below.
+    const sameView =
+      charId != null &&
+      charId === selectionStore.selectedCharacter &&
+      ids.join(",") === (selectionStore.selectedCharacterIds || []).join(",") &&
+      selectionStore.selectedSet == null &&
+      !(selectionStore.selectedSetIds || []).length &&
+      !selectionStore.selectedFolderFilter &&
+      // The writes below that refetch the grid on their own make it a change
+      // too: the person-only filter reset, the multi mode back to union, and
+      // on the way into the Scrapheap Favourites off and the likeness sort.
+      !(
+        charId !== ALL_PICTURES_ID &&
+        (filterStore.noCharacterFilter || filterStore.noSetFilter)
+      ) &&
+      !(ids.length <= 1 && selectionStore.characterMultiMode !== "union") &&
+      !(
+        charId === SCRAPHEAP_PICTURES_ID &&
+        (filterStore.favouriteOnlyFilter ||
+          sortStore.selectedSort === "LIKENESS_GROUPS")
+      ) &&
+      (!projectContext ||
+        (projectContext.mode === projectStore.projectViewMode &&
+          projectContext.projectId === projectStore.selectedProjectId));
+    selectionStore.selectedFolderFilter = null;
     projectStore.characterProjectIds = projectIds;
     if (projectContext) {
       projectStore.projectViewMode = projectContext.mode;
@@ -131,8 +163,10 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     if (charId === SCRAPHEAP_PICTURES_ID) {
       filterStore.favouriteOnlyFilter = false;
     }
-    wsStore.clearPendingExternalImportIds();
-    wsStore.clearSortChangedExternalIds();
+    if (!sameView) {
+      wsStore.clearPendingExternalImportIds();
+      wsStore.clearSortChangedExternalIds();
+    }
     selectionStore.selectedSet = null;
     selectionStore.selectedSetIds = [];
     await nextTick();
@@ -429,6 +463,18 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     () => !isReadOnly.value && WORKFLOW_ROUTES.includes(route.name),
   );
 
+  // The Studio (#2819) is a destination for the same reasons: it lists scenes,
+  // not pictures, and every /studio route is owner-only.
+  const isStudioView = computed(
+    () => !isReadOnly.value && STUDIO_ROUTES.includes(route.name),
+  );
+
+  // The Guide (#2825) is a place of its own, owner-only like the Studio: its
+  // greying reads owner-only lists, and its welcome writes the owner's config.
+  const isGuideView = computed(
+    () => !isReadOnly.value && GUIDE_ROUTES.includes(route.name),
+  );
+
   // …and a pasted /models URL is bounced to the library rather than left on a
   // route that renders the grid under a Models heading. The title bar's segment cannot
   // reach this: it is inert for a READ session, so the only way in is an
@@ -458,6 +504,8 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
         readOnly &&
         (MODEL_SHELF_ROUTES.includes(name) ||
           WORKFLOW_ROUTES.includes(name) ||
+          STUDIO_ROUTES.includes(name) ||
+          GUIDE_ROUTES.includes(name) ||
           name === "insights" ||
           name === "moves" ||
           name === "inbox")
@@ -580,6 +628,8 @@ export function useAppNavigation({ onClearSearch, onNavigated } = {}) {
     isMovesView,
     isInboxView,
     isWorkflowsView,
+    isStudioView,
+    isGuideView,
     handleSelectInsights,
     handleSelectMoves,
     handleSelectInbox,

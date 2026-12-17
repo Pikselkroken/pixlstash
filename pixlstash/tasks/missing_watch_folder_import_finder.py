@@ -1,19 +1,118 @@
+import functools
 import os
+import stat
 import threading
 import time
+from collections.abc import Callable
 
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
 from pixlstash.db_models.import_folder import ImportFolder
+from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.library_roots import (
+    ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL,
+    ROOTS_UNAVAILABLE_DETAIL,
+    added_folder_overlaps_folder_detail,
+    library_folders,
+    overlapping_folder,
+)
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS
+from pixlstash.utils.path_utils import LibraryRootsUnavailable
+from pixlstash.utils.reference_folder_validator import (
+    folder_unreadable,
+    resolve_and_validate_folder_path,
+)
 
 from .base_task_finder import BaseTaskFinder
 from .watch_folder_import_task import WatchFolderImportTask
 
 logger = get_logger(__name__)
+
+UNREADABLE_WATCH_FOLDER_DETAIL = (
+    "PixlStash cannot read this folder. Check that the account it runs as may "
+    "open this folder and every folder above it."
+)
+
+
+def watch_folder_missing(folder: str) -> bool:
+    """Whether nothing, or no directory, is at *folder*.
+
+    Not ``os.path.isdir``, which also says False for a folder behind a parent
+    the server may not enter. Such a folder is not missing: it is there, and
+    :func:`watch_folder_refusal` says the server cannot read it.
+    """
+    try:
+        return not stat.S_ISDIR(os.stat(folder).st_mode)
+    except PermissionError as exc:
+        logger.debug(
+            "Watch folder %s may be there but cannot be looked at: %s", folder, exc
+        )
+        return False
+    except OSError as exc:
+        logger.debug("Watch folder %s reads as missing: %s", folder, exc)
+        return True
+
+
+def watch_folder_overlap_roots(vault) -> tuple[list[str], tuple[str, ...]] | None:
+    """The library folders and the reference folder roots, or None when they
+    cannot be listed."""
+    try:
+        libraries = library_folders(LibraryRegistry(vault.hub), vault)
+        return libraries, vault.reference_folder_roots(validated=False)
+    except LibraryRootsUnavailable:
+        return None
+
+
+def watch_folder_refusal(
+    entry: ImportFolder,
+    watch_folders: list[ImportFolder],
+    overlap_roots: Callable[[], tuple[list[str], tuple[str, ...]] | None] | None,
+) -> tuple[str, str | None]:
+    """Where the watch folder *entry* leads now, and why the scan may not walk
+    it, or None.
+
+    The rules ``POST /import-folders`` applies when the folder is added. A link
+    or mount in the saved path can be re-pointed later, into a system directory
+    or into the data folder or another library, watch or reference folder,
+    where files the scan imports (and deletes, with ``delete_after_import``)
+    belong to someone else. ``GET /import-folders`` shows the same answer on
+    the folder's row, so the list says why a folder imports nothing.
+
+    A folder the server may not list or enter is refused too. The add does not
+    check that, so a folder whose permissions are set later can still be added.
+
+    Args:
+        entry: The watch folder's row.
+        watch_folders: Every watch folder's row; *entry* may not overlap the
+            others.
+        overlap_roots: Gives :func:`watch_folder_overlap_roots` for this pass,
+            read once by the caller; None checks the path rules only.
+
+    Returns:
+        ``(resolved, refusal)``, as
+        :func:`~pixlstash.utils.reference_folder_validator.resolve_and_validate_folder_path`
+        gives them for the path rules.
+    """
+    resolved, refusal = resolve_and_validate_folder_path(entry.folder)
+    if refusal is None and folder_unreadable(resolved):
+        refusal = UNREADABLE_WATCH_FOLDER_DETAIL
+    if refusal is not None or overlap_roots is None:
+        return resolved, refusal
+    roots = overlap_roots()
+    if roots is None:
+        return resolved, ROOTS_UNAVAILABLE_DETAIL
+    libraries, reference_roots = roots
+    others = [row.folder for row in watch_folders if row.id != entry.id]
+    found = overlapping_folder(resolved, libraries, [*others, *reference_roots])
+    if found is None:
+        return resolved, None
+    root, is_library = found
+    if is_library:
+        return resolved, ADDED_FOLDER_OVERLAPS_LIBRARY_DETAIL
+    return resolved, added_folder_overlaps_folder_detail(root)
 
 
 class MissingWatchFolderImportFinder(BaseTaskFinder):
@@ -51,9 +150,13 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
 
     _supported_image_exts = SUPPORTED_IMAGE_EXTS
 
-    def __init__(self, database):
+    def __init__(self, database, vault=None):
         super().__init__()
         self._db = database
+        # For the overlap check; a vault opened without a hub has no registry
+        # of libraries, so it passes None and only the path rules apply.
+        self._vault = vault
+        self._said_no_vault = False
         # Candidacy is decided from a per-path *stat signature* rather than from
         # timestamps compared against ``last_checked``.  Timestamps are not a
         # reliable "is this file new" signal in a watch folder: copy tools
@@ -75,6 +178,13 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         self._pending_stats: dict[str, tuple[tuple[int, float, float], float]] = {}
         self._dispatched_stats: dict[str, tuple[int, float, float]] = {}
         self._seen_lock = threading.Lock()
+        # Folder id -> why the path rules refused it on the last scan, so a
+        # folder that stays refused is reported once, and one that was missing
+        # in between is reported again. Only the WorkPlanner thread uses it.
+        self._refused_by_folder: dict[int, str] = {}
+        # Folder id -> the folders in it the last scan could not list, so the
+        # same set is reported once. Only the WorkPlanner thread uses it.
+        self._unlisted_by_folder: dict[int, frozenset[str]] = {}
 
     def finder_name(self) -> str:
         return "MissingWatchFolderImportFinder"
@@ -109,6 +219,23 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
         total_candidates = 0
         last_checked_updates = {}
         observed_paths: set[str] = set()
+        refused_before = self._refused_by_folder
+        self._refused_by_folder = {}
+        unlisted_before = self._unlisted_by_folder
+        self._unlisted_by_folder = {}
+        # Read when the first folder needs them, then kept for the pass.
+        overlap_roots = None
+        if self._vault is not None:
+            overlap_roots = functools.cache(
+                functools.partial(watch_folder_overlap_roots, self._vault)
+            )
+        elif not self._said_no_vault:
+            logger.warning(
+                "Watch folders are scanned with the path rules only: this "
+                "finder has no vault, so it cannot check them against the "
+                "libraries and reference folders."
+            )
+            self._said_no_vault = True
 
         for entry in watch_folders:
             if entry.id is None:
@@ -116,10 +243,31 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             folder = entry.folder
             delete_after_import = bool(entry.delete_after_import)
 
-            if not folder or not os.path.isdir(folder):
+            if not folder or watch_folder_missing(folder):
+                continue
+            # Checked on every pass, not only when the folder is added: a saved
+            # row can lead somewhere the rules refuse. Walk ``resolved``, the
+            # path that was checked, so a link in the saved path that is
+            # re-pointed after the check is not followed.
+            resolved, refusal = watch_folder_refusal(
+                entry, watch_folders, overlap_roots
+            )
+            if refusal is not None:
+                if refused_before.get(int(entry.id)) != refusal:
+                    logger.warning(
+                        "MissingWatchFolderImportFinder: not scanning watch "
+                        "folder %s (%s): %s",
+                        folder,
+                        resolved,
+                        refusal,
+                    )
+                self._refused_by_folder[int(entry.id)] = refusal
                 continue
 
-            for root, _, files in os.walk(folder):
+            # os.walk skips a folder it cannot list without a word; collect
+            # them so the owner learns why its files are not imported.
+            unlisted: list[OSError] = []
+            for root, _, files in os.walk(resolved, onerror=unlisted.append):
                 for file_name in files:
                     file_path = os.path.join(root, file_name)
                     if not self._is_supported_file(file_path):
@@ -137,8 +285,22 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
                                 "file_path": file_path,
                                 "delete_after_import": delete_after_import,
                                 "import_source_folder": folder,
+                                "resolved_folder": resolved,
                             }
                         )
+
+            if unlisted:
+                names = frozenset(str(error.filename) for error in unlisted)
+                if unlisted_before.get(int(entry.id)) != names:
+                    logger.warning(
+                        "MissingWatchFolderImportFinder: cannot list %d "
+                        "folder(s) in watch folder %s, so their files are not "
+                        "imported: %s",
+                        len(names),
+                        folder,
+                        "; ".join(str(error) for error in unlisted),
+                    )
+                self._unlisted_by_folder[int(entry.id)] = names
 
             last_checked_updates[int(entry.id)] = now_ts
 
@@ -179,6 +341,18 @@ class MissingWatchFolderImportFinder(BaseTaskFinder):
             for path in normalized:
                 self._pending_stats.pop(path, None)
                 self._dispatched_stats.pop(path, None)
+
+    def on_task_complete(self, task, error) -> None:
+        """Forget every path of an import that ended in an error.
+
+        The task gives back the paths it did not import only at the end of its
+        run. One cancelled off the queue never runs, and one that raises never
+        gets that far. A path it did import is found by its hash on the retry
+        and skipped.
+        """
+        super().on_task_complete(task, error)
+        if error is not None:
+            self.discard_seen_paths(task.candidate_paths)
 
     @staticmethod
     def _stat_signature(file_path: str) -> tuple[int, float, float] | None:

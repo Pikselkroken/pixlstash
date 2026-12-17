@@ -12,6 +12,7 @@ outside: one flat config object, two databases behind it.
 
 import json
 import os
+from pathlib import Path
 import tempfile
 
 import pytest
@@ -42,7 +43,7 @@ def clean(server):
     reset_owner_auth(server)
     library_settings_service.set_similarity_character(server.vault.db, None)
     with server.hub.transaction() as conn:
-        conn.execute("DELETE FROM user_tag_preference")
+        conn.execute("DELETE FROM user_display_preference")
     yield
 
 
@@ -229,17 +230,17 @@ class TestTheSettingsFingerprint:
             server.vault.db, library.settings_salt, {marker: 0.7}
         )
 
-        vault_bytes = open(
-            os.path.join(server.vault.image_root, "vault.db"), "rb"
-        ).read()
+        vault_bytes = Path(
+            os.path.join(server.vault.image_root, "vault.db")
+        ).read_bytes()
         assert marker.encode() not in vault_bytes
 
     def test_the_key_is_not_in_the_library(self, server):
         """Without the salt the hash is unguessable, so the salt must stay in the hub."""
         library = server.library_registry.active_library()
-        vault_bytes = open(
-            os.path.join(server.vault.image_root, "vault.db"), "rb"
-        ).read()
+        vault_bytes = Path(
+            os.path.join(server.vault.image_root, "vault.db")
+        ).read_bytes()
 
         assert library.settings_salt
         assert library.settings_salt.encode() not in vault_bytes
@@ -380,37 +381,61 @@ class TestCatchingUpADormantLibrary:
         )
 
 
-class TestTagChipSize:
-    """The tag chip size is the owner's, kept in its own hub table."""
+class TestRequestBody:
+    """A config PATCH body that is not a JSON object answers 422."""
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"[1]",
+            b"example-not-json",
+            b"[" * 20000 + b"]" * 20000,
+            b'{"a": ' + b"1" * 5000 + b"}",
+        ],
+    )
+    def test_a_body_that_is_not_a_json_object_answers_422(self, server, body):
+        response = _owner(server).patch(
+            f"{API}/users/me/config",
+            content=body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
+
+
+class TestFontSize:
+    """The font size is the owner's, kept in its own hub table."""
 
     def test_default_when_nothing_is_stored(self, server):
         body = _owner(server).get(f"{API}/users/me/config").json()
-        assert body["tag_chip_size"] == "comfortable"
+        assert body["font_size"] == "medium"
 
     def test_a_patch_round_trips(self, server):
         client = _owner(server)
-        response = client.patch(
-            f"{API}/users/me/config", json={"tag_chip_size": "large"}
-        )
+        response = client.patch(f"{API}/users/me/config", json={"font_size": "large"})
         assert response.status_code == 200, response.text
         assert response.json()["updated"] is True
-        assert client.get(f"{API}/users/me/config").json()["tag_chip_size"] == "large"
+        assert client.get(f"{API}/users/me/config").json()["font_size"] == "large"
+
+    def test_the_same_size_again_is_not_an_update(self, server):
+        client = _owner(server)
+        client.patch(f"{API}/users/me/config", json={"font_size": "large"})
+        response = client.patch(f"{API}/users/me/config", json={"font_size": "large"})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is False
 
     def test_an_unknown_size_is_refused(self, server):
         client = _owner(server)
-        response = client.patch(
-            f"{API}/users/me/config", json={"tag_chip_size": "huge"}
-        )
+        response = client.patch(f"{API}/users/me/config", json={"font_size": "huge"})
         assert response.status_code == 400, response.text
         body = client.get(f"{API}/users/me/config").json()
-        assert body["tag_chip_size"] == "comfortable"
+        assert body["font_size"] == "medium"
 
-    def test_a_patch_refused_elsewhere_saves_no_chip_size(self, server):
+    def test_a_patch_refused_elsewhere_saves_no_font_size(self, server):
         client = _owner(server)
         response = client.patch(
             f"{API}/users/me/config",
-            json={"tag_chip_size": "large", "no_such_setting": 1},
+            json={"font_size": "large", "no_such_setting": 1},
         )
         assert response.status_code == 400, response.text
         body = client.get(f"{API}/users/me/config").json()
-        assert body["tag_chip_size"] == "comfortable"
+        assert body["font_size"] == "medium"

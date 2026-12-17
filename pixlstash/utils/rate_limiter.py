@@ -2,7 +2,8 @@
 
 Applied only to paths that don't require a session - the same set defined in
 ``pixlstash.auth.is_auth_excluded_path``.
-Uses a sliding window - no per-IP tracking, no external dependencies.
+Uses a sliding window per source address. Password login has its own bucket,
+so share-link traffic cannot spend the owner's login allowance.
 
 The limit/window are configurable via server-config, and the whole limiter can
 be disabled (``disable_rate_limit``) for trusted environments such as the
@@ -12,7 +13,7 @@ global cap on public-asset requests.
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Callable
 
 from fastapi.responses import JSONResponse
@@ -30,6 +31,10 @@ _WINDOW = 60  # per this many seconds
 # 429 the app's own JavaScript: a black window until the backend restarted.
 # They are static files that guard nothing, so they are never counted.
 _UNCOUNTED_PREFIXES: tuple[str, ...] = ("/assets/", "/scalar-assets/")
+
+# Most (kind, source) buckets kept at once. Past this the least recently used
+# bucket is dropped, so rotating source addresses cannot grow the table.
+_MAX_TRACKED_BUCKETS = 4096
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -55,7 +60,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # None so these module defaults (and the test hook) apply.
         self._limit = limit
         self._window_seconds = window
-        self._events: deque[float] = deque()
+        self._buckets: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     async def dispatch(self, request: Request, call_next: Callable):
@@ -71,17 +76,29 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         limit = _LIMIT if self._limit is None else self._limit
         window = _WINDOW if self._window_seconds is None else self._window_seconds
 
+        kind = "login" if path.rstrip("/").endswith("/login") else "public"
+        source = request.client.host if request.client else "unknown"
+
         now = time.monotonic()
         with self._lock:
             cutoff = now - window
-            while self._events and self._events[0] < cutoff:
-                self._events.popleft()
-            if len(self._events) >= limit:
+            key = (kind, source)
+            events = self._buckets.get(key)
+            if events is None:
+                events = deque()
+                self._buckets[key] = events
+                if len(self._buckets) > _MAX_TRACKED_BUCKETS:
+                    self._buckets.popitem(last=False)
+            else:
+                self._buckets.move_to_end(key)
+            while events and events[0] < cutoff:
+                events.popleft()
+            if len(events) >= limit:
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "Too many requests. Please slow down."},
                     headers={"Retry-After": str(window)},
                 )
-            self._events.append(now)
+            events.append(now)
 
         return await call_next(request)

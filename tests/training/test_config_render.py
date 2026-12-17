@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 
 from pixlstash.training import presets, sample_prompts
@@ -318,7 +319,9 @@ def test_locked_keys_are_merged_last():
     assert process["model"]["arch"] == "zimage:turbo"
     assert process["model"]["extras_name_or_path"] == "Tongyi-MAI/Z-Image-Turbo"
     assert process["train"]["noise_scheduler"] == "flowmatch"
-    template = json.load(open(presets.template_path(_PRESET), encoding="utf-8"))
+    template = json.loads(
+        Path(presets.template_path(_PRESET)).read_text(encoding="utf-8")
+    )
     assert "arch" not in template["config"]["process"][0]["model"]
 
 
@@ -370,6 +373,16 @@ def test_allowed_tunable_override_renders():
     assert process["train"]["optimizer"] == "adamw"
     assert process["datasets"][0]["resolution"] == [512, 768]
     assert process["datasets"][0]["folder_path"] == "/work/dataset"
+
+
+def test_a_prodigy_run_renders_with_the_learning_rate_prodigy_expects():
+    """Prodigy sets its own step size and the lr scales it, so the recipe's
+    1e-4 would leave the LoRA all but untrained."""
+    train = _render(overrides=presets.to_patch({"train.optimizer": "prodigy"}))[
+        "config"
+    ]["process"][0]["train"]
+    assert train["optimizer"] == "prodigy"
+    assert train["lr"] == 1.0
 
 
 def test_tunable_value_out_of_range_or_wrong_type_is_refused():

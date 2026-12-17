@@ -247,6 +247,42 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
     wrapper.unmount();
   });
 
+  it("keeps the heap's cards up until the re-read after an Empty answers", async () => {
+    apiDelete.mockResolvedValue({ data: {} });
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+    wrapper.vm.allGridImages = [
+      { id: 1, idx: 0 },
+      { id: 2, idx: 1 },
+    ];
+    // The re-read keeps the old cards up and reads the list before the swap.
+    let answerRead;
+    apiGet.mockImplementation((url) =>
+      String(url).startsWith("/pictures/stream")
+        ? new Promise((resolve) => {
+            answerRead = () =>
+              resolve({ data: { pictures: [{ id: 2 }], count: 1, total: 1 } });
+          })
+        : Promise.resolve({
+            data: { pictures: [{ id: 2 }], count: 1, total: 1 },
+          }),
+    );
+    wrapper.vm.deleteForeverMode = "all";
+    wrapper.vm.deleteForeverConfirmToken = "tok-3";
+
+    await wrapper.vm.confirmDeleteForever({ includeProtected: false });
+
+    await vi.waitFor(() => expect(answerRead).toBeTypeOf("function"));
+    expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]);
+    expect(wrapper.vm.preserveScrollOnNextFetch).toBe(false);
+    answerRead();
+    await vi.waitFor(() =>
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([2]),
+    );
+
+    wrapper.unmount();
+  });
+
   it("ignores a second request while a purge is already running", async () => {
     const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
     await nextTick();

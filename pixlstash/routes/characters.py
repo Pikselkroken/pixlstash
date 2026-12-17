@@ -47,6 +47,7 @@ from pixlstash.db_models import (
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.picture_set_tree import lift_children
+from pixlstash.services.skin_detail_service import remove_character_maps
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     reconcile_entity_projects_change,
@@ -59,9 +60,22 @@ from pixlstash.services.set_lock_service import (
 )
 from pixlstash.services.stack_membership import expand_picture_ids_to_stacks
 from pixlstash.tasks.face_extraction_task import CROP_EXPAND_SCALE
+from pixlstash.routes._helpers import (
+    SEARCH_UPLOAD_MAX_BYTES,
+    check_search_upload_bytes,
+    check_search_upload_count,
+    open_search_image,
+    read_json_object,
+)
 from pixlstash.routes.pictures import FaceListResponse
+from pixlstash.routes.pictures._helpers import (
+    _get_hidden_tags_from_request,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
+    CHARACTER_CROSS_OBJECT_FIELDS,
+    FACE_CROSS_OBJECT_FIELDS,
     CHARACTER_EXTRA_SERVABLE_FIELDS,
     require_servable_field,
 )
@@ -71,22 +85,23 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_FORMAT,
     THUMBNAIL_QUALITY,
     THUMBNAIL_WEBP_METHOD,
-    ImageUtils,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.filter_helpers import (
     combine_likeness_scores,
     fetch_scope_allowed_character_ids,
     fetch_scope_allowed_picture_ids,
     filter_visible_project_ids,
+    narrow_cross_object_ids,
     narrow_project_fields,
     VALID_COMBINE_MODES,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -615,6 +630,7 @@ def create_router(server) -> APIRouter:
         characters,
         narrowed_by_char: dict[int, list[int]],
         visible_projects: set[int] | None,
+        scope_clause=None,
     ) -> tuple[dict[int, int], dict[int, int] | None]:
         """Global and primary-project picture counts for every listed character.
 
@@ -652,6 +668,8 @@ def create_router(server) -> APIRouter:
             narrowed_by_char: Each character's scope-narrowed project ids.
             visible_projects: The result of :func:`visible_project_ids` for this
                 request.
+            scope_clause: The request's :func:`_token_scope_clause`, which
+                narrows the global count to the pictures a share link can read.
 
         Returns:
             ``(global_counts, project_counts)``. ``global_counts`` is always
@@ -663,7 +681,9 @@ def create_router(server) -> APIRouter:
         if not char_ids:
             return {}, {}
 
-        global_counts = _character_picture_counts(session, char_ids)
+        global_counts = _character_picture_counts(
+            session, char_ids, [scope_clause] if scope_clause is not None else None
+        )
         if not _may_learn_a_project_scoped_count(visible_projects):
             # No project visibility: skip the bucketing entirely, so there is no
             # project-derived aggregate to serialise and one fewer query to run.
@@ -724,18 +744,6 @@ def create_router(server) -> APIRouter:
         """
         enforce_character_scope(server, request, character_id)
 
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if request.query_params.get("apply_tag_filter", "").lower() != "true":
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
-
     @router.get(
         "/characters/{id}/summary",
         summary="Get character category summary",
@@ -754,7 +762,7 @@ def create_router(server) -> APIRouter:
         - If character_id is set: that character's pictures
         """
         start = time.time()
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
         hidden_tag_filter = None
         if hidden_tag_set:
@@ -858,11 +866,17 @@ def create_router(server) -> APIRouter:
                 except (TypeError, ValueError):
                     raise HTTPException(status_code=400, detail="Invalid project_id")
 
+            # A character filed under a share link's project can have pictures
+            # outside the project.
+            scope_clause = _token_scope_clause(request)
+
             def count_assigned(session: Session, character_id: int) -> int:
                 conditions = [
                     Face.character_id == character_id,
                     Picture.deleted.is_(False),
                 ]
+                if scope_clause is not None:
+                    conditions.append(scope_clause)
                 if assigned_project_unassigned:
                     conditions.append(_project_unassigned_membership())
                 elif assigned_project_id is not None:
@@ -912,6 +926,7 @@ def create_router(server) -> APIRouter:
         Returns:
             A dict containing reference picture ids.
         """
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
 
         def fetch_reference_pictures(session: Session, character_id: int):
             faces = select_reference_faces_for_character(
@@ -924,6 +939,8 @@ def create_router(server) -> APIRouter:
             for face in faces:
                 pic_id = getattr(face, "picture_id", None)
                 if pic_id is None or pic_id in seen:
+                    continue
+                if scope_allowed is not None and pic_id not in scope_allowed:
                     continue
                 seen.add(pic_id)
                 picture_ids.append(pic_id)
@@ -969,7 +986,7 @@ def create_router(server) -> APIRouter:
     )
     async def patch_character(id: int, request: Request):
         origin_client_id = getattr(request.state, "origin_client_id", None)
-        data = await request.json()
+        data = await read_json_object(request)
         name = data.get("name")
         description = data.get("description")
         # Sentinel, because ``null`` is a meaningful value here: it clears the
@@ -1269,6 +1286,8 @@ def create_router(server) -> APIRouter:
             finally:
                 for resource_type, ids in deleted.items():
                     server.vault.revoke_share_links(resource_type, ids)
+            # The person's skin-detail rows went with the cascade; their map files go with the folder.
+            remove_character_maps(server.vault.image_root, id)
             server.vault.notify(
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},
@@ -1303,9 +1322,12 @@ def create_router(server) -> APIRouter:
                 return {"character_assignments": {}, "pictures_with_faces": []}
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_character_membership_ids"
+            )
             rows = session.exec(
                 select(Face.character_id, Face.picture_id).where(
-                    Face.picture_id.in_(ids),
+                    Face.picture_id.in_(id_scope),
                     Face.face_index != -1,
                 )
             ).all()
@@ -1320,7 +1342,17 @@ def create_router(server) -> APIRouter:
                 "pictures_with_faces": sorted(pictures_with_faces),
             }
 
-        return server.vault.db.run_immediate_read_task(fetch, picture_ids)
+        result = server.vault.db.run_immediate_read_task(fetch, picture_ids)
+        # The keys name characters; a scoped token sees only those in its scope.
+        named = [{"character_id": key} for key in result["character_assignments"]]
+        narrow_cross_object_ids(server, request, named, FACE_CROSS_OBJECT_FIELDS)
+        visible = {row["character_id"] for row in named}
+        result["character_assignments"] = {
+            key: ids
+            for key, ids in result["character_assignments"].items()
+            if key in visible
+        }
+        return result
 
     @router.get(
         "/characters/{id}",
@@ -1344,7 +1376,12 @@ def create_router(server) -> APIRouter:
                 )
                 return payload
 
-            return server.vault.db.run_immediate_read_task(fetch)
+            payload = server.vault.db.run_immediate_read_task(fetch)
+            if payload is not None:
+                narrow_cross_object_ids(
+                    server, request, [payload], CHARACTER_CROSS_OBJECT_FIELDS
+                )
+            return payload
         except KeyError:
             raise HTTPException(status_code=404, detail="Character not found")
 
@@ -1394,6 +1431,9 @@ def create_router(server) -> APIRouter:
         # Scope guard (BOLA): a resource-scoped token may only read its own
         # character - the id-based twin (get_character_by_id) already does this.
         _require_scope_allows_character(request, int(result["id"]))
+        narrow_cross_object_ids(
+            server, request, [result], CHARACTER_CROSS_OBJECT_FIELDS
+        )
         return result
 
     @router.get(
@@ -1420,12 +1460,17 @@ def create_router(server) -> APIRouter:
         # order is definition order, so this must stay ABOVE that route. Its
         # POST/DELETE siblings live in `characters_faces.py` and are unaffected:
         # they differ by method, and Starlette falls through a path-only match.
+        scope_clause = _token_scope_clause(request)
+
         def fetch_faces(session: Session):
             # Ordered by id to reproduce the row set and order that the
             # `Character.faces` relationship produced on the old path.
-            rows = session.exec(
-                select(Face).where(Face.character_id == id).order_by(Face.id)
-            ).all()
+            query = select(Face).where(Face.character_id == id)
+            if scope_clause is not None:
+                query = query.join(Picture, Picture.id == Face.picture_id).where(
+                    scope_clause
+                )
+            rows = session.exec(query.order_by(Face.id)).all()
             return [face.to_public_dict() for face in rows]
 
         return {"faces": server.vault.db.run_immediate_read_task(fetch_faces)}
@@ -1471,15 +1516,32 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 10: the crop is tightened to the detector's face box. (9 made it
-            # WebP; 8 added ``pinned_picture_id``.)
-            thumbnail_cache_version = 10
+            # 12: a photo stored on its side is cut as shown. (11 made the
+            # automatic crop the best-ranked picture's face; 10 tightened it to
+            # the detector's face box; 9 made it WebP; 8 added
+            # ``pinned_picture_id``.)
+            thumbnail_cache_version = 12
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
+            # A character filed under a share link's project can have pictures
+            # outside the project, so a link crops only from its own pictures
+            # and caches that crop apart from the owner's.
+            scope_clause = _token_scope_clause(request)
+            scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+            cache_name = f"character_{id}"
+            if scope_clause is not None:
+                token_scope = request.state.token_scope
+                cache_name += f"_{token_scope.resource_type}_{token_scope.resource_id}"
             cache_path = resolve_path_within(
-                cache_dir, f"character_{id}{THUMBNAIL_EXTENSION}"
+                cache_dir, f"{cache_name}{THUMBNAIL_EXTENSION}"
             )
-            meta_path = resolve_path_within(cache_dir, f"character_{id}.json")
+            meta_path = resolve_path_within(cache_dir, f"{cache_name}.json")
+            best_first = (
+                Picture.is_video,  # prefer stills over videos
+                Picture.score.is_(None),
+                Picture.score.desc(),
+                Picture.id.desc(),
+            )
 
             def fetch_best_picture_id(session: Session, character_id: int):
                 candidates = (
@@ -1490,6 +1552,8 @@ def create_router(server) -> APIRouter:
                         Picture.deleted.is_(False),
                     )
                 )
+                if scope_clause is not None:
+                    candidates = candidates.where(scope_clause)
                 # A pinned picture wins outright, but only while it still holds
                 # a face of this character (the same query, narrowed) - the pin
                 # is a plain id, so a purged or reassigned picture has to fall
@@ -1505,12 +1569,7 @@ def create_router(server) -> APIRouter:
                 pinned = row is not None
                 if row is None:
                     row = session.exec(
-                        candidates.order_by(
-                            Picture.is_video,  # prefer stills over videos
-                            Picture.score.is_(None),
-                            Picture.score.desc(),
-                            Picture.id.desc(),
-                        ).limit(1)
+                        candidates.order_by(*best_first).limit(1)
                     ).first()
                 if not row:
                     return None
@@ -1523,7 +1582,8 @@ def create_router(server) -> APIRouter:
                     # derivable from ``picture_id``: on the automatic path that
                     # id names the query's winner, which is NOT always the
                     # picture the render below crops (it can fall through to the
-                    # reference set or to `char.faces`). Pinning the picture the
+                    # reference set, or past a winner whose face is not on the
+                    # first frame). Pinning the picture the
                     # query already named would therefore leave the key
                     # unchanged and serve the old crop - the most likely click
                     # of all, since the grid is ordered by the same scorer.
@@ -1543,11 +1603,17 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "r", encoding="utf-8") as handle:
                         meta = json.load(handle)
+                    # The crop can come from a fallback picture rather than
+                    # ``picture_id``, so a link also needs it still in its grant.
                     if (
                         meta.get("picture_id") == best_picture.get("picture_id")
                         and meta.get("pinned_picture_id")
                         == best_picture.get("pinned_picture_id")
                         and meta.get("version") == thumbnail_cache_version
+                        and (
+                            scope_allowed is None
+                            or meta.get("cropped_picture_id") in scope_allowed
+                        )
                     ):
                         return conditional_file_response(
                             request, cache_path, media_type="image/webp"
@@ -1556,7 +1622,7 @@ def create_router(server) -> APIRouter:
                     logger.debug("Failed to read character thumbnail cache: %s", exc)
             char = server.vault.db.run_immediate_read_task(
                 Character.find,
-                select_fields=["reference_picture_set_id", "faces"],
+                select_fields=["reference_picture_set_id"],
                 id=id,
             )
             if not char:
@@ -1565,8 +1631,7 @@ def create_router(server) -> APIRouter:
             best_pic = None
             best_face = None
 
-            # The pin, resolved through the same two helpers the fallback path
-            # below uses. `pinned` was only set by a query that joined a face of
+            # The pin. `pinned` was only set by a query that joined a face of
             # this character onto a non-deleted picture, so both lookups hit.
             if best_picture.get("pinned"):
                 pinned_id = best_picture["picture_id"]
@@ -1602,6 +1667,8 @@ def create_router(server) -> APIRouter:
             if not (best_pic and best_face) and ref_set and ref_set.members:
                 pics = sorted(members, key=lambda p: p.score or 0, reverse=True)
                 for pic in pics:
+                    if scope_allowed is not None and pic.id not in scope_allowed:
+                        continue
                     faces = server.vault.db.run_immediate_read_task(
                         Face.find, picture_id=pic.id
                     )
@@ -1613,19 +1680,28 @@ def create_router(server) -> APIRouter:
                     if best_pic and best_face:
                         logger.debug("Found thumbnail from reference set!")
                         break
-            if not best_pic or not best_face:
-                for face in char.faces:
-                    if not _on_frame_0(face):
-                        continue
-                    pic = server.vault.db.run_immediate_read_task(
-                        Picture.find,
-                        id=face.picture_id,
-                        sort_field="score",
+
+            def fetch_best_croppable_face(session: Session):
+                """The winner's frame-0 face, or the next best one by the same order."""
+                query = (
+                    select(Picture, Face)
+                    .join(Face, Face.picture_id == Picture.id)
+                    .where(
+                        Face.character_id == char.id,
+                        Face.frame_index == 0,
+                        Picture.deleted.is_(False),
                     )
-                    if pic:
-                        best_pic = pic
-                        best_face = face
-                        break
+                )
+                if scope_clause is not None:
+                    query = query.where(scope_clause)
+                return session.exec(
+                    query.order_by(*best_first, Face.id).limit(1)
+                ).first()
+
+            if not best_pic or not best_face:
+                row = server.vault.db.run_immediate_read_task(fetch_best_croppable_face)
+                if row:
+                    best_pic, best_face = row
             if not best_pic or not best_face:
                 raise HTTPException(
                     status_code=404, detail="No face thumbnail found for character"
@@ -1636,9 +1712,12 @@ def create_router(server) -> APIRouter:
             if isinstance(best_pic, list):
                 best_pic = best_pic[0]
 
-            picture_path = ImageUtils.resolve_picture_path(
-                server.vault.image_root, best_pic.file_path
-            )
+            picture_path = server.vault.library_picture_path(best_pic.file_path)
+            if picture_path is None:
+                # Refused like a missing file: the same 404 an unreadable one gets.
+                raise HTTPException(
+                    status_code=404, detail="Failed to crop face thumbnail"
+                )
             if isinstance(bbox, str):
                 try:
                     bbox = ast.literal_eval(bbox)
@@ -1658,9 +1737,9 @@ def create_router(server) -> APIRouter:
                 else:
                     raw = Image.open(picture_path)
                     raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                    image = raw.convert(
-                        "RGB"
-                    ).copy()  # detach from any HEIF CtxImage context
+                    # Turned upright, as face boxes are on the picture as shown;
+                    # the copy detaches it from any HEIF CtxImage context.
+                    image = exif_transposed(raw).convert("RGB").copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
@@ -1695,6 +1774,7 @@ def create_router(server) -> APIRouter:
                 try:
                     with open(meta_path, "w", encoding="utf-8") as handle:
                         meta_payload = dict(best_picture)
+                        meta_payload["cropped_picture_id"] = best_pic.id
                         meta_payload["version"] = thumbnail_cache_version
                         json.dump(meta_payload, handle)
                 except Exception as exc:
@@ -1742,6 +1822,13 @@ def create_router(server) -> APIRouter:
             if not char:
                 raise KeyError("Character not found")
             char = char[0]
+            if field in CHARACTER_CROSS_OBJECT_FIELDS:
+                # The value names another object, shown only if it is in scope.
+                payload = {field: getattr(char, field)}
+                narrow_cross_object_ids(
+                    server, request, [payload], CHARACTER_CROSS_OBJECT_FIELDS
+                )
+                return payload
             logger.debug(
                 "Data type for Character field {}: {}".format(field, type(char))
             )
@@ -1792,7 +1879,8 @@ def create_router(server) -> APIRouter:
         include_counts: bool = Query(
             default=False,
             description=(
-                "When true, every row carries ``image_count`` (whole-vault) and "
+                "When true, every row carries ``image_count`` (whole-vault, or "
+                "the pictures a share link can read) and "
                 "``project_image_count`` (this row's own project). Both cost a "
                 "constant number of extra queries for the whole listing. "
                 "Defaults to false, so existing callers pay nothing."
@@ -1883,7 +1971,11 @@ def create_router(server) -> APIRouter:
                 project_counts: dict[int, int] | None = {}
                 if include_counts:
                     global_counts, project_counts = _inline_character_counts(
-                        session, characters, narrowed_by_char, visible_projects
+                        session,
+                        characters,
+                        narrowed_by_char,
+                        visible_projects,
+                        _token_scope_clause(request),
                     )
 
                 rows = []
@@ -1912,7 +2004,11 @@ def create_router(server) -> APIRouter:
                     )
                 return rows
 
-            return server.vault.db.run_immediate_read_task(fetch)
+            rows = server.vault.db.run_immediate_read_task(fetch)
+            narrow_cross_object_ids(
+                server, request, rows, CHARACTER_CROSS_OBJECT_FIELDS
+            )
+            return rows
         except HTTPException:
             raise
         except KeyError:
@@ -2079,12 +2175,14 @@ def create_router(server) -> APIRouter:
         scope_allowed = fetch_scope_allowed_character_ids(server, request)
 
         # ── Load images and detect faces ──────────────────────────────────
+        check_search_upload_count(files)
         if not files:
             raise HTTPException(
                 status_code=400, detail="At least one file must be uploaded."
             )
 
         bgr_images: list[np.ndarray] = []
+        pixels_used = 0
         for idx, file in enumerate(files):
             content_type = file.content_type or ""
             if not content_type.startswith("image/"):
@@ -2093,26 +2191,16 @@ def create_router(server) -> APIRouter:
                     detail=f"File {idx + 1}: uploaded file must be an image.",
                 )
 
-            raw_bytes = await file.read()
+            raw_bytes = check_search_upload_bytes(
+                await file.read(SEARCH_UPLOAD_MAX_BYTES + 1), idx
+            )
             if not raw_bytes:
                 raise HTTPException(
                     status_code=400,
                     detail=f"File {idx + 1}: uploaded file is empty.",
                 )
 
-            try:
-                pil_image = Image.open(BytesIO(raw_bytes)).convert("RGB")
-            except Exception as exc:
-                logger.warning(
-                    "characters/likeness-search: could not open uploaded image %d (%s bytes): %s",
-                    idx + 1,
-                    len(raw_bytes),
-                    exc,
-                )
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File {idx + 1}: could not decode uploaded image.",
-                ) from exc
+            pil_image, pixels_used = open_search_image(raw_bytes, idx, pixels_used)
 
             bgr_images.append(cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR))
 

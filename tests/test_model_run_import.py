@@ -30,7 +30,6 @@ import json
 import os
 import shutil
 import sqlite3
-import struct
 from types import SimpleNamespace
 
 import pytest
@@ -49,35 +48,29 @@ from pixlstash.services.run_importer import (
     RunImporter,
 )
 from pixlstash.services.stack_detector import set_cover
-from pixlstash.utils.aitoolkit_run import read_output_root
+from pixlstash.utils import reference_folder_validator
+from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
+from tests.utils import tensor_entry, write_safetensors
 
 
 class Crash(BaseException):
     """A process death. See the note in ``tests/test_model_move.py``."""
 
 
-def _tensor(shape):
-    return {"dtype": "F16", "shape": list(shape), "data_offsets": [0, 0]}
-
-
 def write_adapter(path, *, name=None, seed=b"", tag_frequency=None):
     """A header-only safetensors with LoRA markers, so it parses as an adapter."""
-    header = {f"blocks.{i}.lora_A.weight": _tensor([8, 16]) for i in range(2)}
-    header["blocks.0.lora_B.weight"] = _tensor([16, 8])
+    header = {f"blocks.{i}.lora_A.weight": tensor_entry([8, 16]) for i in range(2)}
+    header["blocks.0.lora_B.weight"] = tensor_entry([16, 8])
     metadata = {"format": "pt"}
     if name:
         metadata["ss_output_name"] = name
     if tag_frequency:
         metadata["ss_tag_frequency"] = json.dumps(tag_frequency)
-    header["__metadata__"] = metadata
-    blob = json.dumps(header).encode("utf-8")
     # The seed goes in the payload, so two steps of one run are two different
     # files. Without it every step would hash identically and `model.sha256`
     # being UNIQUE would collapse the whole run into one row.
-    with open(path, "wb") as handle:
-        handle.write(struct.pack("<Q", len(blob)) + blob + seed)
-    return str(path)
+    return write_safetensors(path, header, metadata, payload=seed)
 
 
 @pytest.fixture
@@ -389,6 +382,73 @@ def test_delete_after_import_on_empties_the_run(shelf):
     assert_no_dangling_rows(shelf["hub"])
 
 
+def test_delete_after_import_keeps_a_checkpoint_written_again_after_its_copy(
+    shelf, monkeypatch
+):
+    """A trainer is under no lock of ours: what it writes at the name after the
+    copy is not on the shelf, so it stays. The run's other files still go."""
+    final = shelf["run_dir"] / "Clementine.safetensors"
+    copy = importer_module.copy_and_digest
+
+    def written_again_after_the_copy(source, destination, **kwargs):
+        digest = copy(source, destination, **kwargs)
+        if os.path.basename(source) == final.name:
+            with open(source, "ab") as handle:
+                handle.write(b"a longer stretch")
+        return digest
+
+    monkeypatch.setattr(
+        importer_module, "copy_and_digest", written_again_after_the_copy
+    )
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], delete_source=True
+    )
+
+    assert {o.status for o in report.outcomes} == {STATUS_IMPORTED}
+    assert final.read_bytes().endswith(b"a longer stretch")
+    assert not os.path.exists(shelf["run_dir"] / "Clementine_000000500.safetensors")
+
+
+def test_delete_after_import_keeps_a_checkpoint_its_copy_now_leads_to(
+    shelf, monkeypatch
+):
+    """The run's file goes after the row names the copy. The destination swapped
+    for a link to the run folder by then leaves the row naming the run's file,
+    so removing it would leave the row naming nothing."""
+    destination = shelf["destination_dir"]
+    register = RunImporter._register
+
+    def register_then_a_swap(self, *args, **kwargs):
+        model_id = register(self, *args, **kwargs)
+        os.rename(destination, f"{destination}.real")
+        os.symlink(shelf["run_dir"], destination, target_is_directory=True)
+        return model_id
+
+    monkeypatch.setattr(RunImporter, "_register", register_then_a_swap)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["run_dir"] / "Clementine.safetensors").exists()
+    assert_no_dangling_rows(shelf["hub"])
+
+
+def test_delete_after_import_through_a_linked_destination_empties_the_run(shelf):
+    """A destination that is itself a link was resolved when planned, so the
+    copy's folder still leads where the plan found it and the run's file goes."""
+    destination = shelf["destination_dir"]
+    os.rename(destination, f"{destination}.real")
+    os.symlink(f"{destination}.real", destination, target_is_directory=True)
+
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert not (shelf["run_dir"] / "Clementine.safetensors").exists()
+
+
 def test_selecting_steps_takes_only_those(shelf):
     report = RunImporter(shelf["hub"]).import_run(
         str(shelf["run_dir"]), shelf["destination_id"], steps=[None, 500]
@@ -607,6 +667,103 @@ def test_a_symlink_at_a_destination_name_is_refused_not_written_through(shelf):
     assert os.path.exists(shelf["run_dir"] / "Clementine.safetensors")
 
 
+def _link_the_final_to_a_step(shelf, tmp_path):
+    """The bare final as a link to step 500 in the same run, and a file outside."""
+    final = shelf["run_dir"] / "Clementine.safetensors"
+    final.unlink()
+    os.symlink(shelf["run_dir"] / "Clementine_000000500.safetensors", final)
+    secret = write_adapter(tmp_path / "private.safetensors", seed=b"private")
+    return final, secret
+
+
+def test_a_linked_checkpoint_is_copied_from_the_file_it_led_to(
+    shelf, tmp_path, monkeypatch
+):
+    """A checkpoint linked to another file in the run imports, and the copy
+    reads that file: a link repointed at the open changes nothing."""
+    final, secret = _link_the_final_to_a_step(shelf, tmp_path)
+
+    def repointed_at_the_open(path, *args, **kwargs):
+        if os.readlink(final) != str(secret):
+            final.unlink()
+            os.symlink(secret, final)
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(mover_module, "open", repointed_at_the_open, raising=False)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    assert os.readlink(final) == str(secret)
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["destination_dir"] / "Clementine.safetensors").read_bytes() == (
+        shelf["run_dir"] / "Clementine_000000500.safetensors"
+    ).read_bytes()
+
+
+def test_a_checkpoint_link_repointed_outside_the_run_is_not_imported(
+    shelf, tmp_path, monkeypatch
+):
+    """The run is listed in the POST and copied later on the worker, so a link
+    that led inside the run when listed may lead outside it by the copy."""
+    final, secret = _link_the_final_to_a_step(shelf, tmp_path)
+    import_one = RunImporter._import_one
+
+    def repointed_after_the_listing(self, *args, **kwargs):
+        final.unlink()
+        os.symlink(secret, final)
+        return import_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunImporter, "_import_one", repointed_after_the_listing)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_FAILED]
+    assert not (shelf["destination_dir"] / "Clementine.safetensors").exists()
+    assert models(shelf["hub"]) == {}
+
+
+def test_a_run_folder_swapped_for_a_link_after_the_listing_is_not_imported(
+    shelf, tmp_path, monkeypatch
+):
+    """Each checkpoint is copied after those before it, which can take minutes:
+    the run folder replaced by a link since the listing must not bring the file
+    of that name behind the link onto the shelf, nor delete it from there."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_adapter(outside / "Clementine.safetensors", seed=b"outside")
+    run_dir = shelf["run_dir"]
+    import_one = RunImporter._import_one
+
+    def swapped_after_the_listing(self, *args, **kwargs):
+        os.rename(run_dir, f"{run_dir}.real")
+        os.symlink(outside, run_dir, target_is_directory=True)
+        return import_one(self, *args, **kwargs)
+
+    monkeypatch.setattr(RunImporter, "_import_one", swapped_after_the_listing)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(run_dir), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_FAILED]
+    assert (outside / "Clementine.safetensors").exists()
+    assert not (shelf["destination_dir"] / "Clementine.safetensors").exists()
+
+
+def test_a_run_reached_through_a_linked_folder_still_imports(shelf, tmp_path):
+    """The training auto-import passes the run folder as the trainer named it,
+    which may lead through a link (an output folder on another drive)."""
+    linked = tmp_path / "linked-output"
+    os.symlink(shelf["output_root"], linked, target_is_directory=True)
+
+    report = RunImporter(shelf["hub"]).import_run(
+        str(linked / "Clementine"), shelf["destination_id"], steps=[None]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+
+
 def test_space_is_checked_before_the_first_byte(shelf, monkeypatch):
     monkeypatch.setattr(
         mover_module.shutil,
@@ -745,6 +902,41 @@ def test_the_vault_hands_the_finished_runs_id_to_the_importer(shelf):
 
     assert result["imported"] == 3
     assert {row["training_run_id"] for row in models(shelf["hub"]).values()} == {run_id}
+
+
+def test_a_trained_run_is_not_imported_into_a_folder_the_path_rules_now_refuse(
+    shelf, monkeypatch
+):
+    """The download folder's path was checked when it was saved, so a rule added
+    since, or a link swapped in, would otherwise be written through; once the
+    rules allow it the run is imported."""
+    run_id = _a_training_run(shelf["hub"])
+    with shelf["hub"].transaction() as conn:
+        conn.execute(
+            "UPDATE model_folder SET is_download_target = 1 WHERE id = ?",
+            (shelf["destination_id"],),
+        )
+    # On macOS tmp_path is under /private/var/folders, which the aliases allow.
+    monkeypatch.setattr(reference_folder_validator, "_RESOLVED_ALIASES", frozenset())
+    monkeypatch.setattr(
+        reference_folder_validator,
+        "_get_blocklist",
+        lambda: frozenset({os.path.realpath(shelf["destination_dir"])}),
+    )
+    info = {"id": run_id, "name": "Clementine", "set_id": None, "character_id": None}
+
+    with pytest.raises(RuntimeError, match="not allowed now"):
+        Vault._import_training_run(
+            SimpleNamespace(_hub=shelf["hub"]), str(shelf["run_dir"]), info
+        )
+    assert models(shelf["hub"]) == {}
+    assert list(shelf["destination_dir"].iterdir()) == []
+
+    monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
+    result = Vault._import_training_run(
+        SimpleNamespace(_hub=shelf["hub"]), str(shelf["run_dir"]), info
+    )
+    assert result["imported"] == 3
 
 
 @pytest.mark.parametrize("delete_after_import", [0, 1])
@@ -964,6 +1156,94 @@ def test_choosing_a_step_after_the_import_moves_the_cover_and_the_sets_lora(
     assert held[shas[500]] == [("set", 7)]
     with pytest.raises(LookupError):
         Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 125)
+
+
+def _final_in_another_stack(shelf, final_position=0):
+    """Put the run's final on the shelf in a stack of its own before the run
+    lands, at *final_position*; return its hash."""
+    final_sha = file_digest(str(shelf["run_dir"] / "Clementine.safetensors"))
+    with shelf["hub"].transaction() as conn:
+        elsewhere = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('elsewhere', '2026-08-09T00:00:00+00:00', "
+            "'2026-08-09T00:00:00+00:00')"
+        ).lastrowid
+        # A stack the app builds has two members at least.
+        other = ("feed" * 16, 1 - final_position)
+        for sha, position in [other, (final_sha, final_position)]:
+            conn.execute(
+                "INSERT INTO model (file_kind, kind, sha256, provenance, stack_id, "
+                "stack_position) VALUES ('adapter', 'lora', ?, 'downloaded', ?, ?)",
+                (sha, elsewhere, position),
+            )
+    return final_sha
+
+
+@pytest.mark.parametrize(
+    "final_position", [0, 1], ids=["final-is-its-cover", "final-behind-its-cover"]
+)
+def test_a_final_already_in_another_stack_is_still_the_sets_lora(
+    shelf, monkeypatch, final_position
+):
+    """The final's bytes were on the shelf before the run landed, and its row
+    keeps the stack it was in, as that stack's cover or behind another model,
+    so the run's own stack has no cover. The final is still the LoRA the run
+    made for its set until a step is chosen, and is again once the owner
+    chooses it back."""
+    run_id = _a_training_run(shelf["hub"])
+    _download_target(shelf)
+    final_sha = _final_in_another_stack(shelf, final_position)
+    held: dict[str, list] = {}
+
+    def fetch(vault, *, sha256=None):
+        return {
+            sha256: [
+                {"entity_type": t, "entity_id": i} for t, i in held.get(sha256, [])
+            ]
+        }
+
+    def replace(vault, sha256, wanted):
+        held[sha256] = list(wanted)
+        return []
+
+    monkeypatch.setattr(vault_module, "fetch_attachments", fetch)
+    monkeypatch.setattr(vault_module, "replace_attachments", replace)
+    stand_in = SimpleNamespace(_hub=shelf["hub"])
+    run = {"id": run_id, "uuid": "run-clementine", "name": "Clementine", "set_id": 7}
+
+    result = Vault._import_training_run(stand_in, str(shelf["run_dir"]), run)
+
+    assert result["cover_sha256"] == final_sha
+    assert held == {final_sha: [("set", 7)]}
+
+    assert Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 500)
+
+    step_sha = file_digest(str(shelf["run_dir"] / "Clementine_000000500.safetensors"))
+    assert held == {final_sha: [], step_sha: [("set", 7)]}
+
+    assert Vault.choose_training_cover(stand_in, {**run, "total_steps": 750}, 750)
+
+    assert held == {final_sha: [("set", 7)], step_sha: []}
+
+
+def test_the_finals_step_chosen_while_training_is_not_reported_as_pruned(shelf, caplog):
+    """The final kept another stack, so the run's own stack does not hold it,
+    but it is on the shelf and becomes the cover."""
+    run_id = _a_training_run(shelf["hub"])
+    training_runs.update_run(
+        shelf["hub"], "run-clementine", total_steps=750, cover_step=750
+    )
+    _download_target(shelf)
+    final_sha = _final_in_another_stack(shelf)
+
+    result = Vault._import_training_run(
+        SimpleNamespace(_hub=shelf["hub"]),
+        str(shelf["run_dir"]),
+        {"id": run_id, "uuid": "run-clementine", "name": "Clementine"},
+    )
+
+    assert result["cover_sha256"] == final_sha
+    assert "pruned" not in caplog.text
 
 
 def _train_longer_stand_in(hub):

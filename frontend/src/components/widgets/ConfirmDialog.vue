@@ -61,7 +61,7 @@ onBeforeUnmount(unregisterConfirmHost);
       <v-checkbox
         v-if="activeConfirm?.options.onDontShowAgain"
         v-model="dontShowAgain"
-        label="Don't show this again"
+        :label="activeConfirm.options.dontShowAgainLabel"
         density="compact"
         hide-details
         class="confirm-dialog__dont-show"

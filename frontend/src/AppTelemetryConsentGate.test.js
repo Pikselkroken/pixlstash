@@ -88,6 +88,14 @@ import App from "./App.vue";
 import TelemetryConsentDialog from "./components/dialogs/TelemetryConsentDialog.vue";
 import ImageGrid from "./components/views/ImageGrid.vue";
 import { useFolderMappingStore } from "./stores/useFolderMappingStore";
+import CharacterSheetsDialog from "./components/io/CharacterSheetsDialog.vue";
+import LocationAnglesDialog from "./components/io/LocationAnglesDialog.vue";
+import { useLocationDrawStore } from "./stores/useLocationDrawStore";
+import { useNoticeStore } from "./stores/useNoticeStore";
+import {
+  keepFullRestoreFailure,
+  takeFullRestoreFailure,
+} from "./utils/fullRestoreTransition";
 
 const STORAGE_KEY = "pixlstash.pendingFolderMapping";
 
@@ -192,5 +200,86 @@ describe("the privacy question", () => {
     await flushPromises();
     expect(consentOpen(wrapper)).toBe(true);
     wrapper.unmount();
+  });
+});
+
+describe("the location draw", () => {
+  it("passes the place to the location sheet for this opening only", async () => {
+    const wrapper = await mountApp();
+    useLocationDrawStore().openFor(null);
+    await flushPromises();
+    const draft = { description: "a walled garden" };
+    wrapper.getComponent(LocationAnglesDialog).vm.$emit("sheet", draft);
+    await flushPromises();
+    const sheets = wrapper.getComponent(CharacterSheetsDialog);
+    expect(sheets.props()).toMatchObject({ open: true, kind: "location", locationDraft: draft });
+    sheets.vm.$emit("close");
+    await flushPromises();
+    expect(sheets.props("locationDraft")).toBeNull();
+    wrapper.unmount();
+  });
+
+
+  const LOCATION = { id: 30, name: "The pub", description: "a pub", picture_ids: [31] };
+
+  it("goes back to what opened the dialog when it closes", async () => {
+    const wrapper = await mountApp();
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    useLocationDrawStore().openFor(null);
+    await flushPromises();
+    wrapper.findComponent(LocationAnglesDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(opener);
+    wrapper.unmount();
+    opener.remove();
+  });
+
+  it("falls to the Studio's row for the location when nothing had focus", async () => {
+    const wrapper = await mountApp();
+    const row = document.createElement("button");
+    row.setAttribute("data-testid", "studio-item-location-30");
+    document.body.appendChild(row);
+    // The menu item that opened it is gone: focus is on body.
+    document.activeElement?.blur?.();
+    useLocationDrawStore().openFor(LOCATION);
+    await flushPromises();
+    wrapper.findComponent(LocationAnglesDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(row);
+    wrapper.unmount();
+    row.remove();
+  });
+
+  it("falls to the Studio's Locations row for a new location when nothing had focus", async () => {
+    const wrapper = await mountApp();
+    const row = document.createElement("button");
+    row.setAttribute("data-testid", "studio-row-locations");
+    document.body.appendChild(row);
+    document.activeElement?.blur?.();
+    useLocationDrawStore().openFor(null);
+    await flushPromises();
+    wrapper.findComponent(LocationAnglesDialog).vm.$emit("close");
+    await flushPromises();
+    expect(document.activeElement).toBe(row);
+    wrapper.unmount();
+    row.remove();
+  });
+});
+
+describe("a full restore that failed before the reload", () => {
+  it("says why once the app is back", async () => {
+    keepFullRestoreFailure("The archived hub is not readable.");
+    await mountApp();
+
+    expect(useNoticeStore().notices).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        text: "Restore failed: The archived hub is not readable.",
+      }),
+    );
+    // Shown once: the next reload finds nothing.
+    expect(takeFullRestoreFailure()).toBeNull();
   });
 });

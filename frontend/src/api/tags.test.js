@@ -15,6 +15,9 @@ import {
   addPictureTag,
   removePictureTag,
   bulkFetchTags,
+  bulkAddTag,
+  bulkRemoveTag,
+  fetchTagSummary,
   removeTagEverywhere,
   listTagPredictions,
   confirmTagPrediction,
@@ -73,6 +76,46 @@ describe("api/tags", () => {
     });
   });
 
+  it("bulkFetchTags lets a read be cancelled", async () => {
+    apiClient.post.mockResolvedValue({ data: [] });
+    const controller = new AbortController();
+    await bulkFetchTags([1, 2], { signal: controller.signal });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/tags/bulk_fetch",
+      { picture_ids: [1, 2] },
+      { signal: controller.signal },
+    );
+  });
+
+  it("fetchTagSummary POSTs every id, uncapped", async () => {
+    apiClient.post.mockResolvedValue({ data: { total: 0, tags: [] } });
+    const ids = Array.from({ length: 300 }, (_, i) => i + 1);
+    await fetchTagSummary(ids);
+    expect(apiClient.post).toHaveBeenCalledWith("/pictures/tags/summary", {
+      picture_ids: ids,
+    });
+  });
+
+  it("bulkAddTag sends the ids, the tag and the gesture batch", async () => {
+    apiClient.post.mockResolvedValue({ data: { count: 2 } });
+    await bulkAddTag([1, 2], "output", { batchId: "cli-x" });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/tags/bulk_add",
+      { picture_ids: [1, 2], tag: "output" },
+      { headers: { "X-Operation-Batch-Id": "cli-x" } },
+    );
+  });
+
+  it("bulkRemoveTag sends the ids, the tag and the gesture batch", async () => {
+    apiClient.post.mockResolvedValue({ data: { count: 2 } });
+    await bulkRemoveTag([1, 2], "output", { batchId: "cli-x" });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/pictures/tags/bulk_remove",
+      { picture_ids: [1, 2], tag: "output" },
+      { headers: { "X-Operation-Batch-Id": "cli-x" } },
+    );
+  });
+
   // Library-wide removal by NAME, unlike removePictureTag: the picture id only
   // scopes the request, so the tag must go in the body.
   it("removeTagEverywhere sends the tag name in the body", async () => {
@@ -98,6 +141,16 @@ describe("api/tags", () => {
     await listTagPredictions(42, { status: "REJECTED" });
     expect(apiClient.get).toHaveBeenCalledWith(
       "/pictures/42/tag_predictions?status=REJECTED&include_meta=1",
+    );
+  });
+
+  it("listTagPredictions lets a read be cancelled", async () => {
+    apiClient.get.mockResolvedValue({ data: [] });
+    const controller = new AbortController();
+    await listTagPredictions(42, { signal: controller.signal });
+    expect(apiClient.get).toHaveBeenCalledWith(
+      "/pictures/42/tag_predictions?include_meta=1",
+      { signal: controller.signal },
     );
   });
 

@@ -4,6 +4,7 @@ import cv2
 import json
 import os
 import struct
+import sys
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
@@ -11,6 +12,7 @@ import numpy as np
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -20,10 +22,31 @@ _MP4_EPOCH = datetime(1904, 1, 1, tzinfo=timezone.utc)
 # Supported video file extensions (lowercase).
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".avi", ".mov", ".mkv")
 
+# A clip this short is read straight through for its storyboard rather than
+# sought frame by frame. On some short generated mp4s a seek near the end lands
+# a few frames late and cannot reach the last ones at all, and the reported
+# frame count can overstate what is there, so the strip was refused. Reading
+# through costs well under a second at this length; longer clips seek.
+STORYBOARD_READ_THROUGH_MAX_FRAMES = 600
+
 # The most of a file `extract_embedded_metadata` will read: the `moov` box or
 # the `Tags` element. Either is kilobytes, a few megabytes with a large
 # workflow in it. It is read once and walked through views, never copied.
 _MAX_TAG_BYTES = 64 * 1024 * 1024
+
+# What to call a video's format when the browser refuses it ("This browser
+# can't play ProRes"): its codec by the FOURCC OpenCV reports, lowercased, for
+# codecs browsers rarely play, else its container by extension.
+_CODEC_NAMES = {
+    **dict.fromkeys(("apch", "apcn", "apcs", "apco", "ap4h", "ap4x"), "ProRes"),
+    **dict.fromkeys(("hevc", "hvc1", "hev1"), "HEVC"),
+    **dict.fromkeys(("avdn", "avdh"), "DNxHD"),
+    **dict.fromkeys(("mp4v", "fmp4"), "MPEG-4"),
+    "xvid": "Xvid",
+    "divx": "DivX",
+    "mjpg": "Motion JPEG",
+}
+_CONTAINER_NAMES = {".mov": "MOV", ".mkv": "MKV", ".avi": "AVI"}
 
 _EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 # Matroska element ids, as written (the length marker is part of an id).
@@ -207,6 +230,7 @@ class VideoUtils:
         if os.path.splitext(file_path)[1].lower() != ".gif":
             return False
         try:
+            require_regular_file(file_path)
             with Image.open(file_path) as img:
                 # is_animated only looks for a second frame; n_frames walks
                 # the whole file.
@@ -238,6 +262,7 @@ class VideoUtils:
         container, and a file that cannot be parsed, answers ``{}``.
         """
         try:
+            require_regular_file(file_path)
             with open(file_path, "rb") as handle:
                 file_size = os.fstat(handle.fileno()).st_size
                 if handle.read(4) == _EBML_MAGIC:
@@ -314,9 +339,94 @@ class VideoUtils:
         return None
 
     @staticmethod
-    def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
-        """Read the first frame of a video file and return it as a BGR numpy array."""
+    def describe(file_path: str) -> Optional[dict]:
+        """What OpenCV says about a video, or ``None`` if it cannot open it.
+
+        ``pixel_frames`` (frames x width x height, the size of a transcode),
+        ``frame_pixels`` (width x height of one frame),
+        ``duration`` in seconds (``None`` when the frame count or rate is not
+        reported) and ``format``, a human name or ``None``.
+        """
         cap = cv2.VideoCapture(file_path)
+        try:
+            if not cap.isOpened():
+                return None
+            frames = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            code = int(cap.get(cv2.CAP_PROP_FOURCC))
+        finally:
+            cap.release()
+        fourcc = "".join(chr((code >> 8 * i) & 0xFF) for i in range(4)).lower()
+        ext = os.path.splitext(file_path)[1].lower()
+        return {
+            "pixel_frames": frames * width * height,
+            "frame_pixels": width * height,
+            "duration": frames / fps if frames and fps > 0 else None,
+            "format": _CODEC_NAMES.get(fourcc) or _CONTAINER_NAMES.get(ext),
+        }
+
+    @staticmethod
+    def frame_pixel_limit() -> int:
+        """The most pixels a video frame may have to be decoded: twice what
+        Pillow decodes as a still, and no limit when Pillow has none."""
+        if Image.MAX_IMAGE_PIXELS is None:
+            return sys.maxsize
+        return 2 * Image.MAX_IMAGE_PIXELS
+
+    @staticmethod
+    def open_capture(file_path: str, *args) -> cv2.VideoCapture:
+        """``cv2.VideoCapture(file_path, *args)``, released unread when its
+        frames are larger than Pillow decodes a still (twice
+        ``Image.MAX_IMAGE_PIXELS``).
+
+        A released capture reads as one that did not open, which callers
+        already handle. Opening decodes one frame to probe the stream; the
+        check spares every read after it.
+
+        Anything but a regular file, such as a named pipe, is not opened at
+        all: opening a pipe waits for a writer.
+        """
+        try:
+            require_regular_file(file_path)
+        except FileNotFoundError as exc:
+            # A file gone since it was listed is routine; callers already
+            # handle the capture that did not open.
+            logger.debug("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
+        except OSError as exc:
+            logger.warning("Not reading %s: %s", file_path, exc)
+            return cv2.VideoCapture()
+        cap = cv2.VideoCapture(file_path, *args)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        limit = VideoUtils.frame_pixel_limit()
+        if width * height > limit:
+            logger.warning(
+                "Not reading %s: its %dx%d frames are over the %d-pixel limit "
+                "for a picture",
+                file_path,
+                width,
+                height,
+                limit,
+            )
+            cap.release()
+        return cap
+
+    @staticmethod
+    def read_first_video_frame_bgr(file_path: str) -> Optional[np.ndarray]:
+        """Read the first frame of a video file and return it as a BGR numpy array.
+
+        Decodes on one thread. FFmpeg's default frame threading starts a
+        decoder per core and fills the whole pipeline before it hands back the
+        first frame, then joins the pool on ``release()``; for one frame on a
+        busy machine that made the read several times slower than a single
+        thread, for the same pixels (#2844).
+        """
+        cap = VideoUtils.open_capture(
+            file_path, cv2.CAP_ANY, [cv2.CAP_PROP_N_THREADS, 1]
+        )
         ret, frame = cap.read()
         cap.release()
         if ret and frame is not None:
@@ -337,7 +447,7 @@ class VideoUtils:
             List of PIL.Image objects.
         """
         frames = []
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
         if frame_indices is not None:
@@ -364,6 +474,118 @@ class VideoUtils:
         return frames
 
     @staticmethod
+    def storyboard_frame_indices(total_frames: int, count: int) -> List[int]:
+        """The frame each of *count* storyboard tiles shows, first to last.
+
+        Tile ``i`` is frame ``round(i * (total - 1) / (count - 1))``, so the
+        first tile is frame 0 and the last the clip's final frame, and tile
+        ``i`` sits at ``i / (count - 1)`` of the clip's length - the time the
+        lightbox seeks to when the tile is clicked. A clip shorter than
+        *count* repeats frames rather than giving fewer tiles.
+        """
+        if count <= 1:
+            return [0]
+        return [round(i * (total_frames - 1) / (count - 1)) for i in range(count)]
+
+    @staticmethod
+    def extract_storyboard_frames(file_path: str, count: int) -> List[Image.Image]:
+        """*count* evenly spaced frames of a video, as RGB images, or ``[]``.
+
+        All or nothing: a strip with one tile missing would put every later
+        tile at the wrong time, so if any needed frame cannot be read the
+        whole strip is refused, with a warning naming the file and the frame.
+        ``extract_video_frames`` is not reused because it drops failures
+        without saying which, so its frames cannot be mapped back to tiles.
+        A clip of up to ``STORYBOARD_READ_THROUGH_MAX_FRAMES`` is read straight
+        through (see there); a longer one is sought tile by tile.
+        """
+        cap = VideoUtils.open_capture(file_path)
+        try:
+            if not cap.isOpened():
+                logger.warning("Storyboard: could not open video %s", file_path)
+                return []
+            # WebM and MKV may report an estimate here, 0 when there is none.
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            if total <= 1:
+                logger.warning(
+                    "Storyboard: %s reports %d frame(s); no storyboard is made",
+                    file_path,
+                    total,
+                )
+                return []
+            if total <= STORYBOARD_READ_THROUGH_MAX_FRAMES:
+                return VideoUtils._read_through_storyboard_frames(file_path, count)
+            tile_indices = VideoUtils.storyboard_frame_indices(total, count)
+            frames = {}
+            for idx in sorted(set(tile_indices)):
+                ok = cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ret, frame = cap.read() if ok else (False, None)
+                if not ret or frame is None:
+                    logger.warning(
+                        "Storyboard: could not read frame %d of %d in %s; no "
+                        "storyboard is made",
+                        idx,
+                        total,
+                        file_path,
+                    )
+                    return []
+                frames[idx] = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            return [frames[idx] for idx in tile_indices]
+        finally:
+            cap.release()
+
+    @staticmethod
+    def _read_through_storyboard_frames(
+        file_path: str, count: int
+    ) -> List[Image.Image]:
+        """The storyboard frames of a short clip, read in order, or ``[]``.
+
+        One pass counts the frames that can really be decoded, so the last tile
+        is the clip's true final frame; a second keeps the tiles' frames.
+        """
+        cap = VideoUtils.open_capture(file_path)
+        try:
+            total = 0
+            while cap.grab():
+                total += 1
+        finally:
+            cap.release()
+        if total <= 1:
+            logger.warning(
+                "Storyboard: %s decodes %d frame(s); no storyboard is made",
+                file_path,
+                total,
+            )
+            return []
+        tile_indices = VideoUtils.storyboard_frame_indices(total, count)
+        wanted = set(tile_indices)
+        frames = {}
+        cap = VideoUtils.open_capture(file_path)
+        try:
+            for idx in range(tile_indices[-1] + 1):
+                ret = cap.grab()
+                frame = None
+                if ret and idx in wanted:
+                    ret, frame = cap.retrieve()
+                    ret = ret and frame is not None
+                if not ret:
+                    logger.warning(
+                        "Storyboard: could not read frame %d of %d in %s; no "
+                        "storyboard is made",
+                        idx,
+                        total,
+                        file_path,
+                    )
+                    return []
+                if frame is not None:
+                    frames[idx] = Image.fromarray(
+                        cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    )
+        finally:
+            cap.release()
+        return [frames[idx] for idx in tile_indices]
+
+    @staticmethod
     def extract_representative_video_frames(
         file_path: str, count: int = 3
     ) -> List[Image.Image]:
@@ -377,7 +599,7 @@ class VideoUtils:
         Returns:
             List of PIL.Image objects.
         """
-        cap = cv2.VideoCapture(file_path)
+        cap = VideoUtils.open_capture(file_path)
         if not cap.isOpened():
             return []
 
@@ -385,7 +607,13 @@ class VideoUtils:
         cap.release()
 
         if total_frames <= 0:
-            total_frames = 1
+            # A WebM or MKV written without a duration, as a browser's
+            # recorder writes one, reports no frame count or a negative one.
+            # There is nothing to space frames over, so the first is read.
+            frame = VideoUtils.read_first_video_frame_bgr(file_path)
+            if frame is None:
+                return []
+            return [Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))]
 
         if count == 1:
             indices = [0]

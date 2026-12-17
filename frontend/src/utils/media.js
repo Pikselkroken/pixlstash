@@ -1,6 +1,7 @@
 // media.js - Shared media/file helpers for PixlStash frontend
 
 import { isOwnShareCopyDrop, outgoingDragIds } from "./shareDrag.js";
+import { useNoticeStore } from "../stores/useNoticeStore";
 
 export const PIL_IMAGE_EXTENSIONS = [
   "jpg",
@@ -152,7 +153,7 @@ function isImportableMediaFile(file) {
   return IMPORT_MEDIA_EXTENSIONS.includes(ext);
 }
 
-function isSupportedCaptionFile(file) {
+export function isSupportedCaptionFile(file) {
   const filename = typeof file === "string" ? file : file?.name || "";
   const lastDot = filename.lastIndexOf(".");
   const ext =
@@ -190,8 +191,31 @@ export function isImportOrModelFile(file) {
   return isSupportedImportFile(file) || isModelFile(file);
 }
 
+// The path each file had in the drop (`/holiday/beach/x.png`), for files a
+// folder walk found. Kept beside the File rather than on it: a File's own
+// properties are read-only, and only the walk knows where the file sat.
+const _dropPaths = new WeakMap();
+
+// How many unreadable items a report names; the count covers all of them.
+const _UNREADABLE_EXAMPLES = 5;
+
+/**
+ * The path a dropped file had inside the drop, such as `/holiday/x.png`, or
+ * `""` for a file that did not come from a folder walk (a file picker, or a
+ * browser without the entries API). The import sends it with the file so a
+ * caption only tags the picture in its own folder.
+ *
+ * @param {File} file
+ * @returns {string}
+ */
+export function importRelativePath(file) {
+  return (file && _dropPaths.get(file)) || "";
+}
+
 function _fileDedupKey(file) {
-  const name = file?.name || "";
+  // A walked file is told apart by its place in the drop, so `a/x.png` and
+  // `b/x.png` are both kept.
+  const name = importRelativePath(file) || file?.name || "";
   const size = Number.isFinite(file?.size) ? file.size : 0;
   const lastModified = Number.isFinite(file?.lastModified)
     ? file.lastModified
@@ -207,51 +231,117 @@ function _addIfSupportedFile(file, uniqueMap, accept) {
   }
 }
 
+/**
+ * Note one item the walk could not read, and log why.
+ *
+ * @param {{count: number, examples: string[]}} unreadable - the drop's tally.
+ * @param {object} entry - the file or folder entry that failed.
+ * @param {*} error - what the browser reported.
+ */
+function _noteUnreadable(unreadable, entry, error) {
+  const path = entry?.fullPath || entry?.name || "";
+  unreadable.count += 1;
+  if (unreadable.examples.length < _UNREADABLE_EXAMPLES) {
+    unreadable.examples.push(path);
+  }
+  console.warn("Skipping a dropped item that could not be read:", path, error);
+}
+
+/**
+ * Every entry a folder lists, batch by batch. Settles on an error too, with
+ * the entries listed before it, so one unreadable folder cannot stall the drop.
+ *
+ * @returns {Promise<{entries: object[], error: *}>} `error` is null when the
+ *   whole listing was read.
+ */
 function _readAllWebkitDirectoryEntries(reader) {
   return new Promise((resolve) => {
     const entries = [];
     const readBatch = () => {
-      reader.readEntries((batch) => {
-        if (!batch || batch.length === 0) {
-          resolve(entries);
-          return;
-        }
-        entries.push(...batch);
-        readBatch();
-      });
+      try {
+        reader.readEntries(
+          (batch) => {
+            if (!batch || batch.length === 0) {
+              resolve({ entries, error: null });
+              return;
+            }
+            entries.push(...batch);
+            readBatch();
+          },
+          (error) => resolve({ entries, error }),
+        );
+      } catch (error) {
+        resolve({ entries, error });
+      }
     };
     readBatch();
   });
 }
 
-async function _collectFromWebkitEntry(entry, uniqueMap, accept) {
+async function _collectFromWebkitEntry(entry, uniqueMap, accept, unreadable) {
   if (!entry) return;
   if (entry.isFile) {
     await new Promise((resolve) => {
       entry.file(
         (file) => {
+          if (entry.fullPath) _dropPaths.set(file, entry.fullPath);
           _addIfSupportedFile(file, uniqueMap, accept);
           resolve();
         },
-        () => resolve(),
+        (error) => {
+          _noteUnreadable(unreadable, entry, error);
+          resolve();
+        },
       );
     });
     return;
   }
   if (!entry.isDirectory) return;
+  let listing;
   try {
-    const reader = entry.createReader();
-    const entries = await _readAllWebkitDirectoryEntries(reader);
-    for (const child of entries) {
-      await _collectFromWebkitEntry(child, uniqueMap, accept);
-    }
-  } catch {
-    // Ignore directory traversal errors and continue with other items.
+    listing = await _readAllWebkitDirectoryEntries(entry.createReader());
+  } catch (error) {
+    _noteUnreadable(unreadable, entry, error);
+    return;
   }
+  // A folder whose listing failed part-way still gives up what it listed.
+  if (listing.error) _noteUnreadable(unreadable, entry, listing.error);
+  for (const child of listing.entries) {
+    await _collectFromWebkitEntry(child, uniqueMap, accept, unreadable);
+  }
+}
+
+// Drops already warned about. The window's drop handler and the element under
+// the pointer can both walk one drop; the user hears about it once.
+const _reportedDrops = new WeakSet();
+
+/**
+ * An `onUnreadable` for `extractSupportedImportFilesFromDataTransfer` that
+ * shows one warning for the drop, however many handlers walk it.
+ *
+ * @param {DataTransfer} dataTransfer - the drop being walked.
+ * @returns {(report: {count: number, examples: string[]}) => void}
+ */
+export function unreadableDropReporter(dataTransfer) {
+  return ({ count }) => {
+    if (dataTransfer && typeof dataTransfer === "object") {
+      if (_reportedDrops.has(dataTransfer)) return;
+      _reportedDrops.add(dataTransfer);
+    }
+    useNoticeStore().warning(
+      count === 1
+        ? "1 item could not be read and was skipped"
+        : `${count} items could not be read and were skipped`,
+      { key: "import-unreadable-items" },
+    );
+  };
 }
 
 /**
  * Every file in a drop that `accept` wants, directories walked.
+ *
+ * A file found by walking a folder carries its path in the drop, read with
+ * `importRelativePath`.
  *
  * @param {DataTransfer} dataTransfer - the drop's payload.
  * @param {object} [options]
@@ -260,10 +350,16 @@ async function _collectFromWebkitEntry(entry, uniqueMap, accept) {
  *   out of the same drop must widen this and split the result itself rather
  *   than call twice: the walk is destructive on Safari, which empties the
  *   DataTransfer on the first `await`, so a second pass returns nothing.
+ * @param {(report: {count: number, examples: string[]}) => void}
+ *   [options.onUnreadable] - called once, after the walk, when any file or
+ *   folder could not be read: how many, and up to five of their paths. The
+ *   readable files are still returned. `unreadableDropReporter` makes one that
+ *   warns the user.
+ * @returns {Promise<File[]>}
  */
 export async function extractSupportedImportFilesFromDataTransfer(
   dataTransfer,
-  { accept = isSupportedImportFile } = {},
+  { accept = isSupportedImportFile, onUnreadable } = {},
 ) {
   if (!dataTransfer) return [];
   // A drag-out dropped back onto the window carries PixlStash's own share
@@ -298,19 +394,28 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      // A null here means the browser gave no file for this item. Pushing it
+      // would make the fallback below look non-empty and skip dataTransfer.files.
+      if (file) fallbackFiles.push(file);
     }
   }
 
   // Capture dataTransfer.files synchronously before any awaits (final fallback
-  // for browsers that expose no items list at all).
-  const directFiles = Array.from(dataTransfer.files || []);
+  // for browsers that expose no items list at all). It lists the top-level
+  // items again, a file the walk could not read included, so it is used only
+  // when the items gave nothing.
+  const directFiles =
+    webkitEntries.length || fallbackFiles.length
+      ? []
+      : Array.from(dataTransfer.files || []);
 
   // --- All synchronous DataTransfer access is done. Now we can safely await.
   // ---
 
+  const unreadable = { count: 0, examples: [] };
   for (const entry of webkitEntries) {
-    await _collectFromWebkitEntry(entry, unique, accept);
+    await _collectFromWebkitEntry(entry, unique, accept, unreadable);
   }
 
   for (const file of fallbackFiles) {
@@ -321,6 +426,7 @@ export async function extractSupportedImportFilesFromDataTransfer(
     _addIfSupportedFile(file, unique, accept);
   }
 
+  if (unreadable.count > 0 && onUnreadable) onUnreadable(unreadable);
   return Array.from(unique.values());
 }
 
@@ -440,6 +546,9 @@ export function mediaVersion(image) {
 /** Orientations that put the picture on its side - 90° either way. */
 const QUARTER_TURNED_ORIENTATIONS = new Set([5, 6, 7, 8]);
 
+/** Formats Pillow turns on open, so their stored size is as shown. */
+const UPRIGHT_ON_OPEN_FORMATS = new Set(["tiff", "tif"]);
+
 /**
  * The aspect ratio a picture is DISPLAYED at, for justified packing.
  *
@@ -450,7 +559,8 @@ const QUARTER_TURNED_ORIENTATIONS = new Set([5, 6, 7, 8]);
  *     EXIF-transposed decode - already turned, never turn them again;
  *   * `width`/`height` are the RAW stored ones and do **not** move when a
  *     picture is rotated in place (that rewrites one tag and copies every pixel
- *     byte through), so the quarter turns have to be applied here.
+ *     byte through), so the quarter turns have to be applied here. A TIFF's
+ *     are already as shown: Pillow turns it on open, so it is never swapped.
  *
  * The fallback is not a rare path for a turned picture: `apply_orientation`
  * NULLs the thumbnail dimensions to re-queue the bitmap, so every card sits on
@@ -473,9 +583,10 @@ export function displayedAspectRatio(image) {
   const w = Number(image.width);
   const h = Number(image.height);
   if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
-    return QUARTER_TURNED_ORIENTATIONS.has(Number(image.orientation))
-      ? h / w
-      : w / h;
+    const turned =
+      QUARTER_TURNED_ORIENTATIONS.has(Number(image.orientation)) &&
+      !UPRIGHT_ON_OPEN_FORMATS.has(MediaFormat(image));
+    return turned ? h / w : w / h;
   }
   return 1;
 }
@@ -490,6 +601,49 @@ export function buildMediaUrl({ backendUrl, image, format } = {}) {
   const version = mediaVersion(image);
   const cacheBuster = version ? `?v=${version}` : "";
   return `${backendUrl}/pictures/${image.id}.${ext}${cacheBuster}`;
+}
+
+/**
+ * Fetch and decode a bitmap off-screen, so the next paint that uses it is free.
+ *
+ * Never rejects and never blocks for long: a URL that 404s or hangs resolves
+ * anyway after `waitMs`, because the caller is holding a visible change on this
+ * promise. A broken URL is reported by the element that finally shows it.
+ *
+ * @param {string} url
+ * @param {number} waitMs - the longest the caller will wait.
+ * @returns {Promise<void>}
+ */
+export function preloadBitmap(url, waitMs) {
+  if (!url) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, waitMs);
+    const probe = new Image();
+    probe.onload = () => {
+      // decode() as well as load(), so the change is not followed by a decode
+      // on the main thread - that is visible as a hitch on a large picture.
+      const decoded =
+        typeof probe.decode === "function"
+          ? probe.decode().catch((err) => {
+              console.warn(
+                "preloadBitmap: could not decode %s ahead; it decodes when shown",
+                url,
+                err,
+              );
+            })
+          : Promise.resolve();
+      decoded.then(done, done);
+    };
+    probe.onerror = done;
+    probe.src = url;
+  });
 }
 
 export function getLightboxFormat(lightboxImage) {
@@ -556,6 +710,8 @@ export function readInternalDragPayload(dataTransfer) {
  */
 export const PICTURE_DRAG_MIME = "application/x-pixlstash-pictures";
 export const FACE_DRAG_MIME = "application/x-pixlstash-faces";
+/** A picture set dragged from a sidebar row or a card's set tab (#3320). */
+export const SET_DRAG_MIME = "application/x-pixlstash-set";
 /**
  * Payload `type` to its marker. A kind absent from this map gets no marker, so
  * no drop target accepts it - an unmapped payload must fail closed rather than
@@ -565,6 +721,7 @@ export const FACE_DRAG_MIME = "application/x-pixlstash-faces";
 const DRAG_MARKERS = {
   "image-ids": PICTURE_DRAG_MIME,
   "face-bbox": FACE_DRAG_MIME,
+  "picture-set": SET_DRAG_MIME,
 };
 
 /**

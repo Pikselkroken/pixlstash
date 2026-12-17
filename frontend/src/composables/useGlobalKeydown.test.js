@@ -166,6 +166,55 @@ describe("Escape and the sidebar's Find in library (#2448)", () => {
   });
 });
 
+describe("F1 is the Guide, ? is Keyboard shortcuts (#2825)", () => {
+  let openGuide;
+  let shortcuts;
+  let host;
+
+  beforeEach(() => {
+    openGuide = vi.fn();
+    shortcuts = ref(false);
+    host = mount(
+      {
+        setup() {
+          useGlobalKeydown({
+            gridContainer: ref(null),
+            sidebarRef: ref(null),
+            shortcutsDialogOpen: shortcuts,
+            openGuide,
+          });
+          return () => null;
+        },
+      },
+      { attachTo: document.body },
+    );
+  });
+
+  afterEach(() => host.unmount());
+
+  it("F1 opens the Guide and leaves the shortcuts closed", () => {
+    press("F1", { ctrlKey: false });
+    expect(openGuide).toHaveBeenCalledTimes(1);
+    expect(shortcuts.value).toBe(false);
+  });
+
+  it("F1 in a text field leaves the page alone", () => {
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "F1", bubbles: true }),
+    );
+    input.remove();
+    expect(openGuide).not.toHaveBeenCalled();
+  });
+
+  it("? toggles the shortcuts and does not open the Guide", () => {
+    press("?", { ctrlKey: false });
+    expect(shortcuts.value).toBe(true);
+    expect(openGuide).not.toHaveBeenCalled();
+  });
+});
+
 // A key pressed in a dialog or a menu is that overlay's. Vuetify lets the keys
 // bubble to the window, where Home or PageDown scrolled the grid behind it, F
 // moved focus to the search field and Ctrl+Z undid a library change.

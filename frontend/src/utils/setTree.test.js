@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ancestorsOf, buildSetTree, flattenBranch } from "./setTree.js";
+import {
+  ancestorsOf,
+  buildSetTree,
+  flattenBranch,
+  treeGuideX,
+  treeSpacerWidth,
+} from "./setTree.js";
 
 const set = (id, parent = {}) => ({ id, name: `s${id}`, ...parent });
 
@@ -82,5 +88,36 @@ describe("ancestorsOf", () => {
     });
     // A parent outside the list leaves the depth unknown.
     expect(ancestorsOf(13, [set(13, { parent_set_id: 99 })]).resolved).toBe(false);
+  });
+});
+
+describe("tree geometry", () => {
+  // The design's setting: a 40px thumbnail, so a 24px child mark.
+  const px = {
+    "--sidebar-thumb-size": 40,
+    "--tree-kid-thumb": 24,
+    "--space-1": 2,
+    "--space-2": 4,
+    "--gutter-glyph": 16,
+  };
+  // Evaluates the CSS length the helpers emit, as a browser would.
+  const evalCss = (css) => {
+    const js = css
+      .replace(/var\((--[\w-]+)\)/g, (_, name) => String(px[name]))
+      .replace(/round\(nearest,/g, "R(")
+      .replace(/calc\(/g, "(");
+    return new Function("R", `return ${js}`)((a, b) => Math.round(a / b) * b);
+  };
+
+  it("steps three quarters of the old 38px and 30px, snapped to 4px", () => {
+    expect(evalCss(treeSpacerWidth(1))).toBe(28);
+    expect(evalCss(treeSpacerWidth(2))).toBe(28 + 24);
+    expect(evalCss(treeSpacerWidth(3))).toBe(28 + 2 * 24);
+  });
+
+  it("drops each guide from the centre of its parent's mark", () => {
+    expect(evalCss(treeGuideX(1))).toBe(20);
+    expect(evalCss(treeGuideX(2))).toBe(28 + 12);
+    expect(evalCss(treeGuideX(3))).toBe(28 + 24 + 12);
   });
 });

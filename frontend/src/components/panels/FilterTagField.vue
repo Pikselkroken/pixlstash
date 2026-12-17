@@ -30,8 +30,8 @@
             items[highlight] ? `${listId}-${highlight}` : undefined
           "
           :aria-describedby="`${listId}-hint`"
-          @keydown.down.prevent="move(1)"
-          @keydown.up.prevent="move(-1)"
+          @keydown.down.prevent="!isImeKey($event) && move(1)"
+          @keydown.up.prevent="!isImeKey($event) && move(-1)"
           @keydown.right="onRight"
           @keydown.enter.prevent.stop="onEnter"
           @keydown.tab="onTab"
@@ -188,6 +188,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { groupToken, useTagGroupsStore } from "../../stores/useTagGroupsStore";
 import { formatCount, percent } from "../../utils/filterChips";
+import { isImeKey } from "../../utils/keyboard";
 import KeyCap from "../widgets/KeyCap.vue";
 
 const MAX_SUGGESTIONS = 4;
@@ -369,7 +370,10 @@ function toggleGroup(item) {
 
 // → opens the highlighted group in the BY GROUP list, and a second → steps
 // into its tags. Anywhere else (a typed query, a tag row) it is the caret's.
+// An input method's → is its composition's: `query` lags the composition, so
+// the field can read empty, and look like browsing, while it is not.
 function onRight(event) {
+  if (isImeKey(event)) return;
   const item = items.value[highlight.value];
   if (!browsing.value || item?.kind !== "group") return;
   event.preventDefault();
@@ -389,7 +393,7 @@ function groupAria(item) {
 
 function onEnter(event) {
   // Enter that commits an IME composition is not a pick.
-  if (event.isComposing) return;
+  if (isImeKey(event)) return;
   const item = items.value[highlight.value];
   if (item) activate(item, event.shiftKey);
 }
@@ -399,21 +403,29 @@ function onEnter(event) {
 // list is never taken by Tab: it would hold focus in the field.
 //
 // Both keys stop here when the field takes them: the menu around it (a
-// VMenu that stays open on a click inside) reads Enter and Tab as "focus the
-// next control, or close when there is none", so a tag typed before the
-// vocabulary arrived, or one with no match, closed the whole Filters menu.
+// VMenu that stays open on a click inside) closes on an Enter or a Tab with
+// nothing focusable after the field, so a tag typed before the vocabulary
+// arrived, or one with no match, closed the whole Filters menu.
+// An input method's Tab belongs to its composition, so it stops here too.
 function onTab(event) {
+  if (isImeKey(event)) {
+    event.stopPropagation();
+    return;
+  }
   const item = suggestions.value[highlight.value];
-  if (!item || event.isComposing) return;
+  if (!item) return;
   event.preventDefault();
   event.stopPropagation();
   activate(item, event.shiftKey);
 }
 
 // A first Esc empties the field; only an empty field lets the menu close.
+// An input method's Esc never lets it close: `query` lags the composition,
+// so the field can read empty while it is not.
 function onEsc(event) {
-  if (!query.value) return;
+  if (!query.value && !isImeKey(event)) return;
   event.stopPropagation();
+  if (isImeKey(event)) return;
   query.value = "";
 }
 
@@ -424,8 +436,10 @@ function act(what, chip, rowId) {
   fieldRef.value?.focus();
 }
 
-function removeLast() {
-  if (query.value) return;
+// An input method's Backspace edits its composition, which `query` does not
+// hold yet: the field reads empty while it is not.
+function removeLast(event) {
+  if (query.value || isImeKey(event)) return;
   const row = [...props.rows].reverse().find((r) => r.chips.length);
   if (row) emit("remove", row.chips[row.chips.length - 1], row.id);
 }

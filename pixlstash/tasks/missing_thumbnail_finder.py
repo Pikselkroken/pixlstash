@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 from sqlalchemy.orm import load_only, selectinload
 
 from pixlstash.db_models import Face, Picture
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseTaskFinder
 from .thumbnail_generation_task import ThumbnailGenerationTask
@@ -18,9 +19,10 @@ from .thumbnail_generation_task import ThumbnailGenerationTask
 class MissingThumbnailFinder(BaseTaskFinder):
     """Find pictures missing a generated thumbnail and create a generation task."""
 
-    def __init__(self, database, notifier=None):
+    def __init__(self, database, resolve_source, notifier=None):
         super().__init__()
         self._db = database
+        self._resolve_source = resolve_source
         self._notifier = notifier
 
     def finder_name(self) -> str:
@@ -37,7 +39,7 @@ class MissingThumbnailFinder(BaseTaskFinder):
         # crowd the candidate window and stall real work behind them.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
         pictures = self._db.run_immediate_read_task(
-            lambda session: self._fetch_missing(session, limit, suppressed_ids)
+            lambda session: self.fetch_missing(session, limit, suppressed_ids)
         )
         if not pictures:
             return None
@@ -47,19 +49,24 @@ class MissingThumbnailFinder(BaseTaskFinder):
             return None
 
         return ThumbnailGenerationTask(
-            database=self._db, pictures=selected, notifier=self._notifier
+            database=self._db,
+            pictures=selected,
+            resolve_source=self._resolve_source,
+            notifier=self._notifier,
         )
 
     @staticmethod
-    def _fetch_missing(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
+        """Up to *limit* pictures with a file and no thumbnail, by id, none of *suppressed_ids*."""
         stmt = (
             select(Picture)
             .where(Picture.thumbnail_width.is_(None))
             .where(Picture.deleted.is_(False))
             .where(Picture.file_path.is_not(None))
         )
-        if suppressed_ids:
-            stmt = stmt.where(Picture.id.notin_(tuple(suppressed_ids)))
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(
                 # This probe runs on every planning sweep, so it must never drag

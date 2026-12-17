@@ -51,6 +51,7 @@
 import { useId } from "vue";
 import { VDialog } from "vuetify/components";
 import AppBarButton from "./AppBarButton.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -104,13 +105,18 @@ const ENTER_EXEMPT =
  * first. `accept` only fires for dialogs that listen for it.
  */
 function onKeydown(e) {
+  // An input method's Escape is still stopped, or Vuetify's window listener
+  // closes the dialog.
+  const composing = isImeKey(e);
   if (e.key === "Escape") {
     if (props.persistent) return;
     e.stopPropagation();
+    if (composing) return;
     emit("close");
     return;
   }
   if (e.key !== "Enter" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  if (composing) return;
   if (props.persistent) return;
   // A descendant that handled Enter itself (e.g. a role="radio" row) has
   // already preventDefault-ed; respect that instead of double-acting.

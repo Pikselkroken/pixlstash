@@ -2,10 +2,11 @@ import cv2
 import numpy as np
 import time
 
-from sqlmodel import Column, ForeignKey, Integer, SQLModel, Field, Relationship
+from sqlmodel import Column, ForeignKey, Integer, Field, Relationship
 from typing import List, Optional, TYPE_CHECKING
 
 from pixlstash.pixl_logging import get_logger
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-class Quality(SQLModel, table=True):
+class Quality(LibraryScoped, table=True):
     id: int = Field(default=None, primary_key=True)
     picture_id: Optional[int] = Field(
         sa_column=Column(

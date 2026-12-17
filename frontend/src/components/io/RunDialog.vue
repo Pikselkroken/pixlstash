@@ -1,12 +1,12 @@
 <template>
   <AppDialog
     open
-    size="lg"
+    :size="faceDetail ? 'md' : 'lg'"
     :title="title"
     :subtitle="subtitle"
     :persistent="submitting || dirty"
     @close="close"
-    @keydown.esc="onEscape"
+    @keydown.esc="!isImeKey($event) && onEscape($event)"
   >
     <!-- Focusable, for the one failure that takes the control holding focus
          with it: a save that landed and could not be read again (`keep`). -->
@@ -29,12 +29,19 @@
          that comes back, so it would be lost without a word. This is every
          control that edits; the band, whose name field keeps the keyboard,
          and the footer are outside it. -->
-    <div v-else class="rund" :inert="Boolean(saving) || undefined">
+    <div
+      v-else
+      class="rund"
+      :class="{ 'rund--face': faceDetail }"
+      :inert="Boolean(saving) || undefined"
+    >
       <!-- ── Left: what the run is made from ──────────────────────────────
            168px wide and the picture 168×252, which is the design's own
            measurement and nothing else in the app uses: a component-local
            value rather than a token nobody else would read. -->
-      <div class="rund-src">
+      <!-- Detail face asks for the face, the person and the count up top, so
+           the source column is not drawn: the picture is in the task block. -->
+      <div v-if="!faceDetail" class="rund-src">
         <!-- The workflow's own cover is something it once made, not what this
              run starts from: beside an empty Load Image it was read as the
              chosen picture, so it says so. -->
@@ -61,7 +68,17 @@
         </div>
         <dl class="rund-kv">
           <dt>Results go to</dt>
-          <dd v-if="!picksDestination">{{ destinationLine }}</dd>
+          <dd v-if="fromPerson">
+            <AppSelect
+              v-model="targetKey"
+              label="Results go to"
+              hide-label
+              compact
+              :options="targetOptions"
+              :disabled="submitting"
+            />
+          </dd>
+          <dd v-else-if="!picksDestination">{{ destinationLine }}</dd>
           <dd v-else>
             <AppSelect
               v-model="destinationSetId"
@@ -162,6 +179,198 @@
 
       <!-- ── Right: the form, four columns ──────────────────────────────── -->
       <div ref="formRoot" class="rund-form">
+        <!-- ── Detail face: the task first (#face-detail design A). Which
+             face, whose face it becomes, how hard to redraw it, and how many.
+             Everything the workflow itself sets is folded away below. -->
+        <template v-if="faceDetail">
+          <div class="rund-f--4 rund-task" data-testid="rund-face-task">
+            <div class="rund-task-side">
+              <span class="rund-task-pic">
+                <img
+                  v-if="faceDetail.pictureUrl || coverUrl"
+                  class="rund-task-img"
+                  :src="faceDetail.pictureUrl || coverUrl"
+                  :alt="
+                    faceBox && faceDetail.pictureUrl
+                      ? 'The picture, with the face to redraw in a box'
+                      : 'The picture'
+                  "
+                />
+                <span
+                  v-if="faceBox && faceDetail.pictureUrl"
+                  class="rund-task-box"
+                  :style="faceBox"
+                  aria-hidden="true"
+                />
+              </span>
+              <AppButton
+                size="sm"
+                icon-left="crop-free"
+                data-testid="run-face-pick-again"
+                @click="pickFaceAgain"
+              >
+                Pick another face
+              </AppButton>
+            </div>
+            <div class="rund-task-fields">
+              <div class="rund-f">
+                <span class="rund-l">Person</span>
+                <span class="rund-task-value" data-testid="rund-face-person">
+                  <img
+                    v-if="fixedPerson && !brokenFaces.has(fixedPerson.id)"
+                    class="rund-of-face"
+                    :src="characterThumbnailUrl(fixedPerson.id)"
+                    alt=""
+                    @error="brokenFaces.add(fixedPerson.id)"
+                  />
+                  <span class="rund-task-text">{{
+                    fixedPerson?.name || faceDetail.name || "This person"
+                  }}</span>
+                </span>
+              </div>
+              <div v-if="faceLoraRow" class="rund-f">
+                <span class="rund-l">
+                  LoRA<span class="rund-sp" /><span class="rund-l2">Strength</span>
+                </span>
+                <div class="rund-task-lora" :data-lora="faceLoraRow.key">
+                  <AppSelect
+                    v-model="faceLoraRow.sha256"
+                    :label="`${faceLoraName}'s LoRA`"
+                    hide-label
+                    compact
+                    :options="personLoraOptions(faceLoraRow)"
+                    :disabled="submitting"
+                  />
+                  <AppInput
+                    v-model.number="faceLoraRow.strength"
+                    :aria-label="`Strength of ${faceLoraName}'s LoRA`"
+                    type="number"
+                    min="-10"
+                    max="10"
+                    :disabled="submitting"
+                    @keydown.stop
+                  />
+                </div>
+              </div>
+              <p v-if="loraFitNote" class="rund-note">{{ loraFitNote }}</p>
+              <div v-if="redrawField" class="rund-f" data-testid="rund-redraw">
+                <span class="rund-l">
+                  <label :for="redrawId">{{ parameterTitle(redrawField) }}</label>
+                  <RunResetChip
+                    v-if="isEdited(redrawField)"
+                    :value="baseOf(redrawField)"
+                    :label="parameterTitle(redrawField)"
+                    @reset="resetValue(redrawField)"
+                  />
+                  <span class="rund-sp" />
+                  <span class="rund-task-num">{{
+                    Number(runValue(redrawField)).toFixed(2)
+                  }}</span>
+                </span>
+                <input
+                  :id="redrawId"
+                  class="rund-range"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  :value="runValue(redrawField)"
+                  :aria-valuetext="Number(runValue(redrawField)).toFixed(2)"
+                  :disabled="submitting"
+                  @input="typeValue(redrawField, $event.target.value)"
+                />
+                <span class="rund-range-ends" aria-hidden="true">
+                  <span>Keeps the face</span><span>Draws it again</span>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div
+            v-if="faceChecks.length || stackOffered"
+            class="rund-f--4 rund-task-checks"
+          >
+            <div
+              v-for="field in faceChecks"
+              :key="address(field)"
+              class="rund-f rund-check"
+            >
+              <input
+                :id="`${checkId}-${address(field)}`"
+                class="rund-box"
+                type="checkbox"
+                :checked="runValue(field) === true"
+                :disabled="submitting"
+                @change="setValue(field, $event.target.checked)"
+              />
+              <label :for="`${checkId}-${address(field)}`">{{
+                parameterTitle(field)
+              }}</label>
+            </div>
+            <div v-if="stackOffered" class="rund-f rund-check">
+              <input
+                :id="stackId"
+                v-model="stack"
+                class="rund-box"
+                type="checkbox"
+                :disabled="submitting"
+              />
+              <label :for="stackId">Stack with the original</label>
+            </div>
+          </div>
+          <div class="rund-f">
+            <span class="rund-l">Count</span>
+            <AppInput
+              v-model.number="count"
+              aria-label="How many to make"
+              type="number"
+              min="1"
+              :max="String(MAX_COUNT)"
+              :disabled="submitting"
+              @keydown.stop
+            />
+          </div>
+          <div class="rund-f rund-f--3">
+            <span class="rund-l">New pictures go to</span>
+            <AppSelect
+              v-model="targetKey"
+              label="New pictures go to"
+              hide-label
+              :options="targetOptions"
+              :disabled="submitting"
+              data-testid="rund-face-destination"
+            />
+          </div>
+        </template>
+
+        <!-- Detail face folds the workflow's own form into one closed row,
+             which counts what differs from the workflow so nothing changed is
+             hidden. Every other run draws the same fields straight into the
+             grid: the wrapper is then `display: contents`. -->
+        <component
+          :is="faceDetail ? 'details' : 'div'"
+          :class="faceDetail ? 'rund-f--4 rund-fold' : 'rund-pass'"
+          data-testid="rund-fold"
+          v-bind="faceDetail ? { open: foldOpen } : {}"
+          @toggle="foldOpen = $event.target.open"
+        >
+          <summary v-if="faceDetail" class="rund-fold-head">
+            <v-icon class="rund-fold-chev" size="16" aria-hidden="true">
+              mdi-chevron-right
+            </v-icon>
+            <span>Workflow settings</span>
+            <span class="rund-quiet rund-fold-hint">
+              Workflow, prompt, steps, CFG, seed, checkpoint
+            </span>
+            <span class="rund-sp" />
+            <span
+              v-if="foldChanged && !foldOpen"
+              class="rund-count"
+              data-testid="rund-fold-changed"
+            >
+              {{ foldChanged }} changed
+            </span>
+          </summary>
+          <div :class="faceDetail ? 'rund-fold-body' : 'rund-pass'">
         <div class="rund-f rund-f--4">
           <span class="rund-l">
             Workflow<span class="rund-sp" />
@@ -189,7 +398,7 @@
           />
         </div>
 
-        <p v-if="loraFitNote" class="rund-f rund-f--4 rund-note">
+        <p v-if="loraFitNote && !faceDetail" class="rund-f rund-f--4 rund-note">
           {{ loraFitNote }}
         </p>
 
@@ -433,6 +642,29 @@
               without it.
             </p>
           </template>
+          <!-- A boolean switches a speed LoRA in (`prompt.lightning`): on by
+               default whatever the graph saved, per run like the others. -->
+          <template v-if="graphPrompt?.lightning">
+            <div class="rund-f rund-check">
+              <input
+                :id="lightningId"
+                class="rund-box"
+                type="checkbox"
+                data-testid="rund-lightning"
+                :checked="lightning"
+                :disabled="submitting"
+                :aria-describedby="`${lightningId}-hint`"
+                @change="setLightning($event.target.checked)"
+              />
+              <label :for="lightningId" class="rund-lightning">
+                <v-icon size="14" aria-hidden="true">mdi-lightning-bolt</v-icon>Lightning
+              </label>
+            </div>
+            <p :id="`${lightningId}-hint`" class="rund-note">
+              Draws in a few steps with the workflow's speed LoRA. Off draws
+              with all its steps: slower, sometimes finer.
+            </p>
+          </template>
           <!-- The sampler of a graph that samples with LCM and takes a picture
                (`prompt.sampler_choice`). Per run; LCM sends nothing. -->
           <template v-if="graphPrompt?.sampler_choice">
@@ -456,7 +688,11 @@
              with its checkpoint are offered here, by face, and several can be
              picked. Opened on a person (Create with LoRA…), that person is
              drawn chosen and fixed, with the others beside them. -->
-        <div v-if="showPerson" class="rund-f rund-f--4" data-testid="rund-person">
+        <div
+          v-if="showPerson && !faceDetail"
+          class="rund-f rund-f--4"
+          data-testid="rund-person"
+        >
           <span class="rund-l">Person</span>
           <PersonPicker
             v-if="personTiles.length"
@@ -562,9 +798,9 @@
                nothing the graph loads is replaced, so these work on any
                workflow. Their × takes the addition away. The picked people's
                rows come first, in the order picked. -->
+          <template v-for="(row, index) in addedLoras" :key="row.key">
           <div
-            v-for="(row, index) in addedLoras"
-            :key="row.key"
+            v-if="!(faceDetail && row === faceLoraRow)"
             class="rund-lora"
             :data-lora="row.key"
           >
@@ -596,6 +832,7 @@
               @click="removeAddedLora(index)"
             />
           </div>
+          </template>
           <p class="visually-hidden" role="status" aria-live="polite">
             {{ loraLive }}
           </p>
@@ -659,7 +896,7 @@
         <!-- The other parameters this workflow sets each run (its lock is
              open in the Workflow tab): asked for here like the ones above. -->
         <div
-          v-for="field in otherRunFields"
+          v-for="field in foldRunFields"
           :key="address(field)"
           class="rund-f rund-f--2"
         >
@@ -730,7 +967,7 @@
           </p>
         </div>
 
-        <div class="rund-f">
+        <div v-if="!faceDetail" class="rund-f">
           <span class="rund-l">Count</span>
           <AppInput
             v-model.number="count"
@@ -784,7 +1021,7 @@
              all of them. A selection nothing reads would stack every output
              behind the FIRST picture, which is not "the ones they came
              from". -->
-        <div v-if="stackOffered" class="rund-f rund-f--4 rund-check">
+        <div v-if="stackOffered && !faceDetail" class="rund-f rund-f--4 rund-check">
           <input
             :id="stackId"
             v-model="stack"
@@ -1013,6 +1250,8 @@
             <p v-if="freeError" class="rund-note" role="alert">{{ freeError }}</p>
           </details>
         </div>
+          </div>
+        </component>
 
         <p
           v-if="adding.size"
@@ -1092,7 +1331,7 @@
             label="Name of the new workflow"
             :readonly="Boolean(saving)"
             @enter="saveAsNew"
-            @keydown.esc="backFromName"
+            @keydown.esc="!isImeKey($event) && backFromName()"
             @keydown.stop
           />
           <AppButton
@@ -1208,7 +1447,51 @@
            workflow, a form still being read, or a run or a save out, it is
            natively disabled: the recipe is made from the form, so not from
            one that is still being put right. -->
+      <!-- Detail face keeps two buttons, Cancel and Run: the two other things
+           to do with the form go in a More menu at the footer's start. -->
+      <v-menu v-if="faceDetail" location="top start" :offset="4">
+        <template #activator="{ props: menuProps }">
+          <AppBarButton
+            v-bind="menuProps"
+            icon="dots-horizontal"
+            data-testid="rund-more-menu"
+            tooltip="More"
+            aria-haspopup="menu"
+          />
+        </template>
+        <div class="ctx-menu" role="menu" tabindex="-1" @keydown="onMenuKeydown">
+          <button
+            class="ctx-item"
+            :class="{ 'ctx-item--disabled': !canSaveRecipe }"
+            type="button"
+            role="menuitem"
+            data-testid="rund-more-save"
+            :aria-disabled="canSaveRecipe ? undefined : 'true'"
+            @click="canSaveRecipe && onSave()"
+          >
+            <v-icon class="ctx-icon">{{
+              keptAs ? "mdi-check" : "mdi-bookmark-plus-outline"
+            }}</v-icon>
+            <span class="ctx-label-text">{{ keptAs ? "Saved" : "Save as recipe" }}</span>
+          </button>
+          <button
+            v-if="canOpenComfyui"
+            class="ctx-item"
+            :class="{ 'ctx-item--disabled': !canOpenNow }"
+            type="button"
+            role="menuitem"
+            data-testid="rund-more-comfyui"
+            :aria-disabled="canOpenNow ? undefined : 'true'"
+            @click="canOpenNow && openInComfyui()"
+          >
+            <Tooltip v-if="openTip" :text="openTip" activator="parent" />
+            <span class="ctx-icon"><ComfyuiIcon :size="16" /></span>
+            <span class="ctx-label-text">Open in ComfyUI</span>
+          </button>
+        </div>
+      </v-menu>
       <AppButton
+        v-if="!faceDetail"
         :icon-left="keptAs ? 'check' : 'bookmark-plus-outline'"
         :disabled="!activeKey || !formRead || submitting || Boolean(saving)"
         :aria-disabled="keptAs ? 'true' : undefined"
@@ -1226,7 +1509,7 @@
            the seed is not one. The tooltip otherwise says what a save there
            does, which the label has no room for. -->
       <AppButton
-        v-if="canOpenComfyui"
+        v-if="canOpenComfyui && !faceDetail"
         data-testid="rund-open-comfyui"
         :tooltip="openTip"
         :loading="opening"
@@ -1358,12 +1641,14 @@ import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useUpscaleStore } from "../../stores/useUpscaleStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { errorMessage } from "../../utils/apiError";
 import { comfyuiLink } from "../../utils/comfyuiLink";
 import { normalizeRunId } from "../../utils/gpuMemory";
 import { focusLater } from "../../utils/dom";
 import { editLorasRoute, loraBase, loraStem } from "../../utils/loraChain";
 import { fitPeople, fitWorkflows } from "../../utils/loraWorkflows";
+import { DETAILER_TYPES } from "../../utils/faceDetail";
 import { deriveModelName } from "../../utils/modelShelf";
 import { insertWords, namesWord, triggerWord, wordSpans } from "../../utils/triggerWords";
 import { wouldDuplicate } from "../../utils/recipeKey";
@@ -1413,6 +1698,8 @@ import RunReasonNotice from "./RunReasonNotice.vue";
 import PromptAssistGroup from "./PromptAssistGroup.vue";
 import RunResetChip from "./RunResetChip.vue";
 import UpscaleChoice from "./UpscaleChoice.vue";
+import { isImeKey } from "../../utils/keyboard";
+import { onMenuKeydown } from "../../utils/menuKeyboard";
 
 const props = defineProps({
   /**
@@ -1462,6 +1749,7 @@ const stackId = useId();
 const stageId = useId();
 const enhanceId = useId();
 const blankId = useId();
+const lightningId = useId();
 /**
  * Bumped per read of a workflow into the form: the open, a move of the
  * picker, the read after a band save. Only the newest may write any of the
@@ -1476,6 +1764,7 @@ let readAsk = 0;
 const runDialog = useRunDialogStore();
 const entityLists = useEntityListsStore();
 const workflows = useWorkflowsStore();
+const operations = useWorkflowOperationsStore();
 const favourites = useFavouritesStore();
 const tasksStore = useTasksStore();
 favourites.ensureLoaded();
@@ -1942,7 +2231,10 @@ const picksDestination = computed(
  * picture is what is edited, not a recipe to replay, so its recipe is not read.
  */
 const isEdit = computed(() => kind.value === "edit");
+/** Detail face (the Edit tab): `{name}` of the person whose face it is. */
+const faceDetail = computed(() => props.source?.faceDetail || null);
 const title = computed(() => {
+  if (faceDetail.value) return "Detail face";
   if (isEdit.value) return "Edit";
   if (loraSource.value) return "Create with LoRA";
   return kind.value === "card" ? "Run workflow" : "Run recipe";
@@ -2181,7 +2473,7 @@ const checkpointOptions = computed(() => {
     {
       value: fix.file,
       label: fix.missing
-        ? `${shownModel(fix.file)} (not in this ComfyUI)`
+        ? `${shownModel(fix.file)} (${fix.offShelf ? "not in PixlStash or ComfyUI" : "not in this ComfyUI"})`
         : `${shownModel(fix.file)} (in place of ${shownModel(fix.was)})`,
     },
     ...modelOptionsOf(fix.options),
@@ -2198,7 +2490,7 @@ const checkpointFixNote = computed(() => {
   const fix = checkpointFix.value;
   if (!fix) return "";
   const gone = fix.missing
-    ? `${fix.file} is not in this ComfyUI.`
+    ? `${fix.file} is not in ${fix.offShelf ? "PixlStash or in this ComfyUI" : "this ComfyUI"}.`
     : `${fix.was} is not in this ComfyUI, so this workflow loads ${fix.file} in its place (set in the Workflow tab).`;
   // Nothing to suggest until the replacements are read.
   if (fix.loading) return gone;
@@ -2239,18 +2531,19 @@ async function offerCheckpoints(found, key) {
   const file = checkpointBase.value;
   if (!checkpointModel.value || checkpointFiles.value || !file) return;
   if (checkpointFix.value?.file === file) return;
-  const missing = found.some(
-    (reason) =>
-      reason?.code === "missing_models" &&
-      (reason.models || []).some(
-        (model) => BASE_MODEL_FOLDERS.includes(model?.folder) && model.file === file,
-      ),
-  );
+  const gone = found
+    .filter((reason) => reason?.code === "missing_models")
+    .flatMap((reason) => reason.models || [])
+    .find(
+      (model) => BASE_MODEL_FOLDERS.includes(model?.folder) && model.file === file,
+    );
+  const missing = Boolean(gone);
   const was = checkpointReplaced.value?.was || "";
   if (!missing && !was) return;
   const fix = {
     file,
     missing,
+    offShelf: missing && !gone.on_shelf,
     was,
     options: [],
     reason: "",
@@ -2331,6 +2624,7 @@ function clearStages() {
   // Per run like the stages: a tick on one workflow says nothing about another.
   enhanceChoice.value = null;
   blankPicture.value = true;
+  lightning.value = true;
   sampler.value = "lcm";
 }
 
@@ -2372,6 +2666,14 @@ const blankPicture = ref(true);
 
 async function setBlankPicture(on) {
   blankPicture.value = on;
+  await runPreflight();
+}
+
+/** The "Lightning" box: on unless unticked, sent where the graph has one. */
+const lightning = ref(true);
+
+async function setLightning(on) {
+  lightning.value = on;
   await runPreflight();
 }
 
@@ -2563,6 +2865,93 @@ const otherRunFields = computed(() =>
 /** Fixed: not asked for, listed read-only at the foot. */
 const fixedFields = computed(() =>
   defaults.value.filter((field) => !asksFor(field)),
+);
+
+// ── Detail face: the task block and the folded workflow settings ─────────
+const redrawId = useId();
+const checkId = useId();
+/** Whether "Workflow settings" is open. Closed each time the popup opens. */
+const foldOpen = ref(false);
+/** The face's person's LoRA row: the one LoRA the task block shows. */
+const faceLoraRow = computed(() =>
+  faceDetail.value && fixedPerson.value
+    ? addedLoras.value.find((row) => row.person === fixedPerson.value.id) || null
+    : null,
+);
+const faceLoraName = computed(
+  () => fixedPerson.value?.name || faceDetail.value?.name || "this person",
+);
+/**
+ * The detailer's "Redraw strength" (its sampler's denoise, asked each run),
+ * drawn as a slider in the task block; null when the workflow does not ask
+ * for it, and it then stays a plain row in the fold.
+ */
+const redrawField = computed(() =>
+  faceDetail.value
+    ? otherRunFields.value.find(
+        (field) => field.input_name === "denoise" && typeof baseOf(field) === "number",
+      ) || null
+    : null,
+);
+/** Each on-or-off value asked for each run, as a checkbox in the task block. */
+const faceChecks = computed(() =>
+  faceDetail.value
+    ? otherRunFields.value.filter((field) => typeof baseOf(field) === "boolean")
+    : [],
+);
+/** The task block's own parameters, by address. */
+const taskAddresses = computed(
+  () =>
+    new Set([redrawField.value, ...faceChecks.value].filter(Boolean).map(address)),
+);
+/** The asked-for parameters the fold draws: all of them, less the task block's. */
+const foldRunFields = computed(() =>
+  otherRunFields.value.filter((field) => !taskAddresses.value.has(address(field))),
+);
+/**
+ * How many things in the fold differ from the workflow, so a closed fold
+ * never hides a change: what the band would count, less the task block's
+ * values, and what the band leaves with the run: the prompt, the seed, an
+ * added upscale, the pictures picked and the LoRAs added by hand.
+ */
+const foldChanged = computed(() => {
+  if (!faceDetail.value) return 0;
+  const values = formChanges.value.values.filter(
+    (row) => !taskAddresses.value.has(`${row.slot_label}${SEPARATOR}${row.input_name}`),
+  );
+  return (
+    describeChanges({ ...formChanges.value, values }).count +
+    (!promptUnset.value && prompt.value !== basePrompt.value ? 1 : 0) +
+    (seedMode.value !== "new" ? 1 : 0) +
+    (addedUpscale.value ? 1 : 0) +
+    Object.keys(picks).length +
+    addedLoras.value.filter((row) => row.person == null).length
+  );
+});
+/** The face as a box over the picture, from the run's selection, or null. */
+const faceBox = computed(() => {
+  const box = props.source?.selection?.steps?.[0]?.box;
+  if (!faceDetail.value || !Array.isArray(box) || box.length !== 4) return null;
+  const [left, top, width, height] = box.map((part) => `${part * 100}%`);
+  return { left, top, width, height };
+});
+/** The More menu's two rows, refused as the footer buttons they replace are. */
+const canSaveRecipe = computed(
+  () =>
+    Boolean(activeKey.value) &&
+    formRead.value &&
+    !submitting.value &&
+    !saving.value &&
+    !keptAs.value,
+);
+const canOpenNow = computed(
+  () =>
+    Boolean(activeKey.value) &&
+    formRead.value &&
+    !submitting.value &&
+    !saving.value &&
+    !openRefusal.value &&
+    !opening.value,
 );
 
 /**
@@ -2848,7 +3237,16 @@ const loraFits = computed(() => {
   const loras = attached
     ? attachedLoras.value
     : adapters.value.filter((row) => row.sha256 === sha).slice(0, 1);
-  const fits = fitWorkflows(cards.value, loras, handMadeSets.value);
+  // Detail face offers the face detailers its operation's menu lists, fitted
+  // as Create with LoRA's prompt-only workflows are.
+  const fits = faceDetail.value
+    ? fitWorkflows(
+        operations.menu("face_detailer", cards.value),
+        loras,
+        handMadeSets.value,
+        DETAILER_TYPES,
+      )
+    : fitWorkflows(cards.value, loras, handMadeSets.value);
   // A workflow whose own base model nobody has read is not one the LoRA is
   // for: beside a LoRA with a known base model it is left out and counted.
   // (A LoRA with no base model recorded narrows nothing, so it stays.)
@@ -3331,6 +3729,35 @@ const setOptions = computed(() => [
 ]);
 
 /**
+ * Opened on a person (Create with LoRA on them, Detail face): the output is
+ * filed to them unless another person or a set is picked instead, from one
+ * list headed Sets, then Characters. `targetKey` is `set:<id>` or
+ * `character:<id>`, never remembered: every opening is a new instance. A
+ * person's reference set is theirs, not a set, and a locked set would take
+ * nothing (the server skips it), so neither is offered.
+ */
+const fromPerson = computed(() => loraSource.value?.entityType === "character");
+const targetKey = ref(fromPerson.value ? `character:${loraSource.value.entityId}` : "");
+const targetOptions = computed(() => {
+  const people = entityLists.characters.map((row) => ({ id: row.id, name: row.name }));
+  const own = Number(loraSource.value?.entityId);
+  // The person opened on is there before the list has loaded.
+  if (fromPerson.value && !people.some((row) => Number(row.id) === own)) {
+    people.unshift({ id: own, name: loraSource.value.name });
+  }
+  return [
+    ...entityLists.pictureSets
+      .filter((row) => !row.reference_character && !row.locked)
+      .map((row) => ({ value: `set:${row.id}`, label: row.name, group: "Sets" })),
+    ...people.map((row) => ({
+      value: `character:${row.id}`,
+      label: row.name,
+      group: "Characters",
+    })),
+  ];
+});
+
+/**
  * The people whose LoRA this run loads, `[{id, name}]` in id order, read off
  * the form's rows the way the server's `_lora_people` reads the graph. A row
  * taken off or at strength zero loads nobody.
@@ -3433,9 +3860,6 @@ function restorePerson(row) {
  * promising they will appear beside their source.
  */
 const destinationLine = computed(() => {
-  if (loraSource.value?.entityType === "character") {
-    return `${loraSource.value.name}'s reference pictures`;
-  }
   const setId = props.context?.set_id;
   const row = entityLists.pictureSets.find(
     (item) => String(item.id) === String(setId),
@@ -4368,6 +4792,9 @@ function runBody() {
   if (assist) body.prompt_assist = assist;
   // Only off is sent, and a graph with no blank picture ignores it.
   if (!blankPicture.value) body.blank_picture = false;
+  // On by default even where the graph saved it off; only a graph with a
+  // speed LoRA switch is sent it, so every other run's body is unchanged.
+  if (graphPrompt.value?.lightning) body.lightning = lightning.value;
   // Only Euler is sent; LCM is the graph as saved.
   if (sampler.value === "euler") body.sampler = "euler";
   // The model rows, by the default recipe's loader address (#1623).
@@ -4415,12 +4842,14 @@ function runBody() {
     body.character_ids = ofPeopleIds.value;
   }
   const setId = picksDestination.value ? destinationSetId.value : props.context?.set_id;
-  if (loraSource.value?.entityType === "character") {
-    // The person the popup was opened on, never the view behind it.
+  if (fromPerson.value) {
+    // The person the popup was opened on, or what was picked instead; never
+    // the view behind it.
+    const [targetKind, targetId] = targetKey.value.split(":");
     body.destination = {
-      set_id: null,
+      set_id: targetKind === "set" ? Number(targetId) : null,
       project_id: null,
-      character_id: Number(loraSource.value.entityId),
+      character_id: targetKind === "character" ? Number(targetId) : null,
     };
     return body;
   }
@@ -5174,8 +5603,12 @@ async function load() {
   // The caller's own checkbox, explicit false included; else the popup decides.
   stackChoice.value = props.source?.stack ?? null;
   try {
-    if (props.source?.pickWorkflow) {
-      cards.value = (await listWorkflowCards()).cards;
+    if (props.source?.pickWorkflow || faceDetail.value) {
+      const [list] = await Promise.all([
+        listWorkflowCards(),
+        faceDetail.value ? operations.load() : null,
+      ]);
+      cards.value = list.cards;
     }
     if (loraSource.value) {
       await loadLoraSource();
@@ -5309,6 +5742,33 @@ function close() {
   if (submitting.value || saving.value) return false;
   emit("close");
   return true;
+}
+
+/** Back to the picture's pick mode, which the lightbox reopens. */
+// Detail face: a problem whose fix is inside the closed fold opens it, so the
+// footer's reason never points at a control nobody can see. Only once the
+// workflow is read: false until then, so a problem the form opens with is
+// still a change, and fires.
+watch(
+  () =>
+    faceDetail.value &&
+    Boolean(activeKey.value) &&
+    formRead.value &&
+    Boolean(
+      seedError.value ||
+        unfilledInputs.value.length ||
+        inputsError.value ||
+        checkpointFix.value ||
+        freeError.value ||
+        fellBack.value.length,
+    ),
+  (needed) => {
+    if (needed) foldOpen.value = true;
+  },
+);
+
+function pickFaceAgain() {
+  if (close()) runDialog.facePickAgain += 1;
 }
 
 /**
@@ -5563,6 +6023,171 @@ void load();
 .rund-name {
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+}
+
+/* ── Detail face (design A: the task first) ──────────────────────────────
+   One column at the md width: the source column is not drawn, and the form's
+   four columns hold the task block, then the folded workflow settings. */
+.rund--face {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The picture column is 136px wide, the design's own measurement for a
+   portrait beside three fields at the md width: component-local, like the
+   168px source column. */
+.rund-task {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.rund-task-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* Shrinks to the picture, so the face box's fractions land on it. */
+.rund-task-pic {
+  position: relative;
+  align-self: center;
+  width: fit-content;
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.rund-task-img {
+  display: block;
+  max-width: 136px;
+  max-height: 204px;
+}
+
+/* The face to redraw: the selection ring, olive, as on the picture itself. */
+.rund-task-box {
+  position: absolute;
+  border: 2px solid var(--active-bar);
+  border-radius: var(--radius-sm);
+}
+
+.rund-task-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+/* A settled value drawn as the field it stands for, so the column reads as
+   one form: the person and where the pictures go are fixed by the face. */
+.rund-task-value {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid rgb(var(--v-theme-border));
+  border-radius: var(--radius-sm);
+  background: rgb(var(--v-theme-input-background));
+  font-size: var(--text-base);
+  min-width: 0;
+}
+
+.rund-task-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rund-task-lora {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--rund-strength-w);
+  gap: var(--space-3);
+}
+
+.rund-task-num {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.rund-range {
+  width: 100%;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+  cursor: pointer;
+}
+
+.rund-range-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--text-2xs);
+  color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
+}
+
+.rund-task-checks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.rund-task-checks label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Every other run draws the fold's fields straight into the form's grid. */
+.rund-pass {
+  display: contents;
+}
+
+.rund-fold {
+  border-top: 1px solid rgb(var(--v-theme-divider));
+  padding-top: var(--space-3);
+}
+
+.rund-fold-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h-bar);
+  padding: 0 var(--space-3);
+  margin: 0 calc(-1 * var(--space-3));
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  list-style: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rund-fold-head::-webkit-details-marker {
+  display: none;
+}
+
+.rund-fold-head:hover {
+  background: var(--hover-wash);
+}
+
+.rund-fold-chev {
+  transition: transform var(--dur-2) var(--ease-standard);
+}
+
+.rund-fold[open] .rund-fold-chev {
+  transform: rotate(90deg);
+}
+
+.rund-fold-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rund-fold-body {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-5) var(--space-4);
+  padding-top: var(--space-4);
 }
 
 .rund-sub,
@@ -5887,6 +6512,12 @@ button.rund-in-tile.rund-in-tile--off {
   flex-basis: 100%;
 }
 
+.rund-lightning {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .rund-box {
   width: 16px;
   height: 16px;
@@ -5940,9 +6571,8 @@ button.rund-in-tile.rund-in-tile--off {
   color: rgba(var(--v-theme-on-surface), var(--opacity-text-secondary));
 }
 
-/* The Pinned count: a raspberry pill, the charts' hue. As text the raspberry
-   reads 2.3:1 on the dark panel, so it is the fill and on-secondary the label
-   (4.91:1 in both themes). */
+/* A count (Pinned, and the fold's "changed"): the design system's neutral
+   count badge. Raspberry only identifies; a count is not an identity. */
 .rund-count {
   display: inline-flex;
   align-items: center;
@@ -5951,8 +6581,8 @@ button.rund-in-tile.rund-in-tile--off {
   height: var(--badge-size);
   padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
-  background: rgb(var(--v-theme-secondary));
-  color: rgb(var(--v-theme-on-secondary));
+  background: rgb(var(--v-theme-cancel-button));
+  color: rgb(var(--v-theme-cancel-button-text));
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;

@@ -13,7 +13,8 @@ says "take models out of here". The order is still the one that cannot lose a
 file - **the destination exists and is registered before the source goes**:
 
 * same drive: :func:`publish_no_clobber` puts the file at the destination name
-  (a hard link, or an exclusive reservation, then the old name is dropped), the
+  (a hard link, or an exclusive reservation, then the old name is dropped; on
+  Windows a rename that refuses a taken name), the
   row is written, and a file the scanner cannot read is put back;
 * another drive: copy and digest, verify, publish, register, and only then
   unlink the original. A copy that does not verify or register is discarded and
@@ -38,7 +39,10 @@ from typing import Optional
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
-from pixlstash.services.managed_model_store import find_default_folder
+from pixlstash.services.managed_model_store import (
+    find_default_folder,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_folder_scanner import (
     DOWNLOADS_FOLDER_KIND,
     HEADER_SUFFIX,
@@ -54,12 +58,14 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial,
     file_digest,
+    file_signature,
     publish_no_clobber,
+    require_as_planned,
     require_space,
     same_device,
     unlink_source,
 )
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -75,6 +81,17 @@ IN_FLIGHT_SUFFIXES = (".part", ".crdownload", ".download", ".partial")
 OUTCOME_MOVED = "moved"
 OUTCOME_RETRY = "retry"
 OUTCOME_LEFT = "left"
+
+# Why the default folder holds files in Downloads, each logged for the first
+# file it holds: a held file is offered again every check, and every file waits
+# on the same reason. Cleared once a file gets past them, so the next time the
+# folder holds files is logged too.
+_holding: set[str] = set()
+
+# The last folder that could not be listed and why, so a failure is logged
+# once: the finder lists the folder every couple of seconds. Cleared once a
+# folder lists, so the next failure is logged too.
+_unlistable: Optional[tuple[str, str]] = None
 
 
 def find_downloads_folder(hub: HubDatabase) -> Optional[dict]:
@@ -93,16 +110,21 @@ def candidates(folder_path: str) -> list[str]:
     owner downloaded) of a shelf suffix, with bytes in it and no in-flight
     sibling. Settling and completeness are the caller's next two checks.
     """
+    global _unlistable
     try:
         entries = list(os.scandir(folder_path))
     except OSError as exc:
-        logger.warning(
-            "Could not list the Downloads folder %s: %s. Nothing is taken from "
-            "it until it can be read.",
-            folder_path,
-            exc,
-        )
+        failure = (folder_path, str(exc))
+        if failure != _unlistable:
+            logger.warning(
+                "Could not list the Downloads folder %s: %s. Nothing is taken "
+                "from it until it can be read.",
+                folder_path,
+                exc,
+            )
+        _unlistable = failure
         return []
+    _unlistable = None
     names = {entry.name for entry in entries}
     found = []
     for entry in entries:
@@ -132,6 +154,7 @@ def safetensors_complete(path: str) -> bool:
     if not path.lower().endswith(HEADER_SUFFIX):
         return True
     try:
+        require_regular_file(path)
         size = os.path.getsize(path)
         with open(path, "rb") as handle:
             prefix = handle.read(8)
@@ -188,24 +211,27 @@ def take_in(hub: HubDatabase, source_path: str) -> tuple[str, Optional[int]]:
         ``(outcome, model_id)``: :data:`OUTCOME_MOVED` with the ``model.id``
         it landed on, :data:`OUTCOME_RETRY` when it stays in Downloads for a
         reason that may pass, or :data:`OUTCOME_LEFT` when the file itself is
-        the reason. Every outcome but a move is logged with why.
+        the reason. Every outcome but a move is logged with why; a reason in
+        the default folder once, until a file gets past it.
     """
     destination = find_default_folder(hub)
     if destination is None or destination["kind"] in TAKEN_FROM_KINDS:
-        logger.warning(
-            "No default model folder to move %s into; it stays in Downloads.",
-            source_path,
+        return _hold(
+            "No default model folder to move downloads into; they stay in Downloads."
         )
-        return OUTCOME_RETRY, None
     folder_path = destination["path"]
-    if not os.path.isdir(folder_path):
-        logger.warning(
-            "The default model folder %s is not a readable directory right now; "
-            "%s stays in Downloads until it is.",
-            folder_path,
-            source_path,
+    refusal = refused_by_path_rules(destination)
+    if refusal is not None:
+        return _hold(
+            f"Not moving downloads into the default model folder {folder_path}: "
+            f"{refusal}"
         )
-        return OUTCOME_RETRY, None
+    if not os.path.isdir(folder_path):
+        return _hold(
+            f"The default model folder {folder_path} is not a readable directory "
+            "right now; downloads stay in Downloads until it is."
+        )
+    _holding.clear()
     relpath = os.path.basename(source_path)
     try:
         target = resolve_path_within(folder_path, relpath)
@@ -246,6 +272,14 @@ def take_in(hub: HubDatabase, source_path: str) -> tuple[str, Optional[int]]:
         return _copy_in(hub, destination, source_path, target, relpath)
     finally:
         SHELF_IO_LOCK.release()
+
+
+def _hold(reason: str) -> tuple[str, None]:
+    """Keep a file in Downloads for *reason*, logged if no file is held for it."""
+    if reason not in _holding:
+        _holding.add(reason)
+        logger.warning("%s", reason)
+    return OUTCOME_RETRY, None
 
 
 def _register(
@@ -302,14 +336,6 @@ def _mark_arrived(hub: HubDatabase, model_id: int) -> None:
         )
 
 
-def _signature(path: str) -> Optional[tuple[int, int]]:
-    try:
-        stat = os.stat(path)
-    except OSError:
-        return None
-    return stat.st_size, stat.st_mtime_ns
-
-
 def _rename_in(
     hub: HubDatabase, destination: dict, source_path: str, target: str, relpath: str
 ) -> tuple[str, Optional[int]]:
@@ -348,7 +374,7 @@ def _copy_in(
     hub: HubDatabase, destination: dict, source_path: str, target: str, relpath: str
 ) -> tuple[str, Optional[int]]:
     partial = target + PARTIAL_SUFFIX
-    before = _signature(source_path)
+    before = file_signature(source_path)
     try:
         require_space(destination["path"], os.path.getsize(source_path))
         written = copy_and_digest(source_path, partial)
@@ -370,24 +396,23 @@ def _copy_in(
         # Our own copy, proven free above: it goes, and the download stays.
         discard_partial(target)
         return outcome, None
-    # The copy is of the bytes read; a download that grew while they were read
-    # (a resumed `curl -C`) has more than that, so it is kept, not unlinked.
-    if _signature(source_path) != before:
-        logger.warning(
-            "%s changed while it was being copied to %s. The copy is on the "
-            "shelf and the download is kept; remove whichever you do not want.",
-            source_path,
-            target,
+    try:
+        # The row names the copy by path: the default folder swapped for a link
+        # to Downloads since the publication has the row naming the download.
+        require_as_planned(os.path.dirname(target))
+    except OSError as exc:
+        logger.error(
+            "Copied %s to %s, but kept the download: %s", source_path, target, exc
         )
         return outcome, model_id
-    try:
-        unlink_source(source_path)
-    except OSError as exc:
+    # The copy is of the bytes read; a download that grew while they were read
+    # (a resumed `curl -C`) has more than that, so it is kept, not unlinked.
+    if not unlink_source(source_path, before):
         logger.warning(
-            "%s is on the shelf as %s, but the download could not be removed "
-            "(%s). Both copies are on disk.",
+            "%s changed while it was being copied to %s, or could not be "
+            "removed. The copy is on the shelf and the download is kept; remove "
+            "whichever you do not want.",
             source_path,
             target,
-            exc,
         )
     return outcome, model_id

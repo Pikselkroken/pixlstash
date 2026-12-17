@@ -49,6 +49,15 @@
           :disabled="!sheetStep.workflowOptions.length"
           :options="sheetStep.workflowOptions"
         />
+        <!-- Opens the operation's page in Workflows, where the owner chooses
+             what the select lists. The build is a set, so it is there to come
+             back to. -->
+        <AppBarButton
+          icon="playlist-edit"
+          :tooltip="sheetStep.chooseLabel"
+          :disabled="!!sheetStep.working"
+          @click="operations.openPage(router, sheetStep.sheetOperation)"
+        />
       </div>
     </header>
     <div class="cts-frame">
@@ -516,6 +525,9 @@ import { useConfirm } from "../../composables/useConfirm";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { errorDetail } from "../../utils/apiError";
 import { liveBuildRuns } from "../../utils/trainingSetBuild";
+import { useRouter } from "vue-router";
+import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
+import AppBarButton from "../widgets/AppBarButton.vue";
 import AppButton from "../widgets/AppButton.vue";
 import AppSelect from "../widgets/AppSelect.vue";
 import CharacterSheetStep from "../io/CharacterSheetStep.vue";
@@ -621,6 +633,8 @@ let fetchSeq = 0;
 const mode = ref("pick");
 const stepped = ref(false);
 const sheetStep = ref(null);
+const router = useRouter();
+const operations = useWorkflowOperationsStore();
 // Pictures made in this dialog, marked new in the ranking.
 const generated = ref([]);
 const generatedSet = computed(() => new Set(generated.value));

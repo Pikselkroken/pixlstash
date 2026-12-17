@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from pixlstash.utils.image_processing.face_utils import FaceUtils
 from pixlstash.utils.image_processing.image_utils import (
@@ -23,6 +23,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils.service.user_settings_utils import apply_user_config_patch
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
 
 def _solid_image(w, h, colour=(120, 60, 200)):
@@ -114,6 +115,70 @@ def test_render_face_weighted_square_crop_follows_face():
     assert crop["x"] + crop["side"] <= bmp_w
 
 
+def _quadrant_jpeg(orientation):
+    """A 4800x3200 JPEG with four distinct quadrants and an orientation tag."""
+    arr = np.zeros((3200, 4800, 3), dtype=np.uint8)
+    arr[:1600, :2400] = (230, 30, 30)
+    arr[:1600, 2400:] = (30, 230, 30)
+    arr[1600:, :2400] = (30, 30, 230)
+    arr[1600:, 2400:] = (230, 230, 30)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buf = BytesIO()
+    Image.fromarray(arr, "RGB").save(buf, "JPEG", quality=95, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_render_shrinks_before_orienting_and_matches_upright_frame(orientation):
+    # The bitmap is shrunk in the stored orientation and turned afterwards
+    # (#2843); it must still be the upright frame, at the upright frame's size.
+    data = _quadrant_jpeg(orientation)
+    with Image.open(BytesIO(data)) as ref:
+        upright = ImageOps.exif_transpose(ref).convert("RGB")
+    want_size = ImageUtils.thumbnail_bitmap_size(*upright.size)
+    want = np.asarray(upright.resize(want_size, Image.LANCZOS)).astype(int)
+
+    with Image.open(BytesIO(data)) as img:
+        thumbnail_bytes, bmp_w, bmp_h, _crop = ImageUtils.render_thumbnail(img)
+        # The JPEG decoded at reduced scale instead of at 4800x3200.
+        assert img.size == (2400, 1600)
+    assert (bmp_w, bmp_h) == want_size
+    with Image.open(BytesIO(thumbnail_bytes)) as im:
+        got = np.asarray(im.convert("RGB")).astype(int)
+    assert got.shape == want.shape
+    assert np.abs(got - want).mean() < 3
+
+
+@pytest.mark.parametrize("orientation", range(2, 9))
+def test_render_does_not_turn_a_tiff_twice(orientation):
+    # Pillow's TIFF reader applies orientations 2-8 itself, so the tag that
+    # still reads 2-8 before the load must not turn or flip the thumbnail again.
+    arr = np.zeros((600, 800, 3), dtype=np.uint8)
+    arr[:300, :400] = (230, 30, 30)
+    arr[:300, 400:] = (30, 230, 30)
+    arr[300:, :400] = (30, 30, 230)
+    arr[300:, 400:] = (230, 230, 30)
+    stored = Image.fromarray(arr, "RGB")
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buf = BytesIO()
+    stored.save(buf, "TIFF", exif=exif.tobytes())
+    tagged = stored.copy()
+    tagged.getexif()[0x0112] = orientation
+    upright = ImageOps.exif_transpose(tagged)
+    want_size = ImageUtils.thumbnail_bitmap_size(*upright.size)
+    want = np.asarray(upright.resize(want_size, Image.LANCZOS)).astype(int)
+
+    with Image.open(buf) as img:
+        thumbnail_bytes, bmp_w, bmp_h, _crop = ImageUtils.render_thumbnail(img)
+    assert (bmp_w, bmp_h) == want_size
+    with Image.open(BytesIO(thumbnail_bytes)) as im:
+        got = np.asarray(im.convert("RGB")).astype(int)
+    assert got.shape == want.shape
+    assert np.abs(got - want).mean() < 3
+
+
 # ── square_crop_rect (pure geometry, bitmap space) ──────────────────────────
 
 
@@ -171,6 +236,12 @@ def test_thumbnail_mode_blank_resets_to_square():
 class _FakeDB:
     def __init__(self, image_root):
         self.image_root = image_root
+        self.unprocessable_images = UnprocessableImageRegistry()
+
+
+def _in_root(tmp_path):
+    """A stand-in for ``Vault.library_picture_path`` over *tmp_path*."""
+    return lambda stored: ImageUtils.resolve_picture_path(str(tmp_path), stored)
 
 
 def _write_source(tmp_path, name, w, h):
@@ -182,7 +253,7 @@ def _write_source(tmp_path, name, w, h):
 def test_task_generates_whole_frame_bitmap_and_square_crop(tmp_path):
     _write_source(tmp_path, "a.png", 1000, 500)
     pic = SimpleNamespace(id=1, file_path="a.png", width=1000, height=500, faces=[])
-    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
     columns = task._resolve_columns(pic)
     assert columns is not None
     assert min(columns["thumbnail_width"], columns["thumbnail_height"]) == 384
@@ -202,7 +273,7 @@ def test_task_square_crop_follows_faces(tmp_path):
     _write_source(tmp_path, "b.png", 1200, 600)
     face = SimpleNamespace(bbox=[900, 250, 1050, 400])  # right side
     pic = SimpleNamespace(id=2, file_path="b.png", width=1200, height=600, faces=[face])
-    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
     columns = task._resolve_columns(pic)
     centred = round((columns["thumbnail_width"] - columns["square_crop_side"]) / 2.0)
     assert columns["square_crop_x"] > centred
@@ -210,7 +281,7 @@ def test_task_square_crop_follows_faces(tmp_path):
 
 def test_task_returns_none_for_missing_source(tmp_path):
     pic = SimpleNamespace(id=3, file_path="gone.png", width=100, height=100, faces=[])
-    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic])
+    task = ThumbnailGenerationTask(_FakeDB(str(tmp_path)), [pic], _in_root(tmp_path))
     assert task._resolve_columns(pic) is None
 
 
@@ -315,6 +386,7 @@ def test_regeneration_announces_the_pictures_it_repaired(tmp_path):
     task = ThumbnailGenerationTask(
         _RecordingDB(str(tmp_path)),
         [pic],
+        _in_root(tmp_path),
         notifier=lambda event, data: announcements.append((event, data)),
     )
 
@@ -337,6 +409,7 @@ def test_regeneration_announces_nothing_when_it_changed_nothing(tmp_path):
     task = ThumbnailGenerationTask(
         _RecordingDB(str(tmp_path)),
         [pic],
+        _in_root(tmp_path),
         notifier=lambda event, data: announcements.append((event, data)),
     )
 
@@ -355,7 +428,7 @@ def test_a_broken_notifier_cannot_fail_a_persisted_batch(tmp_path):
         raise RuntimeError("socket is gone")
 
     task = ThumbnailGenerationTask(
-        _RecordingDB(str(tmp_path)), [pic], notifier=_explode
+        _RecordingDB(str(tmp_path)), [pic], _in_root(tmp_path), notifier=_explode
     )
 
     assert task._run_task() == {"changed_count": 1}

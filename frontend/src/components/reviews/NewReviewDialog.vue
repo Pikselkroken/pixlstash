@@ -24,7 +24,7 @@
               v-model="q"
               type="text"
               placeholder="Filter tags…"
-              @keydown.escape.stop.prevent="emit('close')"
+              @keydown.escape.stop.prevent="!isImeKey($event) && emit('close')"
             />
           </div>
           <Segmented
@@ -264,6 +264,7 @@ import Segmented from "../widgets/Segmented.vue";
 // locked set with the same sentence.
 import { lockedSetTitle } from "./lockedSetCopy";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   preset: { type: String, default: "" },

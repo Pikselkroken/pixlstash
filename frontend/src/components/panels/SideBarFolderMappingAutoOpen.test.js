@@ -74,8 +74,15 @@ import SideBar from "./SideBar.vue";
 import FolderMappingWizard from "../folders/FolderMappingWizard.vue";
 import { useFolderMappingStore } from "../../stores/useFolderMappingStore";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const STORAGE_KEY = "pixlstash.pendingFolderMapping";
+
+function lockedSetsNotice() {
+  return useNoticeStore().notices.find(
+    (n) => n.key === "folder-mapping-locked-sets",
+  )?.text;
+}
 
 function respond() {
   return { data: [] };
@@ -299,6 +306,30 @@ describe("an ordinary reference-folder pending entry", () => {
     wrapper.unmount();
   });
 
+  it("says so when its completed commit filed nothing into a locked set", async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(reference));
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("commit/status")
+          ? {
+              data: {
+                status: "completed",
+                result: { skipped_locked_set_ids: [4, 9] },
+              },
+            }
+          : respond(),
+      ),
+    );
+    const wrapper = await mountSidebar();
+    await flushPromises();
+
+    expect(lockedSetsNotice()).toBe(
+      "Nothing was filed into 2 locked sets - a locked set's members can't change until it is unlocked.",
+    );
+
+    wrapper.unmount();
+  });
+
   it("asks again when a commit that was running has since completed", async () => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(reference));
     commitStatus("running");
@@ -402,6 +433,25 @@ describe("no pending entry", () => {
 
     expect(wrapper.findComponent(FolderMappingWizard).props("open")).toBe(
       false,
+    );
+
+    wrapper.unmount();
+  });
+});
+
+describe("a mapping the wizard committed", () => {
+  it("says when it filed nothing into a locked set", async () => {
+    const wrapper = await mountSidebar();
+    const wizard = wrapper.findComponent(FolderMappingWizard);
+
+    wizard.vm.$emit("committed", { skipped_locked_set_ids: [] });
+    await flushPromises();
+    expect(lockedSetsNotice()).toBeUndefined();
+
+    wizard.vm.$emit("committed", { skipped_locked_set_ids: [4] });
+    await flushPromises();
+    expect(lockedSetsNotice()).toBe(
+      "Nothing was filed into 1 locked set - a locked set's members can't change until it is unlocked.",
     );
 
     wrapper.unmount();

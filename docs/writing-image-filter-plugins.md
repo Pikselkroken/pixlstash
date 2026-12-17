@@ -107,7 +107,7 @@ Required keys: `name` (snake_case), `label`, `type`, `default`. Optional: `descr
 
 | `type` | Control |
 |--------|---------|
-| `number` / `integer` | Numeric input |
+| `number` / `integer` | Numeric input — **or a slider over fixed stops, when `enum` is present** |
 | `boolean` | Checkbox |
 | `string` | Single-line text field — **or a dropdown, when `enum` is present** |
 
@@ -124,6 +124,15 @@ map from value to display text:
     "enumLabels": {"nearest_neighbour": "Nearest neighbour"},
     "description": "Interpolation algorithm used during scaling.",
 }
+```
+
+**A slider over fixed stops is `type: "number"` or `"integer"` plus an `enum` of the
+values**, in order; the slider steps through them and sends the value itself. An optional
+`unit` is written after each stop (`enumLabels` still wins), as Saturation Match does:
+
+```python
+{"name": "strength", "label": "Strength", "type": "integer", "default": 80,
+ "enum": [25, 50, 80, 100], "unit": "%"}
 ```
 
 `ImagePlugin.parameter_schema`'s own docstring and the shipped template both describe a
@@ -174,7 +183,8 @@ assume an event loop.
 
 Set `supports_videos = True` and override `run_video(source_path, parameters, ...)`. It
 receives a **path**, not frames, and returns either encoded `bytes` or a `(bytes,
-extension)` tuple.
+extension)` tuple, or a PIL image when the output is a still taken from the video
+(the built-in `extract_frame` does this): that is saved as a JPEG dated like the video.
 
 Do not write the decode/encode loop. `base.py` has it:
 
@@ -205,7 +215,10 @@ than failing.
 
 ## 6. What happens to your output
 
-Outputs are imported as new pictures, not written over the source. Per output:
+Outputs are imported as new pictures, not written over the source. **An output whose
+pixels are identical to its input is not imported at all**: the run answers with the source
+picture's own id in `output_picture_ids` and lists it in `duplicate_picture_ids`, so a filter
+that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
   `(bytes, ".ext")`, which is taken as-is.
@@ -286,3 +299,32 @@ the first three go no further than the server log, which is why they are first.
 
 Both are MIT-licensed base classes, both run unsandboxed in the server process, and
 neither has any dependency isolation.
+
+## 11. Plugins that need the picture's database rows
+
+A plugin that needs facts from the library, such as the people on a picture and
+how each one is set up, sets `needs_picture_context = True` and declares the
+extra keyword in `run`:
+
+```python
+class MyPlugin(ImagePlugin):
+    needs_picture_context = True
+
+    def run(self, images, parameters=None, progress_callback=None,
+            error_callback=None, captions=None, picture_context=None):
+        ...
+```
+
+PixlStash calls such a plugin with `picture_context`, a list with one dict per
+image, in the same order as `images`. The dict is built before the call and
+holds plain data only. A plugin never opens the database itself.
+
+Plugins that leave `needs_picture_context` at its default `False` are called
+exactly as before, with no `picture_context` keyword, so the signature above
+does not need to change for them.
+
+The built-in "Skin detail" plugin
+(`pixlstash/image_plugins/built-in/skin_detail.py`) is the reference: its
+context carries each person's faces with their landmarks and each person's sets
+with their layers. Its own parameter is a JSON string, and its skipped faces go
+out through `report_error`.

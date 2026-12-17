@@ -1,4 +1,4 @@
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, nextTick, onScopeDispose } from "vue";
 import {
   packJustifiedRows,
   rowAtOffset,
@@ -14,6 +14,10 @@ const MIN_THUMBNAIL_SIZE = 96;
 const MAX_THUMBNAIL_SIZE = 288;
 const THUMBNAIL_INFO_ROW_HEIGHT = 24;
 const VIEW_WINDOW = 100;
+// How long the square grid's range follows the top picture after a geometry
+// change, so the browser's scroll anchoring has moved scrollTop first. Restarts
+// with each resize of a drag.
+const ANCHOR_HOLD_MS = 150;
 
 /**
  * Manages viewport geometry, row height, and scroll position for the virtual
@@ -150,14 +154,96 @@ export function useVirtualScroll(
     );
   }
 
+  // Square mode: the row pitch (card height plus the grid's row gap) as the
+  // browser actually lays it out, read off the first two rendered rows. 0 when
+  // fewer than two rows are rendered.
+  //
+  // ANTI-JITTER: rowHeight sizes the top spacer, so when the render window
+  // moves down by one row the spacer grows by rowHeight while the browser drops
+  // a row that was `pitch` tall. Any difference moves every card on screen, and
+  // the browser's scroll anchoring answers by moving scrollTop the same amount.
+  // With scrollTop just past a row boundary that moves the window back again,
+  // and the grid shakes up and down for as long as it is left there (#3333).
+  // An estimate from the column width cannot match: the pitch also holds the
+  // card padding, the info row's margin and the gap, all of them CSS.
+  function measureSquareRowPitch() {
+    const cards = gridContainer.value?.querySelectorAll?.(".image-card");
+    const cols = Math.max(1, gridStore.columns || 1);
+    if (!cards || cards.length <= cols) return 0;
+    const pitch =
+      cards[cols].getBoundingClientRect().top -
+      cards[0].getBoundingClientRect().top;
+    return pitch > 0 ? pitch : 0;
+  }
+
+  // Replaces rowHeight with the measured pitch. Returns true when it changed.
+  function syncRowHeightFromDom() {
+    if (isJustifiedMode.value) return false;
+    const pitch = measureSquareRowPitch();
+    if (!(pitch > 0) || pitch === rowHeight.value) return false;
+    rowHeight.value = pitch;
+    return true;
+  }
+
+  // ── Square-mode anchor across a geometry change (#3688) ───────────────────
+  // A new column count or row height means scrollTop no longer describes the
+  // pictures on screen until the grid re-renders and the browser's scroll
+  // anchoring moves it to keep the top card where it was. A range computed from
+  // scrollTop in between points hundreds of rows away on a large library:
+  // the top card leaves the render window, anchoring loses it, and the reader
+  // lands on unloaded tiles somewhere else. Moving the window to a monitor with
+  // another scale did it, as does an ordinary resize: the row height estimate
+  // alone moves the top spacer by its error times every row above. So for a
+  // moment the range follows the picture that was at the top, and scrollTop is
+  // left to the browser. A scroll inside the hold catches up when it ends.
+  let layoutCols = Math.max(1, gridStore.columns || 1);
+  let anchorIndex = null;
+  let anchorReleaseTimer = null;
+
+  function holdSquareAnchor() {
+    const el = scrollWrapper.value;
+    if (isJustifiedMode.value || !el || !(el.scrollTop > 0)) return;
+    if (!(rowHeight.value > 0)) return;
+    // A drag across monitors resizes many times: keep the first anchor, taken
+    // while scrollTop still matched the geometry.
+    if (anchorIndex === null) {
+      anchorIndex = Math.floor(el.scrollTop / rowHeight.value) * layoutCols;
+    }
+    clearTimeout(anchorReleaseTimer);
+    anchorReleaseTimer = setTimeout(() => {
+      anchorReleaseTimer = null;
+      anchorIndex = null;
+      recalculateVisibleRange();
+    }, ANCHOR_HOLD_MS);
+  }
+
+  // A jump the grid makes itself (to the cursor, or to the top of a new view)
+  // says where the reader is: scrollTop is right again, and the hold ends.
+  function releaseSquareAnchor() {
+    clearTimeout(anchorReleaseTimer);
+    anchorReleaseTimer = null;
+    anchorIndex = null;
+  }
+  // Silent outside a component, where the unit tests build it.
+  onScopeDispose(releaseSquareAnchor, true);
+
   function updateRowHeightFromGrid() {
+    holdSquareAnchor();
+    layoutCols = Math.max(1, gridStore.columns || 1);
     const columnWidth = getGridColumnWidth();
     const infoHeight = gridStore.compactMode ? 0 : THUMBNAIL_INFO_ROW_HEIGHT;
+    // An estimate until the grid has re-rendered and can be measured below.
     rowHeight.value = Math.round(columnWidth + infoHeight);
     if (isJustifiedMode.value) {
       remeasureJustifiedWidth();
     }
     afterRowHeightUpdate?.();
+    // Not measured at once: the column-count, compact-mode and layout-mode
+    // watchers call this before the grid re-renders, and the cards still have
+    // their old size.
+    nextTick(() => {
+      if (syncRowHeightFromDom()) recalculateVisibleRange();
+    });
   }
 
   // Re-measures the container and, when the width actually changed, re-packs
@@ -227,6 +313,15 @@ export function useVirtualScroll(
     const cardHeight = rowHeight.value;
     const scrollTop = el.scrollTop;
     const cols = gridStore.columns;
+    // scrollTop 0 is a reset to the top of a view, not a resize.
+    if (anchorIndex !== null && scrollTop === 0) releaseSquareAnchor();
+    if (anchorIndex !== null) {
+      // The list can shrink during the hold.
+      const last = Math.max(0, allGridImagesLength.value - 1);
+      const start = Math.floor(Math.min(anchorIndex, last) / cols) * cols;
+      const rows = Math.ceil(el.clientHeight / cardHeight) + 1;
+      return { start, end: start + rows * cols };
+    }
     const firstVisibleRow = scrollTop / cardHeight;
     const lastVisibleRow = (scrollTop + el.clientHeight - 1) / cardHeight;
     return {
@@ -298,7 +393,9 @@ export function useVirtualScroll(
     }
     const cols = gridStore.columns;
     const rowsAbove = Math.floor(renderStart.value / cols);
-    return rowsAbove > 0 ? rowsAbove * rowHeight.value : 1;
+    // The 1px spacer stays when no row is above, so every window keeps it: a
+    // row then sits at the same y whichever window renders it.
+    return rowsAbove * rowHeight.value + 1;
   });
 
   const bottomSpacerHeight = computed(() => {
@@ -324,10 +421,15 @@ export function useVirtualScroll(
 
   // ── Scroll handler ────────────────────────────────────────────────────────
   function onGridScroll() {
-    if (!window._scrollDebounceTimeout) window._scrollDebounceTimeout = null;
-    if (window._scrollDebounceTimeout)
-      clearTimeout(window._scrollDebounceTimeout);
+    // A pending timer is kept, not restarted: scroll events keep coming for as
+    // long as the scroll lasts, so a restarted one would not fire until it
+    // stopped. The range is read when the timer fires.
+    if (window._scrollDebounceTimeout) return;
     window._scrollDebounceTimeout = setTimeout(() => {
+      window._scrollDebounceTimeout = null;
+      // Cards appear after a fetch without a resize, so the pitch is first
+      // measurable here.
+      syncRowHeightFromDom();
       const range = computeVisibleRange();
       if (!range) return;
       if (
@@ -343,8 +445,8 @@ export function useVirtualScroll(
 
   // ── Immediate visible-range recalculation ──────────────────────────────────
   // Used when the layout changes (column count, compact mode, justified
-  // repack) without a scroll event - the debounced onGridScroll would not fire
-  // in time to fill the newly visible slots.
+  // repack) without a scroll event, so onGridScroll never runs to fill the
+  // newly visible slots.
   function recalculateVisibleRange() {
     const range = computeVisibleRange();
     if (!range) return;
@@ -374,8 +476,12 @@ export function useVirtualScroll(
   });
 
   // ── Cursor scroll-into-view ───────────────────────────────────────────────
-  function scrollCursorIntoView(idx) {
+  // Minimal by default, which is what arrow keys want. `center` is for a jump
+  // (back from the lightbox, #3321): flush against an edge reads as "lost".
+  // Either way a row already fully on screen is left where it is.
+  function scrollCursorIntoView(idx, { center = false } = {}) {
     if (!scrollWrapper.value) return;
+    releaseSquareAnchor();
     let itemTop;
     let itemBottom;
     if (hasJustifiedLayout()) {
@@ -398,7 +504,15 @@ export function useVirtualScroll(
     }
     const scrollTop = scrollWrapper.value.scrollTop;
     const clientHeight = scrollWrapper.value.clientHeight;
-    if (itemTop < scrollTop) {
+    const offScreen =
+      itemTop < scrollTop || itemBottom > scrollTop + clientHeight;
+    if (center && offScreen) {
+      scrollWrapper.value.scrollTop = Math.max(
+        0,
+        // A row taller than the viewport is shown from its top, not cut off.
+        itemTop - Math.max(0, clientHeight - (itemBottom - itemTop)) / 2,
+      );
+    } else if (itemTop < scrollTop) {
       scrollWrapper.value.scrollTop = itemTop;
     } else if (itemBottom > scrollTop + clientHeight) {
       scrollWrapper.value.scrollTop = itemBottom - clientHeight;

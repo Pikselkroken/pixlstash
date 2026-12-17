@@ -16,7 +16,8 @@ import { apiClient } from "../utils/apiClient";
  *     into it batch by batch while the tab stays open. Closing/refreshing the
  *     tab mid-stream aborts the upload - this is the window the beforeunload
  *     guard protects. `openStagingSession()` starts it; `stageFiles()` streams a
- *     batch; `cancelStaging()` discards a not-yet-committed session.
+ *     batch; `cancelStaging()` discards a not-yet-committed session, or stops
+ *     a committed one's import (what arrived stays; poll for the outcome).
  *
  *   Safe transition:  once every byte is staged, `commitStaging()` hands off to a
  *     background `PictureImportTask` on the server's task runner and returns the
@@ -44,8 +45,11 @@ import { apiClient } from "../utils/apiClient";
  *
  * ENDPOINTS (final, all under /api/v1, mutating routes OWNER_ONLY):
  *   POST   {backendUrl}/pictures/import/staging                   → { staging_id, safe_threshold }
+ *                                                                   413 over the file cap
  *   POST   {backendUrl}/pictures/import/staging/{id}/files         multipart `file` (repeatable), with an
- *                                                                 optional `key` per file, in the same order
+ *                                                                 optional `key` and `relpath` per file, in
+ *                                                                 the same order (400 invalid_relpath for a
+ *                                                                 `..` segment, a NUL or an overlong path)
  *                                                                 → { staging_id, staged, received[], skipped[] }
  *   POST   {backendUrl}/pictures/import/staging/{id}/commit        → { staging_id, task_id, staged_count }
  *                                                                   400 empty/face-worker-down, 409 committed, 507 disk
@@ -106,7 +110,9 @@ export const IMPORT_ENDPOINTS = {
  * @param {number|null} [args.projectId]    Project every imported picture joins on commit.
  * @param {number|null} [args.setId]        Picture set to add every imported picture to.
  * @param {number|null} [args.characterId]  Character to associate every imported picture with.
- * @param {number} [args.totalFiles]        Declared total (progress/safe-threshold hint).
+ * @param {number} [args.totalFiles]        Pictures and archives the import will send, captions
+ *                                          left out; the server refuses the open (413) above
+ *                                          its file cap.
  * @returns {Promise<StagingSession>}
  */
 export async function openStagingSession({
@@ -148,6 +154,10 @@ export async function openStagingSession({
  * @param {File[]} args.files
  * @param {string[]} [args.keys]  One handle per file, same order; named back in
  *   the status `outcomes[]`.
+ * @param {string[]} [args.relpaths]  Where each file sat in the drop
+ *   (`importRelativePath`), same order; `""` or missing for a loose file. Sent
+ *   as one `relpath` per file so a caption only tags the picture in its own
+ *   folder.
  * @param {AbortSignal} [args.signal]
  * @param {number} [args.timeoutMs]
  * @param {(e: ProgressEvent) => void} [args.onUploadProgress]
@@ -158,6 +168,7 @@ export async function stageFiles({
   stagingId,
   files,
   keys = [],
+  relpaths = [],
   signal,
   timeoutMs,
   onUploadProgress,
@@ -165,6 +176,10 @@ export async function stageFiles({
   const formData = new FormData();
   files.forEach((file) => formData.append("file", file));
   keys.forEach((key) => formData.append("key", key));
+  // One per file, so the server pairs them by position.
+  files.forEach((_file, index) =>
+    formData.append("relpath", relpaths[index] ?? ""),
+  );
   const res = await apiClient.post(
     IMPORT_ENDPOINTS.stageFiles(backendUrl, stagingId),
     formData,
@@ -230,7 +245,8 @@ export async function cancelStaging({ backendUrl, stagingId }) {
 
 /**
  * @typedef {Object} StagingStatus
- * @property {string} stage           staging | importing | completed | failed | cancelled.
+ * @property {string} stage           staging | committing | importing | completed | failed |
+ *                                    cancelled.
  * @property {number} staged          Files staged into the session.
  * @property {number} total           Total the import is working through.
  * @property {number} processed       Files processed so far (Phase B).

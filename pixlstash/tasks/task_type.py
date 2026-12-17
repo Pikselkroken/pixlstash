@@ -6,6 +6,7 @@ class TaskType(str, Enum):
 
     FACE_EXTRACTION = "FaceExtractionTask"
     FACE_MODEL_REFRESH = "FaceModelRefreshTask"
+    DRAWN_FACES = "DrawnFaceTask"
     DETECTION = "DetectionTask"
     TAGGER = "TagTask"
     TAG_PREDICTION_BACKFILL = "TagPredictionBackfillTask"
@@ -32,6 +33,7 @@ class TaskType(str, Enum):
     THUMBNAIL_GENERATION = "ThumbnailGenerationTask"
     PIXEL_SHA = "PixelShaTask"
     ORIENTATION = "OrientationTask"
+    COLOUR_SHARES = "ColourSharesTask"
     DEDUP_SCAN = "DedupScanTask"
     STACK_COHESION = "StackCohesionTask"
     SNAPSHOT_IDENTITY_SCRUB = "SnapshotIdentityScrubTask"

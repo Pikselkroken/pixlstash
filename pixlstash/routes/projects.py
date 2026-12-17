@@ -1,11 +1,12 @@
-import io
 import json
 import mimetypes
 import os
 import re
+import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
+from functools import partial
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import delete, exists, func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
+from starlette.background import BackgroundTask
 
 from pixlstash.authz.membership import (
     enforce_project_path_scope,
@@ -36,13 +38,16 @@ from pixlstash.db_models import (
 )
 from pixlstash.db_models.project import Project, ProjectAttachment
 from pixlstash.pixl_logging import get_logger
+from pixlstash.routes._helpers import content_disposition
+from pixlstash.routes.pictures._helpers import _get_hidden_tags_from_request
 from pixlstash.services.layout_move_service import rename_entity_folders
 from pixlstash.utils.library_layout import Facet
+from pixlstash.services.share_service import get_user_watermark_bytes
 from pixlstash.services.project_membership_service import (
     character_project_ids,
     picture_set_project_ids,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
+from pixlstash.utils.service.smart_set_refresher import refresh_smart_sets
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.service.filter_helpers import (
     fetch_scope_allowed_picture_ids,
@@ -50,11 +55,23 @@ from pixlstash.utils.service.filter_helpers import (
     narrow_project_fields,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.export_utils import (
+    _StripGenerationDataSink,
+    _WatermarkSink,
+    safe_archive_stem,
+)
 
 logger = get_logger(__name__)
 
 # Default maximum attachment size - overridden by server_config["max_attachment_size_mb"]
 _DEFAULT_MAX_ATTACHMENT_MB = 50
+
+
+def max_attachment_bytes(server) -> int:
+    """Return the largest attachment the server accepts, in bytes."""
+    mb = server._server_config.get("max_attachment_size_mb", _DEFAULT_MAX_ATTACHMENT_MB)
+    return int(mb * 1024 * 1024)
 
 
 class ProjectCreateRequest(BaseModel):
@@ -176,12 +193,6 @@ def create_router(server) -> APIRouter:
             )
             raise
         return full
-
-    def _max_attachment_bytes() -> int:
-        mb = server._server_config.get(
-            "max_attachment_size_mb", _DEFAULT_MAX_ATTACHMENT_MB
-        )
-        return int(mb * 1024 * 1024)
 
     def _normalise_project_name(name: Optional[str]) -> str:
         value = "" if name is None else str(name)
@@ -350,11 +361,14 @@ def create_router(server) -> APIRouter:
         visible_projects = visible_project_ids(server, request)
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_project_membership_ids"
+            )
             rows = session.exec(
                 select(
                     PictureProjectMember.project_id, PictureProjectMember.picture_id
                 ).where(
-                    PictureProjectMember.picture_id.in_(ids),
+                    PictureProjectMember.picture_id.in_(id_scope),
                 )
             ).all()
             assignments: dict[int, list[int]] = {}
@@ -601,7 +615,8 @@ def create_router(server) -> APIRouter:
 
         Characters and picture sets belonging to the project have their
         project_id nulled (they become unassigned).  Attachments and their
-        files are permanently removed.
+        files are permanently removed.  A smart set that was in the project
+        is refreshed for the projects it is still in.
         """
         server.auth.require_user_id(request)
 
@@ -663,14 +678,17 @@ def create_router(server) -> APIRouter:
                     select(PictureProjectMember.project_id)
                     .where(PictureProjectMember.picture_id == picture.id)
                     .order_by(PictureProjectMember.project_id.asc())
+                    .limit(1)
                 ).first()
                 session.add(picture)
 
+            # Read before the commit, which expires every loaded set.
+            smart_set_ids = [int(s.id) for s in affected_sets if s.smart]
             session.delete(project)  # cascade-deletes ProjectAttachment rows
             session.commit()
-            return attachment_paths
+            return attachment_paths, smart_set_ids
 
-        attachment_paths = server.vault.db.run_task(
+        attachment_paths, smart_set_ids = server.vault.db.run_task(
             do_delete, project_id, priority=DBPriority.IMMEDIATE
         )
         server.vault.revoke_share_links("project", [project_id])
@@ -702,6 +720,19 @@ def create_router(server) -> APIRouter:
             except OSError as exc:
                 logger.debug("Left project folder %s in place: %s", folder, exc)
 
+        # A set's projects scope its rule, so a smart set's members follow them.
+        # The delete has committed: a failed refresh is logged, not answered.
+        if smart_set_ids:
+            try:
+                refresh_smart_sets(server, smart_set_ids)
+            except Exception as exc:
+                logger.warning(
+                    "Smart sets %s were not refreshed after project %s was deleted: %s",
+                    smart_set_ids,
+                    project_id,
+                    exc,
+                    exc_info=True,
+                )
         return {"status": "deleted", "id": project_id}
 
     @router.get(
@@ -729,16 +760,7 @@ def create_router(server) -> APIRouter:
                     status_code=400, detail="Invalid project_id"
                 ) from exc
 
-        hidden_tags = []
-        if request.query_params.get("apply_tag_filter", "").lower() == "true":
-            try:
-                user = server.auth.get_user_for_request(request)
-            except HTTPException:
-                user = server.auth.get_user()
-            if user:
-                hidden_tags = (
-                    normalize_hidden_tags(getattr(user, "hidden_tags", None)) or []
-                )
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(t).strip().lower() for t in hidden_tags if t}
         hidden_tag_filter = None
         if hidden_tag_set:
@@ -809,17 +831,28 @@ def create_router(server) -> APIRouter:
         include_pictures: bool = Query(default=True),
         include_attachments: bool = Query(default=True),
     ):
-        server.auth.require_user_id(request)
+        user_id = server.auth.require_user_id(request)
         token_scope = getattr(request.state, "token_scope", None)
         # Every scoped token, not only a READ one: the attachment opt-in is a
         # property of the grant, so a scope that is not READ must not skip it.
         if token_scope is not None and not token_scope.include_attachments:
             include_attachments = False
+        # A character or set filed under a share link's project can still hold
+        # pictures outside the project.
+        scope_allowed = fetch_scope_allowed_picture_ids(server, request)
+        watermark_required = token_scope is not None and token_scope.watermark
+        watermark_bytes = (
+            get_user_watermark_bytes(server.hub_engine, user_id)
+            if watermark_required
+            else None
+        )
+        if watermark_required and not watermark_bytes:
+            raise HTTPException(status_code=503, detail="No watermark is available")
 
         def _safe(name: str) -> str:
             """Slugify a name for use as a directory component."""
-            slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed").strip()
-            return slug[:64] or "unnamed"
+            slug = re.sub(r"[^\w\-. ]", "_", name or "unnamed")[:64]
+            return safe_archive_stem(slug, "unnamed")
 
         def _unique_name(used: set, name: str) -> str:
             """Return a deduplicated variant of name, updating used in-place."""
@@ -887,6 +920,8 @@ def create_router(server) -> APIRouter:
                     ).all()
                     paths = []
                     for pid_inner in pic_ids:
+                        if scope_allowed is not None and pid_inner not in scope_allowed:
+                            continue
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
@@ -900,6 +935,8 @@ def create_router(server) -> APIRouter:
                     ).all()
                     paths = []
                     for pid_inner in pic_ids:
+                        if scope_allowed is not None and pid_inner not in scope_allowed:
+                            continue
                         pic = session.get(Picture, pid_inner)
                         if pic and not pic.deleted and pic.file_path:
                             paths.append(pic.file_path)
@@ -924,8 +961,18 @@ def create_router(server) -> APIRouter:
         ) = server.vault.db.run_immediate_read_task(gather, project_id)
 
         root = _safe(project_data["name"])
-        buf = io.BytesIO()
+        # On disk, not in memory: the archive holds every picture the project
+        # reaches. Closing a TemporaryFile deletes it, and it has no name to
+        # leave behind if the export fails.
+        buf = tempfile.TemporaryFile()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            pictures_sink = zf
+            # A share link that removes metadata (#3143) holds its export to
+            # the same. Wrapped first, so a watermarked render is stripped too.
+            if token_scope is not None and token_scope.strip_metadata:
+                pictures_sink = _StripGenerationDataSink(pictures_sink)
+            if watermark_required:
+                pictures_sink = _WatermarkSink(pictures_sink, watermark_bytes)
             # project.json
             zf.writestr(
                 f"{root}/project.json",
@@ -961,7 +1008,7 @@ def create_router(server) -> APIRouter:
                         ext = os.path.splitext(file_path)[1].lower()
                         fname = f"{char_slug}_{i:03d}{ext}"
                         try:
-                            zf.write(full, f"{char_dir}/pictures/{fname}")
+                            pictures_sink.write(full, f"{char_dir}/pictures/{fname}")
                         except OSError as exc:
                             logger.debug(
                                 "Failed to add character picture to export ZIP: %s", exc
@@ -990,7 +1037,7 @@ def create_router(server) -> APIRouter:
                         ext = os.path.splitext(file_path)[1].lower()
                         fname = f"{set_slug}_{i:03d}{ext}"
                         try:
-                            zf.write(full, f"{set_dir}/pictures/{fname}")
+                            pictures_sink.write(full, f"{set_dir}/pictures/{fname}")
                         except OSError as exc:
                             logger.debug(
                                 "Failed to add picture set image to export ZIP: %s", exc
@@ -1007,7 +1054,8 @@ def create_router(server) -> APIRouter:
                     if not os.path.isfile(full):
                         continue
                     fname = _unique_name(
-                        used_attachment_names, att["original_filename"]
+                        used_attachment_names,
+                        safe_archive_stem(att["original_filename"], "attachment"),
                     )
                     try:
                         zf.write(full, f"{root}/attachments/{fname}")
@@ -1016,12 +1064,17 @@ def create_router(server) -> APIRouter:
 
         buf.seek(0)
         safe_filename = re.sub(r"[^\w\-.]", "_", project_data["name"] or "project")
+        # A file iterates by lines, about one per 256 bytes of compressed data,
+        # and Starlette makes a thread hop per item.
         return StreamingResponse(
-            buf,
+            iter(partial(buf.read, 64 * 1024), b""),
             media_type="application/zip",
             headers={
-                "Content-Disposition": f'attachment; filename="{safe_filename}.zip"'
+                "Content-Disposition": content_disposition(
+                    "attachment", f"{safe_filename}.zip"
+                )
             },
+            background=BackgroundTask(buf.close),
         )
 
     # -------------------------------------------------------------------------
@@ -1065,7 +1118,7 @@ def create_router(server) -> APIRouter:
     async def upload_attachment(request: Request, project_id: int, file: UploadFile):
         server.auth.require_user_id(request)
 
-        max_bytes = _max_attachment_bytes()
+        max_bytes = max_attachment_bytes(server)
         contents = await file.read()
         if len(contents) > max_bytes:
             raise HTTPException(

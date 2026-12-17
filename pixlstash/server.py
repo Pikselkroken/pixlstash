@@ -5,6 +5,7 @@ import os
 import sqlite3
 import json
 import re
+import secrets
 import socket
 import asyncio
 import threading
@@ -27,7 +28,6 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from pillow_heif import register_heif_opener
@@ -37,9 +37,9 @@ from pixlstash.db_models import (
     User,
 )
 
-from pixlstash.auth import AuthService, LoginRequest
+from pixlstash.auth import AuthService, LoginRequest, uvicorn_forwarded_allow_ips
 from pixlstash.authz import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.listeners import ListenersMixin, _get_lan_ip
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin, _get_lan_ip
 from pixlstash.maintenance import MaintenanceMixin
 from pixlstash.openapi_custom import (
     API_DESCRIPTION,
@@ -53,6 +53,7 @@ from pixlstash.pixl_logging import get_logger, uvicorn_log_config
 from pixlstash.services import (
     comfyui_link_service,
     library_settings_service,
+    retired_render_sweep,
     scrapheap_service,
     tag_group_service,
     workflow_ghost_service,
@@ -71,6 +72,7 @@ from pixlstash.hub.bootstrap import (
 from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.services.e2e_seed_service import seed_reference_folder
 from pixlstash.services.e2e_workflow_seed import seed_workflows
+from pixlstash.services.library_downgrade import downgrade_target
 from pixlstash.services.library_switch_service import LibrarySwitchService
 from pixlstash.services.workflow_bindings import migrate_workflow_folder
 from pixlstash.services.workflow_events import announce_changed_workflows
@@ -107,11 +109,14 @@ from pixlstash.routes.character_sheets import (
     create_router as create_character_sheets_router,
 )
 from pixlstash.routes.characters import create_router as create_characters_router
+from pixlstash.routes.studio import create_router as create_studio_router
+from pixlstash.routes.skin_detail import create_router as create_skin_detail_router
 from pixlstash.routes.characters_faces import (
     create_router as create_characters_faces_router,
 )
 from pixlstash.routes.picture_sets import create_router as create_picture_sets_router
 from pixlstash.routes.projects import create_router as create_projects_router
+from pixlstash.routes.projects import max_attachment_bytes
 from pixlstash.routes.tags import create_router as create_tags_router
 from pixlstash.routes.stacks import create_router as create_stacks_router
 from pixlstash.routes.dedup import create_router as create_dedup_router
@@ -169,6 +174,9 @@ from pixlstash.routes.model_moves import create_router as create_model_moves_rou
 from pixlstash.routes.model_shelf import create_router as create_model_shelf_router
 from pixlstash.routes.model_icons import create_router as create_model_icons_router
 from pixlstash.routes.favourites import create_router as create_favourites_router
+from pixlstash.routes.workflow_operations import (
+    create_router as create_workflow_operations_router,
+)
 from pixlstash.routes.model_stacks import create_router as create_model_stacks_router
 from pixlstash.routes.guest_scores import create_router as create_guest_scores_router
 from pixlstash.routes.share import create_router as create_share_router
@@ -193,8 +201,11 @@ from pixlstash.utils.path_mapper import PathMapper
 from pixlstash.utils.library_layout import names_windows_device
 from pixlstash.utils.path_utils import path_is_within
 from pixlstash.utils.rate_limiter import RateLimitMiddleware
+from pixlstash.routes._helpers import RequestBodyLimit, SearchUploadLengthMiddleware
 from pixlstash.utils.request_origin import OriginClientMiddleware
+from pixlstash.utils.snapshot_compression import sweep_snapshot_scratch
 from pixlstash.utils.service.share_copies import share_copies_root, sweep_share_copies
+from pixlstash.utils.service.smart_set_refresher import SmartSetRefresher
 from pixlstash.services.edit_copies import (
     EditCopyWatcher,
     edit_copies_root,
@@ -305,6 +316,15 @@ class VersionResponse(BaseModel):
             "Absent on every other install."
         ),
     )
+    downgrade_to: str | None = Field(
+        default=None,
+        description=(
+            "The release `POST /libraries/active/downgrade` takes the open "
+            "library down to: 2.0.4, on every build after it. Null on 2.0.4 "
+            "itself."
+        ),
+        examples=["2.0.4"],
+    )
 
 
 class SessionStatusResponse(BaseModel):
@@ -313,6 +333,14 @@ class SessionStatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     status: str
+    epoch: str | None = Field(
+        default=None,
+        description=(
+            "The updates socket's epoch now. A tab reads it before its first "
+            "reads and compares it with its first `connected` frame, so a "
+            "library switch in between reloads the tab."
+        ),
+    )
 
 
 class NetworkInfoResponse(BaseModel):
@@ -736,6 +764,9 @@ class Server(
         # Share copies from earlier runs that a receiving app has had hours to
         # read (utils/service/share_copies.py).
         sweep_share_copies(share_copies_root(os.path.dirname(self._server_config_path)))
+        # Before the library opens, so no capture or restore of this process can
+        # be using its scratch (utils/snapshot_compression.py).
+        sweep_snapshot_scratch(self._hub_bootstrap.library.path)
         _log_stage("hub bootstrap (open/migrate hub.db)")
         # The three roots PixlStash's models live in, declared rather than
         # scanned. Off in the test suite: they are machine-global, so a Server
@@ -845,7 +876,14 @@ class Server(
 
         self._ws_clients = []
         self._ws_clients_lock = threading.Lock()
+        # Sent as each updates socket opens (see ``register_ws_updates_route``)
+        # and replaced on a library switch or a full restore, so a tab that
+        # reconnects after missing one can tell.
+        self._updates_epoch = secrets.token_hex(8)
         self._ws_loop = None
+        # Smart sets (#2148) refresh after library events; handle_vault_event
+        # feeds it, for this vault and every one a switch opens.
+        self.smart_set_refresher = SmartSetRefresher(self)
         self.vault.add_event_listener(self.handle_vault_event)
 
         # Identity comes from the hub, never from the active vault. Pointing this
@@ -867,6 +905,7 @@ class Server(
         # service needs a handle on it as well as on the hub. Re-pointed when
         # the active library changes.
         self.auth.vault_db = self.vault.db
+        self.auth.on_restore_drained = self._roll_updates_epoch
 
         # A full restore swaps the database file underneath the running server,
         # which invalidates the token cache and every in-memory session. Give
@@ -916,6 +955,12 @@ class Server(
         if _lan_ip and _lan_ip not in ("127.0.0.1", "localhost"):
             _cors_hosts.append(re.escape(_lan_ip))
         self.allow_origin_regex = r"^https?\://(" + "|".join(_cors_hosts) + r")(:\d+)?$"
+        # Added first, so it sits inside every BaseHTTPMiddleware: their task
+        # group wraps the limit's 413 in an ExceptionGroup, which FastAPI
+        # 0.138 answers as a 400 body-parsing error.
+        self.api.add_middleware(
+            RequestBodyLimit, attachment_bytes=lambda: max_attachment_bytes(self)
+        )
         self.api.add_middleware(
             CORSMiddleware,
             allow_origins=self.allow_origins,
@@ -923,6 +968,12 @@ class Server(
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
+            # The skin-detail preview's counts and the layers already on the picture, which the lightbox reads.
+            expose_headers=[
+                "X-Skin-Detail-Drawn",
+                "X-Skin-Detail-Skipped",
+                "X-Skin-Detail-Applied",
+            ],
         )
         # Captures the originating tab's ``X-Client-Id`` header into
         # ``request.state.origin_client_id`` / ``origin_client_id_var`` so
@@ -1086,6 +1137,11 @@ class Server(
         if vault is None:
             return
         image_root = vault.image_root
+        # Cancels queued playable copies and stops the running ffmpeg, which is
+        # its own process and would outlive us.
+        clear_route_caches = getattr(self, "_clear_thumbnail_runtime_cache", None)
+        if clear_route_caches is not None:
+            clear_route_caches()
         try:
             vault.close()
         finally:
@@ -1110,6 +1166,9 @@ class Server(
         if watcher is not None:
             self._workflow_inbox_watcher = None
             watcher.stop()
+        refresher = getattr(self, "smart_set_refresher", None)
+        if refresher is not None:
+            refresher.close()
         # Before the vault closes, so a late debounce cannot write into it.
         watcher = getattr(self, "_edit_copy_watcher", None)
         if watcher is not None:
@@ -1258,6 +1317,21 @@ class Server(
             logger.exception(
                 "Could not revoke the set and person share links made before "
                 "this version in library %s; retried on the next open.",
+                vault.library_uuid,
+            )
+        # Renders cached under names no version reads, once per library.
+        try:
+            retired_render_sweep.sweep_retired_renders_once(
+                vault.db,
+                vault.image_root,
+                vault.library_uuid,
+                self._server_config,
+                self._server_config_path,
+            )
+        except Exception:
+            logger.exception(
+                "Could not remove the cached renders under retired names in "
+                "library %s; retried on the next open.",
                 vault.library_uuid,
             )
         # The library is passed explicitly by the switch path, which reconciles
@@ -1451,6 +1525,11 @@ class Server(
             host=host,
             port=port,
             log_config=uvicorn_log_config,
+            proxy_headers=True,
+            forwarded_allow_ips=uvicorn_forwarded_allow_ips(
+                self._server_config.get("trusted_proxies") or []
+            ),
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
         )
         if self._server_config.get("require_ssl", False):
             uvicorn_kwargs["ssl_keyfile"] = self._server_config.get("ssl_keyfile")
@@ -1490,6 +1569,7 @@ class Server(
             self._ws_loop = loop
         if Server.DEFAULT_CLEANUP_MISSING_PICTURES:
             await loop.run_in_executor(None, self._cleanup_missing_pictures)
+        await loop.run_in_executor(None, self._sweep_video_copies)
         # Thumbnail generation is NOT run here anymore. It used to block startup
         # (awaited before vault.start()), which on a large library - or after the
         # v1.8.0 upgrade reset thumbnails to NULL - held the server unusable for
@@ -1647,8 +1727,6 @@ class Server(
                     server_config["cors_origins"] = []
                 if "max_attachment_size_mb" not in server_config:
                     server_config["max_attachment_size_mb"] = 50
-                if "generate_thumbnails_on_startup" not in server_config:
-                    server_config["generate_thumbnails_on_startup"] = True
                 if "filesystem_roots" not in server_config:
                     server_config["filesystem_roots"] = []
                 if "daily_snapshots" not in server_config:
@@ -1794,16 +1872,25 @@ class Server(
 
             return JSONResponse(
                 status_code=422,
-                # NOTE for validator authors: whatever a validator puts in its
-                # ValueError text reaches the caller in this body, so it must
-                # not carry a host path, a credential or the input value.
+                # Only which field failed and how. Pydantic's error also holds
+                # ``input`` (the submitted value, and for a missing field the
+                # whole body, passwords and tokens included), ``ctx`` (the
+                # bounds, or a validator's exception object) and ``url``, so
+                # none of those is sent.
                 #
-                # Encoded, not handed to JSONResponse raw: a validator that
-                # raises ValueError puts the exception OBJECT in the error's
-                # ``ctx`` (pydantic v2), which json.dumps cannot write, and the
-                # handler for a 422 would then itself fail with a 500. FastAPI's
-                # own default handler encodes for this reason.
-                content={"detail": jsonable_encoder(detail)},
+                # NOTE for validator authors: a validator's ValueError text
+                # reaches the caller as ``msg``, so it must not carry a host
+                # path, a credential or the input value.
+                content={
+                    "detail": [
+                        {
+                            "type": err["type"],
+                            "loc": list(err["loc"]),
+                            "msg": err["msg"],
+                        }
+                        for err in detail
+                    ]
+                },
                 headers=headers,
             )
 
@@ -1902,6 +1989,7 @@ class Server(
             limit=int(rate_limit_cfg) if rate_limit_cfg is not None else None,
             window=int(rate_window_cfg) if rate_window_cfg is not None else None,
         )
+        self.api.add_middleware(SearchUploadLengthMiddleware)
 
         ###############################
         # Static file endpoints      ##
@@ -1968,6 +2056,7 @@ class Server(
                 "install_type": install_type,
                 "docker_variant": docker_variant,
                 "desktop_nonce": Server._desktop_nonce_for(request),
+                "downgrade_to": downgrade_target(version),
             }
 
         @self.api.get("/scalar", include_in_schema=False)
@@ -2020,6 +2109,14 @@ class Server(
             include_in_schema=False,
             dependencies=gate,
         )
+        # Before the characters router: its GET /characters/{id}/{field} would otherwise take
+        # /characters/{id}/skin-detail as a field named skin-detail.
+        self.api.include_router(
+            create_skin_detail_router(self),
+            prefix=API_V1_PREFIX,
+            tags=["characters"],
+            dependencies=gate,
+        )
         self.api.include_router(
             create_characters_router(self),
             prefix=API_V1_PREFIX,
@@ -2036,6 +2133,12 @@ class Server(
             create_character_sheets_router(self),
             prefix=API_V1_PREFIX,
             tags=["characters"],
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_studio_router(self),
+            prefix=API_V1_PREFIX,
+            tags=["studio"],
             dependencies=gate,
         )
         self.api.include_router(
@@ -2217,6 +2320,11 @@ class Server(
             dependencies=gate,
         )
         self.api.include_router(
+            create_workflow_operations_router(self),
+            prefix=API_V1_PREFIX,
+            dependencies=gate,
+        )
+        self.api.include_router(
             create_filesystem_router(self),
             prefix=API_V1_PREFIX,
             include_in_schema=False,
@@ -2323,7 +2431,9 @@ class Server(
             response_model=SessionStatusResponse,
         )
         async def check_session(request: Request):
-            return self.auth.check_session(request)
+            # Raises 401 for no valid session, so only a session sees the epoch.
+            self.auth.check_session(request)
+            return {"status": "success", "epoch": self._updates_epoch}
 
         @self.api.get(
             f"{API_V1_PREFIX}/network/info",

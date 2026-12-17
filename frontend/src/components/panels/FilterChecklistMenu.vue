@@ -15,6 +15,8 @@
     <div class="tbm-section">
       <div class="tbm-input-wrap fm-list-field">
         <v-icon size="16" class="tbm-input-icon">mdi-magnify</v-icon>
+        <!-- Enter stops at the field: the menu around it closes on an Enter
+             with nothing focusable after it, as when no row matches. -->
         <input
           ref="fieldRef"
           v-model="query"
@@ -26,9 +28,9 @@
           :aria-activedescendant="
             shown[highlight] ? `${listId}-${highlight}` : undefined
           "
-          @keydown.down.prevent="move(1)"
-          @keydown.up.prevent="move(-1)"
-          @keydown.enter.prevent="toggleHighlighted"
+          @keydown.down.prevent="!isImeKey($event) && move(1)"
+          @keydown.up.prevent="!isImeKey($event) && move(-1)"
+          @keydown.enter.prevent.stop="!isImeKey($event) && toggleHighlighted()"
         />
       </div>
       <div
@@ -93,6 +95,7 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { formatCount } from "../../utils/filterChips";
 import KeyCap from "../widgets/KeyCap.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const MAX_SHOWN = 50;
 

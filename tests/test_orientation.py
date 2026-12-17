@@ -19,6 +19,7 @@ casually undone.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import struct
 
@@ -26,16 +27,21 @@ import piexif
 import pytest
 from PIL import Image, ImageOps, PngImagePlugin
 
+from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_NORMAL,
     ROTATE_180,
     ROTATE_CCW,
     ROTATE_CW,
+    exif_transposed,
+    opens_upright,
     read_orientation,
+    readable_exif,
     rotate_orientation,
     supports_in_place_rotation,
     write_orientation,
 )
+from tests.utils import exif_that_does_not_write_back
 
 # A 3x2 tile with six distinct pixels: asymmetric in both axes and in colour,
 # so all eight dihedral transforms of it are distinguishable from one another.
@@ -548,6 +554,11 @@ def test_reading_orientation_never_raises(tmp_path):
     assert read_orientation(corrupt) == ORIENTATION_NORMAL
 
 
+@pytest.mark.parametrize("image_format", ["tiff", "Tif"])
+def test_a_tiff_opens_upright_whatever_the_case_of_its_format(image_format):
+    assert opens_upright(image_format)
+
+
 # ---------------------------------------------------------------------------
 # Import records the orientation, rather than leaving it to the backfill
 # ---------------------------------------------------------------------------
@@ -589,6 +600,64 @@ def test_import_records_the_orientation_up_front(tmp_path, stored, expected):
     assert picture.orientation == expected
 
 
+def test_a_turned_picture_backfilled_without_a_size_records_its_stored_size(tmp_path):
+    """The quality stage fills in a size an import left out, as an import reads it."""
+    from types import SimpleNamespace
+
+    from pixlstash.tasks.quality_task import QualityTask
+    from pixlstash.vault import Vault
+
+    path = tmp_path / "picture.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, "JPEG", exif=exif.tobytes())
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
+
+    assert (picture.width, picture.height) == (80, 60)
+
+
+def test_a_video_backfilled_without_a_size_is_decoded_once(tmp_path, monkeypatch):
+    """The quality stage takes a video's size from the frame it decoded."""
+    from types import SimpleNamespace
+
+    import cv2
+    import numpy as np
+
+    from pixlstash.tasks.quality_task import QualityTask
+    from pixlstash.vault import Vault
+
+    path = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (32, 16))
+    if not writer.isOpened():
+        pytest.skip("no OpenCV video encoder available in this environment")
+    for _ in range(3):
+        writer.write(np.zeros((16, 32, 3), dtype=np.uint8))
+    writer.release()
+    picture = SimpleNamespace(
+        id=1, file_path=str(path), format=None, width=None, height=None
+    )
+    real = cv2.VideoCapture
+    opened = []
+
+    def capture(*args):
+        opened.append(os.path.basename(args[0]))
+        return real(*args)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        monkeypatch.setattr(cv2, "VideoCapture", capture)
+        task = QualityTask(database=vault.db, pictures=[picture])
+        task._backfill_missing_picture_metadata([picture])
+
+    assert (picture.width, picture.height) == (32, 16)
+    assert opened == ["clip.mp4"]
+
+
 def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     """An out-of-range tag must import as 1, not as itself or as NULL."""
     from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -606,3 +675,112 @@ def test_import_records_a_corrupt_orientation_as_normal(tmp_path):
     )
 
     assert picture.orientation == ORIENTATION_NORMAL
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "TIFF"])
+def test_face_boxes_on_a_turned_picture_scale_back_to_its_full_size(tmp_path, fmt):
+    """Pillow opens a TIFF with orientation 5-8 already turned; a JPEG it does not."""
+    path = tmp_path / f"picture.{fmt.lower()}"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (80, 60)).save(path, fmt, exif=exif.tobytes())
+
+    bgr, inv_scale = ImageUtils.load_image_bgr_reduced(str(path), 40)
+
+    assert bgr.shape[:2] == (40, 30)
+    assert inv_scale == 2.0
+
+
+def _png_whose_exif_does_not_parse(damage: str) -> bytes:
+    """An 80x60 PNG whose EXIF Pillow cannot read, one way per error it raises."""
+    kwargs = {}
+    if damage == "header":
+        kwargs["exif"] = b"XX*\x00\x08\x00\x00\x00"  # SyntaxError
+    elif damage == "cut-short":
+        kwargs["exif"] = b"II+\x00\x08\x00\x00\x00"  # struct.error
+    else:
+        pnginfo = PngImagePlugin.PngInfo()
+        pnginfo.add_text("Raw profile type exif", "\nexif\n   8\nnot hex\n")
+        kwargs["pnginfo"] = pnginfo  # ValueError
+    buffer = io.BytesIO()
+    Image.new("RGB", (80, 60)).save(buffer, "PNG", **kwargs)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("damage", ["header", "cut-short", "raw-profile-not-hex"])
+def test_a_picture_whose_exif_does_not_parse_imports_and_loads_as_stored(
+    tmp_path, damage
+):
+    """Pillow's ``getexif()`` raises on such a block. Wrong if the import stores
+    the picture as a video or fails it, or a loader gives nothing."""
+    data = _png_whose_exif_does_not_parse(damage)
+    path = tmp_path / "picture.png"
+    path.write_bytes(data)
+
+    picture = ImageUtils.create_picture_from_bytes(
+        image_root_path=str(tmp_path / "library"),
+        image_bytes=data,
+        picture_uuid="picture.png",
+    )
+
+    assert (picture.width, picture.height, picture.orientation) == (80, 60, 1)
+    assert picture.thumbnail_width is not None
+    assert ImageUtils.load_image_or_video(str(path)).shape[:2] == (60, 80)
+    assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (30, 40)
+    bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
+    assert bgr.shape[:2] == (30, 40)
+
+
+@pytest.mark.parametrize("container", ["JPEG", "PNG"])
+def test_exif_that_does_not_parse_is_dropped_whatever_read_it_first(caplog, container):
+    """Pillow parses an image's EXIF once and answers every later
+    ``getexif()`` from that parse, so only the first read raises. Its JPEG
+    reader makes that read on open when the file gives no dpi; the PNG is read
+    by a caller first. Wrong if the copy keeps the block, which raises again
+    when the copy's EXIF is read."""
+    if container == "JPEG":
+        buffer = io.BytesIO()
+        Image.new("RGB", (80, 60)).save(
+            buffer, "JPEG", exif=b"Exif\x00\x00XX*\x00\x08\x00\x00\x00"
+        )
+        data = buffer.getvalue()
+    else:
+        data = _png_whose_exif_does_not_parse("raw-profile-not-hex")
+    with Image.open(io.BytesIO(data)) as img:
+        if container == "PNG":
+            readable_exif(img)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=exif_transposed.__module__):
+            out = exif_transposed(img)
+
+    assert not {"exif", "Raw profile type exif"} & set(out.info)
+    assert "does not parse" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "container, orientation",
+    [("JPEG", 6), ("JPEG", 6.0), ("PNG", 6)],
+    ids=["jpeg", "jpeg-float-orientation", "png-raw-profile"],
+)
+def test_a_picture_whose_exif_does_not_write_back_loads_turned(
+    tmp_path, container, orientation
+):
+    """Pillow parses such a block, but ``ImageOps.exif_transpose`` raises when
+    it writes the turned block back. Wrong if a loader gives nothing or the
+    picture as stored."""
+    raw = exif_that_does_not_write_back(orientation)
+    path = tmp_path / f"picture.{container.lower()}"
+    if container == "PNG":
+        pnginfo = PngImagePlugin.PngInfo()
+        pnginfo.add_text(
+            "Raw profile type exif", f"\nexif\n{len(raw):8}\n{raw.hex()}\n"
+        )
+        Image.new("RGB", (80, 60)).save(path, "PNG", pnginfo=pnginfo)
+    else:
+        Image.new("RGB", (80, 60)).save(path, "JPEG", exif=raw)
+
+    assert ImageUtils.load_image_or_video(str(path)).shape[:2] == (80, 60)
+    assert ImageUtils.load_image_reduced(str(path), 40).shape[:2] == (40, 30)
+    bgr, _ = ImageUtils.load_image_bgr_reduced(str(path), 40)
+    assert bgr is not None
+    assert bgr.shape[:2] == (40, 30)

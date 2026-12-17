@@ -1,5 +1,6 @@
 // Keys in the lightbox (#2139): a bare digit rates and Ctrl+2 does not;
-// Ctrl+V pastes the copied tags wherever focus is, except a text field.
+// Ctrl+V pastes the copied tags wherever focus is, except a text field; an
+// input method's Escape in the New person dialog is the input method's.
 
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
@@ -41,7 +42,7 @@ const pasteTags = vi.fn();
 const RailPictureStub = {
   template: "<div />",
   setup(_, { expose }) {
-    expose({ pasteTags });
+    expose({ pasteTags, focusFaceRow: vi.fn() });
   },
 };
 
@@ -140,5 +141,30 @@ describe("Lightbox - Ctrl+V", () => {
       input.remove();
     }
     expect(pasteTags).not.toHaveBeenCalled();
+  });
+});
+
+describe("Lightbox - Escape in the New person dialog", () => {
+  // Firefox flags a composition's keys `isComposing`; others send keyCode 229.
+  // An Escape in the name field then cancels the composition, not the dialog.
+  it("leaves an input method's Escape to it, and closes on a plain one", async () => {
+    const wrapper = await openLightbox();
+    wrapper
+      .findComponent(RailPictureStub)
+      .vm.$emit("create-person", { id: 5 }, "Alice");
+    await flush();
+    const editor = () => wrapper.findComponent({ name: "CharacterEditor" });
+    expect(editor().props("open")).toBe(true);
+
+    const field = document.createElement("input");
+    editor().element.appendChild(field);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      press("Escape", init, field);
+      await flush();
+      expect(editor().props("open")).toBe(true);
+    }
+    press("Escape", {}, field);
+    await flush();
+    expect(editor().props("open")).toBe(false);
   });
 });

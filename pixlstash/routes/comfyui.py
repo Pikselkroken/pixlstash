@@ -98,6 +98,7 @@ from pixlstash.services import (
     workflow_parameters,
 )
 from pixlstash.services.workflow_events import announce_changed_workflows
+from pixlstash.services.workflow_declared_parameters import seed_declared_parameters
 from pixlstash.services.workflow_inbox import workflow_user_dir
 from pixlstash.services.trash_undo import snapshot_rows
 from pixlstash.services.workflow_hash import (
@@ -116,9 +117,11 @@ from pixlstash.services.workflow_io import (
     with_converted_graph,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
 from pixlstash.utils.trash_restore import NotInTrash, restore_from_trash
 from pixlstash.services.model_mover import publish_no_clobber
+from pixlstash.utils.service.filter_helpers import GENERATION_DATA_REFUSAL
+from pixlstash.utils.watermark import request_requires_metadata_strip
 from pixlstash.utils.workflow_ids import MANUAL_PREFIX
 
 # ComfyUI workflow-execution orchestration and the output-import pipeline live in
@@ -149,25 +152,6 @@ from pixlstash.services import (
 from pixlstash.services.model_downloads import download_source, trusted_live_link
 from pixlstash.services.model_icons import IconRefused, store_icon
 from pixlstash.services.workflow_library_service import read_library_ids
-
-# Re-exported so existing call sites and tests that import these helpers from
-# this module keep resolving after the move into services/comfyui_service.py.
-from pixlstash.services.comfyui_service import (  # noqa: F401
-    _assign_outputs_to_stack_top,
-    _assign_pictures_to_view_context,
-    _copy_set_and_project_assignments,
-    _download_comfyui_image,
-    _emit_comfyui_failure_progress,
-    _extract_comfyui_output_images,
-    _extract_history_entry,
-    _extract_history_status_and_error,
-    _extract_text_from_value,
-    _fetch_comfyui_history,
-    _import_comfyui_outputs,
-    _set_source_picture_id_on_pictures,
-    _unique_edit_filename,
-    _wait_for_comfyui_outputs,
-)
 
 from pixlstash.pixl_logging import get_logger
 
@@ -280,6 +264,7 @@ class WorkflowChanged(Exception):
 
 
 def _load_workflow_json(path: str) -> dict:
+    require_regular_file(path)
     with open(path, "r", encoding="utf-8") as handle:
         size = os.fstat(handle.fileno()).st_size
         if size > MAX_WORKFLOW_FILE_BYTES:
@@ -845,6 +830,17 @@ def store_builtin_workflow(hub, name: str, path: str) -> str:
         ),
     )
     _keep_builtin_thumbnail(hub, path, workflow_id)
+    # The Run-form rows the file declares (`pixlstash_parameters`). The
+    # workflow is stored by now, so a bad declaration costs only its rows.
+    try:
+        seed_declared_parameters(hub, workflow_id, stored)
+    except ValueError as exc:
+        logger.warning(
+            "Built-in workflow %s (%s) is listed without its Run-form rows: %s",
+            name,
+            path,
+            exc,
+        )
     return workflow_id
 
 
@@ -1585,9 +1581,7 @@ def _resolve_picture_file(server, pic_id: int) -> str:
     )
     if not pics:
         raise HTTPException(status_code=404, detail="Picture not found")
-    file_path = ImageUtils.resolve_picture_path(
-        server.vault.image_root, pics[0].file_path
-    )
+    file_path = server.vault.library_picture_path(pics[0].file_path)
     if not file_path:
         raise HTTPException(
             status_code=404, detail="Picture file path could not be resolved"
@@ -3848,6 +3842,8 @@ def create_router(server) -> APIRouter:
         response_model=ComfyUIPictureWorkflowResponse,
     )
     def get_picture_comfyui_workflow(request: Request, picture_id: str):
+        if request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
         try:
             pic_id = int(picture_id)
         except (TypeError, ValueError):
@@ -3860,9 +3856,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Picture not found")
         pic = pics[0]
 
-        file_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        file_path = server.vault.library_picture_path(pic.file_path)
         if not file_path:
             raise HTTPException(
                 status_code=404, detail="Picture file path could not be resolved"
@@ -3933,6 +3927,8 @@ def create_router(server) -> APIRouter:
             ),
         ),
     ):
+        if request_requires_metadata_strip(request):
+            raise HTTPException(status_code=403, detail=GENERATION_DATA_REFUSAL)
         try:
             pic_id = int(picture_id)
         except (TypeError, ValueError):

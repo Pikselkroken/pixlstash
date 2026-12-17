@@ -43,10 +43,11 @@ import zstandard
 from tqdm import tqdm
 
 from pixlstash.hub.registry import VAULT_FILENAME, Library
-from pixlstash.utils.media_files import is_supported_media_file
+from pixlstash.utils.media_files import is_cached_render, is_supported_media_file
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import space_shortfall
 from pixlstash.utils.sqlite_uri import sqlite_file_uri
+from pixlstash import schema_compat
 from pixlstash.hub.bootstrap import known_vault_revisions, newer_library_message
 from pixlstash.services.portable_identity import (
     PortableIdentityScrubError,
@@ -96,6 +97,12 @@ _DATABASE_FILES = frozenset(
     }
 )
 
+# Playable video copies (#2807): made again on demand, and possibly larger than
+# the clips themselves. Spelled out rather than imported from ``image_utils``
+# (which pulls in OpenCV, and this module is on the CLI's path); a test asserts
+# it equals ``image_utils.VIDEO_COPY_DIR``.
+_VIDEO_COPY_DIR = os.path.join(".pixlstash-thumbnails", "video-copies")
+
 
 @dataclass
 class BackupResult:
@@ -111,6 +118,9 @@ class BackupResult:
     orphan_count: int = 0
     #: Whether those files went into the archive (see ``create_backup``).
     orphans_included: bool = True
+    #: Files named like the picture route's cached renders that went where the
+    #: orphans went: out of the archive.
+    renders_left_out: int = 0
 
     @property
     def has_external_folders(self) -> bool:
@@ -183,9 +193,7 @@ def _validate_vault_connection(
         label=label,
         required_tables={"picture", "alembic_version"},
     )
-    rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
-    known = known_vault_revisions()
-    unknown = [row[0] for row in rows if row[0] and row[0] not in known]
+    unknown = schema_compat.blocking_revisions(conn, known_vault_revisions())
     if unknown:
         raise BackupError(newer_library_message(unknown, library=label))
     if library.vault_uuid is not None:
@@ -270,6 +278,9 @@ def _library_files(library_root: str) -> list[tuple[str, str]]:
         ):
             subdirs[:] = []
             continue
+        if relative_directory == _VIDEO_COPY_DIR:
+            subdirs[:] = []
+            continue
         for dirname in subdirs:
             _validate_regular_directory(
                 os.path.join(directory, dirname), label="library payload directory"
@@ -340,16 +351,19 @@ def _required_internal_picture_files(
 
 def _orphaned_media(
     library_root: str, payload: list[tuple[str, str]], required: set[str]
-) -> set[str]:
-    """Picture files in *payload* that no catalogue row references.
+) -> tuple[set[str], set[str]]:
+    """Files in *payload* that no catalogue row references: ``(orphans, renders)``.
 
     The reverse of :func:`_verify_required_files`: that proves every catalogued
-    picture is in the archive, this counts the pictures in the archive that the
+    picture is in the archive, this finds the pictures in the archive that the
     catalogue never heard of - copies left by a library split, files whose row
-    was deleted while the file stayed. Thumbnails, PixlStash's own folders and
-    non-media files are not pictures and are not counted.
+    was deleted while the file stayed. The picture route's cached renders are
+    returned apart: they are not the owner's pictures, so they are not counted,
+    but they go where the orphans go. Thumbnails, PixlStash's own folders and
+    non-media files are neither.
     """
     orphans: set[str] = set()
+    renders: set[str] = set()
     for absolute, _arcname in payload:
         relative = os.path.relpath(absolute, library_root)
         top = relative.split(os.sep, 1)[0]
@@ -359,8 +373,8 @@ def _orphaned_media(
             continue
         if os.path.normcase(os.path.abspath(absolute)) in required:
             continue
-        orphans.add(absolute)
-    return orphans
+        (renders if is_cached_render(absolute) else orphans).add(absolute)
+    return orphans, renders
 
 
 def _verify_required_files(required: set[str], payload: list[tuple[str, str]]) -> None:
@@ -511,6 +525,7 @@ def create_backup(
     required_files: set[str] = set()
     orphan_count = 0
     orphans_included = True
+    renders_left_out = 0
     try:
         # Databases first: the archived catalogue then names only images that
         # already exist, and the file pass below collects them.
@@ -558,27 +573,32 @@ def create_backup(
         if not metadata_only:
             library_payload = _library_files(library.path)
             _verify_required_files(required_files, library_payload)
-            orphans = _orphaned_media(library.path, library_payload, required_files)
+            orphans, renders = _orphaned_media(
+                library.path, library_payload, required_files
+            )
             orphan_count = len(orphans)
-            if orphans:
-                if include_orphans is None:
-                    include_orphans = (
-                        ask_orphans(
-                            f"{orphan_count} picture file(s) in the library folder "
-                            "are not in the catalogue (no PixlStash record). "
-                            "Include them in the backup?"
-                        )
-                        if ask_orphans is not None
-                        else True
+            if orphans and include_orphans is None:
+                include_orphans = (
+                    ask_orphans(
+                        f"{orphan_count} picture file(s) in the library folder "
+                        "are not in the catalogue (no PixlStash record). "
+                        "Include them in the backup?"
                     )
-                orphans_included = bool(include_orphans)
-                if not orphans_included:
-                    library_payload = [
-                        entry for entry in library_payload if entry[0] not in orphans
-                    ]
+                    if ask_orphans is not None
+                    else True
+                )
+            # One answer for the manifest and the archive, so the two agree.
+            orphans_included = include_orphans is not False
+            if not orphans_included:
+                renders_left_out = len(renders)
+                left_out = orphans | renders
+                library_payload = [
+                    entry for entry in library_payload if entry[0] not in left_out
+                ]
+                if orphans:
                     logger.info(
-                        "Backup of %s leaves out %d orphaned picture file(s) at the "
-                        "owner's request.",
+                        "Backup of %s leaves out %d orphaned picture file(s) at "
+                        "the owner's request.",
                         library.name,
                         orphan_count,
                     )
@@ -636,6 +656,7 @@ def create_backup(
         reference_folders=references,
         orphan_count=orphan_count,
         orphans_included=orphans_included,
+        renders_left_out=renders_left_out,
     )
 
 
@@ -701,8 +722,12 @@ def _publish_private_temp(
         if (published.st_dev, published.st_ino) != (expected.st_dev, expected.st_ino):
             try:
                 os.unlink(destination)
-            except OSError:
-                pass
+            except OSError as unlink_exc:
+                logger.warning(
+                    "Could not remove mismatched backup %s after publication: %s",
+                    destination,
+                    unlink_exc,
+                )
             raise BackupError("The published backup did not match its private temp.")
         _fsync_directory(os.path.dirname(destination) or ".")
     except FileExistsError as exc:
@@ -732,7 +757,12 @@ def _remove_uncommitted_publication(destination: str, expected: os.stat_result) 
                     exc,
                 )
     except FileNotFoundError:
-        pass
+        # Benign: the final hardlink is already gone, so there is nothing left
+        # to clean up.
+        logger.debug(
+            "Failed backup publication %s was already absent; nothing to remove",
+            destination,
+        )
     except OSError as exc:
         logger.warning(
             "Could not remove failed backup publication %s: %s", destination, exc
@@ -882,7 +912,7 @@ def _write_archive(
                 raw.flush()
                 os.fsync(raw.fileno())
         else:
-            compressor = zstandard.ZstdCompressor(level=3)
+            compressor = zstandard.ZstdCompressor(level=3, write_checksum=True)
             with os.fdopen(temp_fd, "wb") as raw:
                 temp_fd = -1
                 with compressor.stream_writer(raw, closefd=False) as stream:

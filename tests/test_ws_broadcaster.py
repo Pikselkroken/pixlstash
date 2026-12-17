@@ -9,7 +9,15 @@ so this test guards against it directly.
 """
 
 import asyncio
+import concurrent.futures
+import logging
 import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
 
 from pixlstash.event_types import EventType
 from pixlstash.utils.request_origin import origin_client_id_var
@@ -307,3 +315,165 @@ def test_models_arrived_says_whether_the_downloads_intake_moved_them():
 
     assert sent[0]["from_downloads"] is True
     assert sent[1]["from_downloads"] is False
+
+
+def _hub_with(ws):
+    hub = WsBroadcasterMixin()
+    hub._ws_clients_lock = threading.Lock()
+    hub._ws_clients = [{"ws": ws, "owner": True}]
+    return hub
+
+
+def test_a_broadcast_that_raises_is_logged_with_its_event(caplog):
+    """The broadcast runs on the websocket loop from a worker thread; its
+    exception lands on a future no caller holds, so it must log itself."""
+
+    class _Ws:
+        async def send_json(self, payload):
+            raise AssertionError("an event that cannot be built is not sent")
+
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever, daemon=True)
+    runner.start()
+    hub = _hub_with(_Ws())
+    hub._ws_loop = loop
+    try:
+        with caplog.at_level(logging.ERROR, logger="pixlstash.ws.broadcaster"):
+            hub.handle_vault_event(
+                EventType.MODELS_ARRIVED, {"model_ids": ["not-an-id"]}
+            )
+            deadline = time.monotonic() + 5
+            while not caplog.records and time.monotonic() < deadline:
+                time.sleep(0.01)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(5)
+        loop.close()
+
+    (record,) = caplog.records
+    assert "MODELS_ARRIVED" in record.getMessage()
+    assert isinstance(record.exc_info[1], ValueError)
+
+
+def test_a_client_whose_send_fails_is_dropped_with_a_log(caplog):
+    class _Ws:
+        async def send_json(self, payload):
+            raise RuntimeError("example-send-refused")
+
+    hub = _hub_with(_Ws())
+    with caplog.at_level(logging.WARNING, logger="pixlstash.ws.broadcaster"):
+        asyncio.run(hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [7]))
+
+    assert hub._ws_clients == []
+    (record,) = caplog.records
+    assert "CHANGED_PICTURES" in record.getMessage()
+    assert "example-send-refused" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("raised", "state"),
+    [
+        (WebSocketDisconnect(1006), WebSocketState.CONNECTED),
+        (RuntimeError("example-closed"), WebSocketState.DISCONNECTED),
+    ],
+    ids=["peer-gone", "closed-here"],
+)
+def test_a_tab_that_closed_is_dropped_at_debug(caplog, raised, state):
+    """A send to a tab that closed is ordinary, so it adds no warning."""
+
+    class _Ws:
+        application_state = state
+
+        async def send_json(self, payload):
+            raise raised
+
+    hub = _hub_with(_Ws())
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.ws.broadcaster"):
+        asyncio.run(hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [7]))
+
+    assert hub._ws_clients == []
+    dropped = [r for r in caplog.records if "Dropped" in r.getMessage()]
+    assert [r.levelno for r in dropped] == [logging.DEBUG]
+
+
+def test_a_payload_that_cannot_be_built_logs_its_traceback_once(caplog):
+    """A builder bug fails every event of its kind; one traceback says so."""
+    hub = WsBroadcasterMixin()
+
+    def failed(exc):
+        future = concurrent.futures.Future()
+        future.set_exception(exc)
+        return future
+
+    with caplog.at_level(logging.DEBUG, logger="pixlstash.ws.broadcaster"):
+        for _ in range(3):
+            hub._log_broadcast_failure(
+                EventType.MODELS_ARRIVED, failed(ValueError("example-bad-id"))
+            )
+        hub._log_broadcast_failure(
+            EventType.MODELS_ARRIVED, failed(TypeError("example-bad-type"))
+        )
+
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [type(r.exc_info[1]) for r in errors] == [ValueError, TypeError]
+    repeats = [r for r in caplog.records if r.levelno == logging.DEBUG]
+    assert len(repeats) == 2
+    assert all(r.exc_info is None for r in repeats)
+
+
+def test_a_client_whose_sends_fail_together_is_logged_once(caplog):
+    class _Ws:
+        async def send_json(self, payload):
+            await asyncio.sleep(0)
+            raise RuntimeError("example-send-refused")
+
+    hub = _hub_with(_Ws())
+
+    async def two_events():
+        await asyncio.gather(
+            hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [7]),
+            hub._broadcast_ws_event(EventType.CHANGED_PICTURES, [8]),
+        )
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.ws.broadcaster"):
+        asyncio.run(two_events())
+
+    assert hub._ws_clients == []
+    assert len(caplog.records) == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [Path("example-output.png"), "example-\udcff.png", float("nan"), float("inf")],
+    ids=["path", "surrogate", "nan", "infinity"],
+)
+def test_a_plugin_value_a_socket_cannot_send_drops_no_tab(value):
+    """A plugin fills the progress payload. A value the socket cannot send,
+    or the tab cannot parse, fails that broadcast, and the tab still gets the
+    next event."""
+    frames = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        if "text" in message:
+            # The ASGI server encodes a text frame as strict UTF-8.
+            frames.append(message["text"].encode("utf-8"))
+
+    async def broadcast():
+        ws = WebSocket({"type": "websocket"}, receive, send)
+        await ws.accept()
+        hub = _hub_with(ws)
+        with pytest.raises((TypeError, ValueError)):
+            await hub._broadcast_ws_event(EventType.PLUGIN_PROGRESS, {"output": value})
+        await hub._broadcast_ws_event(
+            EventType.PLUGIN_PROGRESS, {"output": "example-output.png"}
+        )
+        return hub
+
+    hub = asyncio.run(broadcast())
+
+    assert len(hub._ws_clients) == 1
+    (frame,) = frames
+    assert b"example-output.png" in frame

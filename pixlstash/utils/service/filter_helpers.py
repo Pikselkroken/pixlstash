@@ -1,6 +1,6 @@
 """Shared filter helpers for picture query construction."""
 
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select
@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session
 import numpy as np
 
+from pixlstash.database import OCR_TEXT_MATCH_WEIGHT, SEARCH_MATCH_FLOORS
 from pixlstash.db_models import (
     CharacterProjectMember,
     Face,
@@ -16,8 +17,12 @@ from pixlstash.db_models import (
     PictureSetMember,
     PictureSetProjectMember,
 )
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 logger = get_logger(__name__)
 
@@ -59,6 +64,27 @@ def combine_likeness_scores(scores: np.ndarray, combine: str) -> np.ndarray:
 
     # Default: arithmetic mean
     return scores.mean(axis=0)
+
+
+def text_search_arguments(vault, query: str) -> dict:
+    """The ``Picture.semantic_search`` arguments that decide which pictures
+    answer *query*: both query embeddings, the read-text weight and the match
+    floors.
+
+    ``/pictures/search`` and the export of a search both pass these, so an
+    export of a search holds the same pictures the search answers. The encodes
+    run on the caller's thread; see ``Picture.semantic_search`` for why never
+    in a database task.
+
+    Raises:
+        CpuQueryEncodersNotReadyError: The query encoders failed to load.
+    """
+    return {
+        "query_embedding": vault.generate_text_embedding(query),
+        "clip_query_embedding": vault.generate_clip_text_embedding(query),
+        "text_match_weight": OCR_TEXT_MATCH_WEIGHT,
+        "match_floors": SEARCH_MATCH_FLOORS,
+    }
 
 
 def normalize_set_mode(value: str | None) -> str:
@@ -441,6 +467,52 @@ def fetch_scope_allowed_character_ids(server, request) -> set[int] | None:
     return set()
 
 
+# The scope reads behind ``narrow_cross_object_ids``, by the kind of object an
+# id names.
+_SCOPE_VISIBLE_IDS = {
+    "picture": fetch_scope_allowed_picture_ids,
+    "set": fetch_scope_allowed_set_ids,
+    "character": fetch_scope_allowed_character_ids,
+}
+
+
+def fetch_assignment_scope(
+    server, request, picture_ids: set[int] | None = None
+) -> AssignmentScope | None:
+    """Return what the current token can see of picture assignments.
+
+    The No character, In no set and Inbox views decide whether a picture is
+    assigned from its named faces, its set memberships and its stack mates'.
+    A resource-scoped token must be judged only on the ones it can see, or the
+    view answers "is my picture in a set I cannot see" (see
+    :class:`~pixlstash.db_models.picture.AssignmentScope`). Pass the result to
+    ``Picture.build_unassigned_conditions`` / ``Picture.find_unassigned``.
+
+    Args:
+        server: The server instance.
+        request: The current FastAPI request.
+        picture_ids: The token's pictures when the caller has already read
+            them with :func:`fetch_scope_allowed_picture_ids`, so they are not
+            read twice. Read here when omitted.
+
+    Returns:
+        ``None`` for the owner and a whole-library token (no restriction).
+        Otherwise the token's pictures, the sets it can see
+        (:func:`fetch_scope_allowed_set_ids`) and the characters it can see
+        (:func:`fetch_scope_allowed_character_ids`); any of them may be empty.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    if token_scope is None or token_scope.resource_type is None:
+        return None
+    if picture_ids is None:
+        picture_ids = fetch_scope_allowed_picture_ids(server, request)
+    return AssignmentScope(
+        picture_ids=frozenset(picture_ids),
+        set_ids=frozenset(fetch_scope_allowed_set_ids(server, request)),
+        character_ids=frozenset(fetch_scope_allowed_character_ids(server, request)),
+    )
+
+
 def visible_project_ids(server, request) -> set[int] | None:
     """Return project IDs the current token scope may *learn about*.
 
@@ -528,14 +600,15 @@ def narrow_project_fields(
         set to the first narrowed id (the primary project when the caller may
         see it) or ``None`` when none are visible. A scoped caller also loses a
         picture set's parent ids: the parent can lie outside the grant (#2124);
-        and a training set's ``building`` state, which names pictures and runs
-        outside the set.
+        a training set's ``building`` state, which names pictures and runs
+        outside the set; and a smart set's rule, which names other sets,
+        people and tags.
     """
     narrowed = filter_visible_project_ids(project_ids, visible)
     payload["project_ids"] = narrowed
     payload["project_id"] = narrowed[0] if narrowed else None
     if visible is not None:
-        for key in ("parent_set_id", "parent_character_id", "building"):
+        for key in ("parent_set_id", "parent_character_id", "building", "smart"):
             if key in payload:
                 payload[key] = None
     return payload
@@ -579,6 +652,130 @@ def picture_project_ids_map(
     return grouped
 
 
+def is_resource_scoped_request(request) -> bool:
+    """Return True for a resource-scoped token, the only caller that is narrowed.
+
+    The owner and an unscoped READ token are unrestricted. This is the same
+    test the authz gate applies before any object check.
+    """
+    token_scope = getattr(request.state, "token_scope", None)
+    return token_scope is not None and token_scope.resource_type is not None
+
+
+def narrow_cross_object_ids(
+    server, request, payloads: Iterable[dict], fields: Mapping[str, str | None]
+) -> None:
+    """Withhold from a scoped token every id that names an object outside it.
+
+    A payload about an in-scope object can carry the id of another one (a
+    picture's ``source_picture_id``, a character's ``thumbnail_picture_id``).
+    The token sees that id only when the object it names is in its own scope,
+    by the same visibility the list routes use; otherwise it reads ``null``.
+    Owners and unscoped tokens return on the first line, with no query.
+
+    Args:
+        server: The server instance, used for the scope reads.
+        request: The current FastAPI request.
+        payloads: Serialised rows, mutated in place.
+        fields: Payload key -> the kind of object it names (``"picture"``,
+            ``"set"``, ``"character"``), or ``None`` for a kind no scoped token
+            can see. ``PICTURE_CROSS_OBJECT_FIELDS`` and
+            ``CHARACTER_CROSS_OBJECT_FIELDS`` in ``utils/field_allowlist.py``.
+            The value is an id, or a nested object whose ``id`` is checked and
+            which is withheld whole.
+    """
+    if not is_resource_scoped_request(request):
+        return
+    visible: dict[str, set[int] | None] = {}
+    for row in payloads:
+        for field, kind in fields.items():
+            value = row.get(field)
+            if value is None:
+                continue
+            if kind is None:
+                row[field] = None
+                continue
+            if kind not in visible:
+                visible[kind] = _SCOPE_VISIBLE_IDS[kind](server, request)
+                if visible[kind] is None:
+                    # The scope reads answer None only for an unscoped request,
+                    # which returned above. Refuse rather than disclose.
+                    logger.error(
+                        "narrow_cross_object_ids: the %s scope read answered None "
+                        "for a scoped token; withholding every %s id it names",
+                        kind,
+                        kind,
+                    )
+            allowed = visible[kind]
+            ident = value.get("id") if isinstance(value, dict) else value
+            if allowed is None or ident is None or int(ident) not in allowed:
+                row[field] = None
+
+
+def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
+    """Add ``set_ids``, the sets each picture is in, to grid rows in place.
+
+    The grid draws a tab per set on each card (#3320). One query covers a
+    whole page of rows.
+
+    A resource-scoped token gets nothing: a picture's other sets are objects
+    outside its grant, and their ids are facts it may not learn (§16.6). The
+    key stays absent, which the routes' ``GridPicture`` model serialises as
+    ``null``. The owner and unscoped tokens see every set.
+
+    Args:
+        server: The server instance, used to run the membership read.
+        request: The current FastAPI request.
+        payloads: Serialised picture rows, mutated in place. A row without an
+            ``id`` is left alone.
+    """
+    if is_resource_scoped_request(request):
+        return
+    rows = [row for row in payloads if isinstance(row, dict) and row.get("id")]
+    if not rows:
+        return
+    picture_ids = {int(row["id"]) for row in rows}
+
+    def read_memberships(session: Session) -> dict[int, list[int]]:
+        scope = scope_id_subquery(session, picture_ids, name="_pixlstash_grid_set_ids")
+        grouped: dict[int, list[int]] = {}
+        for picture_id, set_id in session.exec(
+            select(PictureSetMember.picture_id, PictureSetMember.set_id).where(
+                PictureSetMember.picture_id.in_(scope)
+            )
+        ).all():
+            grouped.setdefault(int(picture_id), []).append(int(set_id))
+        return grouped
+
+    membership = server.vault.db.run_immediate_read_task(read_memberships)
+    for row in rows:
+        row["set_ids"] = sorted(membership.get(int(row["id"]), []))
+
+
+#: Picture columns read out of the file's generation data (#3143): what a share
+#: link that removes that data must not hand over as JSON either.
+GENERATION_DATA_FIELDS = (
+    "comfyui_positive_prompt",
+    "comfyui_models",
+    "comfyui_loras",
+)
+
+#: Why such a link is refused one of those fields, or the picture's graph.
+GENERATION_DATA_REFUSAL = "This link does not share the picture's generation data."
+
+
+def redact_generation_fields(request, payloads: Iterable[dict]) -> None:
+    """Blank :data:`GENERATION_DATA_FIELDS` on picture rows, in place, for a
+    token that must not receive the picture's metadata. Anyone else is left
+    alone."""
+    if not request_requires_metadata_strip(request):
+        return
+    for row in payloads:
+        for field in GENERATION_DATA_FIELDS:
+            if field in row:
+                row[field] = None
+
+
 def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> None:
     """Narrow the scalar ``project_id`` on serialised picture rows, in place.
 
@@ -602,10 +799,16 @@ def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> Non
             ``project_id`` key is left alone; a row that has one must also carry
             its ``id``, or the scalar is cleared rather than guessed.
     """
+    payloads = [row for row in payloads if isinstance(row, dict)]
+    # Every serialised picture row passes through here, so the row's other
+    # cross-object ids are narrowed with its project.
+    narrow_cross_object_ids(server, request, payloads, PICTURE_CROSS_OBJECT_FIELDS)
+    # And the generation data, for a share link that removes it.
+    redact_generation_fields(request, payloads)
     visible = visible_project_ids(server, request)
     if visible is None:
         return
-    rows = [row for row in payloads if isinstance(row, dict) and "project_id" in row]
+    rows = [row for row in payloads if "project_id" in row]
     if not rows:
         return
     picture_ids = {int(row["id"]) for row in rows if row.get("id") is not None}
@@ -685,7 +888,8 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
     ``character_id`` is NULL and *no* face assigned to any character - the same
     EXISTS/NOT-EXISTS clause used by the picture-scoring queries (see
     ``pixlstash.scoring``). A numeric id matches pictures having a Face
-    with that ``character_id``.
+    with that ``character_id``. Any other value names no one and matches
+    nothing.
     """
     base = (
         select(Face.picture_id)
@@ -705,7 +909,10 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
             )
         )
     else:
-        query = base.where(Face.character_id == int(character_id))
+        person_id = numeric_id(character_id)
+        if person_id is None:
+            return set()
+        query = base.where(Face.character_id == person_id)
     rows = session.exec(query).all()
     return {int(r[0]) for r in rows if r[0] is not None}
 

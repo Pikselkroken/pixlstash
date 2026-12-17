@@ -47,7 +47,7 @@
 // user's `1`-`9` and `X` choices.
 
 import { defineStore } from "pinia";
-import { ref, computed, onScopeDispose } from "vue";
+import { ref, computed, onScopeDispose, watch } from "vue";
 import {
   getPolicy,
   listGroups,
@@ -133,6 +133,13 @@ export const MIN_STACK_MEMBERS = 2;
  * empty. Clamped server-side to its own 200 ceiling.
  */
 const MIXED_STACK_PAGE_SIZE = 100;
+
+/**
+ * Groups per auto-stack request. Small enough that the bar moves every few
+ * seconds on a slow library, large enough that a thousand groups is forty
+ * requests rather than a thousand.
+ */
+const AUTO_STACK_PAGE_SIZE = 25;
 
 /**
  * The tier ids the server publishes, mapped to the copy the menu renders.
@@ -390,10 +397,24 @@ export const useDedupStore = defineStore("dedup", () => {
   const byTier = ref({});
   const scan = ref({ ...IDLE_SCAN });
   const countsLoaded = ref(false);
+  // One count read on the wire at a time. A caller arriving while one is in
+  // flight waits for ONE trailing read (`countsQueued`, carrying the union of
+  // the waiting callers' scopes) instead of starting its own, so answers land
+  // in the order they were asked for and a burst of callers costs two reads.
+  let countsInFlight = null;
+  let countsQueued = null;
+  // Bumped by every optimistic change to `openCount`: a read asked for before
+  // it knows nothing of it and must not undo it.
+  let countsWriteSeq = 0;
 
   // --- Per-scope counts, for the context menus ----------------------------
   const scopeCounts = ref({});
+  // Each scope's own tier split, keyed like `scopeCounts`.
+  const scopeByTier = ref({});
   const scopeCountsInFlight = new Map();
+  // Bumped each time the cache is dropped, so a read asked for before the
+  // drop cannot refill it with what it counted.
+  let scopeCountsEpoch = 0;
   // Concurrent mounts/router syncs for the same destination share the whole
   // open operation. Without this, both could observe the same completed scan
   // and enqueue two fresh passes before either response reached the store.
@@ -420,6 +441,9 @@ export const useDedupStore = defineStore("dedup", () => {
   // request still in flight from before the rebase must discard its result
   // rather than append rows from one window into another.
   let windowEpoch = 0;
+  // Set by the first first-page load. A tab that never loaded the queue has
+  // no window to refill, so a reconnect or a restore fetches nothing for it.
+  let windowLoaded = false;
   const total = ref(0);
   const nextOffset = ref(0);
   // The opaque keyset cursor for the next page, when the server publishes one.
@@ -437,6 +461,8 @@ export const useDedupStore = defineStore("dedup", () => {
   const loadingMore = ref(false);
   const error = ref(null);
   const busy = ref(false);
+  /** `{ done, total }` while the bulk auto-stack runs, else null. */
+  const autoStackProgress = ref(null);
   const stackedCount = ref(0);
   const separatedCount = ref(0);
 
@@ -493,6 +519,10 @@ export const useDedupStore = defineStore("dedup", () => {
   // --- Per-group user choices, keyed by signature --------------------------
   const coverChoices = ref({});
   const exclusions = ref({});
+  // The member cursor: the unit `X` acts on. Separate from the cover because a
+  // left-out picture cannot be the cover, yet it is exactly what `X` has to
+  // reach to put it back.
+  const cursorChoices = ref({});
 
   const isScoped = computed(() => scopeType.value !== GLOBAL_SCOPE);
   const isScanning = computed(() => RUNNING_STATUSES.has(scan.value.status));
@@ -514,12 +544,31 @@ export const useDedupStore = defineStore("dedup", () => {
   );
   const doneCount = computed(() => stackedCount.value + separatedCount.value);
 
+  /**
+   * The tier split of the queue on screen: the scope's own when the queue is
+   * scoped, the vault's otherwise. Auto-stack runs in the scope it was started
+   * from. Empty until the scope's row has been read.
+   */
+  const queueByTier = computed(() =>
+    isScoped.value
+      ? (scopeByTier.value[scopeKey(scopeType.value, scopeId.value)] ?? {})
+      : byTier.value,
+  );
+
+  /**
+   * Groups the review queue on screen holds: the vault's unresolved count, or,
+   * when scoped, the scoped list's own total.
+   */
+  const reviewCount = computed(() =>
+    isScoped.value ? total.value : openCount.value,
+  );
+
   /** Unresolved exact groups: what the auto-stack button offers to clear. */
-  const exactCount = computed(() => Number(byTier.value.exact) || 0);
+  const exactCount = computed(() => Number(queueByTier.value.exact) || 0);
 
   /** Unresolved groups in every tier the queue does not stack in bulk. */
   const queueOnlyCount = computed(() =>
-    Object.entries(byTier.value).reduce(
+    Object.entries(queueByTier.value).reduce(
       (sum, [tier, count]) =>
         tier === "exact" ? sum : sum + (Number(count) || 0),
       0,
@@ -548,7 +597,7 @@ export const useDedupStore = defineStore("dedup", () => {
       id,
       label: TIER_LABELS[id]?.label ?? id,
       hint: TIER_LABELS[id]?.hint ?? "",
-      count: Number(byTier.value[id]) || 0,
+      count: Number(queueByTier.value[id]) || 0,
       locked: alwaysOn.has(id),
       requires: requires[id] ?? null,
       enabled: isTierEnabled(id),
@@ -713,20 +762,66 @@ export const useDedupStore = defineStore("dedup", () => {
   function coverIdFor(group) {
     if (!group) return null;
     const units = unitsFor(group);
+    const excluded = excludedFor(group.signature);
     const chosen = coverChoices.value[group.signature];
     if (chosen !== undefined) {
       const unit = unitForPictureId(units, chosen);
       // A locked-out unit cannot lead a stack it is not in. The server would
       // move the cover for us and report where it landed, but doing it here
       // keeps the row's "Cover" label truthful before Stack is ever pressed.
-      if (unit?.stackable) {
+      // Nor can a unit the user left out: it is not in the stack either.
+      if (unit?.stackable && !isUnitExcluded(unit, excluded)) {
         return unit.kind === "deck" && chosen !== unit.coverPictureId
           ? chosen
           : unit.coverPictureId;
       }
       if (!unit) return chosen;
     }
-    return pickCoverForUnits(group, units, []);
+    return pickCoverForUnits(group, units, excluded);
+  }
+
+  /**
+   * The picture id of the unit the member cursor is on: the one `X` toggles.
+   *
+   * It defaults to the cover and stays on a unit after `X` moves it to "Stays
+   * separate", so a second `X` puts that same picture back rather than leaving
+   * out whichever unit became the cover next.
+   *
+   * @param {Object} group
+   * @returns {number|null}
+   */
+  function cursorIdFor(group) {
+    if (!group) return null;
+    const chosen = cursorChoices.value[group.signature];
+    const unit =
+      chosen === undefined ? null : unitForPictureId(unitsFor(group), chosen);
+    // A choice made before the unit was locked out does not survive the lock:
+    // X can never move a locked unit, so the cursor falls back to the cover.
+    return unit?.stackable ? unit.coverPictureId : coverIdFor(group);
+  }
+
+  /**
+   * Whether the user left a unit out of a group's stack.
+   * @param {Object} group
+   * @param {Object} unit
+   * @returns {boolean}
+   */
+  function isUnitOut(group, unit) {
+    return Boolean(group) && isUnitExcluded(unit, excludedFor(group.signature));
+  }
+
+  /**
+   * Move a group's member cursor onto the unit one picture belongs to.
+   * @param {string} signature
+   * @param {number} pictureId
+   */
+  function setCursor(signature, pictureId) {
+    // A locked unit cannot be stacked and X can never move it, so the cursor
+    // never parks on one, whichever gesture (row, digits, Compare) asks.
+    const group = groups.value.find((g) => g.signature === signature);
+    const unit = group ? unitForPictureId(unitsFor(group), pictureId) : null;
+    if (unit && !unit.stackable) return;
+    cursorChoices.value = { ...cursorChoices.value, [signature]: pictureId };
   }
 
   /**
@@ -803,6 +898,12 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number} pictureId
    */
   function setCover(signature, pictureId) {
+    // A left-out unit cannot lead the stack. Refused here, where every gesture
+    // (row, digits, Compare's card and zoom, the expansion band) arrives, so a
+    // stored choice never springs back as the cover on Put back.
+    const group = groups.value.find((g) => g.signature === signature);
+    const unit = group ? unitForPictureId(unitsFor(group), pictureId) : null;
+    if (unit && isUnitOut(group, unit)) return;
     coverChoices.value = { ...coverChoices.value, [signature]: pictureId };
   }
 
@@ -918,24 +1019,91 @@ export const useDedupStore = defineStore("dedup", () => {
    * one call feeds the sidebar, the tier menu's per-tier split and the scan
    * banner, and the three can never disagree.
    *
+   * Callers share the wire. While a read is in flight a new caller joins the
+   * one trailing read queued behind it, with its scopes merged in, and gets
+   * that read's answer. The server answers count reads in parallel, so two
+   * reads on the wire at once could land in either order and leave the badge
+   * on the older count.
+   *
    * @param {Array<{scopeType: string, scopeId: (number|string|null)}>}
    *   [extraScopes=[]]
-   * @returns {Promise<Object|null>} the response body, or null on failure.
+   * @returns {Promise<Object|null>} the response body, or null on failure or
+   *   for a caller still queued when `reset()` ran.
    */
-  async function refreshCounts(extraScopes = []) {
+  function refreshCounts(extraScopes = []) {
+    if (!countsInFlight) return startCountsRead(extraScopes);
+    if (!countsQueued) {
+      let resolve;
+      const promise = new Promise((res) => {
+        resolve = res;
+      });
+      countsQueued = { scopes: new Map(), promise, resolve };
+    }
+    for (const scope of extraScopes) {
+      countsQueued.scopes.set(scopeKey(scope.scopeType, scope.scopeId), scope);
+    }
+    return countsQueued.promise;
+  }
+
+  /** Put one count read on the wire; when it settles, start the queued one. */
+  function startCountsRead(extraScopes) {
+    const request = readCounts(extraScopes).finally(() => {
+      // `reset()` let go of this read: the slot and the queue are not its own.
+      if (countsInFlight !== request) return;
+      countsInFlight = null;
+      const queued = countsQueued;
+      countsQueued = null;
+      if (queued) queued.resolve(startCountsRead([...queued.scopes.values()]));
+    });
+    countsInFlight = request;
+    return request;
+  }
+
+  /**
+   * One count read. Never called directly - go through `refreshCounts`.
+   *
+   * @param {Array<{scopeType: string, scopeId: (number|string|null)}>}
+   *   extraScopes
+   * @returns {Promise<Object|null>}
+   */
+  async function readCounts(extraScopes) {
+    const writeSeq = countsWriteSeq;
+    const scopeEpoch = scopeCountsEpoch;
+    // A scoped queue always asks for its own scope too: its Auto-stack figure
+    // and tier menu come from that row.
+    const asked = isScoped.value
+      ? [
+          ...new Map(
+            [
+              ...extraScopes,
+              { scopeType: scopeType.value, scopeId: scopeId.value },
+            ].map((s) => [scopeKey(s.scopeType, s.scopeId), s]),
+          ).values(),
+        ]
+      : extraScopes;
     try {
       const data = await getCounts({
         policy: policyArgs.value,
-        scopes: extraScopes,
+        scopes: asked,
       });
-      openCount.value = Number(data?.unresolved_groups) || 0;
+      // A tick that landed while this read was on the wire took off a group
+      // this read still counted. The reconcile queued behind it settles the
+      // badge instead.
+      if (writeSeq === countsWriteSeq) {
+        openCount.value = Number(data?.unresolved_groups) || 0;
+      }
       byTier.value = data?.by_tier ?? {};
       scan.value = normalizeScan(data?.scan);
-      for (const row of data?.scopes ?? []) {
+      const rows = scopeEpoch === scopeCountsEpoch ? (data?.scopes ?? []) : [];
+      for (const row of rows) {
         const key = row.key ?? scopeKey(row.scope_type, row.scope_id);
         scopeCounts.value = {
           ...scopeCounts.value,
           [key]: Number(row.unresolved_groups) || 0,
+        };
+        scopeByTier.value = {
+          ...scopeByTier.value,
+          [key]: row.by_tier ?? {},
         };
       }
       countsLoaded.value = true;
@@ -958,7 +1126,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number|string} id
    * @param {Object} [options]
    * @param {boolean} [options.force=false] - bypass the cache.
-   * @returns {Promise<number|null>} the count, or null when it could not be read.
+   * @returns {Promise<number|null>} the count, or null when it could not be
+   *   read or the cache was dropped while it was on the wire.
    */
   async function fetchScopeCount(type, id, { force = false } = {}) {
     const key = scopeKey(type, id);
@@ -966,22 +1135,56 @@ export const useDedupStore = defineStore("dedup", () => {
       return scopeCounts.value[key];
     }
     if (scopeCountsInFlight.has(key)) return scopeCountsInFlight.get(key);
+    const epoch = scopeCountsEpoch;
     const request = refreshCounts([{ scopeType: type, scopeId: id }])
       .then((data) => {
-        if (!data) return null;
+        if (!data || epoch !== scopeCountsEpoch) return null;
         const value = scopeCounts.value[key];
         return value === undefined ? 0 : value;
       })
       .finally(() => {
-        scopeCountsInFlight.delete(key);
+        if (scopeCountsInFlight.get(key) === request) {
+          scopeCountsInFlight.delete(key);
+        }
       });
     scopeCountsInFlight.set(key, request);
     return request;
   }
 
-  /** Drop the cached per-scope counts after anything that could move them. */
+  /**
+   * Drop the cached per-scope counts after anything that could move them.
+   * A read already on the wire is let go: the next caller starts its own.
+   */
   function invalidateScopeCounts() {
+    scopeCountsEpoch += 1;
+    scopeCountsInFlight.clear();
     scopeCounts.value = {};
+    scopeByTier.value = {};
+  }
+
+  // The server counts every scope under the queue's tier gate and threshold,
+  // and at its served default while no threshold is sent.
+  watch(
+    policyArgs,
+    (args, before) => {
+      const served = Number(policyDefaults.value?.threshold);
+      const moved =
+        args.nearEnabled !== before.nearEnabled ||
+        args.embeddingEnabled !== before.embeddingEnabled ||
+        (args.threshold ?? served) !== (before.threshold ?? served);
+      if (moved) invalidateScopeCounts();
+    },
+    { flush: "sync" },
+  );
+
+  /**
+   * Tick the badge down ahead of the server (a verdict, a removed picture).
+   * A count read already on the wire must not undo it when it lands.
+   * @param {number} by
+   */
+  function tickOpenCountDown(by) {
+    countsWriteSeq += 1;
+    openCount.value = Math.max(0, openCount.value - by);
   }
 
   /**
@@ -1243,6 +1446,7 @@ export const useDedupStore = defineStore("dedup", () => {
    * @returns {Promise<void>}
    */
   async function loadFirstPage() {
+    windowLoaded = true;
     loading.value = true;
     error.value = null;
     // The window is being rebuilt (scope change, tier change, rescan, Home
@@ -1437,10 +1641,15 @@ export const useDedupStore = defineStore("dedup", () => {
   function loadMore(options = {}) {
     if (!hasMore.value || loading.value) return Promise.resolve();
     if (pageInFlight) return pageInFlight;
-    pageInFlight = fetchNextPage(options).finally(() => {
+    // `reset()` can hand the slot to a newer request while this one is on the
+    // wire; only the request that holds the slot may free it.
+    const request = fetchNextPage(options).finally(() => {
+      if (pageInFlight !== request) return;
       pageInFlight = null;
+      loadingMore.value = false;
     });
-    return pageInFlight;
+    pageInFlight = request;
+    return request;
   }
 
   /** The page request itself. Never called directly - go through `loadMore`. */
@@ -1491,8 +1700,6 @@ export const useDedupStore = defineStore("dedup", () => {
       }
     } catch (err) {
       console.warn("[dedup] failed to page the duplicate queue", err);
-    } finally {
-      loadingMore.value = false;
     }
   }
 
@@ -1513,10 +1720,11 @@ export const useDedupStore = defineStore("dedup", () => {
   function loadPrevious(options = {}) {
     if (windowStart.value <= 0 || loading.value) return Promise.resolve();
     if (prevInFlight) return prevInFlight;
-    prevInFlight = fetchPreviousPage(options).finally(() => {
-      prevInFlight = null;
+    const request = fetchPreviousPage(options).finally(() => {
+      if (prevInFlight === request) prevInFlight = null;
     });
-    return prevInFlight;
+    prevInFlight = request;
+    return request;
   }
 
   /** The upward page itself. Never called directly - go through loadPrevious. */
@@ -1921,6 +2129,8 @@ export const useDedupStore = defineStore("dedup", () => {
     coverChoices.value = restCovers;
     const { [signature]: _out, ...restExclusions } = exclusions.value;
     exclusions.value = restExclusions;
+    const { [signature]: _cursor, ...restCursors } = cursorChoices.value;
+    cursorChoices.value = restCursors;
     // The row left the client's list and the server's unresolved set at once,
     // so the offset the next page starts from moves with it. A keyset cursor
     // needs no such correction: it names a position in the ordering rather than
@@ -1995,6 +2205,9 @@ export const useDedupStore = defineStore("dedup", () => {
     if (groups.value.length || loading.value) {
       return { action: "ignored", reason: `${reason}-mid-triage` };
     }
+    if (!windowLoaded) {
+      return { action: "ignored", reason: `${reason}-never-loaded` };
+    }
     // loadFirstPage owns its own error handling and never rejects.
     loadFirstPage();
     return { action: "reload", reason };
@@ -2050,8 +2263,9 @@ export const useDedupStore = defineStore("dedup", () => {
     // offset and refills an emptied window.
     for (const signature of doomed) removeGroup(signature);
     if (doomed.length) {
-      openCount.value = Math.max(0, openCount.value - doomed.length);
+      tickOpenCountDown(doomed.length);
       invalidateScopeCounts();
+      reconcileCounts();
     }
     if (!touched) return { action: "ignored", reason: "removed-untouched" };
     return { action: "targeted", reason: "removed", dropped: doomed };
@@ -2087,6 +2301,21 @@ export const useDedupStore = defineStore("dedup", () => {
     }
     if (changeKind === "restored") return refillIfEmpty("restored");
     return { action: "ignored", reason: `change-kind-${changeKind ?? "none"}` };
+  }
+
+  /**
+   * Re-read the loaded window after the live stream was down, whose events a
+   * reconnect does not replay. Focus stays on its group if the group is still
+   * there; an empty queue is refilled as a restore refills it.
+   *
+   * @returns {{action: string, reason: string}}
+   */
+  function resync() {
+    if (!groups.value.length) return refillIfEmpty("resync");
+    void reloadWindowAround(focusIndex.value, {
+      focusSignature: focusedGroup.value?.signature ?? null,
+    });
+    return { action: "reload", reason: "resync" };
   }
 
   /**
@@ -2285,7 +2514,7 @@ export const useDedupStore = defineStore("dedup", () => {
     }
     total.value = Math.max(0, total.value - removed);
     stackedCount.value += removed;
-    openCount.value = Math.max(0, openCount.value - removed);
+    tickOpenCountDown(removed);
     invalidateScopeCounts();
     reconcileCounts();
 
@@ -2407,7 +2636,7 @@ export const useDedupStore = defineStore("dedup", () => {
         nextOffset.value = Math.max(0, nextOffset.value - removed);
       }
       total.value = Math.max(0, total.value - removed);
-      openCount.value = Math.max(0, openCount.value - removed);
+      tickOpenCountDown(removed);
     }
     invalidateScopeCounts();
     reconcileCounts();
@@ -2424,8 +2653,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * Send one bulk gesture in requests the server accepts, under one batch id.
    *
    * Each request is atomic; the gesture as a whole is not. The shared batch id
-   * keeps it one undo unit unless another write lands between two requests,
-   * in which case undo refuses rather than reversing past it.
+   * keeps it one undo unit: once another write lands between two requests,
+   * the server refuses the later ones (409) and the gesture stops there.
    *
    * @param {Object[]} actions
    * @param {string} batchId
@@ -2507,6 +2736,7 @@ export const useDedupStore = defineStore("dedup", () => {
     let cleared = 0;
     let returned = 0;
     let recorded = false;
+    let failure = null;
     const gestureId = newOperationBatchId();
     for (const signature of signatures) {
       try {
@@ -2515,7 +2745,7 @@ export const useDedupStore = defineStore("dedup", () => {
         if (result?.group_returned_to_queue) returned += 1;
         if (result?.batch_id) recorded = true;
       } catch (err) {
-        error.value = err;
+        failure = err;
         console.warn(`[dedup] failed to reopen group ${signature}`, err);
         break;
       }
@@ -2527,6 +2757,8 @@ export const useDedupStore = defineStore("dedup", () => {
       // One receipt per GESTURE, mirroring stack(): the batch is one undo step.
       if (recorded) narrateVerdictOperation();
     }
+    // Set after the reload, which clears it, so the caller can report why.
+    if (failure) error.value = failure;
     return { cleared, returned };
   }
 
@@ -2766,36 +2998,95 @@ export const useDedupStore = defineStore("dedup", () => {
   }
 
   /**
-   * Run the bulk auto-stack for real.
+   * Run the bulk auto-stack for real, a page of groups per request.
    *
-   * The whole run coalesces into one operation batch, so the receipt it raises
-   * reverses every stack it created with a single undo.
+   * One request for the whole tier held the dialog on a dead button for as
+   * long as the server took, minutes on a large library. Paging lets
+   * `autoStackProgress` move after every page. Every page carries the same
+   * client batch id, so the whole run is still one operation batch and one
+   * undo, exactly as the single request was.
    *
-   * @returns {Promise<Object|null>} the run report, carrying `batch_id` and any
-   *   `failures`.
+   * A refused group stays unresolved, so each page skips the earlier pages'
+   * failures; otherwise they would head every page and the run would never
+   * reach the rest.
+   *
+   * @param {Object} [options]
+   * @param {number} [options.total=0] - the dry run's group count, for the bar.
+   * @returns {Promise<Object|null>} the run report, carrying `batch_id`, the
+   *   summed `groups` / `pictures`, every page's `results` and `failures`, and
+   *   `interrupted: true` when a page failed after earlier pages had applied.
+   *   Null when nothing was applied and the run failed.
    */
-  async function runAutoStack() {
+  async function runAutoStack({ total = 0 } = {}) {
     busy.value = true;
+    const batchId = newOperationBatchId();
+    const report = {
+      batch_id: batchId,
+      groups: 0,
+      pictures: 0,
+      results: [],
+      failures: [],
+    };
+    const seen = new Set();
+    let failure = null;
+    autoStackProgress.value = { done: 0, total };
     try {
-      const result = await autoStackExact({
-        dryRun: false,
-        scopeType: scopeType.value,
-        scopeId: scopeId.value,
-      });
+      for (;;) {
+        const page = await autoStackExact({
+          dryRun: false,
+          scopeType: scopeType.value,
+          scopeId: scopeId.value,
+          batchId,
+          limit: AUTO_STACK_PAGE_SIZE,
+          skipSignatures: report.failures.map((f) => f.signature),
+        });
+        const results = page?.results ?? [];
+        const failures = page?.failures ?? [];
+        report.groups += Number(page?.groups) || 0;
+        report.pictures += Number(page?.pictures) || 0;
+        report.results.push(...results);
+        report.failures.push(...failures);
+        const done = report.results.length + report.failures.length;
+        autoStackProgress.value = { done, total: Math.max(total, done) };
+        // A page with nothing new is the last one. A short page is not: the
+        // server skips a group an earlier group on the same page folded into
+        // one stack. The seen-set also stops a page that only repeats groups
+        // already handled, which would otherwise loop forever.
+        const fresh = [...results, ...failures].filter(
+          (item) => !seen.has(item.signature),
+        );
+        fresh.forEach((item) => seen.add(item.signature));
+        if (!fresh.length) break;
+      }
+    } catch (err) {
+      failure = err;
+      error.value = err;
+      console.warn("[dedup] failed to run the auto-stack", err);
+      if (!report.groups) {
+        busy.value = false;
+        autoStackProgress.value = null;
+        return null;
+      }
+      // Earlier pages committed; the caller still needs their undo handle.
+      report.interrupted = true;
+    }
+    try {
       invalidateScopeCounts();
       // The whole run is one operation batch; the same response-driven
       // narration as a single verdict raises its one receipt.
-      if (result?.batch_id) narrateVerdictOperation();
+      if (report.groups) narrateVerdictOperation();
       await loadFirstPage();
       await refreshCounts();
-      return result;
     } catch (err) {
-      error.value = err;
-      console.warn("[dedup] failed to run the auto-stack", err);
-      return null;
+      // The run itself landed; only the reload after it failed.
+      console.warn("[dedup] failed to reload after the auto-stack", err);
     } finally {
       busy.value = false;
+      autoStackProgress.value = null;
     }
+    // Set after the reload, which clears it, so the caller can report why.
+    if (failure) error.value = failure;
+    return report;
   }
 
   // ── Mixed stacks (design D5) ─────────────────────────────────────────────
@@ -2822,6 +3113,10 @@ export const useDedupStore = defineStore("dedup", () => {
   const mixedThreshold = ref(null);
   const mixedNextOffset = ref(null);
   const mixedLoading = ref(false);
+  // Bumped every time the mixed list is REPLACED (a reload, a reset): a read
+  // still in flight from before must discard its answer rather than land rows
+  // read at another threshold, or before a split, on the list that replaced it.
+  let mixedEpoch = 0;
   const mixedLoaded = ref(false);
   const mixedError = ref(null);
   const mixedBusyStackId = ref(null);
@@ -2862,6 +3157,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * @returns {Promise<void>}
    */
   async function loadMixedStacks() {
+    mixedEpoch += 1;
+    const epoch = mixedEpoch;
     mixedLoading.value = true;
     mixedError.value = null;
     try {
@@ -2872,6 +3169,7 @@ export const useDedupStore = defineStore("dedup", () => {
         offset: 0,
         limit: MIXED_STACK_PAGE_SIZE,
       });
+      if (epoch !== mixedEpoch) return;
       mixedStacks.value = Array.isArray(data?.stacks) ? data.stacks : [];
       mixedTotal.value = Number(data?.total) || mixedStacks.value.length;
       mixedKeptTotal.value = Number(data?.kept_total) || 0;
@@ -2884,6 +3182,13 @@ export const useDedupStore = defineStore("dedup", () => {
       mixedNextOffset.value = normalisedNextOffset(data);
       mixedLoaded.value = true;
     } catch (err) {
+      if (epoch !== mixedEpoch) {
+        console.warn(
+          "[dedup] discarding a superseded mixed-stacks read's failure",
+          err,
+        );
+        return;
+      }
       mixedError.value = err;
       mixedStacks.value = [];
       mixedTotal.value = 0;
@@ -2892,7 +3197,7 @@ export const useDedupStore = defineStore("dedup", () => {
       mixedLoaded.value = false;
       console.warn("[dedup] failed to load the mixed stacks", err);
     } finally {
-      mixedLoading.value = false;
+      if (epoch === mixedEpoch) mixedLoading.value = false;
     }
   }
 
@@ -2921,6 +3226,7 @@ export const useDedupStore = defineStore("dedup", () => {
    */
   async function loadMoreMixedStacks() {
     if (mixedLoading.value || mixedNextOffset.value === null) return;
+    const epoch = mixedEpoch;
     mixedLoading.value = true;
     try {
       const data = await listMixedStacks({
@@ -2930,6 +3236,7 @@ export const useDedupStore = defineStore("dedup", () => {
         offset: mixedNextOffset.value,
         limit: MIXED_STACK_PAGE_SIZE,
       });
+      if (epoch !== mixedEpoch) return;
       const page = Array.isArray(data?.stacks) ? data.stacks : [];
       // De-duped by stack id: an offset over a list that a split just shortened
       // can re-serve a row the client already holds.
@@ -2941,10 +3248,17 @@ export const useDedupStore = defineStore("dedup", () => {
       mixedTotal.value = Number(data?.total) || mixedTotal.value;
       mixedNextOffset.value = page.length ? normalisedNextOffset(data) : null;
     } catch (err) {
+      if (epoch !== mixedEpoch) {
+        console.warn(
+          "[dedup] discarding a superseded mixed-stacks page's failure",
+          err,
+        );
+        return;
+      }
       mixedError.value = err;
       console.warn("[dedup] failed to load more mixed stacks", err);
     } finally {
-      mixedLoading.value = false;
+      if (epoch === mixedEpoch) mixedLoading.value = false;
     }
   }
 
@@ -3230,6 +3544,8 @@ export const useDedupStore = defineStore("dedup", () => {
    * `windowEpoch` is bumped for the same reason it is bumped on a window
    * rebase: a page request still on the wire must discard its result instead
    * of appending the previous session's rows into an empty window.
+   * The count read queued behind the one on the wire is dropped before it
+   * starts, and its callers are answered with null rather than left waiting.
    *
    * `sizeLevel` deliberately stays. It is a persisted VIEW preference backed by
    * localStorage (like the review overlay's sticker shelf), not server data.
@@ -3240,6 +3556,10 @@ export const useDedupStore = defineStore("dedup", () => {
     windowEpoch += 1;
     pageInFlight = null;
     prevInFlight = null;
+    countsInFlight = null;
+    const waitingForCounts = countsQueued;
+    countsQueued = null;
+    waitingForCounts?.resolve(null);
     scopeCountsInFlight.clear();
     openQueueInFlight.clear();
     scanRequestInFlight.clear();
@@ -3253,6 +3573,7 @@ export const useDedupStore = defineStore("dedup", () => {
     scan.value = { ...IDLE_SCAN };
     countsLoaded.value = false;
     scopeCounts.value = {};
+    scopeByTier.value = {};
 
     scopeType.value = GLOBAL_SCOPE;
     scopeId.value = null;
@@ -3262,6 +3583,7 @@ export const useDedupStore = defineStore("dedup", () => {
     groups.value = [];
     windowStart.value = 0;
     total.value = 0;
+    windowLoaded = false;
     nextOffset.value = 0;
     nextCursor.value = null;
     hasMore.value = false;
@@ -3284,11 +3606,13 @@ export const useDedupStore = defineStore("dedup", () => {
 
     coverChoices.value = {};
     exclusions.value = {};
+    cursorChoices.value = {};
 
     selectedSignatures.value = new Set();
     selectionAnchor = null;
 
     showingMixed.value = false;
+    mixedEpoch += 1;
     mixedStacks.value = [];
     mixedTotal.value = 0;
     mixedKeptTotal.value = 0;
@@ -3321,6 +3645,7 @@ export const useDedupStore = defineStore("dedup", () => {
     // counts
     openCount,
     byTier,
+    reviewCount,
     exactCount,
     queueOnlyCount,
     scan,
@@ -3388,10 +3713,14 @@ export const useDedupStore = defineStore("dedup", () => {
     focusPrev,
     removeGroup,
     applyPictureEvent,
+    resync,
     // per-group choices
     coverChoices,
     exclusions,
     coverIdFor,
+    cursorIdFor,
+    setCursor,
+    isUnitOut,
     excludedFor,
     effectiveExcludedFor,
     stackSizeFor,
@@ -3408,6 +3737,7 @@ export const useDedupStore = defineStore("dedup", () => {
     stopScanPoll,
     previewAutoStack,
     runAutoStack,
+    autoStackProgress,
     // mixed stacks (the third page)
     showingMixed,
     mixedStacks,

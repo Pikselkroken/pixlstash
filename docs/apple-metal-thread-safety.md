@@ -569,8 +569,8 @@ unload runs between tasks on the worker and never under one:
   `MissingFaceExtractionFinder.on_all_tasks_complete` returns the release as a
   task instead of running it on the planner's thread, and the planner queues
   whatever a finder's `on_all_tasks_complete` returns.
-- **Stopping the vault.** `TaskRunner.stop()` gives a worker 60 s to finish.
-  If the GPU worker is still alive after that, `Vault.stop()` skips the
+- **Stopping the vault.** `TaskRunner.stop()` gives its workers 60 s in all to
+  finish. If the GPU worker is still alive after that, `Vault.stop()` skips the
   face-model and embedding-model release and `engine.close()` and logs a
   warning, leaving the models for the process exit rather than flushing under
   it.

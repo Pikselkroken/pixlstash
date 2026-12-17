@@ -62,12 +62,13 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial_tree,
     file_digest,
+    require_as_planned,
     require_space,
     resolve_subfolder,
     same_device,
 )
 from pixlstash.utils.library_layout import refusal_for_folder_name
-from pixlstash.utils.path_utils import path_is_within
+from pixlstash.utils.path_utils import path_is_within, require_regular_file
 
 logger = get_logger(__name__)
 
@@ -483,6 +484,9 @@ def _copy(
     def copy_one(source: str, destination: str):
         if cancelled():
             raise _CopyCancelled()
+        # A custom copy function skips copyfile's refusal of a named pipe,
+        # whose open would wait for a writer and hold the move past a cancel.
+        require_regular_file(source)
         copied_mtimes[source] = os.stat(source).st_mtime_ns
         # Chunked rather than ``shutil.copy2`` so one large model in the folder
         # fills the progress bar as it copies. Mode and times are kept the same.
@@ -503,6 +507,9 @@ def _copy(
         _verify(plan, partial, on_bytes=on_bytes)
         if cancelled():
             raise _CopyCancelled()
+        # The copy and its verify can take minutes; a folder on the way may have
+        # been swapped for a link meanwhile.
+        require_as_planned(plan.source_path)
         _refuse_if_taken(plan)
         os.rename(partial, plan.destination_path)
     except _CopyCancelled:
@@ -518,6 +525,9 @@ def _copy(
     try:
         _repoint(hub, plan)
     except (sqlite3.Error, RepointLost):
+        # The copy is removed by name: a folder on the way to it swapped for a
+        # link to the source since the publication would remove the source.
+        require_as_planned(plan.destination_path)
         logger.error(
             "Could not repoint the rows under %s; removing the copy at %s. The "
             "source is untouched.",
@@ -557,8 +567,16 @@ def _copy(
     # Exactly the files just compared, never ``rmtree``: a file written after
     # the comparison is in no copy, so it and the directories holding it stay.
     try:
+        # The copy was listed by name too: a folder on the way to it swapped for
+        # a link to the source compares the source with itself.
+        require_as_planned(plan.destination_path)
         for relpath in source_files:
-            os.unlink(os.path.join(plan.source_path, relpath))
+            full = os.path.join(plan.source_path, relpath)
+            # Again, after the repoint and for each file: a folder on the way,
+            # the source or one below it, swapped for a link to the same files,
+            # such as the copy itself, passes the comparison above.
+            require_as_planned(os.path.dirname(full))
+            os.unlink(full)
     except OSError as exc:
         logger.error(
             "Moved %s to %s, but could not remove the original: %s. The rows name "
@@ -577,6 +595,20 @@ def _copy(
     for root, _dirs, _names in os.walk(plan.source_path, topdown=False):
         if os.path.relpath(root, plan.source_path) not in copied_dirs:
             continue
+        try:
+            # The walk listed it a moment ago; a folder on the way may be a link
+            # to the copy since then.
+            require_as_planned(root)
+        except OSError as exc:
+            logger.error(
+                "Moved %s to %s, but left the original's emptied folders in place: %s",
+                plan.source_path,
+                plan.destination_path,
+                exc,
+            )
+            return (
+                f"Moved, but the original's emptied folders were left in place: {exc}"
+            )
         try:
             os.rmdir(root)
         except OSError as exc:

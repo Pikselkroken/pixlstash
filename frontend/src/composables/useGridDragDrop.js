@@ -8,6 +8,7 @@ import {
   isVideo,
   setInternalDragPayload,
   UNSUPPORTED_FILES_NOTICE,
+  unreadableDropReporter,
 } from "../utils/media.js";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useSelectionStore } from "../stores/useSelectionStore";
@@ -203,7 +204,10 @@ export function useGridDragDrop(
     const carriedFiles = isFileDrag(e.dataTransfer);
     const files = await extractSupportedImportFilesFromDataTransfer(
       e.dataTransfer,
-      { accept: isImportOrModelFile },
+      {
+        accept: isImportOrModelFile,
+        onUnreadable: unreadableDropReporter(e.dataTransfer),
+      },
     );
     if (!files.length) {
       noticeStore.warning(
@@ -488,6 +492,10 @@ export function useGridDragDrop(
       return;
     }
     if (event.target && event.target.closest?.(".face-bbox-overlay")) {
+      return;
+    }
+    // A set tab drags the set, not the picture (#3320).
+    if (event.target && event.target.closest?.(".set-tabs")) {
       return;
     }
     const existing = event.dataTransfer.getData("application/json");

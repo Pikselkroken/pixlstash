@@ -3,7 +3,8 @@ from typing import TYPE_CHECKING, Optional
 
 import sqlalchemy as sa
 from sqlalchemy import Column, ForeignKey, Integer, UniqueConstraint
-from sqlmodel import Field, Relationship, SQLModel
+from sqlmodel import Field, Relationship
+from .library import LibraryScoped
 
 if TYPE_CHECKING:
     from .picture import Picture
@@ -74,7 +75,7 @@ def feeds_anomaly_score(model_version: str | None) -> bool:
     return not is_plugin_model_version(model_version)
 
 
-class TagPrediction(SQLModel, table=True):
+class TagPrediction(LibraryScoped, table=True):
     """Model confidence score for a single tag on a picture.
 
     Populated by the background TagPredictionTask from the custom (anomaly)

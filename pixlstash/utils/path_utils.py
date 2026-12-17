@@ -1,8 +1,20 @@
 """Path safety utilities for server-side file I/O."""
 
+import ctypes
 import ntpath
 import os
 import re
+import shutil
+import stat
+from pathlib import Path
+from typing import BinaryIO, Iterable
+
+try:  # Windows-only; turns a file descriptor into the handle Windows checks.
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
+
+from pixlstash.utils.win32_api import win32
 
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
@@ -143,3 +155,196 @@ def path_is_within(path: str, base: str) -> bool:
     except ValueError:
         # Mixed absolute/relative paths or different drives: not within.
         return False
+
+
+def lexically_within(path: str, bases: "Iterable[str]") -> bool:
+    """Whether *path* lies under one of *bases*, judged by its spelling alone.
+
+    The stored path is what is checked, because a backup or a row controls it:
+    ``..`` components are collapsed first, so a path cannot climb out of a root,
+    but no symlink in the path is followed. A symlink the owner made inside a
+    root is therefore served, and what it points at is not the question here.
+
+    Each base is accepted in its lexical form and in its resolved form, so a
+    root the owner reached through a symlink still matches the paths spelled
+    either way. Only the roots are resolved; the path is never resolved.
+
+    Args:
+        path: An absolute path (a picture's joined stored path).
+        bases: The roots the path may lie under.
+
+    Returns:
+        True when the normalised *path* is a root or lies below one.
+    """
+    if not path:
+        return False
+    target = os.path.normcase(os.path.normpath(path))
+    for base in bases:
+        if not base:
+            continue
+        for spelling in {os.path.normpath(base), real_path(base)}:
+            root = os.path.normcase(spelling)
+            if not root.endswith(os.sep):
+                root += os.sep
+            if target + os.sep == root or target.startswith(root):
+                return True
+    return False
+
+
+def require_regular_file(path: str) -> None:
+    """Raise unless *path* is a regular file, following a symlink as ``open`` does.
+
+    For a reader handed a path it found in a folder: opening a named pipe to
+    read waits for a writer, so one named like a picture or a model would hold
+    the reader for good. The error is ``shutil.SpecialFileError``, an
+    ``OSError``, so a caller's ``except OSError`` treats the path as
+    unreadable; a missing path raises ``FileNotFoundError`` as ``open`` does.
+    """
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise shutil.SpecialFileError(f"{path} is not a regular file")
+
+
+# Windows has no O_NONBLOCK, and opening a named pipe there does not wait.
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+
+def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
+    """Open *path* to read, if it still has the size and mtime recorded for it.
+
+    Compared on the open descriptor rather than the name, so a link repointed
+    after the comparison cannot swap in another file: what is read is what was
+    compared. A changed file raises ``OSError``, as an unreadable one does.
+    The type is checked on the descriptor too, after an open that does not
+    wait, so a named pipe raises ``shutil.SpecialFileError`` instead of holding
+    the reader for a writer.
+    """
+    handle = open(
+        path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
+    )
+    status = os.fstat(handle.fileno())
+    if not stat.S_ISREG(status.st_mode):
+        handle.close()
+        raise shutil.SpecialFileError(f"{path} is not a regular file")
+    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+        handle.close()
+        raise OSError(f"{path} has changed since it was recorded")
+    if _NONBLOCK:
+        os.set_blocking(handle.fileno(), True)
+    return handle
+
+
+def is_within(resolved: str, folder: str) -> bool:
+    """Whether the resolved path *resolved* lies inside *folder*, as spelled."""
+    try:
+        return os.path.commonpath([folder, resolved]) == folder
+    except ValueError:  # on another drive
+        return False
+
+
+# O_PATH needs only search permission, so a folder on the way that can be
+# passed through but not listed (another user's 0711 home) does not stop a
+# walk. Where there is no O_PATH (macOS) each folder must be readable.
+_WALK_FLAGS = (
+    getattr(os, "O_PATH", os.O_RDONLY)
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
+def open_folder_nofollow(folder: str) -> int:
+    """A descriptor on the resolved *folder*, walked from the root without
+    following a link.
+
+    Each folder from ``/`` down is opened relative to the one before, so a
+    folder on the way swapped for a link fails the walk (``ELOOP`` or
+    ``ENOTDIR``) instead of leading it elsewhere. POSIX only: Windows has no
+    ``dir_fd``.
+    """
+    fd = os.open("/", _WALK_FLAGS)
+    try:
+        for name in Path(folder).parts[1:]:
+            child = os.open(name, _WALK_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def final_path_of_handle(handle: int) -> str:
+    """The path Windows resolves an open *handle* to, spelled as ``realpath``
+    spells it, so it compares with a path resolved that way."""
+    api = win32()
+    buffer = ctypes.create_unicode_buffer(32768)
+    if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    resolved = buffer.value
+    if resolved.startswith(_EXTENDED_UNC_PREFIX):
+        return "\\\\" + resolved[len(_EXTENDED_UNC_PREFIX) :]
+    if resolved.startswith(_EXTENDED_PREFIX):
+        return resolved[len(_EXTENDED_PREFIX) :]
+    return resolved
+
+
+def open_within(path: str, folder: str) -> BinaryIO:
+    """Open the regular file *path* to read, checked on the handle to lie
+    inside *folder*.
+
+    *folder* is already resolved and is not resolved again. A path check
+    followed by an open by name lets a file swapped for a link in between be
+    read where the link leads. Here what is read is what was checked:
+
+    - POSIX: *path* is resolved, must lie inside *folder*, and is then opened
+      by walking that resolved path from the root without following any link.
+      A link swapped in anywhere on it after the resolve fails the open. A
+      link to a file inside *folder* still opens, as its target.
+    - Windows: *path* is resolved and must lie inside *folder*; the file is
+      then opened, and the path its handle resolves to must lie inside
+      *folder* too.
+
+    A hard link is the file itself and passes either way.
+
+    Raises ``OSError`` when the file leads outside *folder*, is not a regular
+    file (``shutil.SpecialFileError``, after an open that does not wait for a
+    named pipe's writer) or cannot be opened.
+    """
+    resolved = real_path(path)
+    # A plain startswith() on the realpath, inline before the opens: the
+    # containment check CodeQL's path-injection model recognises.
+    if not resolved.startswith(os.path.join(folder, "")):
+        raise OSError(f"{path} leads to {resolved}, outside {folder}")
+    if os.name == "nt":
+        # Opened by its resolved name; the handle's own path is what counts.
+        handle = open(resolved, "rb")
+        try:
+            resolved = final_path_of_handle(msvcrt.get_osfhandle(handle.fileno()))
+            if not is_within(resolved, folder):
+                raise OSError(f"{path} leads to {resolved}, outside {folder}")
+        except BaseException:
+            handle.close()
+            raise
+    else:
+        parent = open_folder_nofollow(os.path.dirname(resolved))
+        try:
+            fd = os.open(
+                os.path.basename(resolved),
+                os.O_RDONLY | os.O_NOFOLLOW | _NONBLOCK,
+                dir_fd=parent,
+            )
+        finally:
+            os.close(parent)
+        try:
+            handle = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+    try:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
+        handle.close()
+        raise
+    return handle

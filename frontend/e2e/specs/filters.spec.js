@@ -350,6 +350,31 @@ test.describe('grid filters', () => {
     await expect(filters.chip('Has tag', tag)).toBeVisible()
   }
 
+  test('date: a From after every picture narrows to none, and a To after it to all', async ({
+    page,
+    grid,
+    apiContext,
+  }) => {
+    // The fixture's pictures were all made before 2099, whatever day they
+    // carry: a grid that dropped the bound would show the whole library.
+    const sub = await filters.kind('Date')
+    await sub.getByLabel('From').fill('2099-01-01')
+    await expect(filters.chip('Date', 'from')).toBeVisible()
+    const from = new Date(2099, 0, 1).toISOString()
+    await expectNarrowedTo(page, apiContext, `created_from=${encodeURIComponent(from)}`)
+
+    await sub.getByLabel('From').fill('')
+    await sub.getByLabel('To').fill('2099-12-31')
+    await expect(filters.chip('Date', 'until')).toBeVisible()
+    await expect(filters.stripCount).toHaveText(
+      `${total.toLocaleString()} of ${total.toLocaleString()}`,
+    )
+
+    await filters.close()
+    await filters.clearAll.click()
+    await expectRestored(grid)
+  })
+
   test('two facets combine, and Clear all clears both', async ({ page, grid, apiContext }) => {
     // Picked so the pair is narrower than either alone: a grid that dropped
     // one of them would show that one's count, not the pair's.

@@ -7,6 +7,7 @@ the claim the hub schema's shape exists to support.
 """
 
 import os
+from pathlib import Path
 import sqlite3
 import stat
 import threading
@@ -328,7 +329,7 @@ class TestHubFileSecurity:
         with pytest.raises(HubPermissionError, match="changed while"):
             HubDatabase(path)
 
-        assert open(path, "rb").read() == b"replacement"
+        assert Path(path).read_bytes() == b"replacement"
 
     def test_a_same_uid_swap_during_open_is_a_documented_non_goal(
         self, tmp_path, monkeypatch
@@ -1209,7 +1210,7 @@ class TestLoosePermissionsAreReportedOnce:
     def test_a_world_writable_folder_is_warned_about_once(
         self, tmp_path, monkeypatch, caplog
     ):
-        monkeypatch.setattr(trusted_sqlite, "_notices_logged", set())
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
         directory = tmp_path / "lib"
         directory.mkdir()
         os.chmod(directory, 0o777)
@@ -1228,6 +1229,45 @@ class TestLoosePermissionsAreReportedOnce:
             and f"SQLite directory {directory} " in r.getMessage()
         ]
         assert len(warnings) == 1
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+    def test_a_mode_loosened_again_after_it_was_tightened_is_warned_about_again(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(trusted_sqlite, "_notices_logged", {})
+        directory = tmp_path / "lib"
+        directory.mkdir(mode=0o700)
+        # The vault sits below the hub's folder, as the scratch library does,
+        # so its open passes that folder as a sticky ancestor.
+        (directory / "images").mkdir(mode=0o700)
+        vault = directory / "images" / "vault.db"
+        hub = directory / "hub.db"
+        TrustedSQLiteLocation.open(str(vault), create=True).close()
+        TrustedSQLiteLocation.open(
+            str(hub), private=True, create=True, trusted_root=str(directory)
+        ).close()
+        try:
+            for loose in (True, True, False, True):
+                os.chmod(directory, 0o1777 if loose else 0o700)
+                os.chmod(vault, 0o666 if loose else 0o600)
+                os.chmod(hub, 0o644 if loose else 0o600)
+                TrustedSQLiteLocation.open(str(vault)).close()
+                with TrustedSQLiteLocation.open(
+                    str(hub), private=True, trusted_root=str(directory)
+                ) as guard:
+                    guard.verify_after_open()
+        finally:
+            os.chmod(directory, 0o700)
+
+        def warnings(text):
+            return sum(
+                r.levelname == "WARNING" and text in r.getMessage()
+                for r in caplog.records
+            )
+
+        assert warnings(f"SQLite directory {directory} ") == 2
+        assert warnings(f"SQLite file {vault} ") == 2
+        assert warnings(f"SQLite credential file {hub} ") == 2
 
 
 class TestAuthServiceOnTheHub:
@@ -1316,11 +1356,11 @@ class TestAuthServiceOnTheHub:
         """A pre-0034 row has no ``token_prefix``. It always authenticates (junk
         tokens before it cannot lock it out), is given its prefix on that use,
         and an unknown token costs at most one bcrypt per legacy row, a
-        matched prefix none."""
+        matched prefix none. Each unknown value differs, since a value that
+        matched nothing is remembered and not checked again."""
         user = auth.ensure_user()
         legacy_value = "legacy00" + "a" * 24
         current_value = "current0" + "b" * 24
-        unknown_value = "unknown0" + "d" * 24
 
         def add_tokens(session):
             for value, prefix in (
@@ -1351,9 +1391,9 @@ class TestAuthServiceOnTheHub:
             "verify",
             lambda value, hashed: verified.append(hashed) or real_verify(value, hashed),
         )
-        for _ in range(3):
+        for attempt in range(3):
             verified.clear()
-            assert auth.token_from_value(unknown_value) is None
+            assert auth.token_from_value(f"unknown{attempt}" + "d" * 24) is None
             assert len(verified) == 2, "an unknown token checked a legacy row twice"
         assert auth.token_from_value(legacy_value) is not None, (
             "unknown tokens just before it locked a real legacy token out"

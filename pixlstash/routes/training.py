@@ -43,7 +43,7 @@ from pixlstash.db_models.tag import description_caption_content
 from pixlstash.hub import dataset_snapshots, training_runs
 from pixlstash.hub.db import now_iso
 from pixlstash.pixl_logging import get_logger
-from pixlstash.resources.arbiter import arbiter
+from pixlstash.resources.arbiter import Lease, LeaseState, arbiter
 from pixlstash.resources.comfyui_tenant import probe as comfyui_probe
 from pixlstash.resources.ledger import ledger
 from pixlstash.resources.ledger import ram as read_ram
@@ -60,13 +60,13 @@ from pixlstash.services.picture_set_tree import owning_character_id
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.training_service import handle_for_run
 from pixlstash.training import (
-    ai_toolkit_install,
     dataset_picker,
     live_view,
     measurements,
     preset_updates,
     presets,
     preview_likeness,
+    registry,
     sample_prompts,
 )
 from pixlstash.training.config_render import (
@@ -74,12 +74,13 @@ from pixlstash.training.config_render import (
     TunableOverrideError,
     normalise_trigger_word,
 )
-from pixlstash.training.local_ai_toolkit import LocalAiToolkit
-from pixlstash.utils.aitoolkit_run import read_output_root, read_run
+from pixlstash.training_plugins.ai_toolkit import install as ai_toolkit_install
+from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
+from pixlstash.utils.training_run_folder import read_output_root, read_run
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.known_base_models import training_base_tile
 from pixlstash.utils.path_utils import path_is_within, resolve_path_within
-from pixlstash.utils.service.export_utils import ExportUtils
+from pixlstash.utils.service.export_utils import ExportUtils, safe_archive_stem
 from pixlstash.utils.service.user_settings_utils import (
     apply_user_config_patch,
     validate_ai_toolkit_settings,
@@ -141,6 +142,26 @@ def _parse_json_field(raw: str | None, field_name: str, job_uuid: str | None = N
         return None
 
 
+def _stored_loss_curve(raw: str | None, job_uuid: str) -> list | None:
+    """A run's stored loss curve, a point whose loss is not finite flagged.
+
+    A stored curve can hold a diverged step's ``Infinity``, which the response
+    would carry as a bare null and a chart draw as 0. Such a point is answered
+    as the loss reader writes one: no loss, and ``non_finite`` set.
+    """
+    curve = _parse_json_field(raw, "loss_curve", job_uuid)
+    if not isinstance(curve, list):
+        return None
+    return [
+        {**point, "loss": None, "non_finite": True}
+        if isinstance(point, dict)
+        and isinstance(point.get("loss"), float)
+        and not math.isfinite(point["loss"])
+        else point
+        for point in curve
+    ]
+
+
 # An absolute host path, as it appears inside a string: a ``file://`` URI, or a
 # POSIX or Windows path. A path runs to the end of the line, a quote, a ``<>|``
 # or a closing bracket, so a name with spaces (``/Users/Alice Smith/...``) is
@@ -199,10 +220,17 @@ def _redact_job(payload: dict) -> dict:
 
 
 def _latest_loss(loss_curve) -> float | None:
-    """Return the loss value of the last point in a loss curve, if any."""
-    if not isinstance(loss_curve, list) or not loss_curve:
+    """Return the loss of the last point in a loss curve that is not flagged non-finite."""
+    if not isinstance(loss_curve, list):
         return None
-    last = loss_curve[-1]
+    last = next(
+        (
+            p
+            for p in reversed(loss_curve)
+            if not (isinstance(p, dict) and p.get("non_finite"))
+        ),
+        None,
+    )
     if isinstance(last, dict) and "loss" in last:
         try:
             return float(last["loss"])
@@ -243,7 +271,7 @@ def _paging(job_id: int, memory: dict) -> bool:
     return tight and last is not None and moved - last > _PAGING_BYTES
 
 
-def _telemetry(job: dict, lease: dict | None, resolution: dict) -> dict:
+def _telemetry(job: dict, lease: Lease | None, resolution: dict) -> dict:
     """The GPU and RAM figures of a run that is waiting or training.
 
     The card and the machine's RAM are measured as a whole; the run's own share
@@ -260,7 +288,7 @@ def _telemetry(job: dict, lease: dict | None, resolution: dict) -> dict:
             else []
         )
         pids = {process.pid for process in tree}
-        device_uuid = (lease or {}).get("device") or ledger().pixlstash_device()
+        device_uuid = (lease.device if lease else None) or ledger().pixlstash_device()
         reading = ledger().device(device_uuid)
         if reading is not None and reading.measurable:
             gpu.update(total_mb=reading.total_mb, used_mb=reading.used_mb)
@@ -704,7 +732,10 @@ def create_router(server) -> APIRouter:
         )
         loss_curve: Optional[list] = Field(
             default=None,
-            description="Parsed list of {step, loss} points, if recorded.",
+            description=(
+                "Parsed list of {step, loss} points, if recorded. A step whose "
+                "loss is not finite has loss null and non_finite true."
+            ),
         )
         rendered_config: Optional[dict] = Field(
             default=None,
@@ -796,7 +827,11 @@ def create_router(server) -> APIRouter:
         )
         latest_loss: Optional[float] = Field(
             default=None,
-            description="Loss value of the most recent loss-curve point, if any.",
+            description="Loss value of the most recent loss-curve point whose loss is finite, if any.",
+        )
+        latest_step_non_finite: bool = Field(
+            False,
+            description="Whether the most recent loss-curve point's loss was not finite.",
         )
         progress: float = Field(
             0.0,
@@ -1405,12 +1440,22 @@ def create_router(server) -> APIRouter:
 
     # ── Serialisation helpers ─────────────────────────────────────────────
 
-    def _checkout_version(repo_path: str | None) -> str | None:
-        return ai_toolkit_install.read_version(repo_path) if repo_path else None
+    def _refusal(preset: dict, configs: dict | None = None) -> str | None:
+        """Why *preset*'s trainer cannot train it as set up; None: it can.
 
-    def _preset_items(repo_path: str | None) -> list[dict]:
-        architectures = presets.checkout_architectures(repo_path)
-        version = _checkout_version(repo_path)
+        *configs* maps a trainer's name to the settings to check with instead
+        of the owner's saved ones.
+        """
+        try:
+            trainer = registry.get(registry.name_of(preset))
+        except registry.TrainerNotInstalled as exc:
+            return f"{preset['label']} cannot be trained here: its {exc}."
+        cfg = (configs or {}).get(trainer.name)
+        if cfg is None:
+            cfg = server.vault.training_config(trainer.name)
+        return trainer.offer_refusal(preset, cfg)
+
+    def _preset_items(configs: dict | None = None) -> list[dict]:
         return [
             {
                 "id": preset["id"],
@@ -1418,7 +1463,7 @@ def create_router(server) -> APIRouter:
                 "label": preset["label"],
                 "base_model": preset["locked"]["model.name_or_path"],
                 "requires_arch": preset["requires_arch"],
-                "offered": presets.offered(preset, architectures, version),
+                "offered": _refusal(preset, configs) is None,
                 "clips": presets.trains_clips(preset),
                 "captions": presets.caption_mode(preset),
             }
@@ -1446,17 +1491,21 @@ def create_router(server) -> APIRouter:
         return models
 
     def _checking_uuids() -> set[str]:
-        """The runs whose granted lease the worker shows as checking (#2120)."""
+        """The runs whose granted lease the worker shows as checking (#2120).
+
+        The leases themselves, not the snapshot: that reads every tenant
+        first, and a hung ComfyUI held the job list for its timeout.
+        """
         try:
-            leases = arbiter().snapshot()["leases"]
+            leases = arbiter().leases()
         except Exception as exc:
             logger.warning("Could not read the leases for the job list: %s", exc)
             return set()
         return {
-            row.get("job_id")
-            for row in leases
-            if row.get("state") == "granted"
-            and (row.get("progress") or {}).get("shown_as") == "checking"
+            lease.job_id
+            for lease in leases
+            if lease.state is LeaseState.GRANTED
+            and (lease.progress or {}).get("shown_as") == "checking"
         }
 
     def _summary_phase(job: dict, checking: set[str]) -> str | None:
@@ -1508,7 +1557,12 @@ def create_router(server) -> APIRouter:
         """
         if not job["training_folder"]:
             return None
-        handle = handle_for_run(_training_root(), job)
+        try:
+            handle = handle_for_run(_training_root(), job)
+        except registry.TrainerNotInstalled as exc:
+            # One such row must not take the whole runs list down with it.
+            logger.warning("Run %s has no folder to name: %s", job["uuid"], exc)
+            return None
         if handle.training_folder != job["training_folder"]:
             return None
         return os.path.basename(handle.save_root)
@@ -1544,13 +1598,19 @@ def create_router(server) -> APIRouter:
 
         On the shelf, the run's own models decide: a stepped model is its step
         and the bare final the run's last step, and the cover is the stack's
-        position 0. Before that, a stepped checkpoint still on disk can be
-        chosen (the trainer prunes old ones), and so can the last step, which
-        is the final file once it is written.
+        position 0. When the run's models are at position 0 in two stacks, the
+        step the owner chose last is the cover, and otherwise the newer. Before
+        that, a stepped checkpoint still on disk can be chosen (the trainer
+        prunes old ones), and so can the last step, which is the final file
+        once it is written.
         """
         total = job["total_steps"]
+        chosen = job.get("cover_step")
+        # Newest first: a final already on the shelf keeps the stack it was in,
+        # so the run's models can cover two stacks, and its own is the newer.
         models = server.vault.hub.fetchall(
-            "SELECT training_step, stack_position FROM model WHERE training_run_id = ?",
+            "SELECT training_step, stack_position FROM model WHERE training_run_id = ? "
+            "ORDER BY id DESC",
             (job["id"],),
         )
         if models:
@@ -1558,14 +1618,13 @@ def create_router(server) -> APIRouter:
                 row["training_step"] if row["training_step"] is not None else total
                 for row in models
             ]
-            cover = next(
-                (
-                    step
-                    for row, step in zip(models, steps)
-                    if row["stack_position"] == 0
-                ),
-                None,
-            )
+            covers = [
+                step for row, step in zip(models, steps) if row["stack_position"] == 0
+            ]
+            if chosen is not None and chosen in covers:
+                cover = chosen
+            else:
+                cover = covers[0] if covers else None
             return {
                 "imported": True,
                 "coverable": sorted({step for step in steps if step is not None}),
@@ -1579,7 +1638,6 @@ def create_router(server) -> APIRouter:
         alive = job["status"] in ("queued", "running", "stopping", "completed")
         if total and (has_final or alive):
             stepped.add(total)
-        chosen = job.get("cover_step")
         return {
             "imported": False,
             "coverable": sorted(stepped),
@@ -1588,9 +1646,22 @@ def create_router(server) -> APIRouter:
             else (total if has_final else None),
         }
 
+    def _trainer_of(job: dict):
+        """The run's training plugin; a 409 naming it when it is not installed."""
+        try:
+            return registry.for_run(job)
+        except registry.TrainerNotInstalled as exc:
+            raise HTTPException(
+                status_code=409, detail=f"{job['name']} cannot be shown: its {exc}."
+            ) from exc
+
     def _run_dir(job: dict):
-        """The run's paths, and its folder as read from disk (None before it exists)."""
-        handle = handle_for_run(_training_root(), job)
+        """The run's paths, and its folder as read from disk (None before it exists).
+
+        Raises:
+            HTTPException: 409 when the run's training plugin is not installed.
+        """
+        handle = handle_for_run(_training_root(), job, _trainer_of(job))
         on_disk = None
         if os.path.isdir(handle.save_root):
             try:
@@ -1640,25 +1711,26 @@ def create_router(server) -> APIRouter:
             _parse_json_field(job["resolved_profile"], "resolved_profile", job["uuid"])
             or {}
         )
-        settings = live_view.sample_settings(config)
+        trainer = _trainer_of(job)
+        settings = trainer.sample_settings(config)
         handle, on_disk = _run_dir(job)
         samples = on_disk.samples if on_disk is not None else []
         live = job["status"] in ("queued", "running", "stopping")
-        info = (
-            live_view.read_trainer_info(handle.sqlite_db_path, job["uuid"])
-            if live and os.path.exists(handle.sqlite_db_path)
-            else ""
-        )
+        info = trainer.status_line(handle) if live else ""
         step = int(job["step"] or 0)
         total = job["total_steps"]
-        phase = live_view.phase_of(job["status"], info, step, job["completed_at"])
+        phase = live_view.phase_of(
+            job["status"], info, step, job["completed_at"], trainer.running_phase
+        )
         lease = None
         try:
+            # The lease itself, not the snapshot: that reads every tenant
+            # first, and a hung ComfyUI held the live view for its timeout.
             lease = next(
                 (
-                    row
-                    for row in arbiter().snapshot()["leases"]
-                    if row.get("job_id") == job["uuid"]
+                    candidate
+                    for candidate in arbiter().leases()
+                    if candidate.job_id == job["uuid"]
                 ),
                 None,
             )
@@ -1667,29 +1739,29 @@ def create_router(server) -> APIRouter:
         # The worker's phase telemetry names what the trainer's own info line
         # cannot: a probe ("checking", while the row is still queued) and the
         # previews drawn after training (while it is completed, not imported).
-        shown = ((lease or {}).get("progress") or {}).get("shown_as")
+        shown = ((lease.progress if lease is not None else None) or {}).get("shown_as")
         if (
             lease is not None
-            and lease.get("state") == "granted"
+            and lease.state is LeaseState.GRANTED
             and shown in ("checking", "previews")
             and job["status"] in ("queued", "completed")
             and not job["completed_at"]
         ):
             phase = shown
-        previews = live_view.preview_progress(info) if phase == "previews" else None
+        previews = trainer.preview_progress(info) if phase == "previews" else None
         # A model the trainer has not loaded before is fetched while it loads,
         # by the probe while checking or by the run itself.
         downloading = False
         if phase in ("checking", "loading"):
             log_path = handle.log_path
             if phase == "checking":
-                log_path = LocalAiToolkit.handle_for(
+                log_path = trainer.handle_for(
                     os.path.join(handle.work_dir, "probe"),
                     job["uuid"],
                     job["name"],
                     job.get("pid"),
                 ).log_path
-            downloading = live_view.downloading(log_path)
+            downloading = trainer.downloading(log_path)
         deferred = bool(resolution.get("previews_deferred"))
 
         columns = live_view.checkpoint_columns(
@@ -1750,8 +1822,8 @@ def create_router(server) -> APIRouter:
             folder_id = folder["id"] if folder is not None else None
 
         waiting = None
-        if lease is not None and lease.get("state") == "waiting":
-            reason = lease.get("waiting_reason") or {}
+        if lease is not None and lease.state is LeaseState.WAITING:
+            reason = lease.waiting_reason or {}
             waiting = {
                 "code": reason.get("code"),
                 "text": reason.get("text"),
@@ -1759,11 +1831,7 @@ def create_router(server) -> APIRouter:
                 "comfyui": reason.get("comfyui_closing"),
             }
 
-        step_times = (
-            live_view.read_step_times(handle.loss_db_path)
-            if os.path.exists(handle.loss_db_path)
-            else []
-        )
+        step_times = trainer.step_times(handle)
         pace = live_view.speed(step_times, total)
         if not live:
             pace["remaining_low_s"] = pace["remaining_high_s"] = None
@@ -1803,10 +1871,7 @@ def create_router(server) -> APIRouter:
                 else None
             ),
             **_cover_state(job, on_disk),
-            "loss_curve": _parse_json_field(
-                job["loss_curve"], "loss_curve", job["uuid"]
-            )
-            or [],
+            "loss_curve": _stored_loss_curve(job["loss_curve"], job["uuid"]) or [],
             "dataset_picture_ids": _parse_json_field(
                 job["dataset_picture_ids"], "dataset_picture_ids", job["uuid"]
             )
@@ -1879,23 +1944,32 @@ def create_router(server) -> APIRouter:
             )
         return set_id, owner
 
-    # repo path -> (read at, commit): /resolve runs on every change in the Train
-    # dialog, and must not start a git process each time.
-    commits: dict[str, tuple[float, str | None]] = {}
+    # (trainer, its settings) -> (read at, version stamp): /resolve runs on
+    # every change in the Train dialog, and must not start a git process each
+    # time.
+    commits: dict[tuple[str, str], tuple[float, str | None]] = {}
 
-    def _commit(repo_path: str) -> str | None:
-        read_at, commit = commits.get(repo_path, (None, None))
+    def _commit(preset: dict) -> str | None:
+        trainer = registry.get(registry.name_of(preset))
+        cfg = server.vault.training_config(trainer.name)
+        key = (trainer.name, json.dumps(cfg, sort_keys=True, default=str))
+        read_at, commit = commits.get(key, (None, None))
         if read_at is None or time.monotonic() - read_at > _COMMIT_TTL_S:
-            commit = ai_toolkit_install.read_commit(repo_path)
-            commits[repo_path] = (time.monotonic(), commit)
+            commit = trainer.version_stamp(cfg)
+            commits[key] = (time.monotonic(), commit)
         return commit
 
-    def _measured(repo_path: str | None) -> dict:
-        """The checkout's commit and the card's name, which measurements are
-        tied to (§25.20)."""
+    def _measured(preset: dict) -> dict:
+        """The trainer's version stamp (ai-toolkit: the checkout's commit) and
+        the card's name, which measurements are tied to (§25.20)."""
         reading = ledger().device(ledger().pixlstash_device())
+        try:
+            commit = _commit(preset)
+        except registry.TrainerNotInstalled as exc:
+            logger.info("No version stamp for %s: %s", preset["id"], exc)
+            commit = None
         return {
-            "commit": _commit(repo_path) if repo_path else None,
+            "commit": commit,
             "device": reading.name if reading is not None else None,
         }
 
@@ -1950,21 +2024,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=404, detail=f"No training recipe '{payload.preset}'."
             )
-        user = server.auth.get_user()
-        repo_path = user.ai_toolkit_repo_path if user is not None else None
-        if not repo_path:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "AI-toolkit is not set up. Connect it in Settings › "
-                    "AI-toolkit before training."
-                ),
-            )
-        refusal = presets.not_offered_because(
-            preset,
-            presets.checkout_architectures(repo_path),
-            _checkout_version(repo_path),
-        )
+        refusal = _refusal(preset)
         if refusal:
             raise HTTPException(status_code=422, detail=refusal)
         if presets.trains_clips(preset):
@@ -2028,7 +2088,7 @@ def create_router(server) -> APIRouter:
                 pins=pins,
                 prompts=prompts,
                 preservation=sample_prompts.preservation(written),
-                lookup=_lookup(preset, _measured(repo_path)),
+                lookup=_lookup(preset, _measured(preset)),
             )
         except presets.NoProfileFits as exc:
             raise HTTPException(
@@ -2129,9 +2189,7 @@ def create_router(server) -> APIRouter:
                 "trigger_word": job["trigger_word"],
                 "step": job["step"],
                 "total_steps": job["total_steps"],
-                "loss_curve": _parse_json_field(
-                    job["loss_curve"], "loss_curve", job["uuid"]
-                ),
+                "loss_curve": _stored_loss_curve(job["loss_curve"], job["uuid"]),
                 "rendered_config": _parse_json_field(
                     job["rendered_config"], "rendered_config", job["uuid"]
                 ),
@@ -2175,7 +2233,8 @@ def create_router(server) -> APIRouter:
         job = training_runs.get_run(hub, library_uuid, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Training job not found")
-        loss_curve = _parse_json_field(job["loss_curve"], "loss_curve", job["uuid"])
+        loss_curve = _stored_loss_curve(job["loss_curve"], job["uuid"])
+        last_point = loss_curve[-1] if loss_curve else None
         total = job["total_steps"] or 0
         # A trainer can report a step past its planned total; the fraction stops at 1.
         progress = min(job["step"] / total, 1.0) if total > 0 else 0.0
@@ -2187,6 +2246,8 @@ def create_router(server) -> APIRouter:
                 "step": job["step"],
                 "total_steps": job["total_steps"],
                 "latest_loss": _latest_loss(loss_curve),
+                "latest_step_non_finite": isinstance(last_point, dict)
+                and bool(last_point.get("non_finite")),
                 "progress": progress,
                 "info": job["report"] or job["error"],
             }
@@ -2295,17 +2356,26 @@ def create_router(server) -> APIRouter:
         config = _parse_json_field(
             job["rendered_config"], "rendered_config", job["uuid"]
         )
+        if options["reason"] and not options["steps"]:
+            try:
+                registry.for_run(job)
+            except registry.TrainerNotInstalled:
+                # The service's reason names the missing plugin; nothing to read.
+                return {
+                    **options,
+                    "status": job["status"],
+                    "total_steps": job["total_steps"],
+                    "save_every": None,
+                    "seconds_per_step": None,
+                }
         handle, _ = _run_dir(job)
-        step_times = (
-            live_view.read_step_times(handle.loss_db_path)
-            if os.path.exists(handle.loss_db_path)
-            else []
-        )
+        trainer = _trainer_of(job)
+        step_times = trainer.step_times(handle)
         return {
             **options,
             "status": job["status"],
             "total_steps": job["total_steps"],
-            "save_every": live_view.sample_settings(config)["save_every"],
+            "save_every": trainer.sample_settings(config)["save_every"],
             "seconds_per_step": live_view.speed(step_times, None)["seconds_per_step"],
         }
 
@@ -2425,16 +2495,19 @@ def create_router(server) -> APIRouter:
             with zipfile.ZipFile(zip_path, "w") as archive:
                 for item in snapshot["items"]:
                     name = item["file_name"]
+                    # The hub row may come from a restored backup, so the name
+                    # is reduced to one component before it names a member.
+                    member = safe_archive_stem(name, "item")
                     source = os.path.join(dataset_dir, name)
                     included = (
                         bool(dataset_dir)
-                        and os.path.basename(name) == name
+                        and member == name
                         and _sha256_of(source) == item["sha256"]
                     )
                     if included:
-                        archive.write(source, arcname=name)
+                        archive.write(source, arcname=member)
                     if item["caption"] is not None:
-                        stem = os.path.splitext(name)[0]
+                        stem = os.path.splitext(member)[0]
                         archive.writestr(f"{stem}.txt", f"{item['caption']}\n")
                     listed.append({**item, "image_included": included})
                 archive.writestr(
@@ -2730,7 +2803,9 @@ def create_router(server) -> APIRouter:
             check_lock.release()
         result["python"] = python
         result.update(_ai_toolkit_folders(payload.repo_path))
-        result["presets"] = _preset_items(payload.repo_path)
+        result["presets"] = _preset_items(
+            {AiToolkitPlugin.name: {"repo_path": payload.repo_path, "python": python}}
+        )
         return result
 
     @router.get(
@@ -2887,8 +2962,7 @@ def create_router(server) -> APIRouter:
     )
     def list_training_presets(request: Request):
         _ensure_secure(request)
-        user = server.auth.get_user()
-        return _preset_items(user.ai_toolkit_repo_path if user is not None else None)
+        return _preset_items()
 
     @router.post(
         "/training/presets/check",
@@ -3036,6 +3110,7 @@ def create_router(server) -> APIRouter:
                 Picture.width,
                 Picture.height,
                 Picture.orientation,
+                Picture.format,
                 Picture.file_path,
                 Picture.stack_id,
                 Picture.description,
@@ -3087,6 +3162,7 @@ def create_router(server) -> APIRouter:
             w,
             h,
             orientation,
+            image_format,
             path,
             stack,
             description,
@@ -3096,7 +3172,7 @@ def create_router(server) -> APIRouter:
                 {
                     "score": score,
                     "smart": smart,
-                    "size": (w, h, orientation),
+                    "size": (w, h, orientation, image_format),
                     "path": path,
                     "stack": stack,
                     "description": description_caption_content(description),
@@ -3364,25 +3440,17 @@ def create_router(server) -> APIRouter:
             "prompts": prompts,
             "preservation": sample_prompts.preservation(written),
         }
-        user = server.auth.get_user()
-        repo_path = user.ai_toolkit_repo_path if user is not None else None
-        architectures = presets.checkout_architectures(repo_path)
-        version = _checkout_version(repo_path)
-        context = _measured(repo_path)
-        offers = {
-            p["id"]: presets.offered(p, architectures, version)
-            for p in presets.list_presets()
-        }
+        offers = {p["id"]: _refusal(p) is None for p in presets.list_presets()}
         out["presets"] = [
             {
                 "id": p["id"],
                 "label": p["label"],
                 "offered": offers[p["id"]],
-                "verdict": _verdict(p, offers[p["id"]], context, **choices),
+                "verdict": _verdict(p, offers[p["id"]], _measured(p), **choices),
             }
             for p in presets.list_presets()
         ]
-        choices["lookup"] = _lookup(preset, context)
+        choices["lookup"] = _lookup(preset, _measured(preset))
         keys = set()
 
         def closest(exc, pins=None):

@@ -41,10 +41,17 @@ vi.mock("../api/characters", async (importOriginal) => ({
   listCharacters,
 }));
 
+const { listTags } = vi.hoisted(() => ({ listTags: vi.fn() }));
+vi.mock("../api/tags", async (importOriginal) => ({
+  ...(await importOriginal()),
+  listTags,
+}));
+
 import { notifySessionReset } from "../utils/apiClient";
 import { useLockedSetsStore } from "./useLockedSetsStore";
 import { useEntityNamesStore } from "./useEntityNamesStore";
 import { useEntityListsStore } from "./useEntityListsStore";
+import { useFilterListsStore } from "./useFilterListsStore";
 import { useImportArrivalsStore } from "./useImportArrivalsStore";
 import { useProjectStore } from "./useProjectStore";
 import { useSelectionStore } from "./useSelectionStore";
@@ -56,6 +63,8 @@ import { useReviewSessionsStore } from "./useReviewSessionsStore";
 import { useOperationStore } from "./useOperationStore";
 import { useLibrariesStore } from "./useLibrariesStore";
 import { useModelShelfStore } from "./useModelShelfStore";
+import { useStudioStore } from "./useStudioStore";
+import { useGuideStore } from "./useGuideStore";
 import { useModelFoldersStore } from "./useModelFoldersStore";
 import { useFolderMappingStore } from "./useFolderMappingStore";
 import { useModelMovesStore } from "./useModelMovesStore";
@@ -64,6 +73,7 @@ import { useImportFoldersStore } from "./useImportFoldersStore";
 import { useInboxStore } from "./useInboxStore";
 import { useWorkflowsStore } from "./useWorkflowsStore";
 import { useWorkflowTemplatesStore } from "./useWorkflowTemplatesStore";
+import { useWorkflowOperationsStore } from "./useWorkflowOperationsStore";
 import { useRunDialogStore } from "./useRunDialogStore";
 import { useFilterStore } from "./useFilterStore";
 import { useFavouritesStore } from "./useFavouritesStore";
@@ -71,12 +81,58 @@ import { useUpscaleStore } from "./useUpscaleStore";
 import { useNewBatchStore } from "./useNewBatchStore";
 import { useTagClipboardStore } from "./useTagClipboardStore";
 import { useTagGroupsStore } from "./useTagGroupsStore";
+import { useLocationDrawStore } from "./useLocationDrawStore";
+import { useSheetDrawsStore } from "./useSheetDrawsStore";
 
 /**
  * The matrix. One row per store that holds server-sourced data: how to fill it
  * with a previous credential's rows, and what "dropped" means for it.
  */
 const STORES = [
+  {
+    // Sheet draws closed mid-way (#2819): their runs and sheets are the
+    // library's, and a person's id means another person in another one.
+    name: "useSheetDrawsStore",
+    use: useSheetDrawsStore,
+    seed: (s) => {
+      s.keep("5", { name: "Mira", kind: "character", snapshot: { phase: "drawing", runs: [] } });
+    },
+    isEmpty: (s) => s.saved.size === 0,
+  },
+  {
+    // The location draw under way (#2819): it names a location of the
+    // library, and its pictures and runs are that library's.
+    name: "useLocationDrawStore",
+    use: useLocationDrawStore,
+    seed: (s) => {
+      s.job = { locationId: 30, name: "The pub", status: "Filming", fraction: 0.5 };
+      s.dialogOpen = true;
+      s.dialogLocation = { id: 30 };
+    },
+    isEmpty: (s) => s.job === null && !s.dialogOpen && s.dialogLocation === null,
+  },
+  {
+    // What the library holds, read for the Guide's greying (#2825): another
+    // library's answer would grey (or light) the wrong concepts.
+    name: "useGuideStore",
+    use: useGuideStore,
+    seed: (s) => {
+      s.met = { picture: true, person: false };
+      s.readAt = 1;
+    },
+    isEmpty: (s) => Object.keys(s.met).length === 0 && s.readAt === 0,
+  },
+  {
+    // The owner's scenes, cast, outfits, locations and props (#2819): every
+    // /studio route is owner-only, so a session change must not keep them.
+    name: "useStudioStore",
+    use: useStudioStore,
+    seed: (s) => {
+      s.overview = { scenes: [{ id: 1 }], cast: [], outfits: [], locations: [], props: [] };
+      s.loaded = true;
+    },
+    isEmpty: (s) => s.overview.scenes.length === 0 && !s.loaded,
+  },
   {
     // The model rows are hub-side facts about this machine, but each one
     // carries the characters and sets in the ACTIVE LIBRARY that use it, so
@@ -179,6 +235,25 @@ const STORES = [
       !s.loaded &&
       s.comfyuiUrl === "" &&
       s.selectedKeys.length === 0,
+  },
+  {
+    // Which workflows each operation's menu lists: owner-only hub rows, so
+    // none of it survives a credential change.
+    name: "useWorkflowOperationsStore",
+    use: useWorkflowOperationsStore,
+    seed: (s) => {
+      s.choices = {
+        ...s.choices,
+        inpaint: { listed: ["manual:a"], off: [], default_id: "manual:a" },
+      };
+      s.loaded = true;
+      s.shown = "inpaint";
+    },
+    isEmpty: (s) =>
+      s.choices.inpaint.listed.length === 0 &&
+      s.choices.inpaint.default_id === null &&
+      !s.loaded &&
+      s.shown === null,
   },
   {
     // Filter form state otherwise, but it also carries the owner's ComfyUI
@@ -302,6 +377,23 @@ const STORES = [
       s.characters.length === 0 &&
       s.pictureSets.length === 0 &&
       s.projects.length === 0,
+  },
+  {
+    // What the search field and the tag rail pick from: GET /tags and the
+    // ComfyUI model and LoRA lists answer within the credential's scope, with
+    // a picture count per tag. The anomaly tags are the user's own.
+    name: "useFilterListsStore",
+    use: useFilterListsStore,
+    seed: (s) => {
+      s.lists = {
+        tags: [{ tag: "red hood", count: 3 }],
+        models: [{ value: "a.safetensors", name: null }],
+        loras: [{ value: "b.safetensors", name: null }],
+        workflows: [{ id: 1, name: "Portrait" }],
+        anomalies: ["watermark"],
+      };
+    },
+    isEmpty: (s) => Object.values(s.lists).every((rows) => rows.length === 0),
   },
   {
     name: "useProjectStore",
@@ -532,6 +624,18 @@ describe("the caches repopulate for the next credential", () => {
     expect(store.isLocked(11)).toBe(false);
   });
 
+  it("useFilterListsStore reads the tags again within the 30 s", async () => {
+    const store = useFilterListsStore();
+    listTags.mockResolvedValue([{ tag: "red hood", count: 3 }]);
+    await store.load("tags");
+
+    notifySessionReset("test");
+    listTags.mockResolvedValue([{ tag: "blue sky", count: 1 }]);
+    await store.load("tags");
+
+    expect(store.lists.tags).toEqual([{ tag: "blue sky", count: 1 }]);
+  });
+
   it("useEntityNamesStore resolves names again after the reset", () => {
     const store = useEntityNamesStore();
     store.mergeCharacterNames([{ id: 1, name: "Ada" }]);
@@ -581,6 +685,40 @@ describe("a response in flight across the reset is discarded", () => {
 
     expect(store.characters).toEqual([]);
   });
+
+  it("useFilterListsStore drops a tag read that started before the change", async () => {
+    const store = useFilterListsStore();
+    let release;
+    listTags.mockReturnValue(
+      new Promise((resolve) => {
+        release = () => resolve([{ tag: "red hood", count: 3 }]);
+      }),
+    );
+
+    const pending = store.load("tags");
+    notifySessionReset("test");
+    release();
+    await pending;
+
+    expect(store.lists.tags).toEqual([]);
+  });
+
+  it("useFilterListsStore keeps the read that started after the change", async () => {
+    const store = useFilterListsStore();
+    const answers = [];
+    const answerLater = () => new Promise((resolve) => answers.push(resolve));
+    listTags.mockImplementationOnce(answerLater).mockImplementationOnce(answerLater);
+
+    const before = store.load("tags");
+    notifySessionReset("test");
+    const after = store.load("tags");
+    answers[0]([{ tag: "red hood", count: 3 }]);
+    await before;
+    answers[1]([{ tag: "blue sky", count: 1 }]);
+    await after;
+
+    expect(store.lists.tags).toEqual([{ tag: "blue sky", count: 1 }]);
+  });
 });
 
 // Arithmetic completeness, not judgement (CLAUDE.md). The matrix above is only
@@ -597,6 +735,8 @@ describe("the store matrix is complete", () => {
     "useExportStore.js": "export dialog form state",
     "useGenStackPrefsStore.js": "localStorage view preference",
     "useGridStore.js": "grid layout and display toggles",
+    "useLightboxWindowStore.js":
+      "whether the Lightbox is detached, and the picture id it shows",
     "useNoticeStore.js": "transient toast queue",
     "useScrapheapRetentionStore.js":
       "server-level policy from server-config.json, identical for every " +
@@ -610,9 +750,6 @@ describe("the store matrix is complete", () => {
       "the owner's own preferences, re-hydrated from /config on login; " +
       "clearing them mid-transition would flash the theme (see the issue)",
     "useViewStore.js": "which view is open",
-    "useWhatsChangedStore.js":
-      "the owner's own What's changed progress, re-hydrated from /config; " +
-      "every surface is hidden in a read-only session",
     "useWsStore.js": "the per-tab client id and socket status",
   };
 

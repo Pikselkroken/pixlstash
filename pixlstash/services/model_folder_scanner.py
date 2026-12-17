@@ -37,7 +37,7 @@ to a subdirectory inside one we can - a NAS mounted under a registered folder
 must not read as a deletion the moment it drops.
 
 ``kind = 'source'`` folders are skipped entirely. They are ai-toolkit output
-roots, scanned for importable *runs* by :mod:`pixlstash.utils.aitoolkit_run` and
+roots, scanned for importable *runs* by :mod:`pixlstash.utils.training_run_folder` and
 never catalogued in place - the same distinction the product already makes
 between a reference folder and an import folder. ``kind = 'downloads'`` is
 skipped for the same reason: its models are moved out by
@@ -49,6 +49,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -67,6 +68,11 @@ from pixlstash.utils.adapter_header import (
 )
 from pixlstash.utils.known_base_models import SOURCE_RANK, identify, rank
 from pixlstash.utils.model_utils import quant_from_filename
+from pixlstash.utils.path_utils import (
+    open_unchanged,
+    path_is_within,
+    require_regular_file,
+)
 
 logger = get_logger(__name__)
 
@@ -129,6 +135,27 @@ TAKEN_FROM_KINDS = (SOURCE_FOLDER_KIND, DOWNLOADS_FOLDER_KIND)
 PROVENANCE_EXTERNAL = "external"
 
 _HASH_CHUNK_BYTES = 1024 * 1024
+
+# Where a file reached through a link is not read: system secrets, and files
+# whose reads hang or never end. Not validate_reference_folder_path's list:
+# models are often linked from /usr/local, /snap or C:\Program Files.
+_LINK_BLOCKLIST = (
+    "/proc",
+    "/sys",
+    "/dev",
+    "/etc",
+    "/boot",
+    "/private/etc",
+    "/System",
+    "C:\\Windows",
+)
+# Runtime state and secrets, blocked for links apart from the user mounts in it:
+# udisks drives under ``media``, and GVFS shares and Flatpak's document portal
+# under ``user/<uid>``.
+_RUN_DIR = "/run"
+_USER_MOUNT_UNDER_RUN = re.compile(r"(media|user/\d+/(gvfs|doc))(/|$)")
+# (link, target) pairs already warned about, so a rescan does not repeat it.
+_LOGGED_LINK_SKIPS: set[tuple[str, str]] = set()
 
 # Above this, a file is hashed later by MissingCheckpointHashFinder instead of
 # during the scan.
@@ -247,15 +274,20 @@ class _KnownFile(NamedTuple):
     has_header_facts: bool = True
 
 
-def sha256_file(path: str) -> str:
+def sha256_file(path: str, size: int, mtime_ns: int) -> str:
     """Return the full-file SHA-256 of *path* as lowercase hex.
 
     Full file, unconditionally: ``model.sha256`` is an interop value (Civitai
     lookup, the public ``{sha256}/file`` path, the ComfyUI node), so a sampled
     digest in that column would break interop silently rather than loudly.
+
+    Read through :func:`open_unchanged`, so the digest is of the file that has
+    the *size* and *mtime_ns* recorded beside it; a changed file raises
+    ``OSError``.
     """
+    require_regular_file(path)
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open_unchanged(path, size, mtime_ns) as handle:
         while chunk := handle.read(_HASH_CHUNK_BYTES):
             digest.update(chunk)
     return digest.hexdigest()
@@ -314,6 +346,13 @@ def _still_arriving(path: str) -> bool:
             logger.info("Cannot stat %s, leaving it for the next scan: %s", path, exc)
             return True
     return not safetensors_complete(path) and describe_adapter(path) is not None
+
+
+def _in_system_directory(target: str) -> bool:
+    """Whether a link's resolved *target* is somewhere a linked model is not read."""
+    if path_is_within(target, _RUN_DIR):
+        return not _USER_MOUNT_UNDER_RUN.match(os.path.relpath(target, _RUN_DIR))
+    return any(path_is_within(target, root) for root in _LINK_BLOCKLIST)
 
 
 def _utcnow() -> str:
@@ -605,12 +644,15 @@ class ModelFolderScanner:
 
         Symlinks are not followed (``os.walk`` default), so a folder that links
         back into itself or into another registered folder cannot make the scan
-        loop or double-count.
+        loop or double-count. A file that is a link is listed, unless its
+        target is in a system directory (``_in_system_directory``); that skip
+        is logged once per link and target in a process.
 
-        A directory that cannot be listed is collected into *blocked* rather
-        than discarded. ``os.walk`` swallows those errors by default, which
-        would make an unplugged mount under a registered folder indistinguishable
-        from a deletion - the one thing this module promises never to do.
+        A directory that cannot be listed, and a link skipped for its target,
+        is collected into *blocked* rather than discarded. ``os.walk`` swallows
+        listing errors by default, which would make an unplugged mount under a
+        registered folder indistinguishable from a deletion - the one thing
+        this module promises never to do.
         """
 
         def on_error(exc: OSError) -> None:
@@ -628,6 +670,22 @@ class ModelFolderScanner:
                 if not name.lower().endswith(SHELF_MODEL_SUFFIXES):
                     continue
                 abs_path = os.path.join(directory, name)
+                target = (
+                    os.path.realpath(abs_path) if os.path.islink(abs_path) else None
+                )
+                if target and _in_system_directory(target):
+                    if (abs_path, target) not in _LOGGED_LINK_SKIPS:
+                        _LOGGED_LINK_SKIPS.add((abs_path, target))
+                        logger.warning(
+                            "Model scan of %s skips %s: its target %s is in a "
+                            "restricted system directory. It stays unreachable "
+                            "rather than being reported missing.",
+                            root,
+                            abs_path,
+                            target,
+                        )
+                    blocked.add(os.path.relpath(abs_path, root))
+                    continue
                 yield abs_path, os.path.relpath(abs_path, root)
 
     def _describe(
@@ -788,7 +846,7 @@ class ModelFolderScanner:
             digest = None
         else:
             try:
-                digest = sha256_file(abs_path)
+                digest = sha256_file(abs_path, size, mtime_ns)
             except OSError as exc:
                 logger.warning(
                     "Model scan could not hash %s (%d bytes): %s. Leaving it "
@@ -867,7 +925,7 @@ class ModelFolderScanner:
             digest = None
         else:
             try:
-                digest = sha256_file(abs_path)
+                digest = sha256_file(abs_path, size, mtime_ns)
             except OSError as exc:
                 logger.warning(
                     "Model scan could not hash %s (%d bytes): %s. Leaving it "
@@ -1164,7 +1222,8 @@ class ModelFolderScanner:
     def _mark_unreachable_subtrees(
         self, folder_id: int, blocked: set[str], scanned_at: str
     ) -> int:
-        """Flip every row under a directory this scan could not list.
+        """Flip every row under a directory this scan could not list, or at a
+        link it skipped.
 
         Stamped with this scan's ``seen_at`` as well, so the missing sweep that
         runs next skips them: they were accounted for, just not read.
@@ -1189,12 +1248,13 @@ class ModelFolderScanner:
                     prefix = relative_dir + os.sep
                     cursor = conn.execute(
                         "UPDATE model_file SET state = ?, seen_at = ? "
-                        "WHERE model_folder_id = ? AND substr(relpath, 1, ?) = ? "
-                        "AND state != ?",
+                        "WHERE model_folder_id = ? AND (relpath = ? "
+                        "OR substr(relpath, 1, ?) = ?) AND state != ?",
                         (
                             STATE_UNREACHABLE,
                             scanned_at,
                             folder_id,
+                            relative_dir,
                             len(prefix),
                             prefix,
                             STATE_REMOVED,

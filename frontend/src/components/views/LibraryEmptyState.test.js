@@ -58,8 +58,9 @@ describe("what it offers", () => {
       "Connect ComfyUI",
     ]);
     expect(buttonLabels(wrapper)).toEqual([
-      "Choose a folder…",
-      "Add files…",
+      "Use existing folder…",
+      "Copy in pictures…",
+      "Copy in folder…",
       "Connect…",
     ]);
   });
@@ -71,7 +72,7 @@ describe("what it offers", () => {
     const variants = optionVariants(mountState());
 
     expect(variants[0]).toBe("primary");
-    expect(variants.slice(1)).toEqual(["secondary", "secondary"]);
+    expect(variants.slice(1)).toEqual(["secondary", "secondary", "secondary"]);
   });
 
   it("never says 'database'", async () => {
@@ -96,7 +97,7 @@ describe("what the buttons do", () => {
     const buttons = wrapper.findAll(".library-empty__option button");
 
     await buttons[0].trigger("click");
-    await buttons[2].trigger("click");
+    await buttons[3].trigger("click");
 
     expect(wrapper.emitted("choose-folder")).toHaveLength(1);
     expect(wrapper.emitted("connect-comfyui")).toHaveLength(1);
@@ -130,6 +131,35 @@ describe("what the buttons do", () => {
     expect(wrapper.emitted("add-files")[0][0]).toEqual(files);
   });
 
+  it("offers a folder with its subfolders, handed up like chosen files", async () => {
+    // A folder input hands up every file under the folder, subfolders included.
+    const wrapper = mountState();
+    const input = wrapper.get("input[webkitdirectory]");
+    const opened = vi
+      .spyOn(input.element, "click")
+      .mockImplementation(() => {});
+    const files = ["holiday/a.png", "holiday/beach/b.jpg"].map((path) =>
+      Object.defineProperty(
+        new File(["x"], path.split("/").pop()),
+        "webkitRelativePath",
+        { value: path },
+      ),
+    );
+
+    await wrapper
+      .findAll(".library-empty__option button")
+      .find((b) => b.text() === "Copy in folder…")
+      .trigger("click");
+    Object.defineProperty(input.element, "files", {
+      value: files,
+      configurable: true,
+    });
+    await input.trigger("change");
+
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("add-files")[0][0]).toEqual(files);
+  });
+
   it("offers the picker everything the importer takes, not just media", async () => {
     // This shipped as `image/*,video/*`, which is narrower than the app: a zip
     // and a caption file are both supported imports, and the picker greyed them
@@ -157,8 +187,9 @@ describe("what the buttons do", () => {
   });
 
   it("offers to import the pictures the library's own folder already holds", async () => {
-    // The state a dismissed import offer leaves: "Choose a folder…" would lead
-    // to "Add a library", which refuses the folder the library already is.
+    // The state a dismissed import offer leaves: "Use existing folder…" would
+    // lead to "Add a library", which refuses the folder the library already
+    // is.
     const wrapper = mountState();
     useFolderMappingStore().setRootPictureCount(12);
     await wrapper.vm.$nextTick();

@@ -499,7 +499,6 @@ def server_overrides(work_images: Path) -> dict:
         # Read only when enable_test_hooks is on: the ComfyUI an owner with no
         # address of their own reaches, instead of 127.0.0.1:8188.
         "e2e_comfyui_url": f"http://127.0.0.1:{COMFYUI_PORT}",
-        "generate_thumbnails_on_startup": False,
         "default_device": "cpu",
         "daily_snapshots": False,
         "log_level": "warning",

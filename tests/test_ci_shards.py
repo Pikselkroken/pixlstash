@@ -67,7 +67,7 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 TESTS_DIR = REPO_ROOT / "tests"
 DURATIONS_PATH = TESTS_DIR / "ci_test_durations.json"
 
-# These workflows can publish packages/images/pages, create release issues or
+# These workflows can publish packages/images/pages, create or edit issues or
 # PRs, attach signed artifacts, mint OIDC tokens, or consume release-signing
 # secrets. Their action and shell boundaries therefore need stronger invariants
 # than an ordinary read-only CI job.
@@ -76,8 +76,10 @@ PRIVILEGED_WORKFLOW_PATHS = tuple(
     for name in (
         "ai-review.yml",
         "certum-signer-image.yml",
+        "dependency-audit.yml",
         "docker-publish.yml",
         "electron.yml",
+        "ffmpeg-mirror.yml",
         "publish-pypi.yml",
         "rebuild-release.yml",
         "record-test-durations.yml",
@@ -215,7 +217,6 @@ DEFERRED_FROM_GATE = frozenset(
         "test_build_desktop_runtime.py",
         "test_default_device_override.py",
         "test_detection_florence.py",
-        "test_detection_model.py",
         "test_docker_windows_host_paths.py",
         "test_face_detection_extreme_aspect_ratio.py",
         "test_face_extraction_speed.py",
@@ -232,14 +233,12 @@ DEFERRED_FROM_GATE = frozenset(
         "test_predicate_filter.py",
         "test_quality_task_shutdown.py",
         "test_reference_folder_listing_count_parity.py",
-        "test_reference_folder_sidecars.py",
-        "test_server_external_listener.py",
         "test_server_simple.py",
+        # Loads the buffalo_l landmark models, as the other InsightFace suites here do.
+        "test_skin_detail_landmarks.py",
         "test_smart_score_invalidation.py",
-        "test_snapshot_compression.py",
         "test_stack_position_invariant.py",
         "test_startup_banner_encoding.py",
-        "test_stats_api.py",
         "test_tag_health_api.py",
         "test_tag_predictions_api.py",
         "test_tag_suggestions_api.py",
@@ -395,11 +394,16 @@ def test_electron_apple_signing_requires_validated_release_tag():
     workflow_data = yaml.safe_load(path.read_text(encoding="utf-8"))
     wheel_job = workflow_data["jobs"]["build-wheel"]
     electron_job = workflow_data["jobs"]["build-electron"]
+    mac_job = workflow_data["jobs"]["build-electron-mac"]
 
-    assert electron_job["needs"] == "build-wheel"
-    assert "environment" not in electron_job, (
-        "Branch/dispatch matrix builds must not enter a signing environment"
-    )
+    for job in (electron_job, mac_job):
+        assert job["needs"] == "build-wheel"
+        assert "environment" not in job, (
+            "Branch/dispatch matrix builds must not enter a signing environment"
+        )
+    # Both jobs run one step list (a YAML anchor), so the checks on
+    # electron_job's steps below hold for the mac job too.
+    assert mac_job["steps"] is electron_job["steps"]
     assert wheel_job["outputs"]["validated_release_tag"] == (
         "${{ steps.release-ref.outputs.validated_release_tag }}"
     )
@@ -470,6 +474,26 @@ def test_electron_apple_signing_requires_validated_release_tag():
     assert secret_steps == [signed], (
         "Apple credentials must exist only in the validated tag-only signing step"
     )
+
+
+def test_windows_desktop_signing_does_not_wait_for_macos():
+    """The ~50 min macOS build must not hold up Windows signing (#2732).
+
+    The mac leg used to sit in build-electron's matrix, and the sign/attach
+    jobs need build-electron, so they started only once macOS had finished.
+    """
+    path = REPO_ROOT / ".github" / "workflows" / "electron.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    legs = {
+        job: [leg["os"] for leg in jobs[job]["strategy"]["matrix"]["include"]]
+        for job in ("build-electron", "build-electron-mac")
+    }
+    assert legs == {"build-electron": ["linux", "win"], "build-electron-mac": ["mac"]}
+    for name in ("sign-windows-desktop", "attach-windows-desktop-unsigned"):
+        assert "build-electron" in jobs[name]["needs"]
+        assert "build-electron-mac" not in jobs[name]["needs"], (
+            f"{name} must not wait for the macOS build"
+        )
 
 
 def test_model_cache_saves_every_path_it_restores():

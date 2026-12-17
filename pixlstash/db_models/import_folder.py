@@ -1,9 +1,10 @@
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field
+from .library import LibraryScoped
 
 
-class ImportFolder(SQLModel, table=True):
+class ImportFolder(LibraryScoped, table=True):
     """A user-configured folder monitored for automatic imports.
 
     Attributes:

@@ -80,6 +80,45 @@ export function cssDurationMs(style, name, fallback = 0) {
 }
 
 /**
+ * A length custom property, in px, as the browser resolves it.
+ *
+ * The spacing and control-height tokens are rem snapped with `round()` so they
+ * follow the Font size setting, and `getPropertyValue` gives them as written
+ * (`round(2rem, 4px)`), which no `parseFloat` can read. So this measures a
+ * hidden probe sized by the token instead. No layout (jsdom), or an unset
+ * token, gives `fallback`.
+ *
+ * @param {string} name - e.g. `--control-h-bar`.
+ * @param {number} [fallback=0]
+ * @returns {number}
+ */
+export function cssLengthPx(name, fallback = 0) {
+  const probe = document.createElement("div");
+  probe.style.cssText = `position:absolute;visibility:hidden;width:var(${name})`;
+  document.body.appendChild(probe);
+  const px = probe.getBoundingClientRect().width;
+  probe.remove();
+  return px > 0 ? px : fallback;
+}
+
+/**
+ * The entity pickers' width (`--filter-menu-w`), in px (#3342).
+ *
+ * The Set / Person / Project flyouts take it, and the menus that host them
+ * flip their sub-menus on it, so all of them read it here rather than repeat
+ * the number. 320 is the token's value, for when no stylesheet is loaded
+ * (jsdom).
+ *
+ * @returns {number}
+ */
+export function entityMenuWidth() {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(
+    "--filter-menu-w",
+  );
+  return parseFloat(value) || 320;
+}
+
+/**
  * Focus the first match of *selector* once Vue has re-rendered.
  *
  * @param {string} selector

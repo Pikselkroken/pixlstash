@@ -55,7 +55,7 @@
                   autoselect
                   @enter="commitRename(recipe)"
                   @blur="commitRename(recipe)"
-                  @keydown.esc.stop.prevent="cancelRename"
+                  @keydown.esc.stop.prevent="!isImeKey($event) && cancelRename()"
                 />
                 <span v-else class="wfrt-name">{{ recipe.name || "Untitled" }}</span>
                 <v-menu
@@ -235,7 +235,7 @@
                       autoselect
                       @enter="commitRename(recipe)"
                       @blur="commitRename(recipe)"
-                      @keydown.esc.stop.prevent="cancelRename"
+                      @keydown.esc.stop.prevent="!isImeKey($event) && cancelRename()"
                     />
                     <span v-else class="wfrt-name">{{ recipe.name || "Untitled" }}</span>
 
@@ -567,6 +567,7 @@ import AppButton from "../widgets/AppButton.vue";
 import AppInput from "../widgets/AppInput.vue";
 import BreakableTitle from "../widgets/BreakableTitle.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { isImeKey } from "../../utils/keyboard";
 
 const props = defineProps({
   /**

@@ -35,6 +35,7 @@ from pixlstash.utils.quality.smart_score_utils import (
     SmartScoreUtils,
     smart_score_penalised_tags,
 )
+from pixlstash.utils.image_processing.orientation import opens_upright
 from pixlstash.utils.service.anomaly_thresholds import resolve_anomaly_apply_thresholds
 from pixlstash.utils.service.label_ledger import HUMAN, NEG, POS
 from pixlstash.utils.sql_chunking import chunked
@@ -46,6 +47,41 @@ logger = get_logger(__name__)
 # anchor embeddings are added to prevent empty-anchor edge cases.
 _BUILTIN_MIN_GOOD = 10
 _BUILTIN_MIN_BAD = 10
+
+
+def smart_score_anchor_selects(*columns):
+    """Build the scorer's good- and bad-anchor statements over ``columns``.
+
+    The scorer and the reset check
+    (:func:`pixlstash.utils.service.smart_score_invalidation.anchor_set_signature`)
+    both read anchors through these statements, so the check sees exactly the
+    pictures the scorer learns from. Ties break on id so the lists are
+    deterministic.
+
+    Args:
+        *columns: Columns to select, e.g. ``Picture.image_embedding, Picture.score``.
+
+    Returns:
+        ``(good_stmt, bad_stmt)``: up to 200 pictures rated 4-5 and 1 each.
+    """
+    good = (
+        select(*columns)
+        .where(Picture.score >= 4)
+        .where(Picture.image_embedding.is_not(None))
+        .where(Picture.deleted.is_(False))
+        .order_by(desc(Picture.score), desc(Picture.created_at), desc(Picture.id))
+        .limit(200)
+    )
+    bad = (
+        select(*columns)
+        .where(Picture.score <= 1)
+        .where(Picture.score > 0)
+        .where(Picture.image_embedding.is_not(None))
+        .where(Picture.deleted.is_(False))
+        .order_by(Picture.score, desc(Picture.created_at), desc(Picture.id))
+        .limit(200)
+    )
+    return good, bad
 
 
 @dataclass
@@ -301,11 +337,12 @@ def fetch_main_face_mpx(session: Session, picture_ids) -> dict:
                 Picture.width,
                 Picture.height,
                 Picture.orientation,
+                Picture.format,
             )
             .join(Picture, Picture.id == Face.picture_id)
             .where(Face.picture_id.in_(chunk), Face.bbox_.is_not(None))
         ).all()
-        for picture_id, raw, width, height, orientation in rows:
+        for picture_id, raw, width, height, orientation, image_format in rows:
             try:
                 x1, y1, x2, y2 = (float(v) for v in json.loads(raw))
             except (TypeError, ValueError) as exc:
@@ -319,7 +356,7 @@ def fetch_main_face_mpx(session: Session, picture_ids) -> dict:
             area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
             # The box is in the picture as shown; a quarter turn swaps the file's
             # width and height.
-            if orientation in (5, 6, 7, 8):
+            if orientation in (5, 6, 7, 8) and not opens_upright(image_format):
                 width, height = height, width
             at_edge = (
                 x1 <= 0
@@ -463,24 +500,11 @@ def fetch_smart_score_data(
 
     def fetch_data(session: Session):
         # Anchors
-        good = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score >= 4)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(desc(Picture.score), desc(Picture.created_at))
-            .limit(200)
-        ).all()
-
-        bad = session.exec(
-            select(Picture.image_embedding, Picture.score)
-            .where(Picture.score <= 1)
-            .where(Picture.score > 0)
-            .where(Picture.image_embedding.is_not(None))
-            .where(Picture.deleted.is_(False))
-            .order_by(Picture.score, desc(Picture.created_at))
-            .limit(200)
-        ).all()
+        good_stmt, bad_stmt = smart_score_anchor_selects(
+            Picture.image_embedding, Picture.score
+        )
+        good = session.exec(good_stmt).all()
+        bad = session.exec(bad_stmt).all()
 
         # Candidates - join to picture-level quality rows.
         query = select(Picture, Quality).outerjoin(

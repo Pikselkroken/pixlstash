@@ -32,6 +32,7 @@ from pixlstash.db_models import (
 )
 from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.scrapheap_service import picture_file_is_gone
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.sql_chunking import chunked
 
@@ -348,32 +349,33 @@ class ResourceRestoreMixin:
                 if upgraded_snapshot is None:
                     raise RuntimeError("Schema upgrade failed; aborting batch restore.")
 
-                # Pre-flight: compute the union of parents referenced by
-                # any item in the batch but missing from live. Raise once
-                # for the whole batch if the caller hasn't confirmed -
-                # avoids the "restore item 1, fail on item 2, leave
-                # partial state" trap.
-                union_candidates = self._collect_batch_candidate_parents(
-                    upgraded_snapshot, resources, vault_root
-                )
-                batch_missing = self._vault.db.run_immediate_read_task(
-                    lambda session: self._find_missing_parent_ids(
-                        session, union_candidates
-                    )
-                )
-                if batch_missing and not confirm_restore_dependencies:
-                    raise MissingDependenciesError(batch_missing)
-                if batch_missing:
-                    # Confirmed - restore parents once for the whole batch.
-                    self._vault.db.run_task(
-                        lambda session: self._restore_parent_rows(
-                            session, union_candidates, batch_missing
-                        ),
-                        priority=0,
-                    )
-
                 total = RestoreReport(snapshot_id=snapshot_id, resource_type="batch")
                 try:
+                    # Pre-flight: compute the union of parents referenced by
+                    # any item in the batch but missing from live. Raise once
+                    # for the whole batch if the caller hasn't confirmed -
+                    # avoids the "restore item 1, fail on item 2, leave
+                    # partial state" trap.
+                    union_candidates = self._collect_batch_candidate_parents(
+                        upgraded_snapshot, resources, vault_root
+                    )
+                    batch_missing = self._vault.db.run_immediate_read_task(
+                        lambda session: self._find_missing_parent_ids(
+                            session, union_candidates
+                        )
+                    )
+                    if batch_missing and not confirm_restore_dependencies:
+                        raise MissingDependenciesError(batch_missing)
+                    if batch_missing:
+                        # Confirmed - restore parents once for the whole batch.
+                        def _restore_confirmed_parents(session):
+                            self._restore_parent_rows(
+                                session, union_candidates, batch_missing
+                            )
+                            session.commit()
+
+                        self._vault.db.run_task(_restore_confirmed_parents, priority=0)
+
                     for item in resources:
                         rtype = item.get("type", "")
                         rid = int(item.get("id", 0))
@@ -384,16 +386,15 @@ class ResourceRestoreMixin:
                             )
                             continue
                         try:
-                            # Pass confirm=True down because the pre-flight
-                            # already restored any missing parents - the
-                            # per-item dep check is now a no-op.
+                            # The pre-flight restored every parent the caller
+                            # confirmed, so a parent missing now was deleted
+                            # after it: the item fails rather than bring it back.
                             sub = self._restore_resource_from_snapshot(
                                 upgraded_snapshot,
                                 snapshot_id,
                                 rtype,
                                 rid,
                                 vault_root,
-                                confirm_restore_dependencies=True,
                             )
                             total.missing_files_count += sub.missing_files_count
                             total.upserted_count += sub.upserted_count
@@ -465,6 +466,8 @@ class ResourceRestoreMixin:
             resource_id=resource_id,
         )
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
+        mounts = self._vault.reference_folder_mount_points()
         snap_engine = snapshot_engine(abs_snapshot)
         try:
             with Session(snap_engine) as snap_session:
@@ -503,7 +506,7 @@ class ResourceRestoreMixin:
                             resolved = ImageUtils.resolve_picture_path(
                                 vault_root, pic.file_path
                             )
-                            if not os.path.isfile(resolved):
+                            if picture_file_is_gone(resolved, roots, mounts):
                                 report.missing_files_count += 1
                                 logger.info(
                                     "RestoreService: skipping picture id=%d "
@@ -632,6 +635,8 @@ class ResourceRestoreMixin:
             "projects": [],
         }
 
+        roots = (vault_root, *self._vault.reference_folder_roots())
+        mounts = self._vault.reference_folder_mount_points()
         snap_engine = snapshot_engine(upgraded_snapshot)
         try:
             with Session(snap_engine) as snap_session:
@@ -664,7 +669,7 @@ class ResourceRestoreMixin:
                                 resolved = ImageUtils.resolve_picture_path(
                                     vault_root, pic.file_path
                                 )
-                                if not os.path.isfile(resolved):
+                                if picture_file_is_gone(resolved, roots, mounts):
                                     continue
                             except Exception as exc:
                                 logger.debug(
@@ -1115,7 +1120,9 @@ class ResourceRestoreMixin:
                     face_index=face.face_index,
                     character_id=face.character_id,
                     bbox=face.bbox,
+                    detail_bbox=face.detail_bbox,
                     features=face.features,
+                    model_pack=face.model_pack,
                 )
             )
             count += 1
@@ -1123,7 +1130,15 @@ class ResourceRestoreMixin:
             session.add(Tag(picture_id=tag.picture_id, tag=tag.tag))
             count += 1
         for psm in snap_rows.get("picture_set_members", []):
-            session.add(PictureSetMember(set_id=psm.set_id, picture_id=psm.picture_id))
+            session.add(
+                PictureSetMember(
+                    set_id=psm.set_id,
+                    picture_id=psm.picture_id,
+                    # A smart set's rule row stays the rule's (#2148); a snapshot
+                    # from before the flag has none, and its rows are the owner's.
+                    smart_auto=bool(getattr(psm, "smart_auto", False)),
+                )
+            )
             count += 1
         for ppm in snap_rows.get("picture_project_members", []):
             session.add(

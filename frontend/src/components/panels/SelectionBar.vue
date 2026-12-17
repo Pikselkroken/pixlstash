@@ -169,7 +169,7 @@
               :tooltip="exportTitle"
               :aria-label="exportTitle"
             >
-              <span class="pill-verb-label">Export</span>
+              <span class="pill-verb-label" data-guide="export.export-zip">Export</span>
             </AppBarButton>
           </template>
           <TbExportPanel
@@ -200,7 +200,7 @@
           <span class="pill-verb-label">Train LoRA</span>
         </AppBarButton>
         <!-- Upscale… (#1868): the keepers picked after a run, upscaled and
-             stacked on top of themselves. Pictures only: a video has no
+             put first in their own stacks. Pictures only: a video has no
              picture loader to go behind. -->
         <AppBarButton
           v-if="canUpscale"
@@ -272,6 +272,8 @@
             :keep-cover-only-lock-reason="props.keepCoverOnlyLockReason"
             :rotate-block-reason="props.rotateBlockReason"
             :compare-block-reason="props.compareBlockReason"
+            :seed-cluster-reason="props.seedClusterReason"
+            :seed-person-name="props.seedPersonName"
             @close="selectionMenuOpen = false"
             @set-project="$emit('set-project', $event)"
             @add-to-character="$emit('add-to-character', $event)"
@@ -291,6 +293,7 @@
             @run-workflow="$emit('run-workflow')"
             @edit-pictures="$emit('edit-pictures')"
             @compare-pictures="$emit('compare-pictures')"
+            @start-cluster="$emit('start-cluster')"
             @reverse-image-search="$emit('reverse-image-search')"
             @segment="$emit('segment')"
             @detect-faces="$emit('detect-faces')"
@@ -393,11 +396,14 @@ const props = defineProps({
   // lives in the overflow only, never as a top-level pill button.
   rotateBlockReason: { type: String, default: null },
   compareBlockReason: { type: String, default: null },
+  seedClusterReason: { type: String, default: null },
+  seedPersonName: { type: String, default: null },
   groupingLockReason: { type: String, default: null },
   availablePlugins: { type: Array, default: () => [] },
   taggerPlugins: { type: Array, default: () => [] },
   captionerPlugins: { type: Array, default: () => [] },
-  allGridImages: { type: Array, default: () => [] },
+  // The selected pictures' grid cards (only the loaded ones).
+  selectedPictures: { type: Array, default: () => [] },
   selectedCharacter: String,
   impossibleSources: { type: Array, default: () => [] },
   clearingImpossible: { type: Boolean, default: false },
@@ -435,6 +441,7 @@ const emit = defineEmits([
   "run-workflow",
   "edit-pictures",
   "compare-pictures",
+  "start-cluster",
   "confirm-export-zip",
   "confirm-export-folder",
 ]);
@@ -534,10 +541,7 @@ const hasSelection = computed(
 // Unfavourite only when every selected picture already is one; a mixed
 // selection reads Favourite and makes them all favourites.
 const favouriteOn = computed(() => {
-  const ids = new Set((props.selectedImageIds ?? []).map(String));
-  const rows = (props.allGridImages ?? []).filter(
-    (img) => img?.id != null && ids.has(String(img.id)),
-  );
+  const rows = props.selectedPictures ?? [];
   return rows.length > 0 && rows.every((img) => img.favourite);
 });
 const favouriteLabel = computed(() => favouriteVerb(favouriteOn.value));

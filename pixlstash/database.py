@@ -4,6 +4,7 @@ import hashlib
 import inspect
 import itertools
 import json
+import logging
 import math
 import os
 import stat
@@ -28,14 +29,17 @@ from sqlalchemy import (
 from sqlalchemy.orm.util import identity_key
 from sqlmodel import create_engine, Session
 from fastapi import HTTPException
+from rapidfuzz import process
 from rapidfuzz.distance import Levenshtein
 
 import numpy as np
 
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.trusted_sqlite import TrustedSQLiteLocationError, create_private_file
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.tag_reset_registry import TagResetRegistry
+from pixlstash.utils.sql_chunking import SQLITE_ID_CHUNK
 from pixlstash.utils.sqlite_uri import sqlite_url
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
@@ -56,8 +60,9 @@ from pixlstash.db_models.picture_move import PictureMove  # noqa: F401
 # Picture metadata-hash helpers
 # ---------------------------------------------------------------------------
 
-# Columns excluded from the metadata hash; matches _diff_picture's _SKIP set
-# in restore_service.py so that the hash detects exactly what the preview does.
+# Columns excluded from the metadata hash. The restore preview's
+# ``_diff_picture`` skips the same set, so the hash detects exactly what the
+# preview lists.
 _HASH_SKIP_COLS: frozenset = frozenset(
     {
         "id",
@@ -75,6 +80,41 @@ _HASH_SKIP_COLS: frozenset = frozenset(
         # every hash computed before the columns existed.
         "ocr_text",
         "ocr_words",
+        # Colour summary (#2151): derived from the thumbnail, regenerable.
+        "colour_shares",
+        # The import confirm's full-hash cache: filled lazily by imports, and
+        # the stat signature names this machine's inode and timestamps.
+        "full_sha",
+        "full_sha_stat",
+        # The drawn-face pass's marker: regenerable bookkeeping.
+        "drawn_faces_checked",
+        # Likeness data: derived from the picture's size and quality
+        # measures, recomputed by the likeness pass.
+        "likeness_parameters",
+        "size_bin_index",
+        # Scores the background passes compute from the picture, its prompt and
+        # its tag predictions.
+        "prompt_match",
+        "tag_uncertainty",
+        "anomaly_tag_uncertainty",
+        # Hashes of the image's pixels, recomputed from the file.
+        "perceptual_hash",
+        "pixel_sha",
+        # The layout-check scheduler's due time: internal bookkeeping.
+        "layout_check_due_at",
+        # Workflow fingerprints, recomputed from the embedded ComfyUI workflow.
+        # ``run_workflow_version`` stays hashed: it records which version of a
+        # workflow made the picture, and nothing can recompute that.
+        "workflow_topology_hash",
+        "workflow_structural_hash",
+        "workflow_instance_hash",
+        "workflow_hash_version",
+        # The thumbnail's size and square crop, recomputed with the thumbnail.
+        "thumbnail_width",
+        "thumbnail_height",
+        "square_crop_x",
+        "square_crop_y",
+        "square_crop_side",
     }
 )
 
@@ -329,7 +369,9 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
     whenever something about it changes.
     """
     dirty_pids: set = session.info.setdefault("_layout_dirty_pids", set())
-    for obj in itertools.chain(session.new, session.dirty, session.deleted):
+    # Rebuilt on every access; once per flush, not per row.
+    dirty, deleted = session.dirty, session.deleted
+    for obj in itertools.chain(session.new, dirty, deleted):
         if isinstance(obj, (PictureSetMember, PictureProjectMember)):
             if obj.picture_id is not None:
                 dirty_pids.add(obj.picture_id)
@@ -341,7 +383,7 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
             # narrowing, so face *detection* does not stamp the library.
             changed = (
                 obj.character_id is not None
-                if obj in session.deleted
+                if obj in deleted
                 else _attribute_changed(obj, "character_id")
             )
             if changed:
@@ -350,7 +392,7 @@ def _before_flush_layout_tracker(session, flush_context, instances) -> None:
             # Deliberately NOT session.new: a picture that has just been created
             # is either where the engine placed it or where the owner already
             # had it, and both are true by construction.
-            if obj in session.dirty and _attribute_changed(obj, "project_id"):
+            if obj in dirty and _attribute_changed(obj, "project_id"):
                 dirty_pids.add(obj.id)
 
 
@@ -542,6 +584,11 @@ class _EngineRWLock:
                 self._cond.notify_all()
 
 
+# A writer task that waited or ran this long is logged with its source, so a
+# request that times out behind the queue can be traced to what held it.
+SLOW_DB_TASK_S = 2.0
+
+
 # Priority enum for DB operations
 class DBPriority(IntEnum):
     LOW = 30
@@ -567,6 +614,8 @@ class DatabaseTask:
         # DB-file swap, which must serialise with normal writes but cannot
         # tolerate a session bound to the soon-to-be-disposed engine.
         self.is_control = is_control
+        # When it joined the queue, for the slow-task log.
+        self.submitted_at = time.monotonic()
         # Capture the current execution context so any context vars set by
         # the caller are visible inside the worker thread when the task runs.
         self._context = contextvars.copy_context()
@@ -608,16 +657,6 @@ LEVENSHTEIN_STOPWORDS = {
 }
 
 
-def levenshtein_function(a, b):
-    try:
-        if a is None or b is None:
-            return 100.0  # or some large default distance
-        return float(Levenshtein.distance(str(a), str(b)))
-    except Exception as e:
-        logger.error(f"Levenshtein error: {e} (a={a}, b={b})")
-        return 100.0  # fallback value
-
-
 def softmin(distances, beta=1.0):
     if not distances:
         return float("inf")
@@ -647,29 +686,16 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
 
     d_tags = [str(tag).lower() for tag in tags if tag is not None]
 
-    tag_dists = []
-    for tag_value in d_tags:
-        min_dist = 1.0
-        for query_word in d_query_words:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        tag_dists.append(min_dist)
-
-    query_dists = []
-    query_dist_map = {}
-    for query_word in d_query_words:
-        min_dist = 1.0
-        for tag_value in d_tags:
-            min_dist = min(
-                min_dist,
-                levenshtein_function(tag_value, query_word)
-                / max(len(tag_value), len(query_word), 1),
-            )
-        query_dists.append(min_dist)
-        query_dist_map[query_word] = min_dist
+    # One tags x words matrix in a single C call; both minima below read it.
+    # Per-pair Python calls, twice over, were most of a search's cost (#3033).
+    matrix = process.cdist(
+        d_tags, d_query_words, scorer=Levenshtein.normalized_distance, dtype=np.float64
+    ).tolist()
+    tag_dists = [min([1.0, *row]) for row in matrix]
+    # One entry per query word, repeats included: a repeated word counts twice.
+    query_dists = [
+        min([1.0, *(row[j] for row in matrix)]) for j in range(len(d_query_words))
+    ]
 
     tag_dists = sorted(tag_dists)
     best_k = min(5, len(tag_dists))
@@ -682,25 +708,27 @@ def _levenshtein_internal(concatenated_tags, query, picture_id=None):
     matched_words = sum(1 for dist in query_dists if dist <= good_match_threshold)
     exact_matches = sum(1 for dist in query_dists if dist <= exact_match_threshold)
     coverage = matched_words / len(query_dists) if query_dists else 0.0
-    logger.info(
-        "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
-        concatenated_tags,
-        best_dists,
-        picture_id,
-        best_k,
-        len(tags),
-        mean_best,
-        mean_query,
-        softmin_value,
-        coverage,
-        exact_matches,
-        d_query_words,
-    )
-    if query_dist_map:
-        logger.info(
+    # Runs once per picture in a search: DEBUG, and skipped whole when off,
+    # or a 36k-picture library writes ~80k lines per query (#3033).
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Best Levenshtein distances for tags '%s': %s (picture_id=%s, best_k=%d, total_tags=%d, mean_best=%.4f, mean_query=%.4f, softmin=%.4f, coverage=%.2f, exact=%d, query_words=%s)",
+            concatenated_tags,
+            best_dists,
+            picture_id,
+            best_k,
+            len(tags),
+            mean_best,
+            mean_query,
+            softmin_value,
+            coverage,
+            exact_matches,
+            d_query_words,
+        )
+        logger.debug(
             "Query word min distances (picture_id=%s): %s",
             picture_id,
-            {word: round(dist, 4) for word, dist in query_dist_map.items()},
+            {w: round(d, 4) for w, d in zip(d_query_words, query_dists)},
         )
 
     # Prioritize query-word matches over non-matching tags.
@@ -736,6 +764,14 @@ def levenshtein_with_id(concatenated_tags, query, picture_id):
 # worth about as much as a good caption match, never enough on its own to lift a
 # picture over one that matches in both.
 OCR_TEXT_MATCH_WEIGHT = 0.35
+
+# The least each search signal reaches when a picture answers the query: the
+# CLIP cosine between query and image, the SBERT cosine between query and the
+# picture's text embedding, and the tag match (1 - tag distance). On the test
+# pictures, unrelated and nonsense words stay below every floor and each true
+# match clears at least one. The cosines are those of CLIP ViT-B-32
+# (laion2b_s34b_b79k) and all-MiniLM-L6-v2; another model needs new floors.
+SEARCH_MATCH_FLOORS = {"clip": 0.25, "sbert": 0.45, "tags": 0.45}
 
 
 @functools.lru_cache(maxsize=64)
@@ -887,6 +923,14 @@ SQLITE_BUSY_TIMEOUT_S = 30
 # measured gain (32 MiB -> ~513 MB, 64 MiB -> ~1010 MB across 15 connections).
 SQLITE_CACHE_SIZE_KIB = -16384
 
+# Size the WAL is cut back to when it resets. SQLite keeps the file at its
+# high-water size and has no limit by default, so one long read that pins the
+# checkpoint leaves a WAL of that burst's size on disk until a clean close.
+# SQLite checkpoints automatically at 1000 pages, about 4 MB at the default
+# 4096-byte page; 4 MiB sits just above that, so an ordinary reset keeps the
+# file and only a pinned burst is truncated.
+SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 4 * 1024 * 1024
+
 
 def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None:
     """Apply the documented SQLite connection settings to a raw DBAPI connection.
@@ -916,6 +960,7 @@ def _apply_sqlite_settings(dbapi_conn, *, wal: bool, foreign_keys: bool) -> None
         cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
     cursor.execute(f"PRAGMA cache_size={SQLITE_CACHE_SIZE_KIB}")
+    cursor.execute(f"PRAGMA journal_size_limit={SQLITE_JOURNAL_SIZE_LIMIT_BYTES}")
     cursor.close()
 
 
@@ -965,6 +1010,10 @@ def create_configured_engine(
         echo=echo,
         connect_args={"timeout": SQLITE_BUSY_TIMEOUT_S},
     )
+    # A flush whose rows need a server-filled value read back (``library_id``)
+    # goes out as one multi-row INSERT ... RETURNING. SQLAlchemy sizes those
+    # batches for 32766 parameters; older SQLite builds allow 999.
+    engine.dialect.insertmanyvalues_max_parameters = SQLITE_ID_CHUNK
     if wal and foreign_keys:
         event.listen(engine, "connect", init_database)
     else:
@@ -980,7 +1029,7 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     try:
         from alembic import command
         from alembic.config import Config
-        from alembic.util.exc import CommandError
+        from alembic.script import ScriptDirectory
     except Exception as exc:
         logger.error("Alembic is required for database migrations: %s", exc)
         raise
@@ -1015,46 +1064,48 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
     # connection. Alembic must use it rather than reopening the path and giving
     # a replacement database migration authority.
     config.attributes["connection"] = connection
+    script = ScriptDirectory.from_config(config)
+    known = {rev.revision for rev in script.walk_revisions()}
 
     if db_exists:
-        inspector = sa_inspect(connection)
         table_names = [
             name
-            for name in inspector.get_table_names()
+            for name in sa_inspect(connection).get_table_names()
             if not name.startswith("sqlite_")
         ]
-        has_version = "alembic_version" in table_names
-        if has_version:
-            try:
-                command.upgrade(config, "head")
-                # Alembic is running on our already-open, security-validated
-                # SQLAlchemy connection. Introspection above may have started
-                # an implicit SQLAlchemy 2.x transaction before Alembic enters
-                # its own context; without this explicit commit, upgrades of an
-                # existing vault can be rolled back when the connection closes.
+        if "alembic_version" in table_names:
+            unknown = schema_compat.unknown_revisions(connection, known)
+            if unknown:
+                # Another build migrated this vault. Nothing here may migrate or
+                # restamp it, or that build would run its migrations again. It
+                # opens as it is only if that build was newer than this one and
+                # left a floor this one knows (schema_compat).
+                if schema_compat.blocking_revisions(connection, known):
+                    raise RuntimeError(
+                        f"The library at {db_path} is at schema revision "
+                        f"{', '.join(unknown)}, which this version of PixlStash "
+                        "cannot open: it was written by a version that is not "
+                        "simply newer than this one, or that changed the "
+                        "library in a way this one cannot read."
+                    )
+                logger.info(
+                    "Library %s is at %s, newer than this build; it is opened as "
+                    "it is, without migrating.",
+                    db_path,
+                    ", ".join(unknown),
+                )
+                schema_compat.record_older_open(connection, script.get_heads())
                 connection.commit()
                 return
-            except CommandError as exc:
-                msg = str(exc)
-                if "Can't locate revision identified by" in msg:
-                    logger.warning(
-                        "Missing Alembic revision detected (%s). Stamping head.",
-                        msg,
-                    )
-                    try:
-                        command.stamp(config, "head")
-                    except CommandError as stamp_exc:
-                        if "Can't locate revision identified by" in str(stamp_exc):
-                            logger.warning(
-                                "Stamp failed due to missing revision; clearing alembic_version and retrying."
-                            )
-                            connection.exec_driver_sql("DELETE FROM alembic_version")
-                            connection.commit()
-                            command.stamp(config, "head")
-                        else:
-                            raise
-                    return
-                raise
+            command.upgrade(config, "head")
+            schema_compat.write_floor(connection, known)
+            # Alembic is running on our already-open, security-validated
+            # SQLAlchemy connection. Introspection above may have started
+            # an implicit SQLAlchemy 2.x transaction before Alembic enters
+            # its own context; without this explicit commit, upgrades of an
+            # existing vault can be rolled back when the connection closes.
+            connection.commit()
+            return
         if table_names:
             logger.info(
                 "Existing database without Alembic version table detected; "
@@ -1062,33 +1113,13 @@ def _run_migrations(connection, db_path: str, db_exists: bool) -> None:
             )
             command.stamp(config, "0001_baseline")
             command.upgrade(config, "head")
+            schema_compat.write_floor(connection, known)
             connection.commit()
             return
 
-    try:
-        command.upgrade(config, "head")
-        connection.commit()
-    except CommandError as exc:
-        msg = str(exc)
-        if "Can't locate revision identified by" in msg:
-            logger.warning(
-                "Missing Alembic revision detected (%s). Stamping head.",
-                msg,
-            )
-            try:
-                command.stamp(config, "head")
-            except CommandError as stamp_exc:
-                if "Can't locate revision identified by" in str(stamp_exc):
-                    logger.warning(
-                        "Stamp failed due to missing revision; clearing alembic_version and retrying."
-                    )
-                    connection.exec_driver_sql("DELETE FROM alembic_version")
-                    connection.commit()
-                    command.stamp(config, "head")
-                else:
-                    raise
-            return
-        raise
+    command.upgrade(config, "head")
+    schema_compat.write_floor(connection, known)
+    connection.commit()
 
 
 def _ensure_user_stack_strictness(connection) -> None:
@@ -1432,6 +1463,7 @@ class VaultDatabase:
                     task.future.set_exception(RuntimeError("VaultDatabase is closed."))
                 continue
 
+            started = time.monotonic()
             if task.is_control:
                 # Control op: runs without a session so it can dispose and
                 # re-create the engine without leaving an open Session bound
@@ -1443,6 +1475,7 @@ class VaultDatabase:
                     task.future.set_result(result)
                 except Exception as e:
                     task.future.set_exception(e)
+                self._log_if_slow(task, started)
                 continue
 
             if self._engine is None:
@@ -1460,3 +1493,40 @@ class VaultDatabase:
                 except Exception as e:
                     session.rollback()
                     task.future.set_exception(e)
+            self._log_if_slow(task, started)
+
+    def _log_if_slow(self, task, started):
+        """Name a task that waited or ran past ``SLOW_DB_TASK_S``.
+
+        Every write is serialised on this one thread, so a slow task holds up
+        everything queued behind it, a request's create or delete included.
+        The task that *ran* long is the cause; the ones that *waited* long are
+        its victims, and the queue depth says how many more there are.
+        """
+        ran = time.monotonic() - started
+        waited = started - task.submitted_at
+        if ran < SLOW_DB_TASK_S and waited < SLOW_DB_TASK_S:
+            return
+        logger.warning(
+            "Slow DB task %s (priority %s): waited %.1fs, ran %.1fs, %d queued behind it",
+            _task_source(task.func),
+            getattr(task.priority, "name", task.priority),
+            waited,
+            ran,
+            self._task_queue.qsize(),
+        )
+
+
+def _task_source(func):
+    """Where a queued task's function is defined: module, name and line.
+
+    Module-relative rather than a file path, and a lambda or nested function
+    keeps its line so it can still be found.
+    """
+    while isinstance(func, functools.partial):
+        func = func.func
+    name = getattr(func, "__qualname__", None) or repr(func)
+    code = getattr(func, "__code__", None)
+    module = getattr(func, "__module__", None) or "?"
+    line = f":{code.co_firstlineno}" if code is not None else ""
+    return f"{module}.{name}{line}"

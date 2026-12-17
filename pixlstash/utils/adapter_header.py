@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.path_utils import require_regular_file
 
 logger = get_logger(__name__)
 
@@ -319,6 +320,7 @@ def read_safetensors_header(path: str) -> Optional[dict]:
         short, declares an implausible header length, or does not contain JSON.
     """
     try:
+        require_regular_file(path)
         with open(path, "rb") as handle:
             prefix = handle.read(_MIN_FILE_BYTES)
             if len(prefix) < _MIN_FILE_BYTES:

@@ -33,7 +33,7 @@ from pixlstash.services.folder_structure_service import (
     FolderStructureRead,
     load_existing_entities,
 )
-from pixlstash.utils.path_utils import resolve_path_within
+from pixlstash.utils.path_utils import path_is_within, resolve_path_within
 from pixlstash.utils.reference_folder_validator import (
     resolve_and_validate_folder_path,
 )
@@ -355,6 +355,7 @@ def create_router(server) -> APIRouter:
             read = FolderStructureRead(
                 root,
                 exclude=commit_service.library_own_folders(server.vault.image_root),
+                in_library=path_is_within(root, server.vault.image_root),
                 detect_faces=detect,
                 existing_entities=entities,
                 progress=lambda stage, processed, total: _on_progress(
@@ -373,12 +374,25 @@ def create_router(server) -> APIRouter:
                 "started_epoch_s": time.time(),
             }
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_run_read,
             args=(task_id, read),
             daemon=True,
             name="folder-structure-read",
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            logger.error(
+                "Folder-structure read %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+            state = server.folder_structure_read
+            state["status"] = "failed"
+            state["error"] = f"{type(exc).__name__}: {exc}"
+            raise
         logger.info("Folder-structure read started: task_id=%s", task_id)
         return {"task_id": task_id}
 
@@ -919,6 +933,16 @@ def create_router(server) -> APIRouter:
                         status_code=400,
                         detail="read_result is missing its root path.",
                     )
+                count = supplied.get("picture_count")
+                # Stored in an SQLite INTEGER, which stops at 2**63 - 1.
+                if not isinstance(count, int) or not 0 <= count <= 2**63 - 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "read_result needs its picture count, a whole number "
+                            "of 0 or more."
+                        ),
+                    )
                 return supplied
             with server.folder_structure_lock:
                 read_state = server.folder_structure_read
@@ -1053,7 +1077,7 @@ def create_router(server) -> APIRouter:
             captions=captions,
         )
 
-        threading.Thread(
+        worker = threading.Thread(
             target=_run_commit,
             args=(
                 task_id,
@@ -1066,7 +1090,23 @@ def create_router(server) -> APIRouter:
             ),
             daemon=True,
             name="folder-structure-commit",
-        ).start()
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            # The pending record stays, as on every other commit failure: the
+            # next start-up tries again.
+            logger.error(
+                "Folder-structure commit %s could not start its worker: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+            with server.folder_structure_commit_lock:
+                state = server.folder_structure_commit
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                state["status"] = "failed"
+            raise
         logger.info("Folder-structure commit started: task_id=%s", task_id)
         return {"task_id": task_id}
 

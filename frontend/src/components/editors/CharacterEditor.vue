@@ -17,31 +17,11 @@
          dialog it has always been. -->
     <div class="editor-body" :class="{ 'editor-body--split': isExisting }">
       <div class="editor-col">
-        <AppInput
+        <CharacterFields
           ref="nameInputRef"
-          v-model="localCharacter.name"
-          label="Name *"
-          placeholder="Name"
-          icon="account-outline"
+          v-model="localCharacter"
+          :projects="projects"
           @enter="save"
-        />
-        <AppTextarea
-          v-model="localCharacter.description"
-          label="Description"
-          placeholder="A short description of this person…"
-          :rows="3"
-        />
-        <AppTextarea
-          v-model="localCharacter.extra_metadata"
-          label="Metadata"
-          placeholder="Notes, source, tags…"
-          :rows="2"
-        />
-        <AppSelect
-          v-model="projectSelection"
-          label="Projects"
-          :options="projectOptions"
-          :multiple="true"
         />
       </div>
       <div v-if="isExisting" class="editor-col">
@@ -114,11 +94,7 @@
                     activator="parent"
                   />
                   <img
-                    :src="
-                      appendShareToken(
-                        `${props.backendUrl}/pictures/thumbnails/${pic.id}.webp`,
-                      )
-                    "
+                    :src="pic.thumbnailSrc"
                     class="ref-picture-thumb"
                     alt="Reference image"
                     loading="lazy"
@@ -210,11 +186,7 @@
       @click="previewPic = null"
     >
       <img
-        :src="
-          appendShareToken(
-            `${props.backendUrl}/pictures/thumbnails/${previewPic.id}.webp`,
-          )
-        "
+        :src="previewPic.thumbnailSrc"
         class="ref-preview-img"
         alt="Reference image, enlarged"
         @click="previewPic = null"
@@ -240,20 +212,19 @@ import {
   getFaceClusters,
   setReferenceCluster,
 } from "../../api/characters";
-import { listPicturesByIds } from "../../api/pictures";
+import { getThumbnails, listPicturesByIds } from "../../api/pictures";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import AppDialog from "../widgets/AppDialog.vue";
 import AppButton from "../widgets/AppButton.vue";
-import AppInput from "../widgets/AppInput.vue";
-import AppTextarea from "../widgets/AppTextarea.vue";
 import AppSelect from "../widgets/AppSelect.vue";
 import StarRatingOverlay from "../widgets/StarRatingOverlay.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import StackLayer from "../widgets/StackLayer.vue";
 import AdapterTray from "../widgets/AdapterTray.vue";
 import FaceClustersDialog from "../io/FaceClustersDialog.vue";
+import CharacterFields from "./CharacterFields.vue";
 import { errorDetail } from "../../utils/apiError";
 
 // Failures report through the notice surface instead of a blocking native
@@ -280,17 +251,6 @@ const openCount = ref(0);
 
 // Ties the reference grid to its heading (see the template).
 const refsHeadingId = useId();
-
-const projectOptions = computed(() =>
-  props.projects.map((p) => ({ value: String(p.id), label: p.name })),
-);
-
-const projectSelection = computed({
-  get: () => localCharacter.value.project_ids.map(String),
-  set: (v) => {
-    localCharacter.value.project_ids = v.map(Number);
-  },
-});
 
 const emit = defineEmits(["close", "saved"]);
 
@@ -377,10 +337,33 @@ async function fetchReferencePictures(characterId, requestId) {
       if (!superseded()) referencePictures.value = [];
       return;
     }
-    const rows = await listPicturesByIds(ids);
+    // The batch thumbnail answer carries each URL's `?v=` cache-buster, so a
+    // rotated picture's tile is fetched again instead of served from cache. An
+    // id it has no URL for (a per-picture read error, or the whole batch
+    // failing) keeps the plain one.
+    const [rows, thumbs] = await Promise.all([
+      listPicturesByIds(ids),
+      getThumbnails(ids).catch((e) => {
+        console.warn("Couldn't read the reference thumbnails", characterId, e);
+        return {};
+      }),
+    ]);
     if (superseded()) return;
     const pics = Array.isArray(rows) ? rows : [];
-    const picsById = new Map(pics.map((p) => [String(p.id), p]));
+    const picsById = new Map(
+      pics.map((p) => [
+        String(p.id),
+        {
+          ...p,
+          thumbnailSrc: appendShareToken(
+            `${props.backendUrl}${
+              thumbs[String(p.id)]?.thumbnail ??
+              `/pictures/thumbnails/${p.id}.webp`
+            }`,
+          ),
+        },
+      ]),
+    );
     referencePictures.value = ids
       .map((id) => picsById.get(String(id)))
       .filter(Boolean);

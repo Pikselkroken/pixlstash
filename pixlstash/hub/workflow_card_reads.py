@@ -35,7 +35,7 @@ from pixlstash.hub.workflow_cards import (
     STRIP_LORAS_FOR_STACKS,
     variant_workflow_id,
 )
-from pixlstash.hub.workflow_origin import TEMPLATE_ORIGIN
+from pixlstash.hub.workflow_origin import BUILTIN_ORIGIN, TEMPLATE_ORIGIN
 from pixlstash.hub.workflow_versions import saved_over_ids
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.workflow_hash import (
@@ -48,6 +48,7 @@ from pixlstash.services.workflow_hash import (
 from pixlstash.services.workflow_identity import (
     NEGATIVE_PROMPT,
     WORKFLOW_KEY_VERSION,
+    declared_workflow_type,
     model_fix_kind,
     reduced_traits,
     reduced_workflow_type,
@@ -134,6 +135,8 @@ class Card:
     # from ComfyUI (a version holding the API graph) or a conversion stored
     # on it ends it.
     draft: bool = False
+    # Stored from a workflow PixlStash ships (a ``builtin`` origin row).
+    built_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -161,6 +164,11 @@ def card_index(hub: HubDatabase) -> list[Card]:
     Then one more small query for the manual workflows, each its own card
     with no variant (:func:`_manual_cards`).
     """
+    return _auto_cards(hub) + _manual_cards(hub)
+
+
+def _auto_cards(hub: HubDatabase, workflow_key: Optional[str] = None) -> list[Card]:
+    """:func:`card_index`'s automatic cards; only *workflow_key*'s when given."""
     rows = hub.fetchall(
         "SELECT v.workflow_key AS workflow_key, v.topology_hash AS topology_hash, "
         "v.structural_hash AS structural_hash, c.core_hash AS core_hash, "
@@ -178,8 +186,11 @@ def card_index(hub: HubDatabase) -> list[Card]:
         "LEFT JOIN (SELECT workflow_key, MIN(workflow_name) AS workflow_name "
         "FROM workflow_file GROUP BY workflow_key) f "
         "ON f.workflow_key = v.workflow_key "
-        "WHERE v.key_version = ? ORDER BY v.workflow_key, v.structural_hash",
-        (CORE_RULE_VERSION, WORKFLOW_KEY_VERSION),
+        "WHERE v.key_version = ? "
+        + ("AND v.workflow_key = ? " if workflow_key is not None else "")
+        + "ORDER BY v.workflow_key, v.structural_hash",
+        (CORE_RULE_VERSION, WORKFLOW_KEY_VERSION)
+        + ((workflow_key,) if workflow_key is not None else ()),
     )
     cards: dict[str, Card] = {}
     for row in rows:
@@ -201,7 +212,7 @@ def card_index(hub: HubDatabase) -> list[Card]:
             )
         card.variants.append(row["structural_hash"])
         card.families[row["structural_hash"]] = row["families"]
-    return list(cards.values()) + _manual_cards(hub)
+    return list(cards.values())
 
 
 # Whether the manual workflow ``d`` is a draft (``Card.draft``): a template made
@@ -228,8 +239,9 @@ def is_draft(hub: HubDatabase, workflow_id: str) -> bool:
     return bool(row and row["draft"])
 
 
-def _manual_cards(hub: HubDatabase) -> list[Card]:
-    """One card per manual workflow: its own ``workflow_document`` row.
+def _manual_cards(hub: HubDatabase, workflow_id: Optional[str] = None) -> list[Card]:
+    """One card per manual workflow: its own ``workflow_document`` row; only
+    *workflow_id*'s when given, which reads that one document and no other.
 
     **Never on a topology.** ``topology_hash`` is the workflow's own id, so
     nothing keyed per topology (a model fix, a slot mark, a core hash) can
@@ -246,12 +258,19 @@ def _manual_cards(hub: HubDatabase) -> list[Card]:
         "d.created_at) AS version_at, "
         "(SELECT MAX(v.version) FROM workflow_version v "
         "WHERE v.workflow_id = d.workflow_id) AS current_version, "
-        f"{_DRAFT_SQL} AS draft "
-        "FROM workflow_document d ORDER BY d.workflow_id"
+        f"{_DRAFT_SQL} AS draft, "
+        "EXISTS (SELECT 1 FROM workflow_origin o WHERE o.workflow_name = "
+        f"d.workflow_id AND o.origin = '{BUILTIN_ORIGIN}') AS built_in "
+        "FROM workflow_document d "
+        + ("WHERE d.workflow_id = ? " if workflow_id is not None else "")
+        + "ORDER BY d.workflow_id",
+        (workflow_id,) if workflow_id is not None else (),
     )
-    # A deleted workflow's description goes with it.
-    for gone in set(_MANUAL_FACTS) - {row["workflow_id"] for row in rows}:
-        _MANUAL_FACTS.pop(gone, None)
+    # A deleted workflow's description goes with it: only a read of them all
+    # can tell which are gone.
+    if workflow_id is None:
+        for gone in set(_MANUAL_FACTS) - {row["workflow_id"] for row in rows}:
+            _MANUAL_FACTS.pop(gone, None)
     return [
         Card(
             workflow_key=row["workflow_id"],
@@ -269,6 +288,7 @@ def _manual_cards(hub: HubDatabase) -> list[Card]:
             version_at=row["version_at"],
             created_at=row["created_at"],
             draft=bool(row["draft"]),
+            built_in=bool(row["built_in"]),
         )
         for row in rows
         for facts in (
@@ -304,8 +324,12 @@ def _manual_facts_of(
     cached = _MANUAL_FACTS.get(workflow_id)
     if cached is not None and cached[0] == version:
         return cached[1]
-    nodes = _manual_reduction(workflow_id, document)
+    nodes, declared = _manual_reduction(workflow_id, document)
     facts = (None, None) if nodes is None else _manual_facts(workflow_id, nodes)
+    if nodes is not None and declared is not None:
+        # A built-in's own word for what it is (a face detailer, which its
+        # nodes read as inpaint) wins over the node-class rule.
+        facts = (declared, facts[1])
     _MANUAL_FACTS[workflow_id] = (
         version,
         facts,
@@ -360,15 +384,21 @@ def _manual_facts(
     return workflow_type, traits
 
 
-def _manual_reduction(workflow_id: str, document: str) -> Optional[dict]:
-    """A manual workflow's own graph, reduced; ``None`` (logged) if it won't.
+def _manual_reduction(
+    workflow_id: str, document: str
+) -> tuple[Optional[dict], Optional[str]]:
+    """A manual workflow's own graph, reduced, and the type its file declares
+    (``declared_workflow_type``); ``(None, None)`` (logged) if it won't reduce.
 
     Either serialisation: an editor file reduces as the UI graph it is.
     """
     try:
         parsed = json.loads(document)
         graph = api_graph(parsed)
-        return reduce_api_graph(graph) if graph is not None else reduce_ui_graph(parsed)
+        nodes = (
+            reduce_api_graph(graph) if graph is not None else reduce_ui_graph(parsed)
+        )
+        return nodes, declared_workflow_type(parsed)
     except (
         ValueError,
         TypeError,
@@ -381,7 +411,7 @@ def _manual_reduction(workflow_id: str, document: str) -> Optional[dict]:
             workflow_id,
             exc,
         )
-        return None
+        return None, None
 
 
 def workflow_id_successors(hub: HubDatabase) -> dict[str, str]:
@@ -710,10 +740,16 @@ def asset_names(
 
 
 def find_card(hub: HubDatabase, workflow_key: str) -> Optional[Card]:
-    """One card by its key, or ``None`` when this hub has no such card."""
-    return next(
-        (card for card in card_index(hub) if card.workflow_key == workflow_key), None
-    )
+    """One card by its key, or ``None`` when this hub has no such card.
+
+    Reads that card's rows alone: :func:`card_index` reads every workflow the
+    hub holds, documents included, which made each lookup cost the library.
+    """
+    if workflow_key.startswith(MANUAL_PREFIX):
+        cards = _manual_cards(hub, workflow_key)
+    else:
+        cards = _auto_cards(hub, workflow_key)
+    return cards[0] if cards else None
 
 
 def stack_rows(hub: HubDatabase) -> StackRows:
@@ -1250,7 +1286,20 @@ def find_workflow(
     picture_counts: Optional[dict[str, int]] = None,
     cards: Optional[list[Card]] = None,
 ) -> Optional[Workflow]:
-    """One workflow by its id, or ``None`` when this hub has no such workflow."""
+    """One workflow by its id, or ``None`` when this hub has no such workflow.
+
+    Without *cards*, reads only the cards that can make it: a manual
+    workflow's own card (:func:`workflow_index` puts it in place of anything
+    else under its id), or the automatic cards for an automatic one, which no
+    manual card is ever in.
+    """
+    if cards is None:
+        if workflow_id.startswith(MANUAL_PREFIX):
+            cards = _manual_cards(hub, workflow_id)
+            if not cards:
+                return None
+        else:
+            cards = _auto_cards(hub)
     return next(
         (
             w

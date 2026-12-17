@@ -222,6 +222,121 @@ describe("the base-model completion list", () => {
     expect(wrapper.emitted("confirm")).toBeUndefined();
   });
 
+  it("leaves an input method's Tab to it", async () => {
+    const wrapper = await field();
+    const input = wrapper.find("input");
+    await input.setValue("clem");
+    await wrapper.vm.$nextTick();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "Tab", ...init });
+      expect(wrapper.emitted("pick")).toBeUndefined();
+    }
+  });
+
+  it("leaves an input method's arrows to it, still kept from the dialog", async () => {
+    const wrapper = make({
+      props: { modelValue: "", "onUpdate:modelValue": () => {} },
+      attachTo: document.body,
+    });
+    const input = wrapper.find("input");
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    const highlight = () =>
+      document.getElementById(input.attributes("aria-activedescendant"))
+        ?.textContent;
+    const composing = [{ isComposing: true }, { keyCode: 229 }];
+    try {
+      // Shut: a composition's ArrowDown does not ask for the menu.
+      for (const init of composing) {
+        await input.trigger("keydown", { key: "ArrowDown", ...init });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await wrapper.vm.$nextTick();
+      expect(input.attributes("aria-expanded")).toBe("false");
+
+      await input.trigger("keydown", { key: "ArrowDown" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await wrapper.vm.$nextTick();
+      expect(input.attributes("aria-expanded")).toBe("true");
+
+      // Open: nor does it, or its ArrowUp, move the highlight.
+      await input.trigger("keydown", { key: "ArrowDown" });
+      await input.trigger("keydown", { key: "ArrowDown" });
+      expect(highlight()).toContain("SDXL 1.0");
+      for (const init of composing) {
+        const down = new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        input.element.dispatchEvent(down);
+        await wrapper.vm.$nextTick();
+        expect(highlight()).toContain("SDXL 1.0");
+        expect(down.defaultPrevented).toBe(false);
+        await input.trigger("keydown", { key: "ArrowUp", ...init });
+        expect(highlight()).toContain("SDXL 1.0");
+      }
+      expect(reached).not.toHaveBeenCalled();
+
+      await input.trigger("keydown", { key: "ArrowUp" });
+      expect(highlight()).toContain("FLUX.2");
+    } finally {
+      window.removeEventListener("keydown", reached);
+    }
+  });
+
+  it("leaves an input method's Enter and Escape to it, still kept from the dialog", async () => {
+    // The stop stays: the dialog under the menu closes on a window Escape.
+    const wrapper = await field();
+    const input = wrapper.find("input");
+    await input.setValue("s");
+    await wrapper.vm.$nextTick();
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await input.trigger("keydown", { key: "Enter", ...init });
+      await input.trigger("keydown", { key: "Escape", ...init });
+    }
+    window.removeEventListener("keydown", reached);
+    await wrapper.vm.$nextTick();
+    expect(menuItems().length).toBeGreaterThan(0);
+    expect(reached).not.toHaveBeenCalled();
+
+    await input.trigger("keydown", { key: "Escape" });
+    await input.trigger("keydown", { key: "Escape", keyCode: 229 });
+    expect(wrapper.emitted("confirm")).toBeUndefined();
+    expect(wrapper.emitted("cancel")).toBeUndefined();
+  });
+
+  it("keeps an input method's Tab and Escape from the host with no menu open", async () => {
+    // A menu around the field closes on a Tab with nothing after it, and a
+    // window Escape closes the dialog; the composition owns both keys.
+    const wrapper = make({
+      props: { modelValue: "", "onUpdate:modelValue": () => {} },
+      attachTo: document.body,
+    });
+    const input = wrapper.find("input");
+    const reached = vi.fn();
+    window.addEventListener("keydown", reached);
+    try {
+      for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+        await input.trigger("keydown", { key: "Tab", ...init });
+        await input.trigger("keydown", { key: "Escape", ...init });
+      }
+      expect(reached).not.toHaveBeenCalled();
+      expect(wrapper.emitted("cancel")).toBeUndefined();
+
+      // A plain Escape still reaches the host, and a plain Tab still leaves.
+      await input.trigger("keydown", { key: "Escape" });
+      await input.trigger("keydown", { key: "Tab" });
+      expect(reached).toHaveBeenCalledTimes(2);
+      expect(wrapper.emitted("cancel")).toHaveLength(1);
+    } finally {
+      window.removeEventListener("keydown", reached);
+    }
+  });
+
   it("gives the first Escape to the menu and the second to the caller", async () => {
     // Otherwise one Escape aimed at a dropdown throws the whole edit away.
     const wrapper = await field();

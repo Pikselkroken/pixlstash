@@ -33,7 +33,12 @@ class LayoutMoveFinder(SimpleMissingFinder):
         return LayoutMoveTask.BATCH_SIZE
 
     def _fetch_candidates(self, session, limit: int) -> list:
-        return LayoutMoveTask.find_due_pictures(session, limit, time.time())
+        return LayoutMoveTask.find_due_pictures(
+            session,
+            limit,
+            time.time(),
+            self._db.unprocessable_images.active_suppressed_ids(),
+        )
 
     def _create_task(self, pictures: list):
         return LayoutMoveTask(

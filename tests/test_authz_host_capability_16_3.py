@@ -55,7 +55,7 @@ from pixlstash.route_inventory import api_endpoint_set
 from pixlstash.services import node_pack_install_service
 from tests.authz_guard import no_spa_fallback  # noqa: F401
 from tests.network_vectors import LAN_IPV4, PRIVATE_10_IPV4
-from tests.utils import ensure_share_target
+from tests.utils import authz_enforcing, ensure_share_target, remote_host_ops
 
 API = "/api/v1"
 
@@ -103,6 +103,8 @@ _LOOPBACK_ROUTE_KEYS = {
     ("POST", "/api/v1/comfyui/node-packs/{pack_id}/install"),
     ("POST", "/api/v1/training/ai-toolkit/check"),
     ("PUT", "/api/v1/training/ai-toolkit/config"),
+    ("POST", "/api/v1/libraries/active/downgrade"),
+    ("POST", "/api/v1/studio/figures/install"),
 }
 
 
@@ -584,6 +586,17 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     run on it again, ``POST /training/jobs``' class. It takes no path. Its
     ``GET`` reads the run's checkpoint headers and returns no path, so it is
     ``owner_only``.
+    94 = 75 + 19 with ``POST /libraries/active/downgrade`` (dev and rc builds):
+    it runs DDL on the active library and leaves the server with no library
+    until it stops, ``server/restart``'s reach over every client, so loopback.
+    95 = 76 + 19 with ``GET /filesystem/places`` (#3665): it names the host's
+    drives, mounted disks and home folders for the folder picker's rail, a
+    smaller answer than ``GET /filesystem/browse`` gives about the same places.
+    It takes no path and spawns nothing.
+    96 = 76 + 20 with ``POST /studio/figures/install``: it runs pip on this
+    machine to put third-party code (the Studio's 3D-figure packages, wheels
+    pinned by hash) on the server's own import path, ``POST
+    /comfyui/pack/install``'s class, so loopback only. It takes no input.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -597,8 +610,8 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
         if rp.policy is AccessPolicy.LOCAL_OWNER_ONLY
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
-    assert len(loopback) == 18, sorted(loopback)
-    assert len(local) == 75, sorted(local)
+    assert len(loopback) == 20, sorted(loopback)
+    assert len(local) == 76, sorted(local)
 
 
 # ===========================================================================
@@ -631,32 +644,6 @@ def _owner_env():
         tmp.cleanup()
 
 
-@contextlib.contextmanager
-def _enforcing(server):
-    prev = server.authz._enforcing
-    server.authz._enforcing = True
-    try:
-        yield
-    finally:
-        server.authz._enforcing = prev
-
-
-@contextlib.contextmanager
-def _remote_host_ops(server, enabled):
-    """Toggle the live ``allow_remote_host_ops`` flag (the property reads the
-    config dict live, so mutating it is enough)."""
-    cfg = server.auth._server_config
-    prev = cfg.get("allow_remote_host_ops")
-    cfg["allow_remote_host_ops"] = enabled
-    try:
-        yield
-    finally:
-        if prev is None:
-            cfg.pop("allow_remote_host_ops", None)
-        else:
-            cfg["allow_remote_host_ops"] = prev
-
-
 def _xff(ip):
     return {"X-Forwarded-For": ip}
 
@@ -683,7 +670,7 @@ def test_local_owner_only_allows_loopback_lan_and_tailscale():
     the Tailscale case is the false-deny fix. Asserted as 'not locality-403'."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             # Loopback (in-process peer, no XFF).
             assert not _is_locality_403(owner.get(_BROWSE)), "loopback must pass"
             for ip in (PRIVATE_10_IPV4, LAN_IPV4, "100.64.0.5"):
@@ -699,7 +686,7 @@ def test_local_owner_only_remote_public_403s_naming_the_flag():
     that enables it."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             r = owner.get(_BROWSE, headers=_xff("8.8.8.8"))
             assert r.status_code == 403, r.text
             assert "allow_remote_host_ops" in r.text, (
@@ -712,7 +699,7 @@ def test_local_owner_only_remote_public_allowed_with_flag_on():
     LOCAL_OWNER_ONLY tier."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             r = owner.get(_BROWSE, headers=_xff("8.8.8.8"))
             assert not _is_locality_403(r), (
                 f"allow_remote_host_ops=true must admit a remote owner; "
@@ -731,7 +718,7 @@ def test_the_layout_migration_routes_answer_a_local_owner_end_to_end():
     """
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             # No layout: the preview is honest about it rather than 404ing.
             r = owner.get(f"{API}/server-config/layout/migration")
             assert r.status_code == 200, r.text
@@ -793,7 +780,7 @@ def test_the_layout_migration_is_refused_to_a_remote_owner():
     must not hand them the count and the sample paths either."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             for call in (
                 lambda: owner.get(
                     f"{API}/server-config/layout/migration", headers=_xff("8.8.8.8")
@@ -810,7 +797,7 @@ def test_the_layout_migration_is_refused_to_a_remote_owner():
         # And the tier is a locality one, not a blanket refusal: the same owner
         # on the LAN is admitted, so this is not passing because the route is
         # broken.
-        with _enforcing(server):
+        with authz_enforcing(server):
             assert not _is_locality_403(
                 owner.get(
                     f"{API}/server-config/layout/migration", headers=_xff(LAN_IPV4)
@@ -838,7 +825,7 @@ def test_tagger_diagnostics_is_local_and_the_any_token_routes_carry_no_host_path
     """
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             allowed = owner.get(_TAGGER_DIAGNOSTICS)
             assert allowed.status_code == 200, allowed.text
             plugin_dir = allowed.json()["plugin_dirs"]["user"]
@@ -1099,7 +1086,7 @@ def test_loopback_owner_only_allows_loopback():
     then 404s on the bogus id - never a locality/loopback 403)."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(_OPEN_LOCATION)
             assert not _is_loopback_403(r), (
                 f"loopback owner must reach the red-line route; got {r.status_code}: {r.text}"
@@ -1114,7 +1101,7 @@ def test_loopback_owner_only_rfc1918_403_even_with_flag_on():
     ``allow_remote_host_ops=True`` - the flag can never loosen this tier."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             r = owner.post(_OPEN_LOCATION, headers=_xff(LAN_IPV4))
             assert _is_loopback_403(r), (
                 f"RFC1918 must be 403'd on a LOOPBACK_OWNER_ONLY route even with "
@@ -1141,7 +1128,7 @@ def test_choosing_the_trainers_python_is_loopback_only():
     )
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             for method, url in calls:
                 r = getattr(owner, method)(url, json=body)
                 assert not _is_loopback_403(r), (
@@ -1169,7 +1156,7 @@ def test_config_names_the_ai_toolkit_paths_only_to_a_local_owner(tmp_path):
     python.chmod(0o755)
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             r = owner.put(
                 f"{API}/training/ai-toolkit/config",
                 json={"repo_path": str(repo), "python": str(python)},
@@ -1196,7 +1183,7 @@ def test_loopback_owner_only_public_403():
     """A public remote owner is 403'd on the red-line route (flag off)."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             r = owner.post(_OPEN_LOCATION, headers=_xff("8.8.8.8"))
             assert _is_loopback_403(r), (
                 f"public owner must be 403'd on the red line; got {r.status_code}: {r.text}"
@@ -1236,14 +1223,19 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
             session.commit()
             return pic.id
 
-        server.vault.db.run_task(_add)
-        with _enforcing(server):
+        pic_id = server.vault.db.run_task(_add)
+        with authz_enforcing(server):
             r = owner.get(f"{API}/library/folders")
             assert r.status_code == 200, r.text
             assert [f["path"] for f in r.json()["folders"]] == [
                 "Global",
                 "Global/Mira",
             ]
+            # The pictures a folder's count counts (#3831): its own and below.
+            for path, ids in (("Global", [pic_id]), ("Glob", []), ("Empty", [])):
+                r = owner.get(f"{API}/library/folders/pictures", params={"path": path})
+                assert r.status_code == 200, (path, r.text)
+                assert r.json()["picture_ids"] == ids, path
 
             r = owner.post(_OPEN_TREE_FOLDER, json={"path": "Global/Mira"})
             assert r.status_code == 200, r.text
@@ -1288,7 +1280,7 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
             assert r.status_code == 500, r.text
             monkeypatch.setattr(layout_routes, "open_in_file_manager", fake_open)
 
-            with _remote_host_ops(server, True):
+            with remote_host_ops(server, True):
                 r = owner.post(
                     _OPEN_TREE_FOLDER,
                     json={"path": "Global"},
@@ -1322,7 +1314,7 @@ def test_node_pack_install_is_loopback_only_even_with_flag_on(monkeypatch):
     monkeypatch.setattr(node_pack_install_service, "install", install)
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             r = owner.post(_NODE_PACK_INSTALL)
             assert r.status_code == 200, r.text
             assert asked == ["comfyui-inpaint-cropandstitch"]
@@ -1352,7 +1344,7 @@ def test_export_folder_loopback_owner_only_allows_loopback():
     then 404s on the bogus destination - never a locality/loopback 403)."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(_EXPORT_FOLDER)
             assert not _is_loopback_403(r), (
                 f"loopback owner must reach the red-line route; got {r.status_code}: {r.text}"
@@ -1368,7 +1360,7 @@ def test_export_folder_loopback_owner_only_rfc1918_403_even_with_flag_on():
     with ``allow_remote_host_ops=True`` - the flag can never loosen this tier."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             r = owner.post(_EXPORT_FOLDER, headers=_xff(LAN_IPV4))
             assert _is_loopback_403(r), (
                 f"RFC1918 must be 403'd on a LOOPBACK_OWNER_ONLY route even with "
@@ -1385,7 +1377,7 @@ def test_export_folder_loopback_owner_only_public_403():
     """A public remote owner is 403'd on the red-line route (flag off)."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             r = owner.post(_EXPORT_FOLDER, headers=_xff("8.8.8.8"))
             assert _is_loopback_403(r), (
                 f"public owner must be 403'd on the red line; got {r.status_code}: {r.text}"
@@ -1403,13 +1395,13 @@ def test_share_copies_is_loopback_only_even_with_the_flag_on():
     body = {"picture_ids": [999999]}
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(_SHARE_COPIES, json=body)
             assert r.status_code == 200, r.text
             assert r.json()["skipped"] == [
                 {"picture_id": 999999, "reason": "not_found"}
             ]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             for ip in (LAN_IPV4, "100.64.0.5", "8.8.8.8"):
                 r = owner.post(_SHARE_COPIES, json=body, headers=_xff(ip))
                 assert _is_loopback_403(r), (
@@ -1434,7 +1426,7 @@ def test_open_with_is_loopback_only_and_closed_to_a_read_token(monkeypatch):
     the route resolves, and nothing is listed or launched."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             listed = owner.get(_OPEN_WITH, params=_OPEN_WITH_LIST)
             assert listed.status_code == 404, listed.text
             opened = owner.post(_OPEN_WITH, json=_OPEN_WITH_BODY)
@@ -1496,7 +1488,7 @@ def test_the_shelf_open_location_is_on_the_red_line_too():
     machine ran the suite."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             for ip in (LAN_IPV4, PRIVATE_10_IPV4, "100.64.0.5", "8.8.8.8"):
                 r = owner.post(_SHELF_OPEN, headers=_xff(ip))
                 assert _is_loopback_403(r), (
@@ -1554,7 +1546,7 @@ def test_open_location_resolves_a_library_picture_against_the_library(
         monkeypatch.setattr(
             pictures_misc, "show_in_file_manager", lambda p: shown.append(p) or True
         )
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(f"{API}/pictures/{pic_id}/open-location")
             assert r.status_code == 200, r.text
             assert shown == [picture_file] and opened == []
@@ -1574,19 +1566,19 @@ _CONFIG_OPEN = f"{API}/server-config/open"
 
 def test_server_config_open_loopback_owner_only_carve_out():
     """CSO Condition 1: ``POST /server-config/open`` spawns the host file browser
-    via the byte-identical ``_open_in_os`` mechanism as the other 3 red-line
+    through the same ``open_in_file_manager`` as the other 3 red-line
     routes, but shipped ``owner_only`` with NO locality check. It is reclassified
     LOOPBACK_OWNER_ONLY. Same carve-out proof: loopback allowed; RFC1918 /
     Tailscale / public 403 EVEN with ``allow_remote_host_ops=True``.
 
     The loopback-allow path reaches the handler, which would spawn a real file
-    browser - patch the config module's ``subprocess.run`` so the test never
+    browser - patch ``host_open``'s ``subprocess.run`` so the test never
     launches a GUI (the gate, which runs before the handler, is what we assert)."""
     from unittest import mock
 
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             # NEGATIVE carve-out: none of these may pass even with the flag ON.
             for ip in (LAN_IPV4, "100.64.0.5", "8.8.8.8"):
                 r = owner.post(_CONFIG_OPEN, headers=_xff(ip))
@@ -1595,7 +1587,7 @@ def test_server_config_open_loopback_owner_only_carve_out():
                     f"allow_remote_host_ops=true; got {r.status_code}: {r.text}"
                 )
             # POSITIVE: a loopback owner passes the gate (handler spawn stubbed).
-            with mock.patch("pixlstash.routes.config.subprocess.run"):
+            with mock.patch("pixlstash.utils.host_open.subprocess.run"):
                 r = owner.post(_CONFIG_OPEN)
             assert not _is_loopback_403(r), (
                 f"loopback owner must reach server-config/open; "
@@ -1607,6 +1599,45 @@ def test_server_config_open_loopback_owner_only_carve_out():
             )
 
 
+def test_the_open_routes_report_an_opener_that_refused(monkeypatch):
+    """``xdg-open`` and macOS ``open`` exit non-zero on a host with no desktop to
+    hand the path to, so a route that discards the status reports a window that
+    never opened. The opener is stubbed, so nothing opens on this machine."""
+    exit_status = [3]
+    real_run = subprocess.run
+
+    def _run(argv, **kw):
+        if argv[0] in ("open", "xdg-open"):
+            return subprocess.CompletedProcess(argv, exit_status[0])
+        return real_run(argv, **kw)
+
+    def _startfile(path):
+        if exit_status[0]:
+            raise OSError("no application is associated with this folder")
+
+    with _owner_env() as env:
+        server, owner = env["server"], env["owner"]
+        folder = os.path.join(env["tmp"].name, "reference")
+        os.makedirs(folder)
+        folder_id = server.vault.db.run_task(_insert_reference_folder, folder)
+        folder_open = f"{API}/reference-folders/{folder_id}/open"
+        monkeypatch.setattr(subprocess, "run", _run)
+        monkeypatch.setattr(os, "startfile", _startfile, raising=False)
+        try:
+            with authz_enforcing(server):
+                refused_config = owner.post(_CONFIG_OPEN)
+                refused_folder = owner.post(folder_open)
+                exit_status[0] = 0
+                opened_config = owner.post(_CONFIG_OPEN)
+                opened_folder = owner.post(folder_open)
+        finally:
+            monkeypatch.undo()
+    assert refused_config.json() == {"status": "failed"}
+    assert refused_folder.status_code == 500, refused_folder.text
+    assert opened_config.json() == {"status": "success"}
+    assert opened_folder.json() == {"status": "ok"}
+
+
 # ---- Reverse-proxy: trusted_proxies surfaces the real client IP ------------
 
 
@@ -1616,7 +1647,7 @@ def test_reverse_proxy_real_public_client_403_flag_off():
     off). This is the 'set correctly surfaces the real public IP' direction."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             r = owner.get(_BROWSE, headers=_xff("1.1.1.1"))
             assert r.status_code == 403 and "allow_remote_host_ops" in r.text, r.text
 
@@ -1626,7 +1657,7 @@ def test_reverse_proxy_real_lan_client_allowed():
     client behind the trusted proxy is admitted."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.get(_BROWSE, headers=_xff(LAN_IPV4))
             assert not _is_locality_403(r), (
                 f"a LAN real client must be admitted; got {r.status_code}: {r.text}"
@@ -1697,7 +1728,7 @@ def test_test_hooks_route_is_absent_unless_the_flag_is_on():
             assert ("POST", hook) not in mounted, (
                 f"{hook} must not be mounted without the flag"
             )
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(_WS_HOOK, json=_WS_HOOK_BODY)
             assert r.status_code in (404, 405), (
                 f"expected the route to be absent, got {r.status_code}: {r.text}"
@@ -1714,7 +1745,7 @@ def test_test_hooks_declaration_does_not_boot_fail_when_unmounted():
     assert ("POST", _FILE_HOOK) in CONDITIONALLY_MOUNTED_ROUTES
     with _owner_env() as env:
         server = env["server"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             # Would raise RuntimeError("...dead declaration(s)") without the waiver.
             server.authz.enforce_startup(server.api)
 
@@ -1724,7 +1755,7 @@ def test_test_hooks_loopback_owner_reaches_the_handler():
     gate to the handler (over-blocking would break the entire e2e suite)."""
     with _test_hooks_owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(_WS_HOOK, json=_WS_HOOK_BODY)
             assert not _is_loopback_403(r), (
                 f"loopback owner must reach the hook; got {r.status_code}: {r.text}"
@@ -1743,7 +1774,7 @@ def test_test_hooks_non_loopback_owner_is_403_even_with_flag_on():
     expose the event-injection primitive remotely."""
     with _test_hooks_owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             for ip in (LAN_IPV4, PRIVATE_10_IPV4, "100.64.0.5", "8.8.8.8"):
                 r = owner.post(_WS_HOOK, json=_WS_HOOK_BODY, headers=_xff(ip))
                 assert _is_loopback_403(r), (
@@ -1771,7 +1802,7 @@ def test_rescan_hook_loopback_owner_marks_the_folder_due():
         folder_id = server.vault.db.run_task(
             lambda session: _insert_reference_folder(session, env["tmp"].name)
         )
-        with _enforcing(server):
+        with authz_enforcing(server):
             r = owner.post(_RESCAN_HOOK.format(folder_id=folder_id))
             assert r.status_code == 200, r.text
             assert r.json() == {"status": "success", "folder_id": folder_id}
@@ -1788,7 +1819,7 @@ def test_rescan_hook_non_loopback_owner_is_403_even_with_flag_on():
     it, whatever allow_remote_host_ops says."""
     with _test_hooks_owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             for ip in (LAN_IPV4, PRIVATE_10_IPV4, "100.64.0.5", "8.8.8.8"):
                 r = owner.post(_RESCAN_HOOK.format(folder_id=1), headers=_xff(ip))
                 assert _is_loopback_403(r), (
@@ -1819,7 +1850,7 @@ def test_file_hook_loopback_owner_files_and_unfiles_the_pictures():
     with _test_hooks_owner_env() as env:
         server, owner = env["server"], env["owner"]
         picture_id = server.vault.db.run_task(_insert_picture)
-        with _enforcing(server):
+        with authz_enforcing(server):
             for workflow_id in ("manual:a", "manual:b"):
                 r = owner.post(
                     _FILE_HOOK,
@@ -1847,7 +1878,7 @@ def test_file_hook_non_loopback_owner_is_403_even_with_flag_on():
         server, owner = env["server"], env["owner"]
         picture_id = server.vault.db.run_task(_insert_picture)
         body = {"picture_ids": [picture_id], "workflow_id": "manual:a"}
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             for ip in (LAN_IPV4, PRIVATE_10_IPV4, "100.64.0.5", "8.8.8.8"):
                 r = owner.post(_FILE_HOOK, json=body, headers=_xff(ip))
                 assert _is_loopback_403(r), (
@@ -1884,7 +1915,7 @@ def test_test_hooks_refuse_read_and_share_tokens():
                 "resource_id": 1,
             },
         }
-        with _enforcing(server):
+        with authz_enforcing(server):
             for path, body in hooks:
                 r = owner.post(path, json=body)
                 assert r.status_code == 200, f"{path} must resolve: {r.text}"
@@ -1926,7 +1957,7 @@ def test_training_host_routes_refuse_a_remote_owner_and_admit_lan():
     route resolves and the 403 is the locality gate, not a dead path."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             # POST with an empty body: the gate admits the LAN owner, then the
             # body fails validation (422), which proves the route handled it.
             remote = owner.post(
@@ -1957,7 +1988,7 @@ def test_training_host_routes_admit_a_remote_owner_with_the_flag_on():
     trainer job; the same route answers the handler, not the gate."""
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             r = owner.delete(f"{API}/training/jobs/999999", headers=_xff("8.8.8.8"))
             assert r.status_code == 404, r.text
             assert "Training job not found" in r.text, r.text
@@ -1974,7 +2005,7 @@ def test_ai_toolkit_install_routes_refuse_a_remote_owner_and_admit_lan():
     )
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             for method, path in cases:
                 call = getattr(owner, method)
                 remote = call(path, headers=_xff("8.8.8.8"))
@@ -1988,7 +2019,7 @@ def test_ai_toolkit_install_routes_refuse_a_remote_owner_and_admit_lan():
 def test_ai_toolkit_discover_admits_a_remote_owner_with_the_flag_on():
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
-        with _enforcing(server), _remote_host_ops(server, True):
+        with authz_enforcing(server), remote_host_ops(server, True):
             r = owner.get(
                 f"{API}/training/ai-toolkit/discover", headers=_xff("8.8.8.8")
             )
@@ -2013,7 +2044,7 @@ def test_ai_toolkit_config_is_saved_only_from_this_computer(tmp_path):
     with _owner_env() as env:
         server, owner = env["server"], env["owner"]
         for flag in (False, True):
-            with _enforcing(server), _remote_host_ops(server, flag):
+            with authz_enforcing(server), remote_host_ops(server, flag):
                 for address in ("8.8.8.8", LAN_IPV4):
                     for attempt in (body, {"repo_path": None, "python": None}):
                         refused = owner.put(
@@ -2023,7 +2054,7 @@ def test_ai_toolkit_config_is_saved_only_from_this_computer(tmp_path):
                         )
                         assert _is_loopback_403(refused), (address, refused.text)
 
-        with _enforcing(server), _remote_host_ops(server, False):
+        with authz_enforcing(server), remote_host_ops(server, False):
             saved = owner.put(f"{API}/training/ai-toolkit/config", json=body)
             assert saved.status_code == 200, saved.text
             for address in (LAN_IPV4, "8.8.8.8"):

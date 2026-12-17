@@ -6,7 +6,12 @@
         <v-icon size="18" class="tbm-header-icon">mdi-filter</v-icon>
         <span class="tbm-title">Filters</span>
         <span class="tbm-spacer"></span>
-        <span class="fm-of">{{ ofLabel }}</span>
+        <span class="fm-of"
+          ><template v-if="countUnknown"
+            ><span aria-hidden="true">{{ UNKNOWN_FIGURE }}</span
+            ><span class="visually-hidden">unknown</span></template
+          >{{ ofLabel }}</span
+        >
         <button
           class="tbm-ghost"
           type="button"
@@ -46,6 +51,7 @@
             v-if="pictureKindShown(k.id)"
             :ref="(el) => (rowRefs[k.id] = el)"
             class="fm-row"
+            :data-kind="k.id"
             type="button"
             :aria-expanded="sub === k.id ? 'true' : 'false'"
             :aria-controls="sub === k.id ? submenuId : undefined"
@@ -67,6 +73,7 @@
             v-if="k.id !== 'workflow' || !isReadOnly"
             :ref="(el) => (rowRefs[k.id] = el)"
             class="fm-row"
+            :data-kind="k.id"
             type="button"
             :aria-expanded="sub === k.id ? 'true' : 'false'"
             :aria-controls="sub === k.id ? submenuId : undefined"
@@ -75,7 +82,20 @@
           >
             <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
             <span class="fm-row-label">{{ k.label }}</span>
-            <span class="fm-n">{{ rowValue(k.id) }}</span>
+            <!-- Colour's value is its picked swatches and their one amount. -->
+            <span
+              v-if="k.id === 'colour' && store.colourFilter.length"
+              class="fm-n fm-colour-value"
+            >
+              <span
+                v-for="id in store.colourFilter"
+                :key="id"
+                class="colour-mark"
+                :style="{ '--swatch': colourSwatch(id)?.fill }"
+              ></span>
+              ≥{{ store.colourAmountFilter }}%
+            </span>
+            <span v-else class="fm-n">{{ rowValue(k.id) }}</span>
             <v-icon size="16" class="fm-row-trail">mdi-chevron-right</v-icon>
           </button>
         </template>
@@ -333,6 +353,54 @@
         </div>
       </div>
 
+      <!-- Date: when the picture was made. From alone is "newer than", To
+           alone "older than", both a range; each field caps the other. -->
+      <div
+        v-else-if="sub === 'date'"
+        class="tbm fm-sub"
+        role="group"
+        aria-label="Date"
+      >
+        <div class="tbm-header">
+          <span class="tbm-title">Date</span>
+          <span class="tbm-spacer"></span>
+          <button
+            class="tbm-ghost"
+            type="button"
+            :disabled="!store.dateFromFilter && !store.dateToFilter"
+            @click="clearDates"
+          >
+            Clear
+          </button>
+        </div>
+        <div class="tbm-section">
+          <label class="tbm-label" for="fm-date-from">From</label>
+          <input
+            id="fm-date-from"
+            class="tbm-input"
+            type="date"
+            :value="store.dateFromFilter"
+            :max="store.dateToFilter || undefined"
+            @change="store.dateFromFilter = $event.target.value"
+          />
+        </div>
+        <div class="tbm-section">
+          <label class="tbm-label" for="fm-date-to">To</label>
+          <input
+            id="fm-date-to"
+            class="tbm-input"
+            type="date"
+            :value="store.dateToFilter"
+            :min="store.dateFromFilter || undefined"
+            @change="store.dateToFilter = $event.target.value"
+          />
+        </div>
+        <div class="tbm-footer">
+          Both days count. One alone is newer or older than; pictures with no
+          date are left out.
+        </div>
+      </div>
+
       <FilterTagField
         v-else-if="sub === 'tags'"
         title="Tags"
@@ -346,6 +414,33 @@
         @remove="(chip, rule) => toggleIn(TAG_FIELDS[rule], chip.tag, false)"
         @clear="clearTags"
       />
+
+      <!-- Colour: the search list's swatch row and slider, the same control. -->
+      <div
+        v-else-if="sub === 'colour'"
+        class="tbm fm-sub fm-sub--colour"
+        role="group"
+        aria-label="Colour"
+      >
+        <div class="tbm-header">
+          <span class="tbm-title">Colour</span>
+          <span class="tbm-spacer"></span>
+          <button
+            class="tbm-ghost"
+            type="button"
+            :disabled="!store.colourFilter.length"
+            @click="store.colourFilter = []"
+          >
+            Clear
+          </button>
+        </div>
+        <div class="tbm-section">
+          <ColourSwatchPicker
+            hint="A picture must hold every colour picked"
+            :count-for="colourCount"
+          />
+        </div>
+      </div>
 
       <FilterTagField
         v-else-if="sub === 'confidence'"
@@ -421,6 +516,8 @@ import OptionRows from "../widgets/OptionRows.vue";
 import Segmented from "../widgets/Segmented.vue";
 import FilterChecklistMenu from "./FilterChecklistMenu.vue";
 import FilterTagField from "./FilterTagField.vue";
+import ColourSwatchPicker from "../widgets/ColourSwatchPicker.vue";
+import { colourEntry, colourSwatch } from "../../utils/colourSwatches";
 import { isReadOnly } from "../../utils/apiClient";
 import { listTags } from "../../api/tags";
 import { getFaceClusters } from "../../api/characters";
@@ -451,6 +548,7 @@ import {
   MEDIA_OPTIONS,
   STACK_OPTIONS,
   confidenceEntry,
+  dateChipValue,
   filterChips,
   formatCount,
   modelLabel,
@@ -458,6 +556,7 @@ import {
   scoreChipValue,
   tagTermLabel,
 } from "../../utils/filterChips";
+import { UNKNOWN_FIGURE } from "../../utils/keepCoverOnly";
 import { shortTypeLabel } from "../../utils/workflowCard";
 
 const props = defineProps({
@@ -486,10 +585,13 @@ const PICTURE_KINDS = [
     label: "Imported from",
     icon: "mdi-folder-download-outline",
   },
+  // When the picture was made (`created_at`, the Date Created sort).
+  { id: "date", label: "Date", icon: "mdi-calendar-range" },
 ];
 const CONTENT_KINDS = [
   { id: "score", label: "Score", icon: "mdi-star-outline" },
   { id: "tags", label: "Tags", icon: "mdi-tag-outline" },
+  { id: "colour", label: "Colour", icon: "mdi-palette-outline" },
   { id: "confidence", label: "Tag confidence", icon: "mdi-tag-search-outline" },
   // The checkpoint glyph is the model shelf's (CAPABILITY_ICONS).
   { id: "model", label: "Checkpoint", icon: "mdi-package-variant-closed" },
@@ -615,8 +717,9 @@ const chips = computed(() =>
 );
 
 const total = computed(() => count(""));
+const countUnknown = computed(() => gridStore.matchCount == null);
 const ofLabel = computed(() => {
-  const n = Number(gridStore.matchCount || 0).toLocaleString();
+  const n = countUnknown.value ? "" : gridStore.matchCount.toLocaleString();
   return total.value == null ? n : `${n} of ${total.value.toLocaleString()}`;
 });
 
@@ -628,10 +731,12 @@ const KIND_OF_CHIP = {
   Stacks: "stacks",
   Sharing: "sharing",
   "Imported from": "importedFrom",
+  Date: "date",
   "Has tag": "tags",
   "Lacks tag": "tags",
   "Missing tag": "confidence",
   "Doubtful tag": "confidence",
+  Colour: "colour",
   Checkpoint: "model",
   LoRA: "lora",
   Workflow: "workflow",
@@ -646,12 +751,27 @@ function rowValue(kind) {
       store.unscoredOnlyFilter,
     );
   }
+  if (kind === "date") {
+    return dateChipValue(store.dateFromFilter, store.dateToFilter);
+  }
   const n = chips.value.filter((c) => KIND_OF_CHIP[c.kind] === kind).length;
   return n || "";
 }
 
 function clearAll() {
   for (const chip of chips.value) chip.remove();
+}
+
+function clearDates() {
+  store.dateFromFilter = "";
+  store.dateToFilter = "";
+}
+
+// A swatch's count: the view plus that one colour at the current amount.
+function colourCount(id) {
+  return count(
+    filterParams([["colour", colourEntry(id, store.colourAmountFilter)]]),
+  );
 }
 
 watch(
@@ -810,9 +930,10 @@ function setStar(field, n) {
     max = n;
   }
   store.minScoreFilter = min || null;
-  store.maxScoreFilter = max === 5 ? null : max;
-  store.unscoredOnlyFilter =
-    store.minScoreFilter == null && store.maxScoreFilter != null;
+  // Send At most 0 like the stats sidebar. A redundant score <= 0
+  // range prevents SQLite from matching the unscored partial index.
+  store.maxScoreFilter = max === 0 || max === 5 ? null : max;
+  store.unscoredOnlyFilter = min === 0 && max < 5;
 }
 
 // ── Problems ─────────────────────────────────────────────────────────────────
@@ -1111,6 +1232,15 @@ function clearConfidence() {
   border-radius: var(--radius-sm);
   object-fit: cover;
   flex: none;
+}
+/* Twelve swatches need more room than a list submenu: the row sets it. */
+.fm-sub--colour {
+  width: auto;
+}
+.fm-colour-value {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 .fm-hint {
   font-size: var(--text-xs);

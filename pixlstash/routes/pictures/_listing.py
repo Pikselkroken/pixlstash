@@ -1,3 +1,4 @@
+import inspect
 import re
 import sys
 from datetime import datetime, timezone
@@ -29,28 +30,39 @@ from pixlstash.db_models import (
     SortMechanism,
 )
 from pixlstash.db_models.guest_score import GuestScore
+from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.db_models.user_token import UserToken
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
+    character_likeness_ranking,
     count_pictures_by_character_likeness,
     find_pictures_by_character_likeness_sql,
 )
 from pixlstash.utils.serialization_utils import safe_model_dict
+from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
 from pixlstash.utils.service.filter_helpers import (
+    attach_picture_set_ids,
     collect_set_filter_ids,
+    fetch_assignment_scope,
     fetch_scope_allowed_picture_ids,
     fetch_set_candidate_ids,
+    narrow_cross_object_ids,
     normalize_set_mode,
     project_membership_exists_clause,
     project_unassigned_clause,
+    redact_generation_fields,
 )
 from pixlstash.utils.query.predicate_filter import (
     NOT_MADE_BY,
     ONLY_MADE_BY,
     RUN_VARIANT,
     PredicateFilter,
+    inbox_character_id,
     inbox_cutoff,
     is_truthy_flag,
+    numeric_id,
+    parse_colour_entry,
+    parse_instant,
 )
 
 from ._helpers import (
@@ -58,11 +70,39 @@ from ._helpers import (
     _enrich_scrapheap_retention,
     _enrich_stack_counts,
     _face_cluster_ids,
+    _narrow_stack_fields,
     _get_hidden_tags_from_request,
+    _token_scope_clause,
 )
 
 
 logger = get_logger(__name__)
+
+# What may reach ``Picture.find(**query_params)`` from the leftovers of a
+# listing request: the column filters ``PictureListFilters`` declares, and the
+# names the listing's own parsing puts there, which a URL may not name itself.
+# ``find`` filters on any other Picture attribute (``column == value``) and
+# reads its own keyword arguments from the same splat, so every other key it
+# would act on is refused (#3038).
+_URL_FILTER_KEYS = frozenset(
+    {"id", "project_id", "reference_folder_id", "import_source_folder"}
+)
+_PARSED_FILTER_KEYS = frozenset(
+    {
+        "workflow_structural_hashes",
+        "tags_filter",
+        "tags_rejected_filter",
+        "tags_confidence_above_filter",
+        "tags_confidence_below_filter",
+        "comfyui_models_filter",
+        "comfyui_loras_filter",
+    }
+)
+_FIND_ARGUMENTS = frozenset(
+    name
+    for name, parameter in inspect.signature(Picture.find).parameters.items()
+    if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+)
 
 
 class GridPicture(BaseModel):
@@ -159,6 +199,13 @@ class GridPicture(BaseModel):
     file_path: str | None = Field(
         None,
         description="Path relative to the image root (omitted when grid_lite=true).",
+    )
+    set_ids: list[int] | None = Field(
+        None,
+        description=(
+            "Ids of the picture sets the picture is in, with fields=grid. "
+            "Null for a resource-scoped token."
+        ),
     )
     # Not in the grid projection: returned only to a caller that names them in
     # `fields` (the stats rail's Properties for several pictures, #2161). Both
@@ -327,6 +374,16 @@ class PictureListFilters:
         favourite: bool = Query(
             False, description="Only the owner's favourite pictures."
         ),
+        colour: list[str] = Query(
+            [],
+            description=(
+                "Repeatable colour filter, ANDed: <swatch>:<min_percent>, e.g. "
+                "blue:10 keeps pictures at least 10% blue. Swatches: red, orange, "
+                "yellow, green, teal, blue, purple, pink, brown, white, grey, black. "
+                "Pictures with no colour summary yet never match."
+            ),
+            examples=["blue:10"],
+        ),
         smart_score_bucket: str | None = Query(
             None, description="unscored | 1-2 | 2-3 | 3-4 | 4-5"
         ),
@@ -335,7 +392,11 @@ class PictureListFilters:
             description="unknown | lt1mp | 1-4mp | 4-8mp | 8-16mp | 16plus",
         ),
         file_path_prefix: str | None = Query(
-            None, description="Restrict to file paths starting with this prefix."
+            None,
+            description=(
+                "Restrict to the pictures directly in this folder; a folder "
+                "ending in `/**` takes its sub-folders too."
+            ),
         ),
         face_filter: str | None = Query(
             None, description="with_face | without_face", examples=["with_face"]
@@ -402,6 +463,23 @@ class PictureListFilters:
         ),
         import_source_folder: str | None = Query(
             None, description="Filter by import source folder."
+        ),
+        created_from: str | None = Query(
+            None,
+            description=(
+                "Only pictures created at or after this ISO 8601 date or time "
+                "(a bare date or naive time is UTC). Pictures with no creation "
+                "date never match."
+            ),
+            examples=["2026-01-01T00:00:00Z"],
+        ),
+        created_before: str | None = Query(
+            None,
+            description=(
+                "Only pictures created strictly before this ISO 8601 date or "
+                "time. With created_from, the range between them."
+            ),
+            examples=["2026-02-01T00:00:00Z"],
         ),
         inbox: Literal["24h", "7d", "14d", "30d", "90d", "all"] | None = Query(
             None,
@@ -594,8 +672,15 @@ def select_pictures_for_listing(
     scope_picture_id: int | None = None,
     stream_state: dict | None = None,
     count_only: bool = False,
+    only_deleted: bool = False,
+    check_only: bool = False,
 ):
     """List pictures for a request.
+
+    With `check_only`, it returns right after the key check, which raises 400
+    for a key that may not reach ``Picture.find``. It returns the request's keys
+    that filter nothing, which ``Picture.find`` ignores (a cache-buster, a typo),
+    so a caller can tell whether the request filters at all.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
@@ -636,6 +721,8 @@ def select_pictures_for_listing(
             if "smart_score" in d:
                 d["smartScore"] = d["smart_score"]
             result.append(d)
+        # A share link that removes metadata gets no generation data (#3143).
+        redact_generation_fields(request, result)
         return result
 
     def parse_request_params():
@@ -645,12 +732,16 @@ def select_pictures_for_listing(
             format = request.query_params.getlist("format")
             query_params = dict(request.query_params)
             query_params.pop("format", None)
-            if exclude_query_params:
-                for key in exclude_query_params:
-                    query_params.pop(key, None)
             picture_ids = request.query_params.getlist("id")
             if picture_ids:
-                query_params["id"] = picture_ids
+                # Read once, here: every scope below compares and converts
+                # these as ASCII digit strings. An id such as "³" passes
+                # ``isdigit()`` but not ``int()``, and names no picture.
+                query_params["id"] = [
+                    str(n)
+                    for n in (numeric_id(i) for i in picture_ids)
+                    if n is not None
+                ]
             workflows = request.query_params.getlist("workflow")
             if workflows:
                 query_params["workflow"] = workflows
@@ -701,26 +792,25 @@ def select_pictures_for_listing(
             )
             if impossible_sources_param:
                 query_params["impossible_sources"] = impossible_sources_param
-            shared_only_param = request.query_params.get("shared_only")
-            if shared_only_param == "true":
-                query_params["shared_only"] = True
+            # After the ``getlist`` reads, which put a repeated parameter back.
+            if exclude_query_params:
+                for key in exclude_query_params:
+                    query_params.pop(key, None)
         return format, query_params
 
     def _character_id(value):
         if value == "ALL":
             return None
-        if value is not None and value != "" and str(value).isdigit():
-            return int(value)
-        return value
+        # Anything that is not a person's id ("UNASSIGNED", or a stray value
+        # such as "³") stays a string and matches no face.
+        person_id = numeric_id(value) if isinstance(value, str) else None
+        return value if person_id is None else person_id
 
     format, query_params = parse_request_params()
     if project_id is not None:
         query_params["project_id"] = project_id
     sort = query_params.pop("sort", sort)
-    desc_val = query_params.pop("descending", descending)
-    descending = (
-        desc_val.lower() == "true" if isinstance(desc_val, str) else bool(desc_val)
-    )
+    descending = is_truthy_flag(query_params.pop("descending", descending))
     # Popped so they never reach ``Picture.find(**query_params)`` as filters,
     # and discarded: the caller's typed, validated ``offset``/``limit`` are the
     # ones used. Re-reading them raw here let a URL override what the route
@@ -735,8 +825,8 @@ def select_pictures_for_listing(
     # that is not a column without a word.
     inbox_period = query_params.pop("inbox", None)
     imported_since = inbox_cutoff(inbox_period)
+    character_id = inbox_character_id(inbox_period, character_id)
     if inbox_period is not None:
-        character_id = "UNASSIGNED"
         unassigned_by = None
     _character_ids_raw = query_params.pop("character_ids", None)
     character_id_list: list[int] = []
@@ -746,11 +836,10 @@ def select_pictures_for_listing(
             if isinstance(_character_ids_raw, list)
             else [_character_ids_raw]
         ):
-            try:
-                _cid = int(_v)
-                if _cid > 0:
-                    character_id_list.append(_cid)
-            except (TypeError, ValueError):
+            _cid = numeric_id(_v)
+            if _cid:
+                character_id_list.append(_cid)
+            else:
                 logger.warning(
                     "Ignoring invalid character_ids value %r in /pictures request",
                     _v,
@@ -765,21 +854,45 @@ def select_pictures_for_listing(
     set_mode_raw = query_params.pop("set_mode", "union")
     base_set_id_raw = query_params.pop("base_set_id", None)
     reference_character_id = query_params.pop("reference_character_id", None)
+    # The routes' typed int accepts text such as "1.0", which int() refuses.
     min_score_raw = query_params.pop("min_score", None)
-    min_score = int(min_score_raw) if min_score_raw is not None else None
+    try:
+        min_score = int(min_score_raw) if min_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid min_score: must be an integer"
+        ) from exc
     max_score_raw = query_params.pop("max_score", None)
-    max_score = int(max_score_raw) if max_score_raw is not None else None
+    try:
+        max_score = int(max_score_raw) if max_score_raw is not None else None
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail="Invalid max_score: must be an integer"
+        ) from exc
     # Popped, not left in ``query_params``: the leftovers are splatted into
     # ``Picture.find(**search)``, whose ``hasattr`` fallthrough silently drops any
     # key that is not a Picture column, so the filter would do nothing at all.
     unscored = is_truthy_flag(query_params.pop("unscored", None))
     favourite_only = is_truthy_flag(query_params.pop("favourite", None))
+    # Repeatable ``colour=<swatch>:<min_percent>``; read with getlist because
+    # ``dict(request.query_params)`` keeps only the last value of a repeated key.
+    # Validated here so a malformed entry is a 422 from the route itself.
+    colour_filter = request.query_params.getlist("colour") or None
+    query_params.pop("colour", None)
+    for _colour_entry in colour_filter or []:
+        parse_colour_entry(_colour_entry)
+    # The date filter's bounds, popped for the same reason as ``unscored``.
+    created_from = parse_instant("created_from", query_params.pop("created_from", None))
+    created_before = parse_instant(
+        "created_before", query_params.pop("created_before", None)
+    )
     smart_score_bucket = query_params.pop("smart_score_bucket", None) or None
     resolution_bucket = query_params.pop("resolution_bucket", None) or None
     project_id_raw = query_params.pop("project_id", None)
     file_path_prefix = query_params.pop("file_path_prefix", None) or None
     face_filter = query_params.pop("face_filter", None)
     stack_state = query_params.pop("stack_state", None)
+    stack_scope = _token_scope_clause(request)
     impossible_sources = query_params.pop("impossible_sources", None)
     workflow_structural_hashes = _resolve_workflow_filter(server, query_params)
     if workflow_structural_hashes is not None:
@@ -787,15 +900,44 @@ def select_pictures_for_listing(
         # so every ``**query_params`` site gets it; the branches that name each
         # filter instead pass it explicitly.
         query_params["workflow_structural_hashes"] = workflow_structural_hashes
-    shared_only = bool(query_params.pop("shared_only", False))
+    shared_only = is_truthy_flag(query_params.pop("shared_only", None))
     query_params.pop(
         "guest_session_id", None
     )  # handled separately; must not leak into **query_params
     query_params.pop(
         "stack_leaders_only", None
     )  # already consumed as an explicit kwarg; must not leak into **query_params
-    _only_deleted_raw = query_params.pop("only_deleted", None)
-    only_deleted = _only_deleted_raw == "true" or _only_deleted_raw is True
+    query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
+    # The routes parse it as the boolean they declare and pass it in.
+    query_params.pop("only_deleted", None)
+    # Read from the request by ``_get_hidden_tags_from_request``.
+    query_params.pop("apply_tag_filter", None)
+    # Read further down, once the scopes have settled the person; popped here so
+    # the key check sees them as read.
+    face_cluster_raw = query_params.pop("face_cluster", None)
+    face_cluster_threshold_raw = query_params.pop("face_cluster_threshold", None)
+    # What is left reaches ``Picture.find``. Only the filters it is meant to get
+    # pass: any other column would let a request filter its rows on a value
+    # they do not show (``full_sha``, ``ocr_text``, the stored stack fields a
+    # share link sees narrowed; #3038), a relationship (``tags``, a natural
+    # typo for ``tag``) makes SQLAlchemy raise, a 500 (#3034), and one of
+    # ``find``'s own arguments would set it from the URL. Keys ``find`` ignores
+    # stay ignored.
+    ignored_keys = set()
+    for key in query_params:
+        allowed = key in _URL_FILTER_KEYS or (
+            key in _PARSED_FILTER_KEYS and key not in request.query_params
+        )
+        if not allowed and (hasattr(Picture, key) or key in _FIND_ARGUMENTS):
+            hint = " (use the repeatable 'tag' parameter)" if key == "tags" else ""
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot filter pictures by '{key}'{hint}",
+            )
+        if not allowed:
+            ignored_keys.add(key)
+    if check_only:
+        return frozenset(ignored_keys)
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
@@ -839,14 +981,13 @@ def select_pictures_for_listing(
 
     # One of the person's face clusters, numbered as the cluster view numbers
     # them ("Cluster N" at a threshold). Narrows through ``query_params["id"]``
-    # like the scopes above; the likeness sort, which never reads it,
-    # intersects ``face_cluster_ids`` itself.
+    # like the scopes above.
     face_cluster_ids = _face_cluster_ids(
         server,
         request,
         character_id,
-        query_params.pop("face_cluster", None),
-        query_params.pop("face_cluster_threshold", None),
+        face_cluster_raw,
+        face_cluster_threshold_raw,
     )
     if face_cluster_ids is not None:
         existing_ids = query_params.get("id")
@@ -857,7 +998,13 @@ def select_pictures_for_listing(
         ]
 
     # Shared-only filter: restrict to pictures that have an active READ token for the current user.
-    if shared_only:
+    # What the owner has shared is not a token's to learn. ``token_scope`` is
+    # set for a library-wide READ token as well as a share link, and the
+    # shared-ids lookups refuse both, so under any token the filter matches
+    # nothing.
+    if shared_only and getattr(request.state, "token_scope", None) is not None:
+        query_params["id"] = []
+    elif shared_only:
         auth_user_id = getattr(request.state, "auth_user_id", None)
         if auth_user_id is not None:
 
@@ -959,6 +1106,9 @@ def select_pictures_for_listing(
         max_score_value: int | None = None,
         unscored_value: bool = False,
         favourite_only_value: bool = False,
+        colour_filter_value: list[str] | None = None,
+        created_from_value: datetime | None = None,
+        created_before_value: datetime | None = None,
         smart_score_bucket_value: str | None = None,
         resolution_bucket_value: str | None = None,
         tags_filter_value: list[str] | None = None,
@@ -974,7 +1124,7 @@ def select_pictures_for_listing(
         impossible_sources_value: list[str] | None = None,
         import_source_folder_value: str | None = None,
         imported_since_value: datetime | None = None,
-        stack_mate_ids_value: set[int] | None = None,
+        assignment_scope_value: AssignmentScope | None = None,
     ):
         if deleted_only:
             query = select(Picture.id).where(
@@ -999,7 +1149,7 @@ def select_pictures_for_listing(
                 assignment_unassigned_project=assignment_unassigned_project,
                 unassigned_by=unassigned_by,
                 session=session,
-                stack_mate_ids=stack_mate_ids_value,
+                assignment_scope=assignment_scope_value,
             )
             query = select(Picture.id).where(
                 *unassigned_conditions,
@@ -1013,6 +1163,9 @@ def select_pictures_for_listing(
                 and max_score_value is None
                 and not unscored_value
                 and not favourite_only_value
+                and not colour_filter_value
+                and created_from_value is None
+                and created_before_value is None
                 and smart_score_bucket_value is None
                 and resolution_bucket_value is None
                 and not tags_filter_value
@@ -1070,6 +1223,9 @@ def select_pictures_for_listing(
             max_score=max_score_value,
             unscored=unscored_value,
             favourite_only=favourite_only_value,
+            colour_filter=colour_filter_value,
+            created_from=created_from_value,
+            created_before=created_before_value,
             smart_score_bucket=smart_score_bucket_value,
             resolution_bucket=resolution_bucket_value,
             tags_filter=tags_filter_value,
@@ -1086,11 +1242,22 @@ def select_pictures_for_listing(
             import_source_folder=import_source_folder_value,
             imported_since=imported_since_value,
             apply_deleted_filter=False,
-        ).apply(query)
+        ).apply(query, stack_scope)
 
         return list(session.exec(query).all())
 
     logger.info("Getting pictures with project id = %s", project_id_raw)
+
+    # The token's scope, read once for whichever branch below needs it.
+    # fetch_scope_allowed_picture_ids returns None for an owner/unscoped token
+    # and the allowed id set otherwise; the assignment scope is what the
+    # unassigned rule may count for that token (None for the owner).
+    scope_allowed_ids = None
+    assignment_scope = None
+    if character_id == "UNASSIGNED" or only_deleted:
+        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+    if character_id == "UNASSIGNED":
+        assignment_scope = fetch_assignment_scope(server, request, scope_allowed_ids)
 
     if sort_mech and sort_mech.key == SortMechanism.Keys.CHARACTER_LIKENESS:
         # Counting does not need the likeness reference (it only counts the
@@ -1101,6 +1268,18 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail="reference_character_id is required for CHARACTER_LIKENESS sort",
             )
+        if reference_character_id:
+            reference_character_id = numeric_id(reference_character_id)
+            # No person has id 0, and 0 would read as no reference below.
+            if not reference_character_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="reference_character_id must be a person's id",
+                )
+        # A person id that names no one ("nobody", "³") matches no face, as in
+        # the listing without this sort.
+        if isinstance(character_id, str) and character_id not in ("", "UNASSIGNED"):
+            return _empty_result()
         candidate_ids = server.vault.db.run_immediate_read_task(
             fetch_smart_score_candidate_ids,
             character_id,
@@ -1111,6 +1290,9 @@ def select_pictures_for_listing(
             max_score_value=max_score,
             unscored_value=unscored,
             favourite_only_value=favourite_only,
+            colour_filter_value=colour_filter,
+            created_from_value=created_from,
+            created_before_value=created_before,
             smart_score_bucket_value=smart_score_bucket,
             resolution_bucket_value=resolution_bucket,
             tags_filter_value=query_params.get("tags_filter"),
@@ -1130,11 +1312,7 @@ def select_pictures_for_listing(
             impossible_sources_value=impossible_sources,
             import_source_folder_value=query_params.get("import_source_folder"),
             imported_since_value=imported_since,
-            stack_mate_ids_value=(
-                fetch_scope_allowed_picture_ids(server, request)
-                if character_id == "UNASSIGNED"
-                else None
-            ),
+            assignment_scope_value=assignment_scope,
         )
         if set_filter_ids:
             set_candidate_ids = server.vault.db.run_immediate_read_task(
@@ -1145,34 +1323,36 @@ def select_pictures_for_listing(
                 if candidate_ids is None
                 else set(candidate_ids) & set_candidate_ids
             )
-        # Token scope enforcement: a single-picture share token may only ever
-        # resolve that one picture id. Unlike set_filter_ids/character_id
-        # above, this sort branch never reads query_params["id"] (see the
-        # scope_picture_id comment earlier in this function), so
-        # scope_picture_id's narrowing has to be intersected into the
-        # candidate set here explicitly or a picture-scoped token can widen
-        # the result to every picture with a detected face.
-        if scope_picture_id is not None:
+        # The id scopes (``id``, a picture share token, a face cluster,
+        # "Shared only") all narrow ``query_params["id"]`` above: None is no
+        # scope, ``[]`` an empty one.
+        if query_params.get("id") is not None:
+            scope_ids = {int(i) for i in query_params["id"] if str(i).isdigit()}
             candidate_ids = (
-                {scope_picture_id}
-                if candidate_ids is None
-                else set(candidate_ids) & {scope_picture_id}
-            )
-        if face_cluster_ids is not None:
-            candidate_ids = (
-                face_cluster_ids
-                if candidate_ids is None
-                else set(candidate_ids) & face_cluster_ids
+                scope_ids if candidate_ids is None else set(candidate_ids) & scope_ids
             )
         if candidate_ids is not None and not candidate_ids:
             return _empty_result()
+        candidate_list = list(candidate_ids) if candidate_ids is not None else None
         if count_only:
+            if reference_character_id:
+                # The count ranks once and warms the cache, so the pages
+                # that follow it are slices of the same list (#2870).
+                return len(
+                    character_likeness_ranking(
+                        server,
+                        character_id,
+                        reference_character_id,
+                        descending,
+                        candidate_ids=candidate_list,
+                        deleted_only=only_deleted,
+                        stack_leaders_only=stack_leaders_only,
+                    )
+                )
             return count_pictures_by_character_likeness(
                 server,
                 character_id,
-                candidate_ids=list(candidate_ids)
-                if candidate_ids is not None
-                else None,
+                candidate_ids=candidate_list,
                 deleted_only=only_deleted,
                 stack_leaders_only=stack_leaders_only,
             )
@@ -1183,9 +1363,10 @@ def select_pictures_for_listing(
             offset,
             effective_limit,
             descending,
-            candidate_ids=list(candidate_ids) if candidate_ids is not None else None,
+            candidate_ids=candidate_list,
             deleted_only=only_deleted,
             stack_leaders_only=stack_leaders_only,
+            use_cache=True,
         )
         pics = _record_sql_count(pics)
         if return_ids_only:
@@ -1198,11 +1379,9 @@ def select_pictures_for_listing(
     if character_id == "UNASSIGNED" or only_deleted:
         # Token scope enforcement (BOLA): the UNASSIGNED and Scrapheap branches
         # below bypass the set/character/project scope filters applied to the
-        # main query path, so constrain them explicitly.
-        # fetch_scope_allowed_picture_ids returns None for an owner/unscoped
-        # token and the allowed id set otherwise; fail closed when nothing is
-        # in scope rather than falling through to an unfiltered query.
-        scope_allowed_ids = fetch_scope_allowed_picture_ids(server, request)
+        # main query path, so constrain them explicitly with the scope read
+        # above; fail closed when nothing is in scope rather than falling
+        # through to an unfiltered query.
         if scope_allowed_ids is not None:
             requested = query_params.get("id")
             # `requested` may be `[]` -- already narrowed to "nothing matches"
@@ -1221,6 +1400,33 @@ def select_pictures_for_listing(
             if not allowed:
                 return _empty_result()
             query_params["id"] = allowed
+    if set_filter_ids:
+        set_candidate_ids = server.vault.db.run_immediate_read_task(
+            _set_candidate_ids_for_session
+        )
+        if not set_candidate_ids:
+            return _empty_result()
+        existing_ids = query_params.get("id")
+        # `existing_ids` may already be `[]` -- a real "nothing matches
+        # this token's scope" result computed by scope_picture_id/
+        # shared_only/split above -- which is falsy but distinct from "no
+        # id filter was ever set" (None). `is not None` preserves that
+        # distinction; a plain truthiness check would treat the
+        # already-empty scope intersection as unset and hand back every
+        # picture in the set, discarding the scope narrowing.
+        if existing_ids is not None:
+            # existing_ids may be a list of strings (query params, or ids
+            # populated by an earlier filter such as scope_picture_id,
+            # shared_only, or split -- all of which stringify their ids),
+            # while set_candidate_ids is always set[int]. Intersecting the
+            # two directly with mismatched types silently yields an empty
+            # set every time, which is why a scoped token's ?split= query
+            # came back empty instead of narrowed. Normalize to int first.
+            existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
+            query_params["id"] = list(existing_id_set & set_candidate_ids)
+        else:
+            query_params["id"] = list(set_candidate_ids)
+
     if character_id == "UNASSIGNED":
         unassigned_project_id = None
         unassigned_project_only = False
@@ -1238,6 +1444,7 @@ def select_pictures_for_listing(
             return server.vault.db.run_immediate_read_task(
                 Picture.find_unassigned,
                 count_only=True,
+                stack_leaders_only=stack_leaders_only,
                 project_id=unassigned_project_id,
                 only_unassigned_project=unassigned_project_only,
                 unassigned_by=unassigned_by,
@@ -1246,10 +1453,14 @@ def select_pictures_for_listing(
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 file_path_prefix=file_path_prefix,
                 import_source_folder=query_params.get("import_source_folder"),
@@ -1270,10 +1481,10 @@ def select_pictures_for_listing(
                 workflow_structural_hashes=workflow_structural_hashes,
                 picture_ids=(
                     [int(i) for i in query_params["id"] if str(i).isdigit()]
-                    if query_params.get("id")
+                    if query_params.get("id") is not None
                     else None
                 ),
-                stack_mate_ids=scope_allowed_ids,
+                assignment_scope=assignment_scope,
             )
         pics = server.vault.db.run_immediate_read_task(
             Picture.find_unassigned,
@@ -1287,6 +1498,9 @@ def select_pictures_for_listing(
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             project_id=unassigned_project_id,
@@ -1305,6 +1519,7 @@ def select_pictures_for_listing(
             hidden_tags_filter=hidden_tags,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             file_path_prefix=file_path_prefix,
             import_source_folder=query_params.get("import_source_folder"),
@@ -1314,10 +1529,10 @@ def select_pictures_for_listing(
             workflow_structural_hashes=workflow_structural_hashes,
             picture_ids=(
                 [int(i) for i in query_params["id"] if str(i).isdigit()]
-                if query_params.get("id")
+                if query_params.get("id") is not None
                 else None
             ),
-            stack_mate_ids=scope_allowed_ids,
+            assignment_scope=assignment_scope,
             guest_session_id=guest_session_id,
             guest_token_public_id=guest_token_public_id,
         )
@@ -1335,10 +1550,14 @@ def select_pictures_for_listing(
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 hidden_tags_filter=hidden_tags,
                 guest_session_id=guest_session_id,
@@ -1359,10 +1578,14 @@ def select_pictures_for_listing(
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
@@ -1371,33 +1594,6 @@ def select_pictures_for_listing(
         )
         pics = _record_sql_count(pics)
     else:
-        if set_filter_ids:
-            set_candidate_ids = server.vault.db.run_immediate_read_task(
-                _set_candidate_ids_for_session
-            )
-            if not set_candidate_ids:
-                return _empty_result()
-            existing_ids = query_params.get("id")
-            # `existing_ids` may already be `[]` -- a real "nothing matches
-            # this token's scope" result computed by scope_picture_id/
-            # shared_only/split above -- which is falsy but distinct from "no
-            # id filter was ever set" (None). `is not None` preserves that
-            # distinction; a plain truthiness check would treat the
-            # already-empty scope intersection as unset and hand back every
-            # picture in the set, discarding the scope narrowing.
-            if existing_ids is not None:
-                # existing_ids may be a list of strings (query params, or ids
-                # populated by an earlier filter such as scope_picture_id,
-                # shared_only, or split -- all of which stringify their ids),
-                # while set_candidate_ids is always set[int]. Intersecting the
-                # two directly with mismatched types silently yields an empty
-                # set every time, which is why a scoped token's ?split= query
-                # came back empty instead of narrowed. Normalize to int first.
-                existing_id_set = {int(i) for i in existing_ids if str(i).isdigit()}
-                query_params["id"] = list(existing_id_set & set_candidate_ids)
-            else:
-                query_params["id"] = list(set_candidate_ids)
-
         if character_id is not None and character_id != "":
 
             def get_picture_ids_for_character(session, character_id):
@@ -1621,11 +1817,15 @@ def select_pictures_for_listing(
                 max_score=max_score,
                 unscored=unscored,
                 favourite_only=favourite_only,
+                colour_filter=colour_filter,
+                created_from=created_from,
+                created_before=created_before,
                 smart_score_bucket=smart_score_bucket,
                 resolution_bucket=resolution_bucket,
                 file_path_prefix=file_path_prefix,
                 face_filter=face_filter,
                 stack_state=stack_state,
+                stack_scope=stack_scope,
                 impossible_sources=impossible_sources,
                 hidden_tags_filter=hidden_tags,
                 **query_params,
@@ -1643,11 +1843,15 @@ def select_pictures_for_listing(
             max_score=max_score,
             unscored=unscored,
             favourite_only=favourite_only,
+            colour_filter=colour_filter,
+            created_from=created_from,
+            created_before=created_before,
             smart_score_bucket=smart_score_bucket,
             resolution_bucket=resolution_bucket,
             file_path_prefix=file_path_prefix,
             face_filter=face_filter,
             stack_state=stack_state,
+            stack_scope=stack_scope,
             impossible_sources=impossible_sources,
             hidden_tags_filter=hidden_tags,
             guest_session_id=guest_session_id,
@@ -1795,13 +1999,14 @@ def register_routes(router, server):
             if token_scope is not None and token_scope.resource_type == "picture"
             else None
         )
-        return select_pictures_for_listing(
+        pictures = select_pictures_for_listing(
             server=server,
             request=request,
             sort=sort,
             descending=descending,
             offset=offset,
             limit=limit,
+            only_deleted=only_deleted,
             metadata_fields=metadata_fields,
             return_ids_only=False,
             stack_leaders_only=(fields == "grid"),
@@ -1810,6 +2015,11 @@ def register_routes(router, server):
             scope_character_id=scope_character_id,
             scope_picture_id=scope_picture_id,
         )
+        _narrow_stack_fields(server, request, pictures)
+        narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        if fields == "grid":
+            attach_picture_set_ids(server, request, pictures)
+        return pictures
 
     @router.get(
         "/pictures/stream",
@@ -1917,6 +2127,7 @@ def register_routes(router, server):
             descending=descending,
             offset=offset,
             limit=batch_limit,
+            only_deleted=only_deleted,
             metadata_fields=metadata_fields,
             return_ids_only=False,
             stack_leaders_only=effective_stack_leaders_only,
@@ -1926,6 +2137,10 @@ def register_routes(router, server):
             scope_picture_id=scope_picture_id,
             stream_state=stream_state,
         )
+        _narrow_stack_fields(server, request, pictures)
+        narrow_cross_object_ids(server, request, pictures, PICTURE_CROSS_OBJECT_FIELDS)
+        if fields == "grid":
+            attach_picture_set_ids(server, request, pictures)
         sql_count = int(stream_state.get("sql_count", 0))
         oneshot = bool(stream_state.get("oneshot", False))
         # `done` is decided purely on the pre-post-filter SQL row count. This
@@ -2018,6 +2233,7 @@ def register_routes(router, server):
             descending=descending,
             offset=0,
             limit=sys.maxsize,
+            only_deleted=only_deleted,
             metadata_fields=[],
             count_only=True,
             stack_leaders_only=stack_leaders_only,

@@ -13,6 +13,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import tempfile
 import threading
 import time
@@ -22,6 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from anyio import ClosedResourceError
+from anyio.from_thread import start_blocking_portal
 from fastapi import Response
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect, WebSocketState
@@ -29,6 +31,8 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from pixlstash.auth import AuthService, WebSocketAuth
 from pixlstash.event_types import EventType
 from pixlstash.server import Server
+from pixlstash.ws import broadcaster as broadcaster_module
+from pixlstash.ws.broadcaster import _MAX_PENDING_SENDS
 from tests.utils import ensure_share_target
 
 API = "/api/v1"
@@ -179,6 +183,37 @@ def test_updates_ignores_a_message_that_is_not_an_object(server, owner_client):
         )
 
 
+def test_updates_closes_on_a_binary_frame_with_one_warning(
+    server, owner_client, monkeypatch, caplog
+):
+    """The app sends only JSON text, so a binary frame closes the socket with
+    1003 (unsupported data). The frames after it log nothing more."""
+    with caplog.at_level(logging.WARNING, logger=broadcaster_module.__name__):
+        updates_context = owner_client.websocket_connect(WS_UPDATES)
+        updates_ws = updates_context.__enter__()
+        try:
+            server_socket = _registered_ws(server, broadcast=True)
+            assert server_socket, "the socket must be tracked before it is sent to"
+            close_codes = _record_closes(monkeypatch, server_socket)
+            for _ in range(3):
+                updates_ws.send_bytes(b"\x00\x01")
+            deadline = time.monotonic() + 5
+            while not close_codes and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            with contextlib.suppress(WebSocketDisconnect, *_HARNESS_TEARDOWN):
+                updates_context.__exit__(None, None, None)
+
+    assert close_codes == [(1003, None)]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == broadcaster_module.__name__
+        and record.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1, [record.getMessage() for record in warnings]
+
+
 def test_updates_accepts_read_token_via_query(server, owner_client):
     """A READ share token authenticates the handshake via ?token= (anonymous
     is rejected, so a cookie-less client connecting here proves the token was
@@ -225,6 +260,53 @@ def test_updates_checks_a_bearer_token_off_the_event_loop(
     ) as ws:
         ws.send_json({"type": "set_filters"})
     assert loops_seen == [None], "the handshake authenticated on the event loop"
+
+
+def test_handshake_checks_run_two_at_a_time(server, monkeypatch):
+    """Handshakes are checked two at once, so a burst of them cannot take the
+    threads that serve sync routes, and one waiting for its check holds no
+    library read lease, which a library switch would wait to drain."""
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+    release = threading.Event()
+
+    def _authenticate(websocket):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        try:
+            release.wait(timeout=10)
+        finally:
+            with lock:
+                running -= 1
+        return None
+
+    monkeypatch.setattr(server.auth, "authenticate_websocket", _authenticate)
+    anon = TestClient(server.api)
+
+    def _handshake():
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with anon.websocket_connect(WS_UPDATES):
+                pass
+        return refused.value.code
+
+    # One portal, so the three handshakes share one event loop, as on a server.
+    with start_blocking_portal() as portal:
+        anon.portal = portal
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            handshakes = [pool.submit(_handshake) for _ in range(3)]
+            try:
+                assert _wait_until(lambda: running >= 2)
+                assert not _wait_until(lambda: running > 2, timeout=0.5), (
+                    f"{running} handshake checks ran at once"
+                )
+                assert sum(server.library_coordinator._readers.values()) == 2
+            finally:
+                release.set()
+            assert [h.result(timeout=10) for h in handshakes] == [1008] * 3
+    assert peak == 2
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +367,32 @@ def test_switch_cleanup_closes_and_forgets_every_live_websocket(server):
             server._ws_clients = saved
 
 
+def test_a_close_past_the_bound_goes_out_when_the_peer_reads_again(server, monkeypatch):
+    """The wait for a close to a peer that stopped reading gives up at the
+    per-socket bound, but the close itself goes out once the peer reads again,
+    so that tab still gets the reason that makes it reload."""
+
+    class _PausedWS:
+        def __init__(self):
+            self.reading = asyncio.Event()
+            self.closed = None
+
+        async def close(self, code, reason):
+            await self.reading.wait()
+            self.closed = (code, reason)
+
+    monkeypatch.setattr(server.auth, "_RESTORE_SOCKET_EXIT_SECONDS", 0.25)
+
+    async def close_then_read_again():
+        paused = _PausedWS()
+        await server._close_websocket_clients([{"ws": paused}], "Library switched")
+        paused.reading.set()
+        await asyncio.sleep(0.05)
+        return paused.closed
+
+    assert asyncio.run(close_then_read_again()) == (1012, "Library switched")
+
+
 def test_switch_cleanup_closes_the_rest_when_some_closes_never_return(
     server, monkeypatch
 ):
@@ -318,6 +426,189 @@ def test_switch_cleanup_closes_the_rest_when_some_closes_never_return(
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=5)
         loop.close()
+
+
+def test_broadcast_closes_a_peer_that_stopped_reading_without_holding_the_rest(
+    server, monkeypatch
+):
+    """A send that has not returned within the per-socket bound closes that
+    socket with the reason that makes the tab refetch, while a live socket after
+    it gets each event at once."""
+    limit = 0.25
+    monkeypatch.setattr(broadcaster_module, "_SEND_TIMEOUT_SECONDS", limit)
+    live = _CaptureWS()
+
+    class _StalledWS:
+        def __init__(self):
+            self.closed = None
+            self.live_had_when_given_up = None
+
+        async def send_json(self, payload):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                if self.live_had_when_given_up is None:
+                    self.live_had_when_given_up = [p["type"] for p in live.received]
+
+        async def close(self, code, reason):
+            self.closed = (code, reason)
+
+    stalled = _StalledWS()
+    stalled_client = {"ws": stalled, "filters": {}, "owner": True}
+
+    async def broadcast_twice():
+        await asyncio.wait_for(
+            asyncio.gather(
+                server._broadcast_ws_event(EventType.CHANGED_TAGS, [1]),
+                server._broadcast_ws_event(EventType.CHANGED_DESCRIPTIONS, [2]),
+            ),
+            timeout=limit * 8,
+        )
+
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [
+            stalled_client,
+            {"ws": live, "filters": {}, "owner": True},
+        ]
+    try:
+        asyncio.run(broadcast_twice())
+        with server._ws_clients_lock:
+            remaining = list(server._ws_clients)
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+
+    assert "tags_changed" in stalled.live_had_when_given_up
+    assert [p["type"] for p in live.received] == [
+        "tags_changed",
+        "descriptions_changed",
+    ]
+    assert stalled.closed == (1012, "Missed updates")
+    assert stalled_client not in remaining
+
+
+def test_overlapping_broadcasts_queue_no_more_sends_for_a_stalled_peer(
+    server, monkeypatch
+):
+    """Overlapping broadcasts hand a peer that stopped reading a bounded number
+    of sends, and take it out of the registry before closing it, so a broadcast
+    that starts while the close waits sends it nothing."""
+    limit = 0.25
+    monkeypatch.setattr(broadcaster_module, "_SEND_TIMEOUT_SECONDS", limit)
+    live = _CaptureWS()
+    burst = _MAX_PENDING_SENDS + 3
+
+    class _StalledWS:
+        def __init__(self):
+            self.sends = 0
+            self.closes = 0
+            self.registered_at_close = None
+            self.closing = None
+            self.release = None
+
+        async def send_json(self, payload):
+            self.sends += 1
+            await asyncio.Event().wait()
+
+        async def close(self, code, reason):
+            self.closes += 1
+            with server._ws_clients_lock:
+                self.registered_at_close = stalled_client in server._ws_clients
+            self.closing.set()
+            await self.release.wait()
+
+    stalled = _StalledWS()
+    stalled_client = {"ws": stalled, "filters": {}, "owner": True}
+
+    async def scenario():
+        stalled.closing = asyncio.Event()
+        stalled.release = asyncio.Event()
+        tasks = [
+            asyncio.create_task(server._broadcast_ws_event(EventType.CHANGED_TAGS, [n]))
+            for n in range(burst)
+        ]
+        await asyncio.wait_for(stalled.closing.wait(), timeout=limit * 8)
+        sends_before_close = stalled.sends
+        await server._broadcast_ws_event(EventType.CHANGED_DESCRIPTIONS, [99])
+        stalled.release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=limit * 8)
+        return sends_before_close
+
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [
+            stalled_client,
+            {"ws": live, "filters": {}, "owner": True},
+        ]
+    try:
+        sends_before_close = asyncio.run(scenario())
+        with server._ws_clients_lock:
+            remaining = list(server._ws_clients)
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+
+    assert sends_before_close == _MAX_PENDING_SENDS
+    assert stalled.sends == _MAX_PENDING_SENDS
+    assert stalled.registered_at_close is False
+    assert stalled.closes == 1
+    assert [p["type"] for p in live.received] == ["tags_changed"] * burst + [
+        "descriptions_changed"
+    ]
+    assert stalled_client not in remaining
+
+
+def test_a_peer_slower_than_a_burst_is_not_closed(server):
+    """A peer that reads, only slower than a burst, has sends waiting while
+    its write buffer is full. It is not closed for that, and gets every event
+    once it reads."""
+    live = _CaptureWS()
+    burst = 32
+
+    class _SlowWS:
+        def __init__(self):
+            self.reading = asyncio.Event()
+            self.received = []
+            self.closed = None
+
+        async def send_json(self, payload):
+            await self.reading.wait()
+            self.received.append(payload["picture_ids"])
+
+        async def close(self, code, reason):
+            self.closed = (code, reason)
+
+    slow = _SlowWS()
+    slow_client = {"ws": slow, "filters": {}, "owner": True}
+
+    async def live_has_the_burst():
+        while len(live.received) < burst:
+            await asyncio.sleep(0)
+
+    async def scenario():
+        tasks = [
+            asyncio.create_task(server._broadcast_ws_event(EventType.CHANGED_TAGS, [n]))
+            for n in range(burst)
+        ]
+        await asyncio.wait_for(live_has_the_burst(), timeout=5)
+        slow.reading.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+
+    with server._ws_clients_lock:
+        saved = list(server._ws_clients)
+        server._ws_clients = [slow_client, {"ws": live, "filters": {}, "owner": True}]
+    try:
+        asyncio.run(scenario())
+        with server._ws_clients_lock:
+            remaining = list(server._ws_clients)
+    finally:
+        with server._ws_clients_lock:
+            server._ws_clients = saved
+
+    assert slow.closed is None
+    assert slow.received == [[n] for n in range(burst)]
+    assert slow_client in remaining
 
 
 # ---------------------------------------------------------------------------
@@ -669,6 +960,27 @@ def test_updates_registration_failure_releases_generation_lease(
         server._ws_clients = original
 
 
+def test_the_connected_frame_goes_before_an_event_broadcast_at_registration(
+    server, owner_client, monkeypatch
+):
+    """A tab reads the epoch from the first frame to decide whether to re-read
+    or reload, so no event may come before it, not even one broadcast the
+    moment the socket is registered."""
+
+    class BroadcastOnRegistration(list):
+        def append(self, client):
+            super().append(client)
+            server.handle_vault_event(EventType.CHANGED_CHARACTERS)
+
+    monkeypatch.setattr(
+        server, "_ws_clients", BroadcastOnRegistration(server._ws_clients)
+    )
+    with owner_client.websocket_connect(WS_UPDATES) as websocket:
+        assert websocket.receive_json()["type"] == "connected"
+        # The event reached this socket, so the order above was tested.
+        assert websocket.receive_json()["type"] == "characters_changed"
+
+
 _PEER = ("127.0.0.1", 54321)
 
 
@@ -745,7 +1057,7 @@ def test_updates_handler_ends_cleanly_when_closed_between_receives(
 
     sent = _drive_updates_socket(server, owner_client, close_then_message)
     assert closed["ws"] is not None, "the socket never registered"
-    assert sent == ["websocket.accept", "websocket.close"]
+    assert sent == ["websocket.accept", "websocket.send", "websocket.close"]
 
 
 def test_updates_handler_ends_when_the_client_disconnects(server, owner_client):
@@ -755,7 +1067,8 @@ def test_updates_handler_ends_when_the_client_disconnects(server, owner_client):
         return {"type": "websocket.disconnect", "code": 1001}
 
     assert _drive_updates_socket(server, owner_client, disconnect) == [
-        "websocket.accept"
+        "websocket.accept",
+        "websocket.send",
     ]
 
 
@@ -763,7 +1076,10 @@ def test_library_switch_terminates_the_updates_socket(
     server, owner_client, tmp_path, monkeypatch
 ):
     """A real socket, a real switch: the old library's subscriber is closed
-    with 1012 before the switch answers."""
+    with 1012 before the switch answers, and a socket opened afterwards gets
+    a new epoch, which tells a tab that missed the close to reload. The
+    session check gives the same epoch, so a tab whose first socket opens
+    after a switch can tell too."""
     original = server.library_registry.active_library()
     target = server.library_registry.create(str(tmp_path / "ws-switch"), "WS switch")
 
@@ -771,6 +1087,10 @@ def test_library_switch_terminates_the_updates_socket(
         context = owner_client.websocket_connect(WS_UPDATES)
         websocket = context.__enter__()
         try:
+            before = websocket.receive_json()
+            assert before["type"] == "connected"
+            checked = owner_client.get(f"{API}/check-session")
+            assert checked.json()["epoch"] == before["epoch"], checked.text
             updates_ws = _registered_ws(server, broadcast=True)
             assert updates_ws is not None, "the socket did not register for the drain"
             close_codes = _record_closes(monkeypatch, updates_ws)
@@ -792,6 +1112,11 @@ def test_library_switch_terminates_the_updates_socket(
         finally:
             with contextlib.suppress(*_HARNESS_TEARDOWN):
                 context.__exit__(None, None, None)
+        with owner_client.websocket_connect(WS_UPDATES) as after:
+            epoch_after = after.receive_json()["epoch"]
+            assert epoch_after != before["epoch"]
+        checked = owner_client.get(f"{API}/check-session")
+        assert checked.json()["epoch"] == epoch_after, checked.text
     finally:
         if server.library_registry.active_library().uuid != original.uuid:
             server.library_switch.switch_to(original.uuid)
@@ -812,6 +1137,7 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
     updates_context = owner_client.websocket_connect(WS_UPDATES)
     updates_ws = updates_context.__enter__()
     try:
+        assert updates_ws.receive_json()["type"] == "connected"
         server_socket = _registered_ws(server, broadcast=True)
         assert server_socket, "the socket must be tracked before the barrier"
         close_codes = _record_closes(monkeypatch, server_socket)
@@ -839,6 +1165,32 @@ def test_restore_barrier_terminates_every_authenticated_websocket(
         with contextlib.suppress(*_HARNESS_TEARDOWN):
             updates_context.__exit__(None, None, None)
         server.auth.reopen_auth_after_restore()
+
+
+def test_a_full_restore_gives_the_next_socket_a_new_epoch(server, owner_client):
+    """A tab that reconnects after a full restore's drain can tell it missed
+    the restore. One that reconnects after the restore started, but before
+    its drain, keeps the epoch: the drain closes that socket and reloads the
+    tab, and a new epoch as well would reload it twice."""
+
+    def epoch():
+        with owner_client.websocket_connect(WS_UPDATES) as websocket:
+            frame = websocket.receive_json()
+        assert frame["type"] == "connected"
+        return frame["epoch"]
+
+    first = epoch()
+    for started in (
+        {"snapshot_id": 1, "resource_type": "tags"},
+        {"snapshot_id": 1, "resource_type": "full"},
+        # A payload without the key is broadcast, not refused.
+        {"snapshot_id": 1},
+    ):
+        server.handle_vault_event(EventType.RESTORE_STARTED, started)
+        assert epoch() == first
+    server.auth.close_auth_for_restore()
+    server.auth.reopen_auth_after_restore()
+    assert epoch() != first
 
 
 def test_a_handshake_checked_across_a_restore_is_refused(
@@ -1320,6 +1672,130 @@ def test_a_session_signed_in_with_an_expiring_token_ends_with_the_token(
     assert owner_client.get(f"{API}/projects").status_code == 200
 
 
+def test_a_broadcast_closes_a_socket_past_its_tokens_expiry(
+    server, owner_client, monkeypatch, quick_socket_exit
+):
+    """#2931: the expiry timer runs on the loop's clock, which stops while the
+    machine sleeps, so it can fire late. A broadcast once the wall clock is past
+    the token's expiry sends that socket nothing and closes it (1008), and
+    closes a READ token's socket too, which is sent no events. The password
+    session's socket is still sent the event. The sockets close even if the
+    clock steps back before the expiry after the broadcast has read it."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    sent = {}
+
+    def _record_sends(websocket, tab):
+        sent[tab] = []
+        send_json = websocket.send_json
+
+        async def _send_json(data, mode="text"):
+            sent[tab].append(data["type"])
+            await send_json(data, mode=mode)
+
+        monkeypatch.setattr(websocket, "send_json", _send_json)
+
+    class _TwoHoursOn(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    read_token = _mint(owner_client, scope="READ", expires_at=later.isoformat())
+    with (
+        _updates_socket(owner_client) as owner_ws,
+        _updates_socket(token_session) as session_ws,
+        _updates_socket(
+            TestClient(server.api),
+            headers={"Authorization": f"Bearer {read_token['token']}"},
+        ) as read_ws,
+    ):
+        _record_sends(_tracked_socket(server, owner_ws, "password"), "password")
+        by_session = _tracked_socket(server, session_ws, "expired")
+        _record_sends(by_session, "expired")
+        session_codes = _record_closes(monkeypatch, by_session)
+        by_read = _tracked_socket(server, read_ws, "expired-read")
+        read_codes = _record_closes(monkeypatch, by_read)
+        # The wall clock moves on, as over a sleep; the expiry timer does not.
+        # Only the broadcast's clock moves: a later read in auth would find the
+        # token unexpired, as after a step back.
+        monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
+        asyncio.run_coroutine_threadsafe(
+            server._broadcast_ws_event(
+                EventType.CHANGED_PICTURES, {"picture_ids": [1]}
+            ),
+            server._ws_loop,
+        ).result(timeout=5)
+
+        assert sent == {"password": ["pictures_changed"], "expired": []}
+        assert _closed_once(server, by_session, session_codes, "Token expired")
+        assert _closed_once(server, by_read, read_codes, "Token expired")
+
+
+def test_overlapping_broadcasts_close_an_expired_tokens_socket_once(
+    server, owner_client, monkeypatch
+):
+    """A socket closed for its expired token stays registered until its handler
+    ends, which can take ``_RESTORE_SOCKET_EXIT_SECONDS``, and a broadcast can
+    start while an earlier one still waits on a send. Only one of them
+    schedules the close."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    minted = _mint(owner_client, scope="ALL", expires_at=later.isoformat())
+    token_session = _signed_in(server, token=minted["token"])
+    scheduled = []
+    schedule = server.auth._schedule_websocket_termination
+
+    def _record_schedule(websocket, *args, **kwargs):
+        scheduled.append((websocket, kwargs["reason"]))
+        schedule(websocket, *args, **kwargs)
+
+    monkeypatch.setattr(
+        server.auth, "_schedule_websocket_termination", _record_schedule
+    )
+    held, release = threading.Event(), threading.Event()
+
+    def _hold_first_send(websocket):
+        send_json = websocket.send_json
+
+        async def _send_json(data, mode="text"):
+            if not held.is_set():
+                held.set()
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            await send_json(data, mode=mode)
+
+        monkeypatch.setattr(websocket, "send_json", _send_json)
+
+    class _TwoHoursOn(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    def _broadcast():
+        return asyncio.run_coroutine_threadsafe(
+            server._broadcast_ws_event(
+                EventType.CHANGED_PICTURES, {"picture_ids": [1]}
+            ),
+            server._ws_loop,
+        )
+
+    with _updates_socket(token_session) as session_ws:
+        by_session = _tracked_socket(server, session_ws, "expired-overlap")
+        with _updates_socket(owner_client) as owner_ws:
+            _hold_first_send(_tracked_socket(server, owner_ws, "password-held"))
+            monkeypatch.setattr(broadcaster_module, "datetime", _TwoHoursOn)
+            monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursOn)
+            first = _broadcast()
+            try:
+                assert held.wait(5), "the first broadcast never reached its send"
+                _broadcast().result(timeout=5)
+            finally:
+                release.set()
+            first.result(timeout=5)
+
+    assert [reason for ws, reason in scheduled if ws is by_session] == ["Token expired"]
+
+
 class _ClosingSocket:
     """A server-side socket that, as uvicorn does, wakes its handler on close."""
 
@@ -1334,7 +1810,7 @@ class _ClosingSocket:
         self.closed.set()
 
 
-_RESTORE_CLOSE = {"code": 1012, "reason": "Database restore in progress"}
+_RESTORE_CLOSE = {"code": 1012, "reason": "Database restore in progress", "lease": None}
 
 
 def _auth_service(exit_seconds: float) -> AuthService:
@@ -1390,42 +1866,180 @@ def test_the_restore_barrier_cancels_a_handler_that_does_not_end():
     assert socket.closed.is_set()
 
 
-def test_the_restore_barrier_cancels_a_handler_whose_close_never_returns():
-    """A close that never returns, as to a peer that stopped reading, still
-    ends the handler within the bound, so its lease cannot hold the drain."""
+class _PeerNotReadingSocket(_ClosingSocket):
+    """A socket whose peer stopped reading: as on uvicorn, the close frame is
+    not written until the peer reads again, and only then is the handler
+    woken. A cancelled close never writes it."""
+
+    def __init__(self):
+        super().__init__()
+        self.reading = asyncio.Event()
+        self.frames = []
+
+    async def close(self, code, reason):
+        if self.application_state is WebSocketState.DISCONNECTED:
+            raise RuntimeError('Cannot call "send" once a close message has been sent.')
+        # Starlette marks the socket closed before handing the close on.
+        self.application_state = WebSocketState.DISCONNECTED
+        await self.reading.wait()
+        self.frames.append((code, reason))
+        self.closed.set()
+
+
+def test_the_restore_drain_does_not_wait_on_a_close_to_a_stalled_tab():
+    """A tab that stopped reading cannot be sent its restore close within the
+    bound. Its handler is not cancelled, which would drop the connection with
+    no reason and send the tab down the plain reconnect path; its lease is
+    released instead, so the drain goes on. When the tab reads again it gets
+    the reason, and its handler ends by itself."""
+    auth = _auth_service(exit_seconds=0.1)
+    auth._RESTORE_DRAIN_TIMEOUT_SECONDS = 5.0
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    socket = _PeerNotReadingSocket()
+    session = WebSocketAuth(user_id=1, is_owner=True, session_id="example-session")
+
+    async def handler():
+        lease = auth.register_authenticated_websocket(
+            socket, session, auth.admission_generation()
+        )
+        try:
+            await socket.closed.wait()
+        finally:
+            auth.unregister_authenticated_websocket(lease)
+
+    try:
+        handler_task = asyncio.run_coroutine_threadsafe(_start(handler()), loop).result(
+            timeout=5
+        )
+        while not auth._active_restore_websockets:
+            time.sleep(0.01)
+
+        auth.close_auth_for_restore()
+
+        assert not auth._active_restore_websockets
+        assert socket.frames == [], "the close went out before the tab read"
+        assert not handler_task.done(), "the handler ended while its close waited"
+
+        loop.call_soon_threadsafe(socket.reading.set)
+        asyncio.run_coroutine_threadsafe(
+            asyncio.wait({handler_task}, timeout=5), loop
+        ).result(timeout=10)
+        assert socket.frames == [(1012, "Database restore in progress")]
+        assert handler_task.done() and not handler_task.cancelled()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
+async def _start(coro):
+    task = asyncio.ensure_future(coro)
+    await asyncio.sleep(0)
+    return task
+
+
+def test_a_second_close_joins_one_still_waiting_on_its_peer():
+    """A broadcast's close to a stalled tab, then a restore and a credential
+    end, all reach one socket. The later ones join the first close rather than
+    giving up on it and ending the handler, so the tab still gets the first
+    reason and the handler is never cancelled."""
     auth = _auth_service(exit_seconds=0.05)
-
-    class _StuckSocket:
-        application_state = WebSocketState.CONNECTED
-
-        async def close(self, code, reason):
-            await asyncio.Event().wait()
+    socket = _PeerNotReadingSocket()
 
     async def run():
-        task = asyncio.create_task(asyncio.Event().wait())
-        await asyncio.sleep(0)
-        termination = asyncio.create_task(
-            auth._terminate_authenticated_websocket(
-                _StuckSocket(), task, **_RESTORE_CLOSE
+        handler = await _start(socket.closed.wait())
+        first = auth.close_websocket(socket, code=1012, reason="Missed updates")
+        terminations = [
+            asyncio.create_task(
+                auth._terminate_authenticated_websocket(socket, handler, **close)
             )
+            for close in (
+                _RESTORE_CLOSE,
+                {"code": 1008, "reason": "Credential ended", "lease": None},
+            )
+        ]
+        await asyncio.sleep(0.3)
+        cancelled_while_waiting = handler.cancelled()
+        socket.reading.set()
+        await asyncio.wait_for(asyncio.gather(first, *terminations), timeout=5)
+        return cancelled_while_waiting, handler.cancelled()
+
+    cancelled_while_waiting, cancelled = asyncio.run(run())
+    assert not cancelled_while_waiting, "a later close ended the handler"
+    assert not cancelled
+    assert socket.frames == [(1012, "Missed updates")]
+
+
+def test_a_close_registered_under_a_reused_id_is_not_joined(monkeypatch):
+    """An id can name a newer socket once the older one's close has ended
+    and before its entry is dropped. The newer socket gets its own close, and
+    the older close's ending does not drop the newer one's entry."""
+    auth = _auth_service(exit_seconds=0.05)
+    monkeypatch.setattr("pixlstash.auth.id", lambda _obj: 1, raising=False)
+    older, newer = _ClosingSocket(), _PeerNotReadingSocket()
+
+    async def run():
+        first = auth.close_websocket(older, code=1012, reason="Missed updates")
+        # The older close ends here; its entry is dropped by a callback that
+        # runs only on the loop's next pass, after this resumes.
+        await asyncio.sleep(0)
+        assert first.done() and auth._closes_awaiting_peer
+        second = auth.close_websocket(newer, code=1008, reason="Credential ended")
+        await asyncio.sleep(0)
+        still_registered = auth._close_awaiting_peer(newer) is second
+        newer.reading.set()
+        await asyncio.wait_for(second, timeout=5)
+        return second is first, still_registered
+
+    joined, still_registered = asyncio.run(run())
+    assert not joined, "a newer socket joined an older socket's close"
+    assert still_registered, "the older close dropped the newer one's entry"
+    assert newer.frames == [(1008, "Credential ended")]
+
+
+def test_a_handler_still_running_after_a_late_close_is_cancelled():
+    """The handler bound still applies once a late close has gone out: a
+    handler that ignores it is cancelled, the bound after the frame."""
+    auth = _auth_service(exit_seconds=0.05)
+    socket = _PeerNotReadingSocket()
+
+    async def run():
+        handler = await _start(asyncio.Event().wait())
+        termination = asyncio.create_task(
+            auth._terminate_authenticated_websocket(socket, handler, **_RESTORE_CLOSE)
         )
-        await asyncio.wait({task}, timeout=2)
-        ended = task.cancelled()
-        termination.cancel()
-        task.cancel()
-        return ended
+        await asyncio.sleep(0.2)
+        waited = not handler.done()
+        socket.reading.set()
+        await asyncio.wait_for(termination, timeout=5)
+        await asyncio.wait({handler}, timeout=5)
+        return waited, handler.cancelled()
 
-    assert asyncio.run(run()), "a close that never returned kept the handler running"
+    waited, cancelled = asyncio.run(run())
+    assert waited, "the handler was ended before its close went out"
+    assert cancelled, "a handler that ignored its close was left running"
+    assert socket.frames == [(1012, "Database restore in progress")]
 
 
-def test_a_scheduled_close_that_raises_is_logged():
+@pytest.mark.parametrize(
+    "credential, named",
+    [
+        ({"token_public_id": "tok-public"}, "203.0.113.7, token tok-public"),
+        ({"session_id": "session-cookie-value"}, "203.0.113.7, a session"),
+    ],
+)
+def test_a_scheduled_close_that_raises_is_logged(credential, named):
     """Nothing reads a scheduled close's future, so an error the close raises
-    other than its timeout must reach the log from there."""
+    other than its timeout must reach the log from there, naming the socket by
+    its peer and token but never by its session's cookie value."""
     auth = _auth_service(exit_seconds=0.05)
     failure = RuntimeError("send failed")
 
     class _FailingSocket:
         application_state = WebSocketState.CONNECTED
+        client = types.SimpleNamespace(host="203.0.113.7", port=5150)
 
         async def close(self, code, reason):
             raise failure
@@ -1435,8 +2049,10 @@ def test_a_scheduled_close_that_raises_is_logged():
             _FailingSocket(),
             asyncio.get_running_loop(),
             None,
+            WebSocketAuth(user_id=1, is_owner=False, **credential),
             code=1008,
             reason="Credential ended",
+            lease=None,
         )
         for _ in range(200):
             if auth._logger.error.called:
@@ -1447,7 +2063,110 @@ def test_a_scheduled_close_that_raises_is_logged():
     auth._logger.error.assert_called_once()
     args, kwargs = auth._logger.error.call_args
     assert "Credential ended" in args
+    assert named in args
     assert kwargs["exc_info"] is failure
+
+
+def test_a_token_socket_closes_on_waking_from_a_sleep_its_token_expired_in(
+    monkeypatch,
+):
+    """The loop's clock stops while the machine sleeps. A socket whose token
+    expired during the sleep closes at the first check after waking, not the
+    length of the sleep late."""
+    auth = _auth_service(exit_seconds=1.0)
+    auth._WEBSOCKET_EXPIRY_CHECK_SECONDS = 0.05
+    closes = []
+
+    class _RecordingSocket(_ClosingSocket):
+        async def close(self, code, reason):
+            closes.append((code, reason))
+            await super().close(code, reason)
+
+    class _TwoHoursLater(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    socket = _RecordingSocket()
+    expiring = WebSocketAuth(
+        user_id=1,
+        is_owner=True,
+        token_public_id="tok-public",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    async def handler():
+        lease = auth.register_authenticated_websocket(
+            socket, expiring, auth.admission_generation()
+        )
+        await socket.closed.wait()
+        auth.unregister_authenticated_websocket(lease)
+
+    async def run():
+        task = asyncio.create_task(handler())
+        await asyncio.sleep(0.2)
+        assert closes == [], "the socket closed before its token expired"
+        monkeypatch.setattr("pixlstash.auth.datetime", _TwoHoursLater)
+        await asyncio.wait({task}, timeout=2)
+        task.cancel()
+
+    asyncio.run(run())
+    assert closes == [(1008, "Token expired")]
+
+
+def test_a_broadcasts_check_leaves_the_sockets_timer_pending():
+    """A check without ``rearm`` can run on another loop than the socket's, as
+    a broadcast's does, where arming or cancelling the socket's timer is
+    unsafe. A token still an hour from expiry, checked from another thread,
+    leaves the socket's timer pending, to check again when it fires."""
+    auth = _auth_service(exit_seconds=1.0)
+    expiring = WebSocketAuth(
+        user_id=1,
+        is_owner=True,
+        token_public_id="tok-public",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+
+    async def run():
+        lease = auth.register_authenticated_websocket(
+            _ClosingSocket(), expiring, auth.admission_generation()
+        )
+        pending = auth._active_restore_websockets[lease][4]
+        await asyncio.to_thread(auth.check_websocket_expiry, lease)
+        kept = auth._active_restore_websockets[lease][4]
+        cancelled = pending.cancelled()
+        auth.unregister_authenticated_websocket(lease)
+        return pending, kept, cancelled
+
+    pending, kept, cancelled = asyncio.run(run())
+    assert kept is pending, "the check armed a timer from another thread"
+    assert not cancelled, "the check cancelled the socket's timer"
+
+
+def test_a_close_that_cannot_be_scheduled_is_logged_with_its_traceback():
+    """A socket whose loop has closed cannot have its close scheduled; the log
+    names the socket and keeps the traceback of why."""
+    auth = _auth_service(exit_seconds=0.05)
+    loop = asyncio.new_event_loop()
+    loop.close()
+    socket = types.SimpleNamespace(
+        client=types.SimpleNamespace(host="203.0.113.7", port=5150)
+    )
+
+    auth._schedule_websocket_termination(
+        socket,
+        loop,
+        None,
+        WebSocketAuth(user_id=1, is_owner=False, token_public_id="tok-public"),
+        code=1008,
+        reason="Credential ended",
+        lease=None,
+    )
+
+    auth._logger.error.assert_called_once()
+    args, kwargs = auth._logger.error.call_args
+    assert "203.0.113.7, token tok-public" in args
+    assert kwargs.get("exc_info") is True
 
 
 # ---------------------------------------------------------------------------

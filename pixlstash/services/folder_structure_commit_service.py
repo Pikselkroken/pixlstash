@@ -50,7 +50,7 @@ import io
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -81,8 +81,14 @@ from pixlstash.services.project_membership_service import (
     set_character_projects,
     set_picture_set_projects,
 )
-from pixlstash.services.set_lock_service import locked_picture_ids
+from pixlstash.services.set_lock_service import (
+    drop_locked_set_ids,
+    locked_picture_ids,
+)
 from pixlstash.utils.service.label_ledger import POS, record_human_labels
+from pixlstash.utils.service.smart_score_invalidation import (
+    invalidate_on_anomaly_change,
+)
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_DESCRIPTION,
     SIDECAR_TYPE_TAGS,
@@ -95,6 +101,7 @@ from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.media_files import (
     LIBRARY_OWN_FOLDERS,
+    is_cached_render,
     is_hidden_entry,
     is_supported_media_file,
 )
@@ -267,6 +274,9 @@ class CommitResult:
     sets_created: int = 0
     sets_matched: int = 0
     tags_created: int = 0
+    #: Existing sets a folder was matched to that are locked, so none of the
+    #: folder's pictures were filed into them.
+    skipped_locked_set_ids: list[int] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
@@ -391,6 +401,7 @@ def pending_commit(server) -> Optional[dict]:
             select(FolderMappingCommit)
             .where(FolderMappingCommit.state == STATE_PENDING)
             .order_by(FolderMappingCommit.id.desc())
+            .limit(1)
         ).first()
         if row is None:
             return None
@@ -777,6 +788,8 @@ def _build_managed_picture(
                 type(exc).__name__,
                 exc,
             )
+    else:
+        img_format = os.path.splitext(abs_path)[1].lstrip(".").upper()
 
     if thumbnail_bytes:
         ImageUtils.write_thumbnail_bytes(image_root, relative_path, thumbnail_bytes)
@@ -798,7 +811,7 @@ def _build_managed_picture(
     # A caption file the owner already has beside the picture beats the
     # tagger's guess: the same read the reference-folder scan does, at the
     # suffixes the owner confirmed (or the known conventions, unanswered).
-    attach_sidecars(pic, abs_path, tags_suffixes, description_suffixes)
+    attach_sidecars(pic, abs_path, image_root, tags_suffixes, description_suffixes)
     return pic
 
 
@@ -863,8 +876,15 @@ def local_import_pictures(
             and os.path.realpath(os.path.join(dirpath, name)) not in own
         ]
         for name in filenames:
-            if not is_hidden_entry(name) and is_supported_media_file(name):
-                file_paths.append(os.path.join(dirpath, name))
+            path = os.path.join(dirpath, name)
+            # root_path is always in the library's own folder, where the
+            # picture route caches its renders beside the pictures.
+            if (
+                not is_hidden_entry(name)
+                and is_supported_media_file(name)
+                and not is_cached_render(path)
+            ):
+                file_paths.append(path)
     rel_by_abs = {
         path: os.path.relpath(path, image_root).replace(os.sep, "/")
         for path in file_paths
@@ -1285,6 +1305,17 @@ def _link_pictures(
                 tag_created.add(tag_name)
                 result.tags_created += 1
         resolved[folder_relpath] = (project_id, character_id, set_id, tag_names)
+    # A folder matched to an existing set that is locked files into no set: a
+    # locked set's membership cannot change.
+    matched_set_ids = {
+        set_id for _, _, set_id, _ in resolved.values() if set_id is not None
+    }
+    open_set_ids = set(
+        drop_locked_set_ids(
+            session, matched_set_ids, "file a folder's pictures into its set"
+        )
+    )
+    result.skipped_locked_set_ids = sorted(matched_set_ids - open_set_ids)
 
     # The owner accepted these folders as tags, so every pair is a human POS and
     # belongs in the label ledger. Without it the tags do not survive: these
@@ -1322,7 +1353,7 @@ def _link_pictures(
                 # best face once it has. A folder-derived person is not a
                 # detection, so there is no face row to attach to yet.
                 pic.pending_character_id = character_id
-            if set_id is not None and (set_id, pic.id) not in existing_sets:
+            if set_id in open_set_ids and (set_id, pic.id) not in existing_sets:
                 existing_sets.add((set_id, pic.id))
                 session.add(PictureSetMember(set_id=set_id, picture_id=pic.id))
             for tag_name in tag_names:
@@ -1367,7 +1398,14 @@ def apply_mapping(
         result = CommitResult(
             reference_folder_id=reference_folder_id, pictures_indexed=len(pictures)
         )
-        _link_pictures(session, pictures, assignments, root_path, image_root, result)
+        # The scorer can reach a picture during a long first scan, before this
+        # runs; a folder tag may be a flaw tag.
+        with invalidate_on_anomaly_change(
+            session, [pic.id for pic in pictures], context="folder mapping tags"
+        ):
+            _link_pictures(
+                session, pictures, assignments, root_path, image_root, result
+            )
         linked_ids.extend(int(pic.id) for pic in pictures)
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)
@@ -1407,7 +1445,14 @@ def apply_local_mapping(
             ).all()
         ]
         result = CommitResult(pictures_indexed=len(pictures))
-        _link_pictures(session, pictures, assignments, root_path, image_root, result)
+        # Some of these pictures were indexed before the wizard ran and can
+        # already carry a smart score; a folder tag may be a flaw tag.
+        with invalidate_on_anomaly_change(
+            session, picture_ids, context="folder mapping tags"
+        ):
+            _link_pictures(
+                session, pictures, assignments, root_path, image_root, result
+            )
         if task_id:
             _settle_in_session(session, task_id, STATE_DONE)
         session.commit()
@@ -1460,5 +1505,9 @@ def resolve_pending_people_with_faces(server, picture_ids: list[int]) -> int:
             "assigned; assigning now",
             len(ready),
         )
-        server.vault._process_pending_character_assignments(ready)
+        # Waited for, so the mapping answers with the person on their faces.
+        # The vault logs a failed write.
+        concurrent.futures.wait(
+            [server.vault._process_pending_character_assignments(ready)]
+        )
     return len(ready)
