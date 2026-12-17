@@ -7497,9 +7497,17 @@ worth knowing:
   This response is what "Save image as" hands the user, and a saved copy of a
   rotated picture that had quietly lost its `workflow` / `prompt` would be a
   worse bug than the unturned view. The stored file is untouched regardless.
-- Anything already on the re-encode path — the HEIC→JPEG transcode, watermark
-  compositing — is transposed too, JPEG included, because PIL drops the EXIF
-  block on save and the tag would not survive to be applied.
+- Anything already on the re-encode path — the HEIC→JPEG and TIFF→PNG
+  transcodes, watermark compositing — is transposed too, JPEG included, because
+  PIL drops the EXIF block on save and the tag would not survive to be applied.
+  A TIFF needs no turn of its own: Pillow opens it already upright.
+- **Formats no browser draws are transcoded, never sent raw.** Chromium (the
+  desktop app) and Firefox draw neither HEIC nor TIFF, so the picture and
+  share routes send HEIC as JPEG and TIFF as PNG
+  (`BROWSER_TRANSCODED_FORMATS`). PNG keeps a TIFF's alpha and 16-bit grey; a
+  mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
+  are not disk-cached, because a cache hit takes its media type from the
+  stored file's extension.
 
 `tests/test_inline_rotate.py` asserts this on the **response bytes**, not on the
 file or the column: both of those were correct throughout, which is precisely

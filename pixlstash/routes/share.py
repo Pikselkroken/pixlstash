@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pixlstash.routes.pictures import MEDIA_TYPE_BY_FORMAT
 from pixlstash.routes.pictures._serving import (
     BROWSER_ORIENTED_FORMATS,
+    BROWSER_TRANSCODED_FORMATS,
     STRIPPED_ETAG_SUFFIX,
     derived_render,
     strip_shared_metadata,
@@ -106,16 +107,16 @@ def create_router(server) -> APIRouter:
         # The browser applies the EXIF orientation of a JPEG and of no other
         # format, and a re-encode drops the tag, so a picture stored on its side
         # is turned here unless its bytes go out as stored and are a JPEG.
-        is_heic = fmt_lower in ("heic", "heif")
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS
         orientation = int(getattr(pic, "orientation", None) or 1)
         needs_transpose = orientation != 1 and (
-            is_heic or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
+            transcoded or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
-        # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
-        # For watermarked images, re-encode in the original format so the URL
-        # extension and Content-Type remain consistent.
-        if is_heic or apply_wm or needs_transpose:
+        # Transcode HEIC/HEIF to JPEG and TIFF to PNG - browsers cannot display
+        # these natively. For watermarked images, re-encode in the original
+        # format so the URL extension and Content-Type remain consistent.
+        if transcoded or apply_wm or needs_transpose:
             try:
                 content, out_mime = derived_render(
                     file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes

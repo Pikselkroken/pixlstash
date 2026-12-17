@@ -1,8 +1,9 @@
 """Original / watermarked picture file serving.
 
 ``GET /pictures/{id}.{ext}`` streams the original media file for a picture, with
-on-the-fly HEIC->JPEG transcoding for browser compatibility and optional
-watermark compositing (disk-cached) for watermark-scoped tokens.
+on-the-fly transcoding of the formats browsers cannot draw (HEIC to JPEG, TIFF
+to PNG) and optional watermark compositing (disk-cached) for watermark-scoped
+tokens.
 
 Object scope: this is a per-object data endpoint declared ``PICTURE_SCOPED``
 (id_param ``id``) in ``pixlstash/authz/registry.py``; the centralised authz gate
@@ -55,6 +56,19 @@ logger = get_logger(__name__)
 # matching table in `utils/image_processing/orientation.py`.
 BROWSER_ORIENTED_FORMATS = {"jpg", "jpeg"}
 
+#: Formats no browser draws, and the format each is sent as instead. HEIC goes
+#: as JPEG. TIFF goes as PNG, which keeps its transparency and 16-bit grey.
+BROWSER_TRANSCODED_FORMATS = {
+    "heic": "JPEG",
+    "heif": "JPEG",
+    "tiff": "PNG",
+    "tif": "PNG",
+}
+
+#: Modes Pillow saves as PNG as they are. Any other (a CMYK or YCbCr TIFF, say)
+#: is converted to RGB, or RGBA when it has alpha.
+PNG_WRITABLE_MODES = {"1", "L", "LA", "I;16", "I;16B", "P", "RGB", "RGBA"}
+
 #: Added to the ETag of a response sent without its metadata, so a browser that
 #: holds the same file as stored cannot be told 304 when the owner changes the
 #: link's setting.
@@ -67,8 +81,8 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
     The last step of every path that serves a picture to such a token, after
     any watermark or turn, so a cached render and the stored file go through
     the same rule. A format :func:`strip_generation_data` does not handle (a
-    video, a GIF, a TIFF) is sent as stored: the share dialog says so and
-    greys the option for it (#3143).
+    video, a GIF) is sent as stored: the share dialog says so and greys the
+    option for it (#3143). A TIFF reaches this step as the PNG it is sent as.
 
     Raises:
         ValueError: The file claims a handled format but cannot be walked, so
@@ -88,12 +102,13 @@ def derived_render(
     with *watermark* drawn on it if given: the render both the picture route
     and a share link send in place of the stored file.
 
-    HEIC/HEIF comes out as JPEG, which browsers can show; every other format
-    comes out as itself, so the content type matches the URL. Returns the
-    bytes and their media type. Raises whatever Pillow raises for a file it
+    A format in :data:`BROWSER_TRANSCODED_FORMATS` comes out in the format it
+    maps to, which browsers can show; every other format comes out as itself,
+    so the content type matches the URL. Returns the bytes and their media
+    type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
     """
-    is_heic = fmt_lower in ("heic", "heif")
+    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower)
     with Image.open(file_path) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
@@ -128,29 +143,27 @@ def derived_render(
                 png_exif = pil_img.info["exif"]
         if watermark:
             pil_img = apply_watermark(pil_img, watermark)
-        # HEIC/HEIF → JPEG (browser compat);
-        # other formats preserve original so content-type matches URL.
-        if is_heic:
+        # A format browsers cannot draw goes out as the one it maps to;
+        # every other format keeps its own, so content-type matches URL.
+        out_fmt = transcode_to or pil_img.format or fmt_lower.upper()
+        if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
-            out_mime = "image/jpeg"
-            save_kwargs = {"quality": 92}
             pil_img = pil_img.convert("RGB")
+            save_kwargs = {"quality": 92}
         else:
-            out_fmt = pil_img.format or fmt_lower.upper()
-            if out_fmt.upper() in ("JPG", "JPEG"):
-                out_fmt = "JPEG"
-                pil_img = pil_img.convert("RGB")
-                save_kwargs = {"quality": 92}
-            else:
-                save_kwargs = {}
-                if out_fmt.upper() == "PNG" and png_text:
-                    png_info = PngInfo()
-                    for text_key, text_value in png_text.items():
-                        png_info.add_text(text_key, text_value)
-                    save_kwargs["pnginfo"] = png_info
-                if out_fmt.upper() == "PNG" and png_exif:
-                    save_kwargs["exif"] = png_exif
-            out_mime = MEDIA_TYPE_BY_FORMAT.get(fmt_lower, "application/octet-stream")
+            save_kwargs = {}
+            if out_fmt.upper() == "PNG" and pil_img.mode not in PNG_WRITABLE_MODES:
+                has_alpha = "A" in pil_img.getbands()
+                pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
+            if out_fmt.upper() == "PNG" and png_text:
+                png_info = PngInfo()
+                for text_key, text_value in png_text.items():
+                    png_info.add_text(text_key, text_value)
+                save_kwargs["pnginfo"] = png_info
+            if out_fmt.upper() == "PNG" and png_exif:
+                save_kwargs["exif"] = png_exif
+        served_fmt = transcode_to.lower() if transcode_to else fmt_lower
+        out_mime = MEDIA_TYPE_BY_FORMAT.get(served_fmt, "application/octet-stream")
         buf = BytesIO()
         pil_img.save(buf, format=out_fmt, **save_kwargs)
         return buf.getvalue(), out_mime
@@ -306,16 +319,19 @@ def register_routes(router, server):
             resp.headers["X-Content-Type-Options"] = "nosniff"
             return resp
 
-        # Browsers (Chrome, Firefox) cannot display HEIC/HEIF natively.
-        # Transcode to JPEG on-the-fly so the overlay image loads correctly.
-        # Watermark compositing also requires PIL, so we share this branch.
+        # Browsers (Chrome, Firefox) cannot display HEIC/HEIF or TIFF natively.
+        # Transcode on-the-fly (BROWSER_TRANSCODED_FORMATS) so the overlay
+        # image loads. Watermark compositing also requires PIL, so we share
+        # this branch.
         #
         # Disk cache for watermarked images: stored as
         # {stem}{WATERMARK_CACHE_SUFFIX}{ext}
         # next to the original. Valid while the cached file is at least as new as
         # the source. Served directly via FileResponse so the browser can also
         # cache it by ETag.
-        is_heic = fmt_lower in ("heic", "heif")
+        # Never disk-cached: the cache file keeps the original's extension,
+        # and the media type of a cache hit is taken from it.
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS
 
         # Does this response have to arrive already turned?
         #
@@ -335,10 +351,10 @@ def register_routes(router, server):
         # and undoable for the 5-in-6 of a ComfyUI library that is PNG.
         #
         # Re-encoding drops the EXIF block wholesale, so anything on the
-        # HEIC-transcode or watermark path has to be turned here too - including
+        # transcode or watermark path has to be turned here too - including
         # JPEG, which would otherwise lose the tag on its way through PIL.
         orientation = int(getattr(pic, "orientation", None) or 1)
-        reencoding = is_heic or apply_wm
+        reencoding = transcoded or apply_wm
         needs_transpose = orientation != 1 and (
             reencoding or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
@@ -355,7 +371,7 @@ def register_routes(router, server):
             pic.file_path,
             WATERMARK_CACHE_SUFFIX if apply_wm else ORIENTED_CACHE_SUFFIX,
         )
-        if not is_heic and wm_cache_path and (apply_wm or needs_transpose):
+        if not transcoded and wm_cache_path and (apply_wm or needs_transpose):
             if os.path.isfile(wm_cache_path):
                 try:
                     if os.path.getmtime(wm_cache_path) >= os.path.getmtime(file_path):
@@ -390,7 +406,7 @@ def register_routes(router, server):
         else:
             wm_cache_path = None
 
-        if is_heic or apply_wm or needs_transpose:
+        if transcoded or apply_wm or needs_transpose:
             try:
                 encoded_bytes, out_mime = derived_render(
                     file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes

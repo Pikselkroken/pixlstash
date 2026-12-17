@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import time
+from io import BytesIO
 
 import cv2
 import numpy as np
@@ -126,12 +127,12 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     unnamed one unsniffed too."""
     folder = tmp_path / "refs"
     folder.mkdir()
-    tif = folder / "scan.tif"
-    Image.new("RGB", (8, 8), (10, 20, 30)).save(tif, format="TIFF")
+    bmp = folder / "scan.bmp"
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(bmp, format="BMP")
     unknown = folder / "blob.xyz"
     unknown.write_bytes(b"<html><script>alert(1)</script></html>")
     rf_id = _add_reference_folder(server, str(folder))
-    tif_id = _add_picture(server, str(tif), rf_id)
+    bmp_id = _add_picture(server, str(bmp), rf_id)
     unknown_id = _add_picture(server, str(unknown), rf_id)
     owner = TestClient(server.api)
     try:
@@ -140,7 +141,7 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
         )
         assert login.status_code == 200, login.text
 
-        served_tif = owner.get(f"/pictures/{tif_id}.tif")
+        served_bmp = owner.get(f"/pictures/{bmp_id}.bmp")
         served_unknown = owner.get(f"/pictures/{unknown_id}.xyz")
         link = mint_read_token(
             owner,
@@ -158,14 +159,68 @@ def test_a_picture_is_served_with_its_mapped_type_and_never_sniffed(server, tmp_
     finally:
         visitor.close()
 
-    assert served_tif.status_code == 200
-    assert served_tif.headers["content-type"] == "image/tiff"
+    assert served_bmp.status_code == 200
+    assert served_bmp.headers["content-type"] == "image/bmp"
     assert served_unknown.status_code == 200
     assert served_unknown.headers["content-type"] == "application/octet-stream"
     assert shared_unknown.status_code == 200
     assert shared_unknown.headers["content-type"] == "application/octet-stream"
-    for served in (served_tif, served_unknown, shared_unknown):
+    for served in (served_bmp, served_unknown, shared_unknown):
         assert served.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_tiff_is_served_as_a_png_a_browser_can_draw(server, tmp_path):
+    """Browsers cannot decode TIFF, so the lightbox showed nothing for one. A
+    TIFF goes out as a PNG of the same pixels, to its owner and through a share
+    link; a CMYK scan is converted, and transparency is kept."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    sources = {
+        "rgb": Image.new("RGB", (8, 6), (10, 20, 30)),
+        "rgba": Image.new("RGBA", (8, 6), (10, 20, 30, 128)),
+        "cmyk": Image.new("CMYK", (8, 6), (0, 255, 255, 0)),
+    }
+    rf_id = _add_reference_folder(server, str(folder))
+    ids = {}
+    for name, img in sources.items():
+        path = folder / f"{name}.tif"
+        img.save(path, format="TIFF")
+        ids[name] = _add_picture(server, str(path), rf_id)
+    owner = TestClient(server.api)
+    try:
+        login = owner.post(
+            "/login", json={"username": "testuser", "password": "testpassword"}
+        )
+        assert login.status_code == 200, login.text
+        served = {name: owner.get(f"/pictures/{i}.tif") for name, i in ids.items()}
+        link = mint_read_token(
+            owner,
+            "share",
+            resource_type="picture",
+            resource_id=ids["rgb"],
+            watermark=False,
+        )
+    finally:
+        owner.close()
+    visitor = TestClient(server.api)
+    try:
+        # Absolute, so the conftest leaves the path unprefixed.
+        served["shared"] = visitor.get(f"http://testserver/share/{link}.tif")
+    finally:
+        visitor.close()
+
+    decoded = {}
+    for name, response in served.items():
+        assert response.status_code == 200, (name, response.text)
+        assert response.headers["content-type"] == "image/png", name
+        with Image.open(BytesIO(response.content)) as img:
+            assert img.format == "PNG", name
+            assert img.size == (8, 6), name
+            decoded[name] = (img.mode, img.getpixel((0, 0)))
+    assert decoded["rgb"] == ("RGB", (10, 20, 30))
+    assert decoded["shared"] == ("RGB", (10, 20, 30))
+    assert decoded["rgba"] == ("RGBA", (10, 20, 30, 128))
+    assert decoded["cmyk"] == ("RGB", (255, 0, 0))
 
 
 def test_an_original_named_outside_latin_1_is_served_with_its_name(server, tmp_path):
