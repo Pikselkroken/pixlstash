@@ -65,6 +65,12 @@ BROWSER_TRANSCODED_FORMATS = {
     "tif": "PNG",
 }
 
+#: Transcoded formats whose download (``original=1``) stays in the stored
+#: format when it has to be encoded again for a watermark or a turn. Pillow
+#: writes a TIFF, so the saved file matches its ``.tiff`` name. A HEIC
+#: download keeps the JPEG render, as before TIFF was transcoded.
+DOWNLOAD_KEEPS_FORMAT = {"tiff", "tif"}
+
 #: Modes Pillow saves as PNG as they are. Any other (a CMYK or YCbCr TIFF, say)
 #: is converted to RGB, or RGBA when it has alpha.
 PNG_WRITABLE_MODES = {"1", "L", "LA", "I;16", "I;16B", "P", "RGB", "RGBA"}
@@ -96,19 +102,25 @@ def strip_shared_metadata(data: bytes, what: str) -> bytes:
 
 
 def derived_render(
-    file_path: str, fmt_lower: str, *, turn: bool, watermark: bytes | None
+    file_path: str,
+    fmt_lower: str,
+    *,
+    turn: bool,
+    watermark: bytes | None,
+    transcode: bool = True,
 ) -> tuple[bytes, str]:
     """The picture at *file_path* encoded again, turned upright if *turn* and
     with *watermark* drawn on it if given: the render both the picture route
     and a share link send in place of the stored file.
 
-    A format in :data:`BROWSER_TRANSCODED_FORMATS` comes out in the format it
-    maps to, which browsers can show; every other format comes out as itself,
-    so the content type matches the URL. Returns the bytes and their media
+    With *transcode*, a format in :data:`BROWSER_TRANSCODED_FORMATS` comes out
+    in the format it maps to, which browsers can show; every other format, and
+    every format without *transcode*, comes out as itself, so the content type
+    matches the URL. Returns the bytes and their media
     type. Raises whatever Pillow raises for a file it
     cannot read or write; the caller answers 500.
     """
-    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower)
+    transcode_to = BROWSER_TRANSCODED_FORMATS.get(fmt_lower) if transcode else None
     with Image.open(file_path) as pil_img:
         # ComfyUI provenance rides in the PNG's text chunks
         # (`workflow` / `prompt`), and a PIL re-save drops every one
@@ -118,6 +130,9 @@ def derived_render(
         # silently lost its graph would be a worse bug than the one
         # this branch exists to fix.
         pil_img.load()
+        # Read before the turn and the watermark: each returns a new image
+        # without a format, and the extension (``tif``) is no Pillow format.
+        source_format = pil_img.format
         source_info = pil_img.info
         source_text = getattr(pil_img, "text", None) or {}
         # Turned FIRST, so anything composited below lands the right
@@ -145,7 +160,7 @@ def derived_render(
             pil_img = apply_watermark(pil_img, watermark)
         # A format browsers cannot draw goes out as the one it maps to;
         # every other format keeps its own, so content-type matches URL.
-        out_fmt = transcode_to or pil_img.format or fmt_lower.upper()
+        out_fmt = transcode_to or source_format or fmt_lower.upper()
         if out_fmt.upper() in ("JPG", "JPEG"):
             out_fmt = "JPEG"
             pil_img = pil_img.convert("RGB")
@@ -339,11 +354,13 @@ def register_routes(router, server):
         # and the media type of a cache hit is taken from it.
         # A download (`original=1`) gets the stored bytes only when they can go
         # out as stored. A watermark, a turn or a metadata strip needs a
-        # re-encode, and Pillow can neither write nor strip a HEIC, so those
-        # responses keep the browser render.
+        # re-encode. A TIFF download stays a TIFF through it (its strip is a
+        # no-op, as the share dialog says). Pillow cannot strip a HEIC, so a
+        # HEIC download that needs one keeps the JPEG browser render.
         orientation = int(getattr(pic, "orientation", None) or 1)
         as_stored = original and not (apply_wm or strip or orientation != 1)
-        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not as_stored
+        keeps_format = as_stored or (original and fmt_lower in DOWNLOAD_KEEPS_FORMAT)
+        transcoded = fmt_lower in BROWSER_TRANSCODED_FORMATS and not keeps_format
 
         # Does this response have to arrive already turned?
         #
@@ -420,7 +437,11 @@ def register_routes(router, server):
         if transcoded or apply_wm or needs_transpose:
             try:
                 encoded_bytes, out_mime = derived_render(
-                    file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                    file_path,
+                    fmt_lower,
+                    turn=needs_transpose,
+                    watermark=wm_bytes,
+                    transcode=transcoded,
                 )
             except Exception as exc:
                 logger.error(

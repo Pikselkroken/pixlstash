@@ -7507,9 +7507,10 @@ worth knowing:
   (`BROWSER_TRANSCODED_FORMATS`). A download asks the picture route for
   `?original=1`, which sends the stored bytes when the response needs no
   watermark, turn or metadata strip, so Save and Save As write the stored file
-  under its own extension. A response that needs one of those keeps the render:
-  Pillow can neither write nor strip a HEIC, so a turned, watermarked or
-  stripped HEIC download is the JPEG. PNG keeps a TIFF's alpha and 16-bit grey; a
+  under its own extension. A TIFF download that needs a watermark or a turn is
+  encoded again as a TIFF (`DOWNLOAD_KEEPS_FORMAT`; the strip does not apply to
+  TIFF). Pillow cannot strip a HEIC, so a turned, watermarked or stripped HEIC
+  download is the JPEG render, as it was before. PNG keeps a TIFF's alpha and 16-bit grey; a
   mode PNG cannot hold (CMYK, YCbCr, 32-bit) becomes RGB or RGBA. These renders
   are not disk-cached, because a cache hit takes its media type from the
   stored file's extension.

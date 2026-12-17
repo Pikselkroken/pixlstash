@@ -253,17 +253,19 @@ def test_a_download_of_a_tiff_gets_the_stored_tiff(server, tmp_path):
     [
         ("stripping link", "photo.heic", "HEIF", "image/jpeg"),
         ("watermark link", "photo.heic", "HEIF", "image/jpeg"),
-        ("turned", "scan.tif", "TIFF", "image/png"),
+        ("watermark link", "scan.tif", "TIFF", "image/tiff"),
+        ("turned", "scan.tif", "TIFF", "image/tiff"),
     ],
 )
-def test_an_original_that_needs_a_re_encode_gets_the_browser_render(
+def test_an_original_that_needs_a_re_encode(
     server, tmp_path, who, name, pil_format, served_type
 ):
     """``original=1`` sends the stored bytes only when they can go out as
-    stored. Pillow can neither strip nor write a HEIC, so a stripping link and
-    a watermark link get the JPEG render, without the metadata a stripping
-    link must not receive, and a turned TIFF gets the upright PNG. Before the
-    row is turned or a link made, the owner gets the stored file."""
+    stored. Pillow cannot strip a HEIC, so a stripping link and a watermark
+    link get the JPEG render, without the metadata a stripping link must not
+    receive. A TIFF is encoded again as a TIFF, so the saved file matches its
+    ``.tiff`` name, and a turned one arrives upright. Before the row is turned
+    or a link made, the owner gets the stored file."""
     folder = tmp_path / "refs"
     folder.mkdir()
     stored = folder / name

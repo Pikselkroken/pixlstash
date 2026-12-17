@@ -2766,7 +2766,7 @@ Browser-native `<img>` tags **cannot** use the axios interceptor, so the integra
 | `GET /api/v1/pictures/storyboards/{id}.webp` | A video's 11 evenly spaced frames, first to last, left to right in one WebP (#2147). Made on demand and cached beside the thumbnail; picture-scoped; the thumbnail's cache headers; 404 for a still or a clip whose frames cannot all be read. |
 | `GET /api/v1/pictures/waveforms/{id}.json` | A video's audio peaks as JSON (§2.12). Made on demand and cached beside the thumbnail; picture-scoped. |
 | `GET /api/v1/pictures/video-copies/{id}.mp4` | A browser-playable copy of a video the browser refuses (§2.12); 404 until one is made. Build the URL with `appendShareToken` like any other media URL. |
-| `GET /api/v1/pictures/{id}.{ext}` | Original file (optionally watermarked). A format no browser draws comes as a render a browser can show (HEIC as JPEG, TIFF as PNG); `?original=1`, as a download asks (`downloadPicture`), sends the stored bytes instead when the response needs no watermark, turn or metadata strip. |
+| `GET /api/v1/pictures/{id}.{ext}` | Original file (optionally watermarked). A format no browser draws comes as a render a browser can show (HEIC as JPEG, TIFF as PNG); `?original=1`, as a download asks (`downloadPicture`), sends the stored bytes instead when the response needs no watermark, turn or metadata strip. A TIFF download that needs a watermark or turn is encoded again as a TIFF; such a HEIC download is the JPEG. |
 
 ### Generated thumbnails: the URL is stable, so the *response* carries the freshness contract
 
