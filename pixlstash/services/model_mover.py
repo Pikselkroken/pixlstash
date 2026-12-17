@@ -40,7 +40,9 @@ still naming the source. That is a ``missing`` row and an unregistered file, or
 a plain duplicate, and the next scan of either folder repairs both by content,
 because ``model`` is keyed by sha256 and the row keeps its curation. An *error*
 in that gap is not a residue at all: the publication removes the name it claimed
-and the move fails with both files where they were. The window is the
+and the move fails with both files where they were. A source name that another
+program removed in that gap counts as dropped, and the file stays at the
+destination. The window is the
 microseconds between a few syscalls rather than the minutes a 24 GB copy takes,
 which is the trade the ruling makes.
 
@@ -482,7 +484,10 @@ def unlink_source(
     """
     if copied is None or file_signature(source_path) != copied:
         return False
-    aside = f"{source_path}.{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
+    # Not named after the source: a name near the length limit leaves no room.
+    aside = os.path.join(
+        os.path.dirname(source_path), f".pixlstash-{uuid.uuid4().hex}{_REMOVING_SUFFIX}"
+    )
     try:
         os.rename(source_path, aside)
     except OSError:
@@ -607,19 +612,29 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
 
     **A failure never replaces anything, and tries to leave the name free.** A
     claim that fails has written nothing at all. A claim that succeeded and could
-    not then drop the temporary name - Windows refuses to unlink a file another
-    process holds open, which is exactly what ComfyUI does with a loaded model -
-    gives the claim back before re-raising, because leaving it would be an
-    unregistered copy at the destination *and* a name that refuses every later
-    move of that model. That rollback is what ``os.rename`` got for free by being
-    a single syscall, and the reason the backup writer has one too.
+    not then drop the temporary name - its folder refuses the deletion, as a
+    read-only folder does - gives the claim back before re-raising, because
+    leaving it would be an unregistered copy at the destination *and* a name
+    that refuses every later move of that model. That rollback is what ``os.rename`` got for free by being
+    a single syscall, and the reason the backup writer has one too. A temporary
+    name that another program has already removed, or has saved another file
+    at, is not such a failure: the destination holds the file, so it stays, the
+    other file stays too, and the call returns as a publish.
 
-    **The rollback itself is best effort**, because it runs through
-    :func:`discard_partial` while an error is already on its way to the caller
-    and must not replace it. A destination whose unlink *also* fails keeps the
-    claimed name, and the warning ``discard_partial`` logs is the only trace: the
-    move is reported failed either way, and the next attempt at the same
-    destination is refused until somebody removes it.
+    **Neither name is removed once it holds another file.** The ``os.lstat``
+    taken before the claim gives the device and inode a hard link shares, and
+    the drop and the rollback each compare the name with them first, so a file
+    another program saved at either name meanwhile stays, with a warning.
+    ``lstat`` reads the name itself, so a symlink is compared as the link, which
+    is what the claim links. The name can still change in the microseconds
+    between that check and the ``unlink``.
+
+    **The rollback itself is best effort**, because it runs while an error is
+    already on its way to the caller and must not replace it. A destination
+    whose unlink *also* fails keeps the claimed name, and one that another file
+    has taken stays as it is; a warning is the only trace: the move is reported
+    failed either way, and the next attempt at the same destination is refused
+    until somebody removes it.
 
     Raises:
         OSError: The name was taken (``FileExistsError``), or the file could not
@@ -627,10 +642,25 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
             and *temporary_path* is still the caller's unless the drop is what
             failed.
     """
+    linked = os.lstat(temporary_path)
     if not _claim_destination(temporary_path, destination_path):
         return
     try:
-        os.unlink(temporary_path)
+        if os.path.samestat(os.lstat(temporary_path), linked):
+            os.unlink(temporary_path)
+        else:
+            logger.warning(
+                "Published %s, but another file is now at %s, so it stays; the "
+                "moved file is at its new name.",
+                destination_path,
+                temporary_path,
+            )
+    except FileNotFoundError:
+        logger.warning(
+            "Published %s, but %s was already gone; the file stays at its new name.",
+            destination_path,
+            temporary_path,
+        )
     except OSError:
         # The claim is not ours to keep if the move it belongs to cannot finish.
         logger.error(
@@ -641,8 +671,30 @@ def publish_no_clobber(temporary_path: str, destination_path: str) -> None:
             temporary_path,
             exc_info=True,
         )
-        discard_partial(destination_path)
+        _give_claim_back(destination_path, linked)
         raise
+
+
+def _give_claim_back(destination_path: str, claimed: os.stat_result) -> None:
+    """Remove *destination_path* only while it is still the file *claimed*
+    describes; another file at the name stays. Never raises, as
+    :func:`discard_partial`, which it calls."""
+    try:
+        found = os.lstat(destination_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not read %s to give the name back, so it is left as it is: %s",
+            destination_path,
+            exc,
+        )
+        return
+    if os.path.samestat(found, claimed):
+        discard_partial(destination_path)
+    else:
+        logger.warning(
+            "Left %s in place: another file took the name after PixlStash claimed it.",
+            destination_path,
+        )
 
 
 def _destination_taken(destination_path: str) -> FileExistsError:
@@ -667,7 +719,9 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
 
     ``os.link`` is the no-clobber primitive: it never replaces an existing name,
     a symlink standing at that name included, and it leaves the content
-    reachable under both names so the caller decides when the old one goes.
+    reachable under both names so the caller decides when the old one goes. A
+    symlink at *temporary_path* is linked as the link, as a rename moves it:
+    ``os.link`` follows it by default on some systems (Linux from Python 3.14).
 
     Hard links are not universal, and a move that used to work must not start
     failing because of the fix: a destination on exFAT/FAT or an SMB share has
@@ -681,14 +735,26 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
     between, which leaves an empty file at the final name - narrow enough to
     trade for the alternative, which is refusing to move at all.
 
+    Windows claims with ``os.rename`` instead, which there refuses a taken name
+    and moves a symlink as the link. Windows will not unlink a read-only file,
+    so the link branch could not drop the temporary name of one; a rename
+    moves it.
+
     Returns:
         True when *temporary_path* is still a second name for the content and
         the caller has to drop it - the hard-link branch. False when the claim
-        consumed it, which the reservation branch does by replacing itself with
-        it, so there is nothing left for the caller to unlink.
+        consumed it, which the Windows rename does, and the reservation branch
+        does by replacing itself with it, so there is nothing left for the
+        caller to unlink.
     """
+    if os.name == "nt":
+        try:
+            os.rename(temporary_path, destination_path)
+        except FileExistsError as exc:
+            raise _destination_taken(destination_path) from exc
+        return False
     try:
-        os.link(temporary_path, destination_path)
+        os.link(temporary_path, destination_path, **_NO_FOLLOW_LINK)
         return True
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
@@ -703,13 +769,16 @@ def _claim_destination(temporary_path: str, destination_path: str) -> bool:
         handle = os.open(destination_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError as exc:
         raise _destination_taken(destination_path) from exc
-    os.close(handle)
+    try:
+        reserved = os.fstat(handle)
+    finally:
+        os.close(handle)
     try:
         os.replace(temporary_path, destination_path)
     except OSError:
-        # Only ever the empty file this function just created: nothing else can
-        # have that name, because O_EXCL is what put it there.
-        discard_partial(destination_path)
+        # O_EXCL made the name ours, but a program that saves without checking
+        # can have renamed its own file over the empty reservation since.
+        _give_claim_back(destination_path, reserved)
         raise
     return False
 
@@ -1600,6 +1669,21 @@ class ModelMover:
         if not delete_source:
             return MoveOutcome(
                 move.source_folder_id, move.source_relpath, STATUS_COPIED, detail
+            )
+        try:
+            # The row names the copy by path: a folder on the way to it swapped
+            # for a link to the source's folder since the publication has the
+            # row naming the source itself.
+            require_as_planned(os.path.dirname(move.destination_path))
+        except OSError as exc:
+            logger.error(
+                "Moved %s to %s, but kept the original: %s",
+                move.source_path,
+                move.destination_path,
+                exc,
+            )
+            return MoveOutcome(
+                move.source_folder_id, move.source_relpath, STATUS_SOURCE_KEPT, detail
             )
         if not unlink_source(move.source_path, copied):
             logger.warning(

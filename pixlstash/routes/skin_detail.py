@@ -35,11 +35,14 @@ from pixlstash.services import studio_db
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
+from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
+    FRECKLE_RANGES,
     MAX_BLEMISHES,
     MAX_MOLES,
-    default_rule,
+    pin_freckle_rule,
+    set_light_angle,
 )
 
 logger = get_logger(__name__)
@@ -113,11 +116,18 @@ class LayerPatch(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
+    sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     moles: Optional[list[dict[str, Any]]] = Field(default=None, max_length=MAX_MOLES)
     picture_id: Optional[int] = None
     face_id: Optional[int] = None
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
     reshuffle: bool = False
+    light_angle: Optional[float] = None
+    size_scale: Optional[float] = None
 
 
 class LayerCopy(BaseModel):
@@ -148,8 +158,15 @@ class LayerDraft(BaseModel):
     size: Optional[float] = None
     uneven: Optional[float] = None
     colour: Optional[float] = None
+    paler: Optional[float] = None
+    edges: Optional[float] = None
+    sizes_mm: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    darkness: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
+    colours: Optional[list[float]] = Field(default=None, min_length=2, max_length=2)
     moles: Optional[list[MapPoint]] = Field(default=None, max_length=MAX_MOLES)
     count: Optional[int] = Field(default=None, ge=0, le=MAX_BLEMISHES)
+    light_angle: Optional[float] = None
+    size_scale: Optional[float] = None
 
 
 class PersonChoice(BaseModel):
@@ -160,6 +177,8 @@ class PersonChoice(BaseModel):
     layers: dict[str, LayerDraft] = Field(default_factory=dict)
     # Layers switched off for this preview (the eye in the layer row): not drawn, whatever their strength.
     hidden: list[str] = Field(default_factory=list)
+    # Draw the layers already on the picture again. Without it they are left out, as Apply leaves them out.
+    reapply: bool = False
 
 
 class PreviewBody(BaseModel):
@@ -197,8 +216,8 @@ class _Answer(BaseModel):
 
 
 class LayerOut(_Answer):
-    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes`` and ``seed`` on
-    blemishes."""
+    """A saved layer. ``amount``/``nose``/``size``/``uneven``/``colour`` on freckles, ``moles`` on moles, ``blemishes``,
+    ``seed``, ``size_scale`` and ``light_angle`` on blemishes."""
 
     id: int
     character_id: int
@@ -242,6 +261,11 @@ class FaceMapOut(_Answer):
     bbox: Optional[list[float]] = None
     to_picture: list[dict[str, Any]]
     to_map: list[dict[str, Any]]
+
+
+class OriginalOut(_Answer):
+    original_id: Optional[int] = None
+    format: Optional[str] = None
 
 
 def _answers(model, code=200) -> dict:
@@ -606,15 +630,22 @@ def create_router(server) -> APIRouter:
                 raise ValueError("Only a mole layer has moles.")
             dials = {
                 k: getattr(body, k)
-                for k in FRECKLE_LIMITS
+                for k in (*FRECKLE_LIMITS, *FRECKLE_RANGES)
                 if getattr(body, k) is not None
             }
             if dials and kind != "freckles":
                 raise ValueError(
-                    "Only a freckle layer has amount, nose, size, uneven and colour."
+                    "Only a freckle layer has amount, nose, size, uneven, colour, paler, edges and the size, darkness and colour ends."
                 )
-            if (body.count is not None or body.reshuffle) and kind != "blemishes":
-                raise ValueError("Only a blemish layer has a count and reshuffles.")
+            if (
+                body.count is not None
+                or body.reshuffle
+                or body.light_angle is not None
+                or body.size_scale is not None
+            ) and kind != "blemishes":
+                raise ValueError(
+                    "Only a blemish layer has a count, a size scale, a light angle and reshuffles."
+                )
             moles = None
             if body.moles is not None:
                 moles = _mole_records(
@@ -633,12 +664,21 @@ def create_router(server) -> APIRouter:
             try:
                 if row.kind == "freckles" and dials:
                     layer.update(dials)
-                    # A layer saved before the dials keeps their drawing numbers from now on.
-                    layer["draw"].setdefault("dials", default_rule("freckles")["dials"])
+                    # A layer saved before the dials, the centre rule or the hairline fade takes today's numbers
+                    # for them and keeps them from now on.
+                    pin_freckle_rule(layer)
                 elif row.kind == "moles" and moles is not None:
                     layer["moles"] = moles
-                elif row.kind == "blemishes" and (
-                    body.count is not None or body.reshuffle
+                if row.kind == "blemishes" and body.size_scale is not None:
+                    layer["size_scale"] = body.size_scale
+                if row.kind == "blemishes" and body.light_angle is not None:
+                    # A layer saved before the light rule takes today's rule from now on.
+                    set_light_angle(layer, body.light_angle)
+                if row.kind == "blemishes" and (
+                    body.reshuffle
+                    or (
+                        body.count is not None and body.count != len(layer["blemishes"])
+                    )
                 ):
                     seed = _random_seed() if body.reshuffle else layer.get("seed")
                     count = (
@@ -801,6 +841,7 @@ def create_router(server) -> APIRouter:
                     for lid, draft in choice.layers.items()
                 },
                 "hidden": choice.hidden,
+                "reapply": choice.reapply,
             }
             # A blemish count is placed as a save would place it: away from the person's moles.
             if key in people and any(
@@ -811,7 +852,7 @@ def create_router(server) -> APIRouter:
                     lambda session, cid=int(key): S.person_moles(session, cid),
                 )
         try:
-            out, drawn, messages = S.draw_people(bgr, people, spec)
+            out, drawn, messages, _layer_ids = S.draw_people(bgr, people, spec)
         except ValueError as exc:
             raise _unprocessable(exc) from exc
         ok, jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 92])
@@ -825,6 +866,13 @@ def create_router(server) -> APIRouter:
             headers={
                 "X-Skin-Detail-Drawn": str(drawn),
                 "X-Skin-Detail-Skipped": str(len(messages)),
+                # The named people's layers already on the picture, drawn only with reapply.
+                "X-Skin-Detail-Applied": ",".join(
+                    str(lid)
+                    for key in spec
+                    if key in people
+                    for lid in people[key]["applied"]
+                ),
             },
         )
 
@@ -874,5 +922,18 @@ def create_router(server) -> APIRouter:
             "to_picture": to_picture,
             "to_map": to_map,
         }
+
+    @router.get(
+        "/pictures/{picture_id}/skin-detail/original",
+        summary="The picture a skin-detail result was drawn on",
+        responses=_answers(OriginalOut),
+    )
+    def original(request: Request, picture_id: int):
+        answer = S.original_view(server, picture_id)
+        # A scoped token sees the original only when that picture is in its scope too.
+        narrow_cross_object_ids(server, request, [answer], {"original_id": "picture"})
+        if answer["original_id"] is None:
+            answer["format"] = None
+        return answer
 
     return router

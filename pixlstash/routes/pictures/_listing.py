@@ -392,7 +392,11 @@ class PictureListFilters:
             description="unknown | lt1mp | 1-4mp | 4-8mp | 8-16mp | 16plus",
         ),
         file_path_prefix: str | None = Query(
-            None, description="Restrict to file paths starting with this prefix."
+            None,
+            description=(
+                "Restrict to the pictures directly in this folder; a folder "
+                "ending in `/**` takes its sub-folders too."
+            ),
         ),
         face_filter: str | None = Query(
             None, description="with_face | without_face", examples=["with_face"]
@@ -673,8 +677,10 @@ def select_pictures_for_listing(
 ):
     """List pictures for a request.
 
-    With `check_only`, it returns None right after the key check, which
-    raises 400 for a key that may not reach ``Picture.find``.
+    With `check_only`, it returns right after the key check, which raises 400
+    for a key that may not reach ``Picture.find``. It returns the request's keys
+    that filter nothing, which ``Picture.find`` ignores (a cache-buster, a typo),
+    so a caller can tell whether the request filters at all.
 
     When `stream_state` is a dict, the function operates in streaming mode:
     it over-fetches by one row at the SQL layer and records the pre-post-filter
@@ -728,7 +734,14 @@ def select_pictures_for_listing(
             query_params.pop("format", None)
             picture_ids = request.query_params.getlist("id")
             if picture_ids:
-                query_params["id"] = picture_ids
+                # Read once, here: every scope below compares and converts
+                # these as ASCII digit strings. An id such as "³" passes
+                # ``isdigit()`` but not ``int()``, and names no picture.
+                query_params["id"] = [
+                    str(n)
+                    for n in (numeric_id(i) for i in picture_ids)
+                    if n is not None
+                ]
             workflows = request.query_params.getlist("workflow")
             if workflows:
                 query_params["workflow"] = workflows
@@ -897,6 +910,12 @@ def select_pictures_for_listing(
     query_params.pop("stack_scope", None)  # server-side kwarg; must not leak either
     # The routes parse it as the boolean they declare and pass it in.
     query_params.pop("only_deleted", None)
+    # Read from the request by ``_get_hidden_tags_from_request``.
+    query_params.pop("apply_tag_filter", None)
+    # Read further down, once the scopes have settled the person; popped here so
+    # the key check sees them as read.
+    face_cluster_raw = query_params.pop("face_cluster", None)
+    face_cluster_threshold_raw = query_params.pop("face_cluster_threshold", None)
     # What is left reaches ``Picture.find``. Only the filters it is meant to get
     # pass: any other column would let a request filter its rows on a value
     # they do not show (``full_sha``, ``ocr_text``, the stored stack fields a
@@ -904,6 +923,7 @@ def select_pictures_for_listing(
     # typo for ``tag``) makes SQLAlchemy raise, a 500 (#3034), and one of
     # ``find``'s own arguments would set it from the URL. Keys ``find`` ignores
     # stay ignored.
+    ignored_keys = set()
     for key in query_params:
         allowed = key in _URL_FILTER_KEYS or (
             key in _PARSED_FILTER_KEYS and key not in request.query_params
@@ -914,8 +934,10 @@ def select_pictures_for_listing(
                 status_code=400,
                 detail=f"Cannot filter pictures by '{key}'{hint}",
             )
+        if not allowed:
+            ignored_keys.add(key)
     if check_only:
-        return None
+        return frozenset(ignored_keys)
     set_mode = normalize_set_mode(set_mode_raw)
     set_filter_ids = collect_set_filter_ids(
         set_id_value=set_id_raw,
@@ -964,8 +986,8 @@ def select_pictures_for_listing(
         server,
         request,
         character_id,
-        query_params.pop("face_cluster", None),
-        query_params.pop("face_cluster_threshold", None),
+        face_cluster_raw,
+        face_cluster_threshold_raw,
     )
     if face_cluster_ids is not None:
         existing_ids = query_params.get("id")

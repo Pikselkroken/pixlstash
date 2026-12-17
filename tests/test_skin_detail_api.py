@@ -17,15 +17,24 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from pixlstash.db_models import Character, Face, Picture
-from pixlstash.db_models.skin_detail import SkinDetailLayer
+from pixlstash.db_models import Character, Face, Picture, PictureSetMember
+from pixlstash.db_models.skin_detail_render import SkinDetailRender
+from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
+from pixlstash.image_plugins.service import import_derived_outputs
 from pixlstash.server import Server
 from pixlstash.services import skin_detail_service as S
+from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
-from pixlstash.skin_detail.layers import default_rule
-from tests.test_skin_detail import _freckle_maps, _landmarks, _picture
-from tests.utils import API_PREFIX, bearer_client, mint_read_token
+from pixlstash.skin_detail.layers import FRECKLE_RANGES, default_rule
+from tests.utils import (
+    API_PREFIX,
+    bearer_client,
+    mint_read_token,
+    seeded_freckle_maps,
+    synthetic_face_landmarks,
+    synthetic_face_picture,
+)
 
 BOX = [60.0, 40.0, 360.0, 380.0]
 
@@ -33,7 +42,7 @@ BOX = [60.0, 40.0, 360.0, 380.0]
 def _fakes():
     """Fake functions standing in for the map maker and the blemish placement, keyed by (module, name)."""
 
-    lab, ext = _freckle_maps()
+    lab, ext = seeded_freckle_maps()
 
     def freckle_maps(seed):
         fields = dict(
@@ -41,6 +50,8 @@ def _fakes():
             nose=0.3,
             seeds=dict(nose=1, face=2, face_thin=3, map_thin=4),
             map=dict(master_blur_map_px=1.4),
+            # the two-ended sliders' default ends, as the real builder gives a new layer
+            **{k: list(lim[2]) for k, lim in FRECKLE_RANGES.items()},
         )
         return lab, ext, fields
 
@@ -66,9 +77,15 @@ def _fakes():
 @pytest.fixture(scope="module")
 def env():
     mp = pytest.MonkeyPatch()
-    mp.setattr(S, "face_landmarks", lambda bgr, face_id, bbox: _landmarks())
+    mp.setattr(
+        S, "face_landmarks", lambda bgr, face_id, bbox: synthetic_face_landmarks()
+    )
     for (module, name), fake in _fakes().items():
         mp.setattr(module, name, fake)
+    # The face parser is a 53 MB download; the synthetic picture has no hair for it to find.
+    mp.setattr(
+        A, "parse_hair", lambda img, face, classes: np.zeros(img.shape[:2], bool)
+    )
     with tempfile.TemporaryDirectory() as temp_dir:
         os.makedirs(os.path.join(temp_dir, "images"), exist_ok=True)
         config = os.path.join(temp_dir, "server-config.json")
@@ -83,8 +100,10 @@ def env():
             assert resp.status_code == 200, resp.text
 
             image_root = server.vault.image_root
-            fitted = G.fit_face(_landmarks().lm68, _landmarks().lm106, None)
-            img = _picture(fitted)
+            fitted = G.fit_face(
+                synthetic_face_landmarks().lm68, synthetic_face_landmarks().lm106, None
+            )
+            img = synthetic_face_picture(fitted)
             rel = os.path.join("skin_test", "picture.png")
             os.makedirs(os.path.dirname(os.path.join(image_root, rel)), exist_ok=True)
             cv2.imwrite(os.path.join(image_root, rel), img)
@@ -177,10 +196,10 @@ def test_a_new_person_has_the_limits_and_nothing_saved(env):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["layers"] == [] and body["sets"] == []
-    assert body["limits"]["strength"]["moles"] == [0.4, 0.65, 0.5]
-    assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 24
-    assert body["limits"]["blemish_count"] == [0, 24, 3]
-    assert body["limits"]["freckles"]["colour"] == [0.0, 1.0, 0.6]
+    assert body["limits"]["strength"]["moles"] == [0.4, 0.85, 0.5]
+    assert body["limits"]["max_moles"] == 3 and body["limits"]["max_blemishes"] == 40
+    assert body["limits"]["blemish_count"] == [0, 40, 3]
+    assert body["limits"]["freckles"]["colour"] == [0.0, 2.5, 0.6]
 
 
 def test_a_set_takes_the_next_colour_and_can_copy_another(env):
@@ -309,8 +328,18 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
     def make_old(session):
         row = session.get(SkinDetailLayer, lid)
         layer = json.loads(row.layer_json)
-        del layer["draw"]["dials"]
-        for k in ("size", "uneven", "colour"):
+        for k in ("dials", "centre", "hairline", "measured"):
+            del layer["draw"][k]
+        for k in (
+            "size",
+            "uneven",
+            "colour",
+            "paler",
+            "edges",
+            "sizes_mm",
+            "darkness",
+            "colours",
+        ):
             layer.pop(k, None)
         row.layer_json = json.dumps(layer)
         session.add(row)
@@ -322,24 +351,79 @@ def test_a_freckle_layer_saved_before_the_new_dials_shows_them_at_0_and_saves_th
         x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
     )
     assert (view["size"], view["uneven"], view["colour"]) == (0.0, 0.0, 0.0)
-    # The colour slider's mark, one swatch per 0.01 step, even for a layer saved before the dials.
-    assert len(view["colour_swatches"]) == 101
+    # The colour slider's mark, one swatch per 0.01 step to the Colour range's top (2.5), even for a layer saved
+    # before the dials.
+    assert len(view["colour_swatches"]) == 251
     r = env.client.patch(
         _url(env.Birch, f"/layers/{lid}"), json={"colour": 0.8, "size": 0.4}
     )
     assert r.status_code == 200, r.text
     assert (r.json()["colour"], r.json()["size"], r.json()["uneven"]) == (0.8, 0.4, 0.0)
     layer = env.server.vault.db.run_task(stored)
-    assert (
-        layer["colour"] == 0.8
-        and layer["draw"]["dials"] == default_rule("freckles")["dials"]
-    )
-    for bad in ({"colour": 1.5}, {"uneven": -0.1}):
+    assert layer["colour"] == 0.8
+    for k in ("dials", "centre", "hairline"):
+        assert layer["draw"][k] == default_rule("freckles")[k]
+    for bad in ({"colour": 2.6}, {"uneven": -0.1}):
         r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
         assert r.status_code == 422, (bad, r.text)
     moles = _make_moles(env, env.Birch, env.picture)
     r = env.client.patch(_url(env.Birch, f"/layers/{moles['id']}"), json={"size": 0.5})
     assert r.status_code == 422, r.text
+
+
+def test_every_freckle_preset_saves_as_given(env):
+    limits = env.client.get(_url(env.Birch)).json()["limits"]
+    presets = limits["freckle_presets"]
+    assert list(presets) == ["subtle", "mild", "medium", "full"]
+    lid = _freckle(env, env.Birch)
+    for name, values in presets.items():
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=values)
+        assert r.status_code == 200, (name, r.text)
+        view = next(
+            x
+            for x in env.client.get(_url(env.Birch)).json()["layers"]
+            if x["id"] == lid
+        )
+        assert {k: view[k] for k in values} == values, name
+
+
+def test_a_freckle_layer_takes_the_paler_and_edges_dials(env):
+    lid = _freckle(env, env.Birch)
+    limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
+    assert limits["paler"] == [0.0, 1.0, 0.0] and limits["edges"] == [0.0, 1.0, 0.5]
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{lid}"), json={"paler": 0.6, "edges": 0.2}
+    )
+    assert r.status_code == 200, r.text
+    view = next(
+        x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
+    )
+    assert (view["paler"], view["edges"]) == (0.6, 0.2)
+    for bad in ({"paler": 1.2}, {"edges": -0.1}):
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
+        assert r.status_code == 422, (bad, r.text)
+
+
+def test_a_freckle_layer_takes_two_ended_size_darkness_and_colour(env):
+    lid = _freckle(env, env.Birch)
+    limits = env.client.get(_url(env.Birch)).json()["limits"]["freckles"]
+    assert limits["sizes_mm"] == [0.2, 5.0, [0.3, 3.5]]
+
+    def view():
+        return next(
+            x
+            for x in env.client.get(_url(env.Birch)).json()["layers"]
+            if x["id"] == lid
+        )
+
+    assert view()["sizes_mm"] == [0.3, 3.5]  # a new layer has the default ends
+    ends = {"sizes_mm": [0.4, 3.0], "darkness": [0.05, 0.3], "colours": [0.2, 0.7]}
+    r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=ends)
+    assert r.status_code == 200, r.text
+    assert {k: view()[k] for k in ends} == ends
+    for bad in ({"sizes_mm": [2.0, 1.0]}, {"darkness": [0.0, 0.9]}, {"colours": [0.1]}):
+        r = env.client.patch(_url(env.Birch, f"/layers/{lid}"), json=bad)
+        assert r.status_code == 422, (bad, r.text)
 
 
 def _map_files(env, cid):
@@ -573,6 +657,32 @@ def test_the_picture_is_read_again_when_its_file_changes(env):
     assert np.array_equal(restored, original)
 
 
+def test_a_picture_stored_outside_the_library_is_not_read(env, tmp_path):
+    outside = str(tmp_path / "outside.png")
+    cv2.imwrite(outside, np.zeros((8, 8, 3), np.uint8))
+
+    def add(session):
+        pic = Picture(file_path=outside, deleted=False)
+        session.add(pic)
+        session.commit()
+        return pic.id
+
+    def remove(session):
+        session.delete(session.get(Picture, pid))
+        session.commit()
+
+    pid = env.server.vault.db.run_task(add)
+    try:
+        r = env.client.post(f"{API_PREFIX}/pictures/{pid}/skin-detail/preview", json={})
+        assert r.status_code == 422, r.headers["content-type"]
+    finally:
+        env.server.vault.db.run_task(remove)
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/{env.picture}/skin-detail/preview", json={}
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_an_empty_mole_layer_is_made_for_its_editor_and_previews(env):
     # Add layer opens a new mole layer's editor at once, so the layer starts with no moles and no picture.
     mine = _make_set(env, env.Alder, "Empty moles")
@@ -614,6 +724,109 @@ def test_a_previewed_blemish_count_is_placed_as_a_save_places_it(env, monkeypatc
     seed, count, avoid = seen[-1]
     assert (seed, count) == (41, 5)
     assert {(m["u"], m["v"]) for m in moles} <= {(m["u"], m["v"]) for m in avoid}
+
+
+def test_blemish_size_previews_and_saves_without_moving_marks(env, monkeypatch):
+    # Put the fake marks on visible cheek skin, clear of the eye.
+    place = B.place_blemishes
+
+    def on_cheek(seed, count, avoid):
+        marks = place(seed, count, avoid)
+        marks[0].update(u=float(G.UV_PX[205, 0]), v=float(G.UV_PX[205, 1]), d_mm=3.4)
+        return marks
+
+    monkeypatch.setattr(B, "place_blemishes", on_cheek)
+    mine = _make_set(env, env.Birch, "Large blemishes")
+    layer = env.client.post(
+        _url(env.Birch, "/layers"),
+        json={"kind": "blemishes", "set_id": mine["id"], "count": 40, "seed": 7},
+    ).json()
+    assert layer["size_scale"] == 1 and len(layer["blemishes"]) == 40
+
+    def unexpected_placement(*args, **kwargs):
+        pytest.fail("Resizing a layer must keep its saved placements")
+
+    monkeypatch.setattr(B, "place_blemishes", unexpected_placement)
+    lid = layer["id"]
+    choice = {"set_id": mine["id"]}
+    before = _preview(env, env.Birch, choice)
+    draft = {"size_scale": 1.75, "count": 40}
+    preview = _preview(env, env.Birch, dict(choice, layers={str(lid): draft}))
+    assert before.status_code == preview.status_code == 200
+    assert preview.content != before.content
+    url = _url(env.Birch, f"/layers/{lid}")
+    assert env.client.patch(url, json={"size_scale": 2}).status_code == 422
+    saved = env.client.patch(url, json=draft).json()
+    assert saved["size_scale"] == 1.75 and saved["blemishes"] == layer["blemishes"]
+    assert _preview(env, env.Birch, choice).content == preview.content
+
+
+def test_the_blemish_light_angle_is_served_saved_and_previewed(env):
+    """A new blemish layer has the light rule at the default angle; one stored before the rule shows none and
+    takes today's rule when its angle is saved. Angles past the limits and on other kinds are refused."""
+    assert env.client.get(_url(env.Birch)).json()["limits"]["blemishes"] == {
+        "light_angle": [0.0, 40.0, 20.0],
+        "size_scale": [1.0, 1.75, 1.0],
+    }
+    r = env.client.post(
+        _url(env.Birch, "/layers"), json={"kind": "blemishes", "count": 2, "seed": 7}
+    )
+    assert r.status_code == 201, r.text
+    lid = r.json()["id"]
+    assert r.json()["light_angle"] == 20.0
+
+    def stored(session):
+        return json.loads(session.get(SkinDetailLayer, lid).layer_json)
+
+    def make_old(session):
+        row = session.get(SkinDetailLayer, lid)
+        layer = json.loads(row.layer_json)
+        del layer["draw"]["light"]
+        row.layer_json = json.dumps(layer)
+        session.add(row)
+        session.commit()
+
+    env.server.vault.db.run_task(make_old)
+    view = next(
+        x for x in env.client.get(_url(env.Birch)).json()["layers"] if x["id"] == lid
+    )
+    assert view["light_angle"] is None
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{lid}"), json={"light_angle": 8, "count": 2}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["light_angle"] == 8.0
+    assert env.server.vault.db.run_task(stored)["draw"]["light"] == dict(
+        default_rule("blemishes")["light"], lift_deg=8.0
+    )
+    for bad in (-1, 40.5):
+        r = env.client.patch(
+            _url(env.Birch, f"/layers/{lid}"), json={"light_angle": bad}
+        )
+        assert r.status_code == 422, (bad, r.text)
+    moles = _make_moles(env, env.Birch, env.picture)
+    r = env.client.patch(
+        _url(env.Birch, f"/layers/{moles['id']}"), json={"light_angle": 10}
+    )
+    assert r.status_code == 422, r.text
+    mine = _make_set(env, env.Birch, "Lit blemishes")
+    env.client.patch(
+        _url(env.Birch, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": lid, "strength": 1.0}]},
+    )
+    ok = _preview(
+        env,
+        env.Birch,
+        {"set_id": mine["id"], "layers": {str(lid): {"light_angle": 30}}},
+    )
+    assert ok.status_code == 200, ok.text
+    far = _preview(
+        env,
+        env.Birch,
+        {"set_id": mine["id"], "layers": {str(lid): {"light_angle": 50}}},
+    )
+    assert far.status_code == 422, far.text
+    assert env.server.vault.db.run_task(stored)["draw"]["light"]["lift_deg"] == 8.0
 
 
 def test_unusable_mole_numbers_names_and_colours_are_refused_in_plain_words(env):
@@ -818,3 +1031,322 @@ def test_the_face_map_reaches_only_people_on_the_picture(env):
     assert r.status_code == 422, r.text
     assert "no face on this picture" in r.json()["detail"]
     assert "to_map" not in r.json()
+
+
+def _applied(env, picture_id):
+    def fetch(session):
+        return sorted(
+            session.exec(
+                select(SkinDetailApplied.layer_id).where(
+                    SkinDetailApplied.picture_id == picture_id
+                )
+            ).all()
+        )
+
+    return env.server.vault.db.run_task(fetch)
+
+
+def test_a_layer_already_on_a_picture_is_drawn_again_only_when_asked(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Once")
+    env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={"layers": [{"layer_id": layer["id"], "strength": 0.6}]},
+    )
+    people = {str(env.Alder): {"set_id": mine["id"]}}
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [env.picture],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [out] = r.json()["output_picture_ids"]
+    assert out != env.picture
+    assert layer["id"] in _applied(env, out)
+    assert layer["id"] not in _applied(env, env.picture)
+
+    # The output has its original's faces already (the plugin keeps faces). It is made a picture with the record
+    # that is not a result (as a filtered copy of a result is): a run on a result draws on its original instead.
+    def not_a_result(session):
+        session.delete(session.get(SkinDetailRender, out))
+        session.commit()
+
+    env.server.vault.db.run_task(not_a_result)
+
+    def preview(choice):
+        return env.client.post(
+            f"{API_PREFIX}/pictures/{out}/skin-detail/preview",
+            json={"people": {str(env.Alder): choice}},
+        )
+
+    left_out = preview({"set_id": mine["id"]})
+    again = preview({"set_id": mine["id"], "reapply": True})
+    assert left_out.status_code == 200 and again.status_code == 200, again.text
+    assert left_out.headers["x-skin-detail-drawn"] == "0"
+    assert again.headers["x-skin-detail-drawn"] == "1"
+    assert str(layer["id"]) in left_out.headers["x-skin-detail-applied"].split(",")
+
+    # Run again without asking: nothing is drawn, so no new picture is made.
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [out],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["output_picture_ids"] == [out]
+    assert r.json()["created_picture_ids"] == []
+
+    # Asked to, it draws the layer a second time on a new picture, which keeps the record.
+    people[str(env.Alder)]["reapply"] = True
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [out],
+            "parameters": {"people": json.dumps(people)},
+            "stack": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    [twice] = r.json()["output_picture_ids"]
+    assert twice != out
+    assert layer["id"] in _applied(env, twice)
+
+
+def test_a_picture_made_from_one_with_skin_detail_keeps_the_record(env):
+    layer = _make_moles(env, env.Alder, env.picture)
+    _pic, bgr = S.picture_bgr(env.server, env.picture)
+
+    def mark(session):
+        session.add(SkinDetailApplied(picture_id=env.picture, layer_id=layer["id"]))
+        session.commit()
+        return session.get(Picture, env.picture)
+
+    source = env.server.vault.db.run_task(mark)
+    edited = bgr.copy()
+    edited[:8, :8] = 255 - edited[:8, :8]
+    ok, png = cv2.imencode(".png", edited)
+    assert ok
+    generated = edited.copy()
+    generated[-8:, -8:] = 255 - generated[-8:, -8:]
+    ok, generated_png = cv2.imencode(".png", generated)
+    assert ok
+    try:
+        # The third value is the output id for each source.
+        [out] = import_derived_outputs(
+            env.server,
+            [source],
+            [(png.tobytes(), ".png")],
+            stack=False,
+            keep_skin_detail=True,
+        )[2]
+        # A generated picture (a character sheet, a location shot) does not carry the marks.
+        [fresh] = import_derived_outputs(
+            env.server, [source], [(generated_png.tobytes(), ".png")], stack=False
+        )[2]
+    finally:
+        # The shared picture goes back to having no skin detail on it.
+        env.server.vault.db.run_task(
+            lambda session: (
+                session.delete(
+                    session.get(SkinDetailApplied, (env.picture, layer["id"]))
+                ),
+                session.commit(),
+            )
+        )
+    assert out != env.picture
+    assert layer["id"] in _applied(env, out)
+    assert fresh not in (out, env.picture)
+    assert _applied(env, fresh) == []
+
+
+def _apply(env, picture_id, people):
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [picture_id],
+            "parameters": {"people": json.dumps(people)},
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _deleted(env, picture_id):
+    return env.server.vault.db.run_task(
+        lambda session: session.get(Picture, picture_id).deleted
+    )
+
+
+@pytest.fixture(scope="module")
+def renders(env):
+    """An original with a two-layer set applied once (``first``), then applied again from that result with one
+    layer hidden (``second``)."""
+    moles = _make_moles(env, env.Alder, env.picture)
+    mine = _make_set(env, env.Alder, "Redrawn")
+    other = _make_moles(env, env.Alder, env.picture, points=((180, 230),))
+    r = env.client.patch(
+        _url(env.Alder, f"/sets/{mine['id']}"),
+        json={
+            "layers": [
+                {"layer_id": moles["id"], "strength": 0.5},
+                {"layer_id": other["id"], "strength": 0.5},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    both = {str(env.Alder): {"set_id": mine["id"]}}
+    hidden = {str(env.Alder): {"set_id": mine["id"], "hidden": [str(other["id"])]}}
+    first_run = _apply(env, env.picture, both)
+    [first] = first_run["created_picture_ids"]
+    second_run = _apply(env, first, hidden)
+    return SimpleNamespace(
+        first=first,
+        first_run=first_run,
+        second_run=second_run,
+        hidden=hidden,
+    )
+
+
+def test_applying_from_a_result_draws_on_the_original_and_replaces_the_result(
+    env, renders
+):
+    run = renders.second_run
+    assert run["picture_ids"] == [env.picture]
+    [second] = run["created_picture_ids"]
+    assert run["replaced_picture_ids"] == [renders.first]
+    assert _deleted(env, renders.first)
+    assert not _deleted(env, second)
+    assert not _deleted(env, env.picture)
+    # Drawn on the original: the same choice applied to the original gives the same pixels, so the same picture.
+    again = _apply(env, env.picture, renders.hidden)
+    assert again["created_picture_ids"] == []
+    assert again["output_picture_ids"] == [second]
+    assert again["replaced_picture_ids"] == []
+    assert not _deleted(env, second)
+
+
+def test_a_result_has_its_originals_people_as_soon_as_it_is_made(env, renders):
+    # Waiting for face detection left a person's grid showing the old stack leader for seconds.
+    [second] = renders.second_run["created_picture_ids"]
+
+    def faces(session, picture_id):
+        return sorted(
+            (f.face_index, f.character_id, f.bbox_)
+            for f in session.exec(select(Face).where(Face.picture_id == picture_id))
+        )
+
+    got = env.server.vault.db.run_task(faces, second)
+    assert got == env.server.vault.db.run_task(faces, env.picture)
+    assert {env.Alder, env.Birch} <= {c for _, c, _ in got}
+
+
+def test_a_result_names_its_original_and_the_original_names_none(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    r = env.client.get(f"{API_PREFIX}/pictures/{second}/skin-detail/original")
+    assert r.status_code == 200, r.text
+    assert r.json()["original_id"] == env.picture
+    assert r.json()["format"]
+    r = env.client.get(f"{API_PREFIX}/pictures/{env.picture}/skin-detail/original")
+    assert r.json() == {"original_id": None, "format": None}
+
+
+def test_a_scoped_token_sees_the_original_only_when_it_is_in_its_scope(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    set_id = env.client.post(
+        f"{API_PREFIX}/picture_sets", json={"name": "Result only"}
+    ).json()["picture_set"]["id"]
+
+    # The set holds the result alone, as after it was taken out of its stack (adding a picture adds its stack).
+    def hold_result(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=second))
+        session.commit()
+
+    env.server.vault.db.run_task(hold_result)
+    url = f"{API_PREFIX}/pictures/{second}/skin-detail/original"
+
+    def as_token():
+        token = mint_read_token(
+            env.client, "result link", resource_type="picture_set", resource_id=set_id
+        )
+        return bearer_client(env.server, token).get(url)
+
+    r = as_token()
+    assert r.status_code == 200, r.text
+    assert r.json() == {"original_id": None, "format": None}
+    r = env.client.post(f"{API_PREFIX}/picture_sets/{set_id}/members/{env.picture}")
+    assert r.status_code == 200, r.text
+    r = as_token()
+    assert r.status_code == 200, r.text
+    assert r.json()["original_id"] == env.picture
+
+
+def test_a_result_and_its_original_applied_together_make_one_result(env, renders):
+    [second] = renders.second_run["created_picture_ids"]
+    redrawn = next(
+        s
+        for s in env.client.get(_url(env.Alder)).json()["sets"]
+        if s["name"] == "Redrawn"
+    )
+    layer_id = redrawn["layers"][0]["layer_id"]
+    # A strength not drawn before, so the run makes a new picture; both entries draw on the original.
+    choice = dict(renders.hidden[str(env.Alder)], strengths={str(layer_id): 0.6})
+    r = env.client.post(
+        f"{API_PREFIX}/pictures/plugins/skin_detail",
+        json={
+            "picture_ids": [second, env.picture],
+            "parameters": {"people": json.dumps({str(env.Alder): choice})},
+        },
+    )
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert run["picture_ids"] == [env.picture, env.picture]
+    [made] = run["created_picture_ids"]
+    assert run["output_picture_ids"] == [made, made]
+    assert run["replaced_picture_ids"] == [second]
+    assert not _deleted(env, made)
+    assert _deleted(env, second)
+
+
+def test_character_hairline_prefers_frontal_views_and_survives_a_new_context(
+    tmp_path, monkeypatch
+):
+    readings = [(80, 150), (2, -60), (15, -55), (25, 100), (0, None)]
+    sources = []
+    for i in range(len(readings)):
+        source = tmp_path / f"{i}.png"
+        source.touch()
+        sources.append((i, "[]", str(source)))
+    monkeypatch.setattr(S, "_reference_hairline", lambda p, t, s, i, box: readings[i])
+    saved = str(tmp_path / "character" / "hairline.txt")
+    assert S._character_hairline(saved, sources[-1:]) is None
+    assert not os.path.exists(saved)
+    assert S._character_hairline(saved, sources) == -55
+    assert S._character_hairline(saved, []) == -55
+
+
+def test_preview_and_plugin_share_a_character_hairline(env, monkeypatch):
+    mine = _make_set(env, env.Alder, "Shared hairline")
+    lid = _freckle(env, env.Alder, set_id=mine["id"])
+    calls = []
+
+    def reference(path, mtime, size, fid, bbox):
+        calls.append(path)
+        return 10, -45.0
+
+    monkeypatch.setattr(S, "_reference_hairline", reference)
+    choice = {"set_id": mine["id"], "layers": {str(lid): {"amount": 1.5}}}
+    assert _preview(env, env.Alder, choice).status_code == 200
+    assert 1 <= len(calls) <= 8
+    calls.clear()
+    _, img = S.picture_bgr(env.server, env.picture)
+    person = S.picture_context(env.server, env.picture, img)["people"][str(env.Alder)]
+    assert person["references"] == []
+    stack = S._stack(person, {"set_id": mine["id"]})
+    assert stack[0][1].layer["character_hairline"] == -45.0
+    assert not calls

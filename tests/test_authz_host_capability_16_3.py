@@ -50,6 +50,7 @@ from pixlstash.authz.policy import (
 )
 from pixlstash.authz.registry import ROUTE_POLICIES
 from pixlstash.db_models import Picture, ReferenceFolder
+from pixlstash.routes.pictures import _misc as pictures_misc
 from pixlstash.route_inventory import api_endpoint_set
 from pixlstash.services import node_pack_install_service
 from tests.authz_guard import no_spa_fallback  # noqa: F401
@@ -103,6 +104,7 @@ _LOOPBACK_ROUTE_KEYS = {
     ("POST", "/api/v1/training/ai-toolkit/check"),
     ("PUT", "/api/v1/training/ai-toolkit/config"),
     ("POST", "/api/v1/libraries/active/downgrade"),
+    ("POST", "/api/v1/studio/figures/install"),
 }
 
 
@@ -591,6 +593,10 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
     drives, mounted disks and home folders for the folder picker's rail, a
     smaller answer than ``GET /filesystem/browse`` gives about the same places.
     It takes no path and spawns nothing.
+    96 = 76 + 20 with ``POST /studio/figures/install``: it runs pip on this
+    machine to put third-party code (the Studio's 3D-figure packages, wheels
+    pinned by hash) on the server's own import path, ``POST
+    /comfyui/pack/install``'s class, so loopback only. It takes no input.
 
     Arithmetic, not judgement."""
     loopback = {
@@ -604,7 +610,7 @@ def test_host_capability_tier_split_is_49_local_7_loopback():
         if rp.policy is AccessPolicy.LOCAL_OWNER_ONLY
     }
     assert loopback == _LOOPBACK_ROUTE_KEYS, loopback
-    assert len(loopback) == 19, sorted(loopback)
+    assert len(loopback) == 20, sorted(loopback)
     assert len(local) == 76, sorted(local)
 
 
@@ -1217,7 +1223,7 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
             session.commit()
             return pic.id
 
-        server.vault.db.run_task(_add)
+        pic_id = server.vault.db.run_task(_add)
         with authz_enforcing(server):
             r = owner.get(f"{API}/library/folders")
             assert r.status_code == 200, r.text
@@ -1225,6 +1231,11 @@ def test_open_tree_folder_is_loopback_only_and_opens_only_a_listed_folder(
                 "Global",
                 "Global/Mira",
             ]
+            # The pictures a folder's count counts (#3831): its own and below.
+            for path, ids in (("Global", [pic_id]), ("Glob", []), ("Empty", [])):
+                r = owner.get(f"{API}/library/folders/pictures", params={"path": path})
+                assert r.status_code == 200, (path, r.text)
+                assert r.json()["picture_ids"] == ids, path
 
             r = owner.post(_OPEN_TREE_FOLDER, json={"path": "Global/Mira"})
             assert r.status_code == 200, r.text
@@ -1507,6 +1518,9 @@ def test_open_location_resolves_a_library_picture_against_the_library(
         server, owner = env["server"], env["owner"]
         image_root = server.vault.image_root
         os.makedirs(os.path.join(image_root, "show-in-folder"), exist_ok=True)
+        picture_file = os.path.join(image_root, "show-in-folder", "a.png")
+        with open(picture_file, "wb") as fh:
+            fh.write(b"not really a png")
 
         def _add(session):
             pic = Picture(file_path=os.path.join("show-in-folder", "a.png"))
@@ -1525,12 +1539,23 @@ def test_open_location_resolves_a_library_picture_against_the_library(
                 return subprocess.CompletedProcess(argv, 0)
             return real_run(argv, **kw)
 
+        shown = []
         monkeypatch.setattr(subprocess, "run", _run)
         monkeypatch.setattr(os, "startfile", opened.append, raising=False)
+        # The file is there: the route asks for it selected (#3316).
+        monkeypatch.setattr(
+            pictures_misc, "show_in_file_manager", lambda p: shown.append(p) or True
+        )
         with authz_enforcing(server):
+            r = owner.post(f"{API}/pictures/{pic_id}/open-location")
+            assert r.status_code == 200, r.text
+            assert shown == [picture_file] and opened == []
+            # Gone from a folder still there: the folder opens, as it always did.
+            os.remove(picture_file)
             r = owner.post(f"{API}/pictures/{pic_id}/open-location")
         monkeypatch.undo()
         assert r.status_code == 200, r.text
+        assert shown == [picture_file]
         assert opened == [os.path.join(image_root, "show-in-folder")]
 
 

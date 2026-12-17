@@ -7,6 +7,7 @@
     @close="emit('close')"
   >
     <AppSelect
+      v-if="stepOptions.length > 1"
       v-model="stepName"
       label="Step"
       :options="stepOptions"
@@ -60,6 +61,7 @@ import { listPicturePlugins, runPicturePlugin } from "../../api/pictures";
 import { fileFinishedTakes } from "../../api/studio";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { errorMessage } from "../../utils/apiError";
+import { SKIN_DETAIL } from "../../utils/skinDetail";
 
 /**
  * The picture plugins a take is finished with, first step first. `skin_detail`
@@ -94,7 +96,7 @@ const stepTitle = computed(() =>
 );
 const stepOptions = computed(() => [
   { label: step.value?.display_name || "Saturation match", value: FINISHING_STEPS[0] },
-  { label: "Skin detail", value: SKIN_STEP },
+  ...(SKIN_DETAIL ? [{ label: "Skin detail", value: SKIN_STEP }] : []),
 ]);
 const canRun = computed(() =>
   isSkinStep.value ? !!skinPeople.value : !!step.value,
@@ -110,7 +112,7 @@ watch(
         ? ""
         : "The saturation match filter isn't installed here.";
       // Only the saturation step needs the plugin list; Skin detail runs anyway.
-      if (!step.value) stepName.value = SKIN_STEP;
+      if (!step.value && SKIN_DETAIL) stepName.value = SKIN_STEP;
     } catch (e) {
       loadError.value = `Couldn't read the filters. ${errorMessage(e, "Please try again.")}`;
     }
@@ -147,12 +149,16 @@ async function finish() {
     const takes = outputs.filter((t) => t.picture_id != null && t.picture_id !== t.from_picture_id);
     if (!takes.length) {
       if (!errors.length) {
-        noticeStore.info(
-          ids.length === 1
+        const one = ids.length === 1;
+        // Skin detail already on a take is left out, not drawn twice (asked for in the Edit tab).
+        const text = isSkinStep.value
+          ? one
+            ? "Nothing new to draw: this take already has that skin detail, or no face could be drawn. It stays as it is."
+            : "Nothing new to draw: these takes already have that skin detail, or no face could be drawn. They stay as they are."
+          : one
             ? "Nobody in this take is more colourful than the room: it stays as it is."
-            : "Nobody in these takes is more colourful than the room: they stay as they are.",
-          { key: "studio-finish" },
-        );
+            : "Nobody in these takes is more colourful than the room: they stay as they are.";
+        noticeStore.info(text, { key: "studio-finish" });
       }
       emit("close");
       return;

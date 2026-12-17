@@ -409,6 +409,46 @@ def test_delete_after_import_keeps_a_checkpoint_written_again_after_its_copy(
     assert not os.path.exists(shelf["run_dir"] / "Clementine_000000500.safetensors")
 
 
+def test_delete_after_import_keeps_a_checkpoint_its_copy_now_leads_to(
+    shelf, monkeypatch
+):
+    """The run's file goes after the row names the copy. The destination swapped
+    for a link to the run folder by then leaves the row naming the run's file,
+    so removing it would leave the row naming nothing."""
+    destination = shelf["destination_dir"]
+    register = RunImporter._register
+
+    def register_then_a_swap(self, *args, **kwargs):
+        model_id = register(self, *args, **kwargs)
+        os.rename(destination, f"{destination}.real")
+        os.symlink(shelf["run_dir"], destination, target_is_directory=True)
+        return model_id
+
+    monkeypatch.setattr(RunImporter, "_register", register_then_a_swap)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert (shelf["run_dir"] / "Clementine.safetensors").exists()
+    assert_no_dangling_rows(shelf["hub"])
+
+
+def test_delete_after_import_through_a_linked_destination_empties_the_run(shelf):
+    """A destination that is itself a link was resolved when planned, so the
+    copy's folder still leads where the plan found it and the run's file goes."""
+    destination = shelf["destination_dir"]
+    os.rename(destination, f"{destination}.real")
+    os.symlink(f"{destination}.real", destination, target_is_directory=True)
+
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None], delete_source=True
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED]
+    assert not (shelf["run_dir"] / "Clementine.safetensors").exists()
+
+
 def test_selecting_steps_takes_only_those(shelf):
     report = RunImporter(shelf["hub"]).import_run(
         str(shelf["run_dir"]), shelf["destination_id"], steps=[None, 500]

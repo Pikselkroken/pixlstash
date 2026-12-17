@@ -14,6 +14,8 @@
 // store's EMPTY_LIBRARY_CONCEPTS lists it. `startupTask` is the task a slide's
 // Try it starts; on an empty library a slide starts the concept's first task.
 
+import { SKIN_DETAIL } from "../utils/skinDetail";
+
 export const GOALS = [
   { id: "get-pictures-in", label: "Get pictures in" },
   { id: "find", label: "Find" },
@@ -62,6 +64,14 @@ export const NEEDS = {
 
 // Newest first: "next" headlines before "2.0". Each opens its concept's task.
 export const HEADLINES = [
+  { id: "detach-lightbox", title: "The Lightbox on a second display", concept: "browse-inspect", task: "detach-lightbox", release: "next", unstable: false },
+  { id: "set-tabs", title: "Set tabs on your pictures", concept: "sets-projects", task: "set-tabs", release: "next", unstable: false },
+  { id: "detail-face", title: "Detail face: redraw a face sharper", concept: "edit-picture", task: "detail-face", release: "next", unstable: false },
+  ...(SKIN_DETAIL
+    ? [{ id: "skin-detail", title: "Skin detail that stays in place on every picture", concept: "edit-picture", task: "skin-detail", release: "next", unstable: false }]
+    : []),
+  { id: "workflow-operations", title: "Choose the workflows each edit menu offers", concept: "workflows", task: "operations", release: "next", unstable: false },
+  { id: "date-filter", title: "Filter by date", concept: "filters-smart-sets", task: "filter-by-date", release: "next", unstable: false },
   { id: "search-by-colour", title: "Search by colour", concept: "search", task: "colour-search", release: "next", unstable: false },
   { id: "smart-sets", title: "Smart sets", concept: "filters-smart-sets", task: "save-as-smart-set", release: "next", unstable: false },
   { id: "video-frames", title: "Video frames in the lightbox", concept: "browse-inspect", task: "video-storyboard", release: "next", unstable: false },
@@ -131,6 +141,18 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", say: "Drag files from your file manager onto the grid, then let go to import them." },
+        ],
+      },
+      {
+        id: "empty-library",
+        name: "Fill an empty library",
+        sentence: "On an empty library, copy in pictures or a whole folder with its subfolders, or use a folder you already keep pictures in.",
+        entry: "empty library › Copy in pictures… / Copy in folder… / Use existing folder…",
+        needs: [],
+        unstable: false,
+        steps: [
+          { go: "/", say: "On an empty library, click Copy in pictures… or Copy in folder… to copy files into the library." },
+          { say: "Or click Use existing folder… to keep the pictures where they are. Nothing is moved." },
         ],
       },
       {
@@ -212,7 +234,8 @@ export const CONCEPTS = [
       "second library", "multiple libraries", "switch library", "profile", "storage",
       "storage location", "drive", "disk", "disk space", "free space", "full disk",
       "external drive", "NAS", "data folder", "where are my files", "location on disk",
-      "library stats", "insights", "overview", "about",
+      "library stats", "insights", "overview", "about", "downgrade", "older version",
+      "previous version", "go back a version", "2.0.4",
     ],
     illustration: "the open title-bar library picker, three libraries with their free-space bars.",
     tasks: [
@@ -263,6 +286,18 @@ export const CONCEPTS = [
           { target: '[data-guide="libraries.about-library"]', say: "Choose About your library." },
         ],
       },
+      {
+        id: "open-in-older-version",
+        name: "Open in an older version",
+        sentence: "Take the open library back to version 2.0.4, so that version can open it again.",
+        entry: "Settings › Libraries & imports › Go back to v2.0.4 › Downgrade to v2.0.4",
+        needs: [],
+        unstable: false,
+        steps: [
+          { go: "settings:libraries", target: '[data-testid="settings-downgrade"]', say: "Under Go back to v2.0.4, click Downgrade to v2.0.4. Confirm with Downgrade. Anything made with newer features is removed, and a copy of the library from before is kept beside it." },
+          { say: "Quit PixlStash, then start version 2.0.4." },
+        ],
+      },
     ],
   },
 
@@ -284,7 +319,9 @@ export const CONCEPTS = [
       "A/B", "before and after", "compare", "filmstrip", "carousel", "slideshow", "next picture",
       "video", "frames", "storyboard", "scrub", "rating", "rate", "stars", "star rating",
       "favourite", "favorite", "like", "heart", "best", "pick", "shortcuts", "hotkeys",
-      "keybindings", "keys", "keyboard",
+      "keybindings", "keys", "keyboard", "second display", "second monitor", "second screen",
+      "detach", "pop out", "own window", "extract frame", "frame grab", "still from video",
+      "font size", "text size", "bigger text", "larger text",
     ],
     illustration: "the lightbox open over the grid, filmstrip along the bottom, stars in the details panel.",
     tasks: [
@@ -309,6 +346,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a thumbnail." },
+          { say: "Click the picture to hide the toolbar, the details panel and the filmstrip. Click again to bring them back. When you close the picture, the grid shows it selected." },
         ],
       },
       {
@@ -338,12 +376,27 @@ export const CONCEPTS = [
       {
         id: "filmstrip",
         name: "Filmstrip",
-        sentence: "Step between the pictures you selected with the strip along the bottom of the lightbox.",
-        entry: "the strip along the lightbox's bottom",
+        sentence: "Step between pictures with the strip along the bottom of the lightbox, and act on several of them at once.",
+        entry: "the strip along the lightbox's bottom; Ctrl- or Shift-click thumbs, then right-click one",
         needs: ["pictures2"],
         unstable: false,
         steps: [
           { say: "Open the lightbox on one of two selected pictures, then use the strip along its bottom to move to the other." },
+          { say: "Drag the strip to look along it without changing the picture." },
+          { say: "Ctrl-click thumbs, or Shift-click to pick every thumb up to one, then right-click a picked thumb to delete, save, compare or stack them." },
+        ],
+      },
+      {
+        id: "detach-lightbox",
+        name: "Lightbox on a second display",
+        sentence: "Move the lightbox to a window of its own, so the grid and the picture can sit on two displays.",
+        entry: "title bar Detach Lightbox, while a picture is open; Attach puts it back",
+        needs: ["picture"],
+        unstable: false,
+        steps: [
+          { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a thumbnail to open it." },
+          { target: '[data-testid="titlebar-detach"]', say: "Click Detach Lightbox in the title bar. The picture you open or select in the grid then shows in the new window." },
+          { say: "Click Attach, in either title bar, to put the lightbox back." },
         ],
       },
       {
@@ -356,6 +409,18 @@ export const CONCEPTS = [
         steps: [
           { say: "Open a video in the lightbox." },
           { target: '[aria-label="Band shows"]', say: "Switch the band to Frames of this clip." },
+        ],
+      },
+      {
+        id: "extract-frame",
+        name: "Extract a frame",
+        sentence: "Keep the video frame you are looking at as a new picture, in the video's stack.",
+        entry: "lightbox on a video › right-click › Extract frame to picture",
+        needs: ["video"],
+        unstable: false,
+        steps: [
+          { say: "Open a video in the lightbox and pause it on the frame you want." },
+          { say: "Right-click the video and choose Extract frame to picture. The frame is saved as a JPEG with the video's date." },
         ],
       },
       {
@@ -379,6 +444,17 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { say: "Press ? to open Keyboard shortcuts." },
+        ],
+      },
+      {
+        id: "font-size",
+        name: "Font size",
+        sentence: "Make the text across the app smaller or larger, with the buttons and spacing around it.",
+        entry: "Settings › Appearance › Font size",
+        needs: [],
+        unstable: false,
+        steps: [
+          { go: "settings:appearance", target: '[aria-label="Font size"]', say: "Under Font size, choose Small, Medium or Large." },
         ],
       },
     ],
@@ -468,12 +544,13 @@ export const CONCEPTS = [
       "filter", "filters", "narrow", "refine", "facets", "criteria", "conditions", "rules",
       "query builder", "score", "rating filter", "minimum stars", "resolution", "size",
       "dimensions", "megapixels", "orientation", "landscape", "portrait", "square",
-      "aspect ratio", "format", "file type", "PNG", "JPEG", "WebP", "video only", "date", "sort",
+      "aspect ratio", "format", "file type", "PNG", "JPEG", "WebP", "video only", "date",
+      "date range", "from date", "between dates", "made on", "taken on", "day", "sort",
       "order", "arrange", "newest", "oldest", "smart album", "smart collection", "smart folder",
       "saved search", "saved filter", "dynamic set", "live set", "auto-updating set",
       "rule-based set", "virtual folder",
     ],
-    illustration: "the active-filter strip (score ≥ 4, a tag, landscape) with *Save as smart set…* under the pointer.",
+    illustration: "the filter strip (images, has face) with Save as smart set… under the pointer.",
     tasks: [
       {
         id: "filter-grid",
@@ -485,6 +562,19 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter in the toolbar." },
           { say: "Set a score range or any other condition you want." },
+        ],
+      },
+      {
+        id: "filter-by-date",
+        name: "Filter by date",
+        sentence: "Show the pictures made from one day, up to another, or between the two.",
+        entry: "toolbar Filter › Date",
+        needs: ["picture"],
+        unstable: false,
+        steps: [
+          { go: "/", target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter in the toolbar." },
+          { target: '.fm-row[data-kind="date"]', say: "Choose Date." },
+          { say: "Set From, To or both. Both days count, and a smart set saved from the view keeps the range." },
         ],
       },
       {
@@ -533,7 +623,7 @@ export const CONCEPTS = [
       "recognize", "cluster", "clustering", "group faces", "unknown faces", "unnamed faces",
       "suggest", "suggestions", "likeness", "resemblance", "embedding", "nearest neighbours",
     ],
-    illustration: "one person's thumbnail beside a grid of library pictures that look like them (*Suggest more pictures*).",
+    illustration: "Suggest more pictures of Beth: library pictures that look like her, with Assign to Beth.",
     tasks: [
       {
         id: "reverse-image-search",
@@ -569,7 +659,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Open a person from the sidebar." },
-          { target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button, then choose Similarity to… and the person." },
+          { target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button." },
+          { target: '[data-testid="sort-CHARACTER_LIKENESS"]', say: "Choose Similarity to…, then the person." },
         ],
       },
       {
@@ -605,7 +696,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Open a person from the sidebar." },
-          { target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter and move the Likeness slider." },
+          { target: '[data-guide="filters-smart-sets.filter-grid"]', say: "Click Filter." },
+          { target: '.fm-row[data-kind="likeness"]', say: "Choose Likeness and move its slider." },
         ],
       },
     ],
@@ -627,7 +719,7 @@ export const CONCEPTS = [
       "persona", "subject", "identity", "who", "face", "faces", "name", "name a face",
       "label a face", "tag a person", "assign", "unassign", "face box", "bounding box",
       "draw box", "missed face", "add face", "family", "friends", "avatar", "profile picture",
-      "cover picture", "thumbnail", "portrait",
+      "cover picture", "thumbnail", "portrait", "anime faces", "cartoon faces", "drawn faces",
     ],
     illustration: "the sidebar People list with four people and the *+* button lit.",
     tasks: [
@@ -697,9 +789,10 @@ export const CONCEPTS = [
       "projects", "client", "job", "scope", "nested", "subfolder", "sub-set", "hierarchy", "tree",
       "lock", "protect", "read-only", "freeze", "icon", "colour", "color", "label", "combine",
       "merge sets", "union", "overlap", "intersection", "difference", "organise", "organize",
-      "sort into", "file away", "categorise", "categorize",
+      "sort into", "file away", "categorise", "categorize", "set tabs", "tabs",
+      "drag set onto picture",
     ],
-    illustration: "the sidebar Sets list with a nested set open and one set locked.",
+    illustration: "two sets picked in the sidebar, the pictures they share on the grid.",
     tasks: [
       {
         id: "make-set",
@@ -723,6 +816,20 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-tour-row^="set:"]', say: "Right-click a set in the sidebar." },
           { target: '[data-guide="sets-projects.nest-sets"]', say: "Choose New set inside… and name the new set." },
+        ],
+      },
+      {
+        id: "set-tabs",
+        name: "Set tabs",
+        sentence: "A picture in a set wears a small tab in the set's colour on its grid card. Click a tab to open its set.",
+        entry: "the tabs on a card's right edge; toolbar View › Overlays › Sets turns them on or off",
+        needs: ["set"],
+        unstable: false,
+        steps: [
+          { go: "/", say: "Rest the pointer on a card's tabs to see each set's name. Click a tab to open its set." },
+          { say: "Drag a set from the sidebar, or a tab from another card, onto a picture to add the picture to that set." },
+          { target: '[data-guide="browse-inspect.grid-layouts"]', say: "To turn the tabs off, click View in the toolbar." },
+          { target: '.gb-view-panel [title="Sets"]', say: "Under Overlays, click Sets." },
         ],
       },
       {
@@ -817,7 +924,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture to open it." },
-          { say: "In the Tags section, click Add a tag, or press T, then type the tag." },
+          { target: ".lightbox-sidebar .rail-tags__input", say: "In the Tags section, click Add a tag, or press T, then type the tag." },
         ],
       },
       {
@@ -899,15 +1006,15 @@ export const CONCEPTS = [
       "versions", "collapse", "fold", "duplicate", "duplicates", "dupes", "dedupe", "dedup",
       "de-duplicate", "near-duplicate", "near duplicate", "copies", "identical",
       "same picture twice", "clean up duplicates", "cover", "top picture", "representative",
-      "keep best", "pick best", "perceptual hash",
+      "keep best", "pick best", "perceptual hash", "stack tab", "cover order", "best first",
     ],
-    illustration: "the Duplicates queue with a group of near-identical shots and *Keep cover only*.",
+    illustration: "the grid filtered to stacked pictures, each card with its stack badge.",
     tasks: [
       {
         id: "stack-pictures",
         name: "Stack pictures",
-        sentence: "Fold near-identical pictures into one stack with a cover picture.",
-        entry: "select pictures › right-click › Stack",
+        sentence: "Fold near-identical pictures into one stack with a cover picture. A stack wears a tab in its colour with its size.",
+        entry: "select pictures › right-click › Stack; or pick thumbs in the lightbox filmstrip › right-click › Stack",
         needs: ["pictures2"],
         unstable: false,
         steps: [
@@ -918,14 +1025,26 @@ export const CONCEPTS = [
       {
         id: "choose-cover",
         name: "Choose the cover",
-        sentence: "Pick which picture in a stack shows on top.",
-        entry: "right-click in an open stack › Edit stack › Make cover",
+        sentence: "Pick which picture in a stack shows on top. Hearting a picture in a stack also makes it the cover.",
+        entry: "right-click in an open stack › Edit stack › Make cover; or heart a picture in the stack",
         needs: ["stack"],
         unstable: false,
         steps: [
           { go: "/", target: '[data-testid="stack-badge"]', say: "Click a stack's badge to open it." },
           { target: '[data-guide="stacks-duplicates.edit-stack"]', say: "Right-click a picture in the stack and choose Edit stack." },
-          { target: '[data-guide="stacks-duplicates.choose-cover"]', say: "Choose Make cover." },
+          { target: '[data-guide="stacks-duplicates.choose-cover"]', say: "Choose Make cover. Hearting a picture does the same, and Keep the old cover on the notice puts the old one back." },
+        ],
+      },
+      {
+        id: "cover-order",
+        name: "How a new stack picks its cover",
+        sentence: "A new stack leads with its best picture. Choose what best means: favourite, stars, smart score, resolution or the newest.",
+        entry: "Settings › Stacks › Stack covers",
+        needs: [],
+        unstable: false,
+        steps: [
+          { go: "settings:stacks", say: "Under Stack covers, drag the rules into the order you want, or move them with the arrows." },
+          { say: "An edit's or an upscale's result joins the end of its stack. Press Make cover on it in the Edit tab, or heart it, to put it on top." },
         ],
       },
       {
@@ -1017,7 +1136,8 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { go: "/", target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button and choose Smart Score." },
+          { go: "/", target: '[data-guide="filters-smart-sets.sort"]', say: "Click the sort button." },
+          { target: '[data-testid="sort-SMART_SCORE"]', say: "Choose Smart Score." },
           { say: "For odd tags, open Review, then Tags, then Health, then Anomalies." },
         ],
       },
@@ -1056,9 +1176,10 @@ export const CONCEPTS = [
       "prompting", "Stable Diffusion", "SD", "SDXL", "Flux", "diffusion", "ComfyUI", "Comfy",
       "connect", "connection", "server", "host", "URL", "address", "remote GPU", "second GPU",
       "batch", "variations", "more like this", "same style", "template", "starter workflow",
-      "blank", "from scratch", "queue", "open in ComfyUI", "send to ComfyUI",
+      "blank", "from scratch", "queue", "open in ComfyUI", "send to ComfyUI", "Lightning",
+      "speed LoRA", "fast", "few steps", "missing model", "model not found", "replacement model",
     ],
-    illustration: "the *Make more like these* dialog over three selected pictures.",
+    illustration: "the Generate menu over three selected pictures, with Make more like these….",
     tasks: [
       {
         id: "connect-comfyui",
@@ -1093,6 +1214,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/workflows", say: "Click a workflow card, then click Run…." },
           { say: "Set the count and seed, then start the run." },
+          { say: "If a model is not on this computer, the popup offers your own models of the same family in its place. Some workflows have a Lightning switch. It is on at the start and makes the run take fewer steps. Untick it for a slower, full run." },
         ],
       },
       {
@@ -1276,7 +1398,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture made in ComfyUI." },
-          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab and click Run…." },
+          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab." },
+          { target: '.lightbox-sidebar .recipe-run', say: "Click Run…." },
         ],
       },
       {
@@ -1288,7 +1411,8 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture made in ComfyUI." },
-          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab and click Save as recipe." },
+          { target: '.lightbox-sidebar [data-tab="recipe"]', say: "Open the Recipe tab." },
+          { target: '[data-guide="recipes.save-as-recipe"]', say: "Click Save as recipe." },
         ],
       },
       {
@@ -1322,6 +1446,8 @@ export const CONCEPTS = [
       "swap model", "change checkpoint", "change LoRA", "missing models", "red nodes",
       "broken workflow", "fix workflow", "replace model", "versions", "version history", "revert",
       "roll back", "save over", "save as new", "workflow sets", "organise workflows",
+      "operations", "menu", "menu order", "default workflow", "which workflows", "face detailer",
+      "inpaint menu", "outpaint menu", "image to image menu", "sheet menu",
     ],
     illustration: "the Workflows grid with one card selected and its inspector showing Checkpoint, LoRA and version.",
     tasks: [
@@ -1334,6 +1460,19 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/workflows", target: '[data-workspace="workflows"]', say: "The Workflows workspace is in the title bar." },
+        ],
+      },
+      {
+        id: "operations",
+        name: "Choose what each menu offers",
+        sentence: "Choose which workflows the Character sheet, Object sheet, Image to Image, Inpaint, Outpaint and Face detailer menus list, and in which order.",
+        entry: "Workflows sidebar › Operations › a menu",
+        needs: [],
+        unstable: false,
+        steps: [
+          { go: "/workflows", target: '[data-guide="workflows.operations"]', say: "Under Operations in the sidebar, click a menu, such as Inpaint." },
+          { say: "PixlStash's own workflows are listed until you switch them off. Tick your own workflows that fit, then drag them into order." },
+          { say: "A workflow that does not fit says why, and Clone & edit opens a copy in ComfyUI." },
         ],
       },
       {
@@ -1432,7 +1571,7 @@ export const CONCEPTS = [
       "outfit sheet", "location sheet", "prop sheet", "item sheet", "Studio workflow",
       "API format", "export",
     ],
-    illustration: "the Workflows grid with an Inpaint and an Outpaint card side by side.",
+    illustration: "a workflow's menu, with Convert to Inpainting workflow and Convert to Outpainting workflow.",
     tasks: [
       {
         id: "every-workflow",
@@ -1446,7 +1585,8 @@ export const CONCEPTS = [
           { say: "Give it one positive prompt. When two samplers read different prompts, PixlStash cannot tell which to write and leaves both alone." },
           { say: "Load each picture with Load Image: every one is a picture input PixlStash fills from your library. A text-to-image workflow has none." },
           { say: "A bypassed or muted node counts as removed, with everything wired through it: a prompt that reaches the sampler through a bypassed node is not found." },
-          { go: "/workflows", say: "Save it in ComfyUI and drop the .json on the Workflows grid. Its card names the kind PixlStash read from it, and Run… says what is missing." },
+          { go: "/workflows", target: '[data-guide="workflows.types"]', say: "Save it in ComfyUI and drop the .json on the Workflows grid. Its card names the kind PixlStash read from it, the Type list in the sidebar counts it, and Run… says what is missing." },
+          { go: "/workflows", say: "A sheet, image-to-image, inpaint, outpaint or face detailer workflow of your own shows in its menu only once you tick it: click that menu under Operations in the sidebar." },
         ],
       },
       {
@@ -1567,7 +1707,7 @@ export const CONCEPTS = [
       "place", "angles", "camera angle", "viewpoint", "props", "objects", "items", "prop sheet",
       "comic", "story", "visual novel", "consistent scene",
     ],
-    illustration: "a scene's stage: two of the cast placed on a location's picture, the Takes strip below.",
+    illustration: "a scene open in the Studio: its cast and props on the location, the takes in the sidebar.",
     tasks: [
       {
         id: "open-studio",
@@ -1581,6 +1721,19 @@ export const CONCEPTS = [
         ],
       },
       {
+        id: "generate-new-person",
+        name: "Generate a new person",
+        sentence: "Describe a person who has no pictures yet, and draw their character sheets in the Studio.",
+        entry: "Studio › All people › the Generate new person card; or the Studio sidebar's Cast menu › Generate new person…; a person's screen › New character sheet…",
+        needs: [],
+        unstable: true,
+        steps: [
+          { go: "/studio", target: '[data-testid="studio-row-cast"]', say: "Click Cast in the Studio sidebar." },
+          { target: '[data-testid="studio-generate-person"]', say: "Click the Generate new person card after the people." },
+          { say: "Name and describe the person, then draw their sheets. Back takes you to the details again." },
+        ],
+      },
+      {
         id: "make-a-scene",
         name: "Make a scene",
         sentence: "Create a scene with a name and a location.",
@@ -1588,8 +1741,8 @@ export const CONCEPTS = [
         needs: [],
         unstable: true,
         steps: [
-          { go: "/studio", say: "In the Studio sidebar, click New scene." },
-          { say: "Name the scene, choose a location, and click Make scene." },
+          { go: "/studio", target: '[data-testid="studio-new-scene"]', say: "Click Scene at the foot of the Studio sidebar." },
+          { target: '[data-testid="studio-new-create"]', say: "Name the scene, choose a location, and click Make scene." },
         ],
       },
       {
@@ -1608,12 +1761,12 @@ export const CONCEPTS = [
         id: "locations",
         name: "Locations",
         sentence: "Draw a location from four views, or add a picture set as one.",
-        entry: "Studio › Locations › Add a set… or New sheets…; or right-click the Media Sets heading › Draw location sheets…",
+        entry: "Studio › Locations › Add a set… or Create location…; or right-click the Media Sets heading › Create location…",
         needs: [],
         unstable: true,
         steps: [
-          { go: "/", say: "Right-click the Sets heading in the sidebar." },
-          { target: '[data-guide="studio.location-sheets"]', say: "Choose Draw location sheets…." },
+          { go: "/studio", target: '[data-testid="studio-row-locations"]', say: "Click Locations in the Studio sidebar." },
+          { target: '[data-testid="studio-draw-sheets"]', say: "Click Create location…, or Add a set… to use a set of pictures you already have." },
         ],
       },
       {
@@ -1624,8 +1777,9 @@ export const CONCEPTS = [
         needs: ["location"],
         unstable: true,
         steps: [
-          { go: "/studio", say: "Open a location in Studio." },
-          { say: "Click More angles…." },
+          { go: "/studio", target: '[data-testid="studio-row-locations"]', say: "Click Locations in the Studio sidebar." },
+          { target: '[data-testid^="studio-card-location-"]', say: "Double-click a location." },
+          { target: '[data-testid="studio-more-angles"]', say: "Click More angles…." },
         ],
       },
       {
@@ -1636,8 +1790,8 @@ export const CONCEPTS = [
         needs: [],
         unstable: true,
         steps: [
-          { go: "/", say: "Right-click the Sets heading in the sidebar." },
-          { target: '[data-guide="studio.props"]', say: "Choose Draw prop sheets…." },
+          { go: "/studio", target: '[data-testid="studio-row-props"]', say: "Click Props in the Studio sidebar." },
+          { target: '[data-testid="studio-draw-sheets"]', say: "Click Draw prop sheets…, or Add a set… to use a set of pictures you already have." },
         ],
       },
       {
@@ -1648,8 +1802,9 @@ export const CONCEPTS = [
         needs: ["scene"],
         unstable: true,
         steps: [
-          { go: "/studio", say: "Open a scene." },
-          { say: "Drag each person onto the location, or use the arrow keys, then set their outfit and pose." },
+          { go: "/studio", target: '[data-testid^="studio-card-scene-"]', say: "Double-click a scene." },
+          { target: '[data-testid="scene-shelf"]', say: "Drag people and props from the shelf onto the location. Move them by dragging, or with the arrow keys." },
+          { say: "Click a person on the stage to set their outfit and pose." },
         ],
       },
       {
@@ -1660,7 +1815,9 @@ export const CONCEPTS = [
         needs: ["scene"],
         unstable: true,
         steps: [
-          { go: "/studio", target: '[data-testid="scene-shoot"]', say: "Open a scene and click Shoot." },
+          { go: "/studio", target: '[data-testid^="studio-card-scene-"]', say: "Double-click a scene." },
+          { target: '[data-testid="scene-shoot"]', say: "Click Shoot." },
+          { say: "To finish still takes, select them and choose Finish: match the people's colour to the room… from their menu. The result is filed beside the take it came from." },
         ],
       },
     ],
@@ -1670,7 +1827,7 @@ export const CONCEPTS = [
   {
     id: "edit-picture",
     name: "Edit a picture",
-    summary: "Crop, inpaint, extend, upscale or cut out objects without leaving the lightbox.",
+    summary: "Crop, inpaint, extend, upscale or redraw a face without leaving the lightbox.",
     goal: "edit",
     workspaces: ["media"],
     needs: ["picture"],
@@ -1687,7 +1844,9 @@ export const CONCEPTS = [
       "enlarge", "upsize", "super resolution", "enhance", "increase resolution", "filters",
       "adjust", "brightness", "contrast", "blur", "sharpen", "greyscale", "grayscale", "sepia",
       "invert", "effects", "segment", "segmentation", "detect objects", "object detection",
-      "open with", "external editor", "Photoshop", "GIMP", "Krita",
+      "open with", "external editor", "Photoshop", "GIMP", "Krita", "detail face",
+      "face detailer", "fix face", "sharpen face", "redraw face", "camera filter", "film grain", "lens flare",
+      "chromatic aberration", "saturation match", "tone down colour",
     ],
     illustration: "the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.",
     tasks: [
@@ -1701,7 +1860,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.quick-changes"]', say: "Click Rotate left or Rotate right to turn the picture. To crop, click Crop, set the frame on the picture, then press Crop to a new picture." },
+          { target: '[data-guide="edit-picture.crop"]', say: "Click Rotate left or Rotate right, under Quick changes, to turn the picture. To crop, click Crop, set the frame on the picture, then press Crop to a new picture." },
         ],
       },
       {
@@ -1720,20 +1879,20 @@ export const CONCEPTS = [
       {
         id: "extend",
         name: "Extend (outpaint)",
-        sentence: "Widen a picture past its edges, with the new area filled in by a workflow.",
+        sentence: "Widen a picture past its edges, with the new area filled in by an Outpaint workflow. Two come with PixlStash: Qwen-Image 2.1 Outpaint and FLUX.1 Fill Outpaint.",
         entry: "lightbox › Edit › Mark where › Extend (X), then an Outpaint workflow",
         needs: ["picture", "outpaintWorkflow"],
         unstable: true,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.mark-where"]', say: "Under Mark where, choose Extend (X) and drag the edges outwards." },
+          { target: '[aria-label="Mark tools"] [aria-label="Extend (X)"]', say: "Under Mark where, choose Extend (X) and drag the edges outwards." },
         ],
       },
       {
         id: "make-outpaint-workflow",
         name: "Make an Outpaint workflow",
-        sentence: "Turn one of your workflows into an Outpainting workflow that Extend can use.",
+        sentence: "Turn one of your own workflows into an Outpainting workflow that Extend can use, beside the two built in.",
         entry: "Workflows › right-click a workflow › Convert to Outpainting workflow",
         needs: ["ownWorkflow"],
         unstable: true,
@@ -1756,16 +1915,52 @@ export const CONCEPTS = [
         ],
       },
       {
+        id: "detail-face",
+        name: "Detail face",
+        sentence: "Pick a face and redraw it sharper with that person's Z-Image or Krea 2 LoRA, keeping its expression, colour and surroundings.",
+        entry: "lightbox › Edit › Quick changes › Detail face, then click a face › Detail face…",
+        needs: ["face"],
+        unstable: false,
+        steps: [
+          { go: "/", target: '[data-tour-row^="character:"]', say: "Click a person in the sidebar." },
+          { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures." },
+          { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
+          { target: '[data-testid="lightbox-detail-face"]', say: "Click Detail face, then click a face on the picture and press Detail face… in the bar over the picture." },
+          { say: "In the Run popup, set Redraw strength and run it. Choose which face detailers it offers under Workflows › Operations › Face detailer." },
+        ],
+      },
+      // Hidden while it is not ready (SKIN_DETAIL).
+      ...(SKIN_DETAIL ? [
+      {
+        id: "skin-detail",
+        name: "Skin detail",
+        sentence: "Give a person freckles, moles and blemishes that stay in the same place on every picture of them, whatever the head turn.",
+        entry: "lightbox › Edit › Skin detail › New set…, then Add layer",
+        needs: ["personWithPictures"],
+        unstable: false,
+        steps: [
+          { go: "/", target: '[data-tour-row^="character:"]', say: "Click a person in the sidebar." },
+          { target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click one of their pictures. Skin detail works on the people whose faces are named on it." },
+          { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
+          { target: '[data-testid="skin-detail"]', say: "Under Skin detail, pick one of the person's sets, or click New set… to start one. Then click Add layer." },
+          { say: "There are three kinds of layer. Moles: click the face on this picture to place each mole, and set its size. Freckles: a new map, with sliders for Amount, Nose, Size, Unevenness and Colour. Blemishes: set the Count and the Light angle, or click Reshuffle to place them again." },
+          { say: "Each layer has a slider for how much of it shows, and an eye that hides it while you compare. Click Edit to change a layer. Add layer › From other sets puts a layer you already made into this set too." },
+          { say: "The picture shows a preview as you go. Press Apply to keep it." },
+          { say: "Applying again starts from the original and replaces the earlier result, which goes to the Scrapheap. Layers already on the picture are left out, unless you tick Draw it again (or Draw them again)." },
+        ],
+      },
+      ] : []),
+      {
         id: "filters",
         name: "Filters",
-        sentence: "Apply a colour or tone filter to a picture.",
+        sentence: "Apply a filter to a picture, such as Camera Filter's film grain or Saturation Match, which tones down people more colourful than the room.",
         entry: "lightbox › Edit › Quick changes › Filters…",
         needs: ["picture"],
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Double-click a picture." },
           { target: '.lightbox-sidebar [data-tab="edit"]', say: "Click the Edit tab." },
-          { target: '[data-guide="edit-picture.quick-changes"]', say: "Click Filters… and choose a filter." },
+          { target: '[data-guide="edit-picture.filters"]', say: "Click Filters… and choose a filter." },
         ],
       },
       {
@@ -1789,7 +1984,7 @@ export const CONCEPTS = [
         unstable: false,
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Right-click a picture." },
-          { say: "Choose Open with, then the app to open it in." },
+          { target: '[data-group="open-with"] > button', say: "Choose Open with, then the app to open it in." },
         ],
       },
     ],
@@ -1816,9 +2011,10 @@ export const CONCEPTS = [
       "turnaround", "model sheet", "front side back", "poses", "AI-toolkit", "ai-toolkit",
       "musubi", "kohya", "steps", "epochs", "checkpoints", "train longer", "continue training",
       "resume training", "runs", "training progress", "use LoRA", "create with LoRA",
-      "trigger word",
+      "trigger word", "style", "anime", "cartoon", "3D render", "claymation", "Ideogram",
+      "MiniMax",
     ],
-    illustration: "a character sheet (front, ¾, side, back) beside the Train dialog.",
+    illustration: "one of William's character sheets in the lightbox: his face from four angles, and full length from the front and the side.",
     tasks: [
       {
         id: "character-sheets",
@@ -1830,6 +2026,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-tour-row^="character:"]', say: "Right-click a person in the sidebar." },
           { target: '[data-guide="consistent-characters.character-sheets"]', say: "Choose Generate character sheets…." },
+          { say: "Pick a Style: Photo, 3D render, Anime, Cartoon, Claymation, or Custom to describe one in a few words. Only a Photo sheet asks the model for photographs." },
         ],
       },
       {
@@ -1980,7 +2177,8 @@ export const CONCEPTS = [
       "show someone", "client", "gallery link", "read-only", "view-only", "guest", "embed",
       "watermark", "watermarking", "signature", "revoke", "unshare", "stop sharing",
       "remove share", "remote access", "access from phone", "access from anywhere",
-      "outside my network", "internet", "remote", "port",
+      "outside my network", "internet", "remote", "port", "metadata", "strip metadata",
+      "remove EXIF", "GPS", "location", "privacy",
     ],
     illustration: "the Share dialog for a set, read-only, *Embed watermark* ticked, `example.com` link.",
     tasks: [
@@ -1994,6 +2192,7 @@ export const CONCEPTS = [
         steps: [
           { go: "/", target: '[data-guide="browse-inspect.open-lightbox"]', say: "Right-click a picture." },
           { target: '[data-guide="share-links.share-picture"]', say: "Choose Share image." },
+          { say: "Leave Remove location and generation data ticked to send the file without its location, camera details and ComfyUI workflow. Untick it to send the file as stored." },
         ],
       },
       {
@@ -2206,7 +2405,7 @@ export const CONCEPTS = [
         needs: ["snapshot"],
         unstable: false,
         steps: [
-          { go: "settings:recovery", say: "Under Snapshots, choose a snapshot to preview its restore." },
+          { go: "settings:recovery", target: ".snapshots-section", say: "Under Snapshots, choose a snapshot to preview its restore." },
         ],
       },
       {
@@ -2217,7 +2416,7 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { go: "settings:recovery", say: "Open Ghosts to list the missing pictures and models." },
+          { go: "settings:recovery", target: '[data-guide="undo-recovery.ghosts"]', say: "Open Ghosts to list the missing pictures and models." },
         ],
       },
     ],

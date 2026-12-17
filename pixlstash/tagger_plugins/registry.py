@@ -15,6 +15,7 @@ from typing import Any
 from platformdirs import user_data_dir
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.ledger import fits_in_ram
 from pixlstash.tagger_plugins.base import TaggerPlugin
 from pixlstash.utils.model_utils import locked_ml_import
 
@@ -26,6 +27,17 @@ _FIRST_PARTY_PLUGINS = [
     ("pixlstash.tagger_plugins.florence2", "Florence2Plugin"),
     ("pixlstash.tagger_plugins.joycaption", "JoyCaptionPlugin"),
 ]
+
+
+def _describe_failure(exc: BaseException) -> str:
+    """The text of a load error, led by its type when that alone says nothing.
+
+    A ``SystemExit``'s text is only its exit code, or empty for a bare
+    ``sys.exit()``; any other empty error shows its type name.
+    """
+    if isinstance(exc, SystemExit) and str(exc):
+        return f"{type(exc).__name__}: {exc}"
+    return str(exc) or type(exc).__name__
 
 
 @dataclass
@@ -112,7 +124,7 @@ class TaggerPluginManager:
             # exactly the failure this containment exists to prevent.
             # KeyboardInterrupt is deliberately still allowed through.
             except (Exception, SystemExit) as exc:
-                message = f"Failed to load plugin: {exc}"
+                message = f"Failed to load plugin: {_describe_failure(exc)}"
                 logger.warning("%s (%s)", message, path, exc_info=True)
                 self._errors.append(PluginLoadError(name=stem, message=message))
 
@@ -456,7 +468,7 @@ class TaggerPluginManager:
             # down with it.
             instance.plugin_schema()
         except (Exception, SystemExit) as exc:
-            message = f"Failed to initialise {cls.__name__}: {exc}"
+            message = f"Failed to initialise {cls.__name__}: {_describe_failure(exc)}"
             logger.warning("%s (user tagger plugin '%s')", message, stem, exc_info=True)
             self._errors.append(PluginLoadError(name=stem, message=message))
             return
@@ -540,3 +552,45 @@ def get_tagger_plugin_manager() -> TaggerPluginManager:
                 _manager = TaggerPluginManager(user_dir=user_plugin_dir())
                 _manager.reload()
     return _manager
+
+
+def plugin_allows_cpu_spillover(
+    plugin_name: str | None, tagger_settings: dict | None = None
+) -> bool:
+    """Whether a batch for *plugin_name* may move to the CPU when the GPU is full.
+
+    The single check behind ``TagTask`` and ``DescriptionTask``'s
+    ``allow_cpu_spillover``. The plugin must allow it (``cpu_spillover``) and
+    its :meth:`~TaggerPlugin.estimated_cpu_ram_mb` must fit in free RAM. An
+    empty name or an unknown plugin answers ``True``: the batch then runs a
+    built-in model, which fits on the CPU.
+
+    Args:
+        plugin_name: The plugin the batch will run.
+        tagger_settings: The engine's plugin settings, for the plugin's
+            parameters.
+
+    Returns:
+        Whether the batch may move, and ``False`` when the lookup fails, so the
+        batch waits for the GPU rather than risk a model too large for RAM.
+    """
+    if not plugin_name:
+        return True
+    try:
+        plugin = get_tagger_plugin_manager().get_plugin(plugin_name)
+        if plugin is None:
+            return True
+        if not plugin.cpu_spillover:
+            return False
+        cfg = (tagger_settings or {}).get("plugins", {}).get(plugin_name, {})
+        params = {**plugin.default_params(), **(cfg.get("params") or {})}
+        need_mb = int(plugin.estimated_cpu_ram_mb(params))
+    except Exception as exc:
+        logger.warning(
+            "Could not look up plugin %r to decide CPU spillover; the batch "
+            "waits for the GPU instead: %s",
+            plugin_name,
+            exc,
+        )
+        return False
+    return fits_in_ram(need_mb, f"plugin {plugin_name!r}")

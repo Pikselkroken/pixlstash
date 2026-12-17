@@ -755,6 +755,19 @@ class Picture(LibraryScoped, table=True):
             "id",
             sqlite_where=text("drawn_faces_checked IS NULL"),
         ),
+        # Match the grid's default date order. The trailing columns cover
+        # the unscored id list and count without reading wide picture rows.
+        Index(
+            "ix_picture_unscored",
+            "deleted",
+            "created_at",
+            "id",
+            "score",
+            "imported_at",
+            "stack_id",
+            "stack_position",
+            sqlite_where=text("score IS NULL OR score = 0"),
+        ),
         # "Favourites only": a few hundred rows out of tens of thousands, so
         # only the favourites are in the index.
         Index(

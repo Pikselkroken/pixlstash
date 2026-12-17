@@ -140,6 +140,9 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # The pickers, through the pack's proxy.
         ("GET", "/api/v1/projects"),
+        # The Studio loaders' item and angle pickers, and their run-time
+        # check that the chosen angle is still on its card.
+        ("GET", "/api/v1/studio/overview"),
         ("GET", "/api/v1/picture_sets"),
         ("GET", "/api/v1/characters"),
         ("GET", "/api/v1/sort_mechanisms"),
@@ -282,6 +285,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         # The Studio's scenes, cast and items (#2819); its templated reads sit
         # under the /api/v1/studio/ prefix below.
         "/api/v1/studio/overview",
+        # Whether the 3D-figure route's packages are installed (OWNER_ONLY).
+        "/api/v1/studio/figures",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path
@@ -357,6 +362,8 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/libraries",
         # The Folders tree (#2458): the owner's folder names and counts.
         "/api/v1/library/folders",
+        # The pictures one Folders-tree folder holds (#3831).
+        "/api/v1/library/folders/pictures",
         # Playable video copies of the open library (#2807): count and size.
         "/api/v1/library/video-copies",
         "/api/v1/model-folders",

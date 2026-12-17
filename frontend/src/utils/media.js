@@ -394,7 +394,10 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      // A null here means the browser gave no file for this item. Pushing it
+      // would make the fallback below look non-empty and skip dataTransfer.files.
+      if (file) fallbackFiles.push(file);
     }
   }
 
@@ -598,6 +601,49 @@ export function buildMediaUrl({ backendUrl, image, format } = {}) {
   const version = mediaVersion(image);
   const cacheBuster = version ? `?v=${version}` : "";
   return `${backendUrl}/pictures/${image.id}.${ext}${cacheBuster}`;
+}
+
+/**
+ * Fetch and decode a bitmap off-screen, so the next paint that uses it is free.
+ *
+ * Never rejects and never blocks for long: a URL that 404s or hangs resolves
+ * anyway after `waitMs`, because the caller is holding a visible change on this
+ * promise. A broken URL is reported by the element that finally shows it.
+ *
+ * @param {string} url
+ * @param {number} waitMs - the longest the caller will wait.
+ * @returns {Promise<void>}
+ */
+export function preloadBitmap(url, waitMs) {
+  if (!url) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, waitMs);
+    const probe = new Image();
+    probe.onload = () => {
+      // decode() as well as load(), so the change is not followed by a decode
+      // on the main thread - that is visible as a hitch on a large picture.
+      const decoded =
+        typeof probe.decode === "function"
+          ? probe.decode().catch((err) => {
+              console.warn(
+                "preloadBitmap: could not decode %s ahead; it decodes when shown",
+                url,
+                err,
+              );
+            })
+          : Promise.resolve();
+      decoded.then(done, done);
+    };
+    probe.onerror = done;
+    probe.src = url;
+  });
 }
 
 export function getLightboxFormat(lightboxImage) {

@@ -14,7 +14,8 @@ map comes from the numbers in ``data/skin_detail/freckle_program.json`` and the 
 
 Drawing scales the map to the layer's strength (layers.map_scale), as it does every freckle map.
 
-``place_blemishes`` puts blemish records on map skin, away from the eyes, lips, nostrils and the mole circles.
+``place_blemishes`` puts blemish records on map skin, away from the face outline, the eyes, lips, nostrils and the
+mole circles.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import numpy as np
 
 from . import geometry as G
 from . import skin_map as SM
-from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, MAX_BLEMISHES
+from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, FRECKLE_RANGES, MAX_BLEMISHES
 
 # ---- the map's constants (they set the stored map's pixels) ----------------------------------------------------
 
@@ -86,7 +87,7 @@ def _extension_masks():
     for k, loop in SM.LOOPS.items():
         f = np.zeros_like(feat)
         cv2.fillPoly(f, [(G.UV_PX[loop] + _PAD).astype(np.int32)], 1)
-        feat |= cv2.dilate(f, np.ones((SM.FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
+        feat |= cv2.dilate(f, SM.pad_kernel(k))
     return ext > 0, feat > 0, fade
 
 
@@ -237,6 +238,7 @@ def freckle_maps(seed):
     lab = ext[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP].copy()
     fields = dict(
         {k: lim[2] for k, lim in FRECKLE_LIMITS.items()},
+        **{k: list(lim[2]) for k, lim in FRECKLE_RANGES.items()},
         seeds=_seeds(seed),
         map=dict(master_blur_map_px=float(P["layer_blur_map_px"])),
     )
@@ -249,7 +251,8 @@ def freckle_maps(seed):
 def place_blemishes(seed, count, avoid):
     """Place `count` blemishes on map skin, deterministically for a seed.
 
-    Blemishes sit away from the eyes, lips and nostrils (8 mm) and from the mole circles in ``avoid`` (10 mm),
+    Blemishes sit away from the face outline (the band ``skin_map.skin_mask`` trims, about 8 mm), the eyes, lips
+    and nostrils (8 mm) and the mole circles in ``avoid`` (10 mm),
     cycling through the left, right, chin and forehead so each side of the face gets some. Each record's kind is
     one of BLEMISH_KINDS and its size is 1.7 to 3.4 mm. The result passes apply.check_layer as a blemishes list.
 
@@ -286,7 +289,10 @@ def place_blemishes(seed, count, avoid):
         clear &= (
             np.hypot(xx - float(m["u"]), yy - float(m["v"])) * mm_px >= MOLE_CLEAR_MM
         )
-    skin = SM.mole_skin() > 0.5
+    # The skin without the outline band: the average face fits a real one worst there, so a blemish placed in
+    # it can land on the hair, past the jaw or by the ear of another face. Moles keep the band: they are placed
+    # by hand on a real face.
+    skin = SM.skin_mask() > 0.5
     masks = SM.part_masks()
     side_left = xx > SM.REGION_MID
     zones = {

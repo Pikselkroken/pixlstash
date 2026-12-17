@@ -789,9 +789,13 @@ def item_sheet_prompt(
     return _in_style(text, style, custom_style)
 
 
-# A location's single wide picture: 16:9, the size *MiniMax H3 Restore a
-# Frame* restores the views filmed from it at.
-LOCATION_VIEW_SIZE = (2560, 1440)
+# A location's single wide picture at each size the owner picks, in
+# megapixels: the shape of *MiniMax H3 Restore a Frame*'s 5440 x 3072, which
+# restores the views filmed from it, so 16 is that size and 4 is half of each
+# side. Every side is a multiple of MiniMax H3's 32. 2560 x 1440 drew too
+# little detail for MiniMax H3 Image.
+LocationViewMegapixels = Literal[4, 8, 16]
+LOCATION_VIEW_SIZES = {4: (2720, 1536), 8: (3840, 2176), 16: (5440, 3072)}
 
 
 def location_view_prompt(

@@ -22,7 +22,9 @@ artifact we host. Instead:
    and Linux it also passes a pipe as file descriptor 3 and sets
    `PIXLSTASH_DESKTOP_SHELL_FD=3` (empty on Windows). Nothing is sent over the
    pipe. However the shell ends, a crash included, the kernel closes it, and the
-   backend then stops (`pixlstash/listeners.py`).
+   backend then stops (`pixlstash/listeners.py`). Windows gets no pipe; there
+   the shell sets `PIXLSTASH_DESKTOP_SHELL_PID` to its own process id, and the
+   backend stops when that process ends.
 3. The main window injects that token as the `session_id` cookie and loads the
    server URL — opening **straight into the library, no login prompt**. This is
    instant: no download on first run (Macs are GPU-accelerated immediately).
@@ -43,6 +45,18 @@ run, exactly as the pip/Docker installs do.
 npm install
 # Run against a local interpreter (the repo .venv) — no bundled runtime needed:
 npm run dev
+```
+
+On Linux distributions that restrict unprivileged user namespaces (Ubuntu 23.10
+and later), Electron aborts at launch with "The SUID sandbox helper binary was
+found, but is not configured correctly". Electron's `chrome-sandbox` helper has
+to be owned by root and setuid. Do this after every fresh `npm install` or
+`npm ci`, because a new download resets it. A newer Electron version does not
+fix it:
+
+```bash
+sudo chown root:root node_modules/electron/dist/chrome-sandbox
+sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 ```
 
 `npm run dev` sets `PIXLSTASH_DESKTOP_DEV=1`, which makes `ServerProcess` launch

@@ -228,7 +228,12 @@ from pixlstash.services.edit_selection import (
     write_masked_picture,
     write_reference_picture,
 )
-from pixlstash.services import prompt_assist, prompt_llm
+from pixlstash.services import prompt_assist, prompt_llm, studio_db
+from pixlstash.db_models.studio import Scene
+from pixlstash.services.edit_copies import PinnedVaultServer
+from pixlstash.studio_figures import extra as figure_extra
+from pixlstash.studio_figures import graphs as figure_graphs
+from pixlstash.studio_figures import shoot as figure_shoot
 from pixlstash.services import workflow_run_service as run_service
 from pixlstash.services.workflow_card_service import (
     BASE_MODEL_KINDS,
@@ -2250,10 +2255,43 @@ class LlmLoader(BaseModel):
 class EmbellishRequest(BaseModel):
     loader: LlmLoader
     prompt: str = Field(min_length=1, max_length=4000)
+    # Names the rewrite, so POST .../embellish/{ask_id}/stop can stop it.
+    ask_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+class EmbellishStopped(BaseModel):
+    stopped: bool
 
 
 class Embellished(BaseModel):
     prompt: str
+
+
+class FiguresStatus(BaseModel):
+    """Whether the Studio's 3D-figure route can shoot (``studio_figures``)."""
+
+    installed: bool
+    installing: bool
+    error: str | None = None
+    size_mb: int
+    running: bool
+
+
+class FigureShootStarted(BaseModel):
+    job_id: str
+
+
+class FigureShootJob(BaseModel):
+    """One 3D-figure shoot: what it is doing, and the take it made."""
+
+    job_id: str
+    scene_id: int
+    state: Literal["running", "done", "failed"]
+    step: str
+    error: str | None = None
+    picture_id: int | None = None
+    notes: list[str] = Field(default_factory=list)
+    started_at: str
 
 
 class UpscaleRequest(BaseModel):
@@ -9180,10 +9218,141 @@ def create_router(server) -> APIRouter:
                 prepare=lambda graph: _swap_in_shelf_loaders(
                     request, "embellish", graph, object_info
                 ),
+                ask_id=payload.ask_id,
+                scope=request.state.library_lease.library_uuid,
             )
         except prompt_llm.PromptLlmUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return Embellished(prompt=text)
+
+    @router.post(
+        "/item-sheets/prompt/embellish/{ask_id}/stop",
+        summary="Stop a prompt rewrite",
+        description=(
+            "Stops the rewrite POST /item-sheets/prompt/embellish was asked "
+            "for with this ask_id in this library: taken off ComfyUI's queue, "
+            "or interrupted while it writes. That request then answers 409. "
+            "stopped is false when no such rewrite is being asked for: it "
+            "ended already, or another library asked for it."
+        ),
+        response_model=EmbellishStopped,
+    )
+    def stop_embellish(request: Request, ask_id: str):
+        server.auth.ensure_secure_when_required(request)
+        return EmbellishStopped(
+            stopped=prompt_llm.stop(
+                ask_id, scope=request.state.library_lease.library_uuid
+            )
+        )
+
+    def _figures_status() -> FiguresStatus:
+        return FiguresStatus(**figure_extra.status(), running=figure_shoot.running())
+
+    @router.get(
+        "/studio/figures",
+        summary="Whether the Studio's 3D-figure route can shoot",
+        description=(
+            "Whether the packages the Qwen-Image 2.1 3D-figure route needs (the "
+            "Anny body model and the RTMW pose detector) are installed or being "
+            "installed, the last install's error, about how much they add, and "
+            "whether a shoot is running."
+        ),
+        response_model=FiguresStatus,
+    )
+    def figures_status(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        return _figures_status()
+
+    @router.post(
+        "/studio/figures/install",
+        summary="Install the Studio's 3D-figure packages",
+        description=(
+            "Starts installing the pinned packages the 3D-figure route needs "
+            "into PixlStash's own data folder, in the background: wheels only, "
+            "each checked against its published hash, none of their "
+            "dependencies (PixlStash has them). Answers the status at once; "
+            "poll GET /studio/figures. Runs pip on this computer, so the local "
+            "owner only."
+        ),
+        response_model=FiguresStatus,
+    )
+    def install_figures(request: Request):
+        server.auth.ensure_secure_when_required(request)
+        figure_extra.start_install()
+        return _figures_status()
+
+    @router.post(
+        "/studio/scenes/{scene_id}/figure-shoot",
+        summary="Shoot a scene with the 3D-figure route",
+        description=(
+            "Starts one still of the scene with the Qwen-Image 2.1 3D-figure "
+            "route, in the background: the room read (once per location), a 3D "
+            "figure per cast member on their box's feet, the depth guide, the "
+            "words by fixed code, the render, a face edit per person and the "
+            "location's grain. The finished picture becomes one of the scene's "
+            "takes; nothing in between reaches the library. Poll GET "
+            "/studio/figure-shoots/{job_id}. 409 when the packages are not "
+            "installed, a shoot is running or ComfyUI cannot be read; 422 when "
+            "the scene is not ready (no location picture, no cast, someone "
+            "with no box or no reference picture)."
+        ),
+        response_model=FigureShootStarted,
+    )
+    def start_figure_shoot(request: Request, scene_id: int):
+        server.auth.ensure_secure_when_required(request)
+        if not figure_extra.activate():
+            raise HTTPException(
+                status_code=409,
+                detail="Install the 3D figure packages first.",
+            )
+        vault = server.vault
+
+        def read(session):
+            scene = session.get(Scene, scene_id)
+            if scene is None:
+                raise HTTPException(status_code=404, detail="No scene with that id.")
+            return figure_shoot.plan_scene(session, vault, scene)
+
+        try:
+            plan = studio_db.run_read(vault, read)
+        except figure_shoot.NotReady as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        comfyui_url = _comfyui_url(_user(request))
+        object_info = _require_object_info(
+            _read_object_info(comfyui_url), "to shoot with the 3D figures"
+        )
+        render = figure_graphs.template(figure_graphs.RENDER)
+        face = figure_graphs.template(figure_graphs.FACE_EDIT)
+        _swap_in_shelf_loaders(request, "studio-figures", render, object_info)
+        _swap_in_shelf_loaders(request, "studio-figures", face, object_info)
+        try:
+            job_id = figure_shoot.start(
+                PinnedVaultServer(server, vault), plan, comfyui_url, render, face
+            )
+        except figure_shoot.Busy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return FigureShootStarted(job_id=job_id)
+
+    @router.get(
+        "/studio/figure-shoots/{job_id}",
+        summary="How a 3D-figure shoot is going",
+        description=(
+            "The step a 3D-figure shoot is on, or how it ended: done with the "
+            "take's picture_id, or failed with the reason. notes say what the "
+            "route decided on its own or what the owner should look at, such as "
+            "a person nudged off furniture or a box with no floor under it. "
+            "Kept in memory, so a restart answers 404."
+        ),
+        response_model=FigureShootJob,
+    )
+    def figure_shoot_job(request: Request, job_id: str):
+        server.auth.ensure_secure_when_required(request)
+        found = figure_shoot.job(job_id)
+        if found is None:
+            raise HTTPException(
+                status_code=404, detail="No 3D figure shoot with that id."
+            )
+        return found
 
     @router.post(
         "/workflows/upscale",

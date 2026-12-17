@@ -44,6 +44,7 @@ from pixlstash.scoring import (
     prepare_smart_score_inputs,
 )
 from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
+from pixlstash.utils.query.predicate_filter import json_id
 from pixlstash.utils.request_origin import require_client_batch_id
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.service.filter_helpers import (
@@ -610,7 +611,7 @@ def create_router(server) -> APIRouter:
         ids = []
         for raw_id in raw_ids:
             try:
-                ids.append(int(raw_id))
+                ids.append(json_id(raw_id))
             except (TypeError, ValueError):
                 raise HTTPException(
                     status_code=400,
@@ -630,6 +631,15 @@ def create_router(server) -> APIRouter:
             .where(Picture.stack_id == stack_id)
             .order_by(stack_position_order, Picture.stack_position, Picture.id)
         ).all()
+
+    def _live_member_ids(pictures: list[Picture]) -> list[int]:
+        """The member ids a stack response names: live ones, in order.
+
+        A scrapheaped member keeps its ``stack_id`` and its position, but
+        ``/stacks/{id}/pictures`` leaves it out. Naming it here gave the client
+        a count it could never match against the members it shows.
+        """
+        return [pic.id for pic in pictures if not pic.deleted]
 
     def _scope_sees_stack(request: Request, stack_id: int) -> bool:
         """Whether a resource-scoped token holds two live members of the stack.
@@ -660,7 +670,7 @@ def create_router(server) -> APIRouter:
         and ``created_at`` can predate every member the grant shows.
         """
         payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         if scope_allowed is not None:
             payload["name"] = None
             payload["created_at"] = None
@@ -805,6 +815,26 @@ def create_router(server) -> APIRouter:
                 "origin_client_id": context["origin_client_id"],
                 "change_kind": "updated",
                 "fields": ["stack_count", "stack_id"],
+                "source": context["source"],
+            },
+        )
+
+    def _announce_set_ids(context: dict, picture_ids) -> None:
+        """Name the pictures whose sets a stacking may have changed.
+
+        Stacking gives every member the union of the stack's sets, and a card's
+        set tabs read ``set_ids``, which only the listing carries. The grid
+        re-reads those for the named cards (#3701).
+        """
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": sorted({int(pid) for pid in picture_ids}),
+                "origin_client_id": context["origin_client_id"],
+                "change_kind": "updated",
+                "fields": ["set_ids"],
                 "source": context["source"],
             },
         )
@@ -1193,11 +1223,12 @@ def create_router(server) -> APIRouter:
             **context,
         )
         _announce_membership_change(context, changed_ids)
+        _announce_set_ids(context, changed_ids)
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = server.vault.db.run_task(fetch_stack_payload, stack_id)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
     @router.patch(
@@ -1339,13 +1370,13 @@ def create_router(server) -> APIRouter:
         stack = server.vault.db.run_task(add_members, stack_id, picture_ids)
         server.vault.likeness_rankings.clear()
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
-        _announce_membership_change(
-            operation_log_service.request_context(request),
-            [*picture_ids, *(pic.id for pic in pictures)],
-        )
+        context = operation_log_service.request_context(request)
+        member_ids = [*picture_ids, *(pic.id for pic in pictures)]
+        _announce_membership_change(context, member_ids)
+        _announce_set_ids(context, member_ids)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
     @router.delete(

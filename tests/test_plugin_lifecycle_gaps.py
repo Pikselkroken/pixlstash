@@ -427,3 +427,147 @@ def test_joycaption_charges_for_a_cold_start():
     assert cold.estimated_vram_mb(1) == 0, (
         "a model already sitting on the CPU occupies no VRAM"
     )
+
+
+# ----------------------------------------------------------------------
+# 3. A plugin too large for system RAM is never spilled to the CPU
+# ----------------------------------------------------------------------
+
+
+def _ram_heavy(name):
+    plugin = _StubPlugin(name)
+    plugin.cpu_spillover = False
+    return plugin
+
+
+def _free_ram(monkeypatch, available_mb):
+    from pixlstash.resources import ledger
+
+    monkeypatch.setattr(
+        ledger, "ram", lambda: {"total_mb": 0, "available_mb": available_mb}
+    )
+
+
+def test_joycaption_does_not_spill_to_the_cpu():
+    """On the CPU JoyCaption loads in float32, about 34 GB. A spilled batch
+    ended the server with a native allocation failure on every start."""
+    from pixlstash.tagger_plugins.joycaption import JoyCaptionPlugin
+
+    assert JoyCaptionPlugin.cpu_spillover is False
+    assert TaggerPlugin.cpu_spillover is True, "the default keeps spilling"
+
+
+@pytest.mark.parametrize(
+    "active, override, allowed",
+    [
+        ("example_captioner", None, False),
+        ("florence2", "example_captioner", False),
+        ("example_captioner", "florence2", True),
+        ("missing_plugin", None, True),
+    ],
+)
+def test_description_task_asks_the_plugin_it_will_run(
+    install_plugins, active, override, allowed
+):
+    from pixlstash.tasks.description_task import DescriptionTask
+
+    install_plugins(_ram_heavy("example_captioner"), _StubPlugin("florence2"))
+    workflow = DescriptionWorkflow(_engine(active), image_root=None)
+    task = DescriptionTask(None, workflow, [], engine_override=override)
+
+    assert task.allow_cpu_spillover() is allowed
+
+
+@pytest.mark.parametrize(
+    "active, override, allowed",
+    [
+        ("example_tagger", None, False),
+        ("wd14", "example_tagger", False),
+        ("example_tagger", "wd14", True),
+        ("example_tagger", "", True),
+    ],
+)
+def test_tag_task_asks_the_plugin_it_will_run(
+    install_plugins, active, override, allowed
+):
+    from pixlstash.inference.workflows.tagging import TaggingWorkflow
+    from pixlstash.tasks.tag_task import TagTask
+
+    install_plugins(_ram_heavy("example_tagger"), _StubPlugin("wd14"))
+    workflow = TaggingWorkflow(
+        None,
+        use_wd14=False,
+        use_pixlstash_tagger=False,
+        tagger_settings={"active_tag_plugin": active},
+    )
+    task = TagTask(None, workflow, [], engine_override=override)
+
+    assert task.allow_cpu_spillover() is allowed
+
+
+def test_a_failed_plugin_lookup_waits_for_the_gpu(monkeypatch):
+    """Unsure is not a licence to load an unknown model into RAM."""
+
+    def _broken():
+        raise RuntimeError("registry is broken")
+
+    monkeypatch.setattr(registry, "get_tagger_plugin_manager", _broken)
+
+    assert registry.plugin_allows_cpu_spillover("example_captioner") is False
+    assert registry.plugin_allows_cpu_spillover("") is True
+
+
+@pytest.mark.parametrize("free_mb, allowed", [(32_000, False), (64_000, True)])
+def test_a_model_larger_than_free_ram_waits_for_the_gpu(
+    install_plugins, monkeypatch, free_mb, allowed
+):
+    """Any plugin, not only JoyCaption: its VRAM figure is the RAM floor."""
+    install_plugins(_StubPlugin("example_captioner", vram=30_000))
+    _free_ram(monkeypatch, free_mb)
+
+    assert registry.plugin_allows_cpu_spillover("example_captioner") is allowed
+
+
+def test_a_plugin_can_say_it_grows_on_the_cpu(install_plugins, monkeypatch):
+    """Quantised on the card, float32 on the CPU: the CPU figure decides."""
+    plugin = _StubPlugin("example_captioner", vram=5_000)
+    plugin.estimated_cpu_ram_mb = lambda parameters=None: 34_000
+    install_plugins(plugin)
+    _free_ram(monkeypatch, 32_000)
+
+    assert registry.plugin_allows_cpu_spillover("example_captioner") is False
+
+
+def test_unknown_need_or_missing_psutil_still_spills(monkeypatch):
+    """Unchanged behaviour where nothing is known either way."""
+    from pixlstash.resources import ledger
+
+    _free_ram(monkeypatch, 1_000)
+    assert ledger.fits_in_ram(0, "example") is True
+
+    monkeypatch.setattr(ledger, "psutil", None)
+    assert ledger.fits_in_ram(30_000, "example") is True
+
+
+def test_zero_free_ram_refuses(monkeypatch):
+    """0 MB free is the worst memory pressure, not an unreadable reading."""
+    from pixlstash.resources.ledger import fits_in_ram
+
+    _free_ram(monkeypatch, 0)
+
+    assert fits_in_ram(30_000, "example") is False
+
+
+def test_joycaption_refuses_a_cpu_load_that_would_not_fit(monkeypatch):
+    """The backstop for hosts with no CUDA, which never spill: a normal
+    exception the workflow falls back from, not a native abort."""
+    from pixlstash.tagger_plugins import joycaption
+
+    def _no_load(*args, **kwargs):
+        raise AssertionError("weights must not be loaded")
+
+    monkeypatch.setattr(joycaption, "from_pretrained_local_first", _no_load)
+    _free_ram(monkeypatch, 32_000)
+
+    with pytest.raises(RuntimeError, match="RAM"):
+        joycaption.JoyCaptionService("cpu", precision="bf16")._init()

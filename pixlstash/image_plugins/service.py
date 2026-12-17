@@ -14,6 +14,7 @@ from PIL import ExifTags, Image, PngImagePlugin
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Face,
     Picture,
     PictureProjectMember,
     PictureSetMember,
@@ -23,6 +24,7 @@ from pixlstash.db_models import (
     description_caption_content,
     is_description_sentinel,
 )
+from pixlstash.db_models.skin_detail import SkinDetailApplied, SkinDetailLayer
 from pixlstash.image_plugins.base import ImagePlugin
 from pixlstash.services import import_dedup_service
 from pixlstash.services.set_lock_service import drop_locked_set_ids
@@ -69,9 +71,7 @@ def _load_input_images(
             raise ValueError(f"Picture not found: {picture_id}")
         if not pic.file_path:
             raise ValueError(f"Picture missing file path: {picture_id}")
-        resolved_path = ImageUtils.resolve_picture_path(
-            server.vault.image_root, pic.file_path
-        )
+        resolved_path = server.vault.library_picture_path(pic.file_path)
         if not resolved_path or not os.path.isfile(resolved_path):
             raise ValueError(f"Picture file missing: {picture_id}")
         frame = ImageUtils.load_image_or_video(resolved_path)
@@ -648,12 +648,129 @@ def _set_source_picture_ids_on_new_outputs(
     server.vault.db.run_task(update)
 
 
+def _mark_skin_detail_applied(
+    server,
+    layers_by_picture: dict[int, set[int]],
+    copy_from: dict[int, int] | None = None,
+) -> None:
+    """Record skin-detail layers as drawn on pictures, adding to what each already has.
+
+    Args:
+        layers_by_picture: picture id -> layer ids now drawn on it.
+        copy_from: output picture id -> source picture id; the source's layers are on the output too.
+    """
+    copy_from = {
+        o: s
+        for o, s in (copy_from or {}).items()
+        if o is not None and s is not None and o != s
+    }
+    if not any(layers_by_picture.values()) and not copy_from:
+        return
+
+    def write(session: Session):
+        wanted = {pid: set(ids) for pid, ids in layers_by_picture.items()}
+        if copy_from:
+            rows = session.exec(
+                select(SkinDetailApplied).where(
+                    SkinDetailApplied.picture_id.in_(set(copy_from.values()))
+                )
+            ).all()
+            by_source: dict[int, set[int]] = {}
+            for row in rows:
+                by_source.setdefault(row.picture_id, set()).add(row.layer_id)
+            for out_id, src_id in copy_from.items():
+                wanted.setdefault(out_id, set()).update(by_source.get(src_id, ()))
+        pairs = {(pid, lid) for pid, ids in wanted.items() for lid in ids}
+        if not pairs:
+            return
+        # A layer deleted since it was drawn has nothing left to leave out.
+        live = set(
+            session.exec(
+                select(SkinDetailLayer.id).where(
+                    SkinDetailLayer.id.in_({lid for _, lid in pairs})
+                )
+            ).all()
+        )
+        existing = {
+            (row.picture_id, row.layer_id)
+            for row in session.exec(
+                select(SkinDetailApplied).where(
+                    SkinDetailApplied.picture_id.in_({pid for pid, _ in pairs})
+                )
+            ).all()
+        }
+        new = sorted(p for p in pairs if p[1] in live and p not in existing)
+        if not new:
+            return
+        logger.info("Skin detail: recording %d drawn layer(s): %s", len(new), new)
+        session.add_all(
+            SkinDetailApplied(picture_id=pid, layer_id=lid) for pid, lid in new
+        )
+        session.commit()
+
+    server.vault.db.run_task(write)
+
+
+def _copy_source_faces(
+    server,
+    source_picture_ids: list[int],
+    ordered_output_ids: list[int],
+    new_ids: list[int],
+) -> None:
+    """Give each new output a copy of its source's face rows, people included.
+
+    Only for outputs with the source's faces where they were, at the same size.
+    An output that already has faces keeps its own.
+    """
+    new_id_set = set(new_ids)
+    pairs = [
+        (out_id, src_id)
+        for src_id, out_id in zip(source_picture_ids, ordered_output_ids)
+        if out_id in new_id_set and src_id != out_id
+    ]
+    if not pairs:
+        return
+
+    def copy(session: Session):
+        copied = 0
+        for out_id, src_id in pairs:
+            if session.exec(select(Face.id).where(Face.picture_id == out_id)).first():
+                continue
+            for face in session.exec(
+                select(Face).where(Face.picture_id == src_id)
+            ).all():
+                session.add(
+                    Face(
+                        picture_id=out_id,
+                        frame_index=face.frame_index,
+                        face_index=face.face_index,
+                        character_id=face.character_id,
+                        bbox_=face.bbox_,
+                        detail_bbox_=face.detail_bbox_,
+                        features=face.features,
+                        model_pack=face.model_pack,
+                    )
+                )
+                copied += 1
+        session.commit()
+        logger.info(
+            "Plugin outputs: copied %d face row(s) from their sources onto %d picture(s): %s",
+            copied,
+            len(pairs),
+            pairs,
+        )
+
+    server.vault.db.run_task(copy)
+
+
 def import_derived_outputs(
     server,
     sources: list[Picture],
     output_entries: list[tuple[bytes, str]],
     *,
     stack: bool = True,
+    keep_skin_detail: bool = False,
+    copy_faces: bool = False,
 ) -> tuple[list[int], list[int], list[int]]:
     """Import encoded outputs as new pictures derived from ``sources``.
 
@@ -662,6 +779,11 @@ def import_derived_outputs(
     memberships are copied from the source, ``source_picture_id`` is set on new
     outputs, and with ``stack`` each output goes to the top of its source's
     stack. Shared by the image plugins and the Open-with edit copies.
+    With ``keep_skin_detail`` (a filter or an edit of the same pixels, not a
+    newly generated picture) each new output also gets its source's record of
+    skin-detail layers already drawn. With ``copy_faces`` (every output has
+    its source's faces where they were, at the same size) each new output gets
+    a copy of its source's face rows, people included.
 
     Returns:
         ``(new_ids, duplicate_ids, ordered_output_ids)``.
@@ -713,9 +835,29 @@ def import_derived_outputs(
     # without ever looking at the output's pixels. Real detection plus a
     # similarity gate answers both questions properly, and it costs one
     # extraction pass the finder was going to be able to do anyway.
+    #
+    # ``copy_faces`` is the one exception, for a plugin that draws on the faces
+    # and never moves them (skin detail): same pixels, same size, so the
+    # source's rows are the output's. Without them a person's grid kept showing
+    # the old stack leader until detection caught up, seconds later.
     _set_source_picture_ids_on_new_outputs(
         server, source_picture_ids, ordered_output_ids, new_ids
     )
+    if copy_faces:
+        _copy_source_faces(server, source_picture_ids, ordered_output_ids, new_ids)
+    if keep_skin_detail:
+        # The source's skin detail is in a filtered or edited copy's pixels too. Only new pictures:
+        # a duplicate hit is a picture that already has its own record.
+        new_id_set = set(new_ids)
+        _mark_skin_detail_applied(
+            server,
+            {},
+            {
+                out_id: src_id
+                for out_id, src_id in zip(ordered_output_ids, source_picture_ids)
+                if out_id in new_id_set
+            },
+        )
 
     # Physical stacking is optional. Associations above (set/project/source/face)
     # always run; only the stack placement below is gated. When stack is False,
@@ -791,6 +933,22 @@ def _picture_contexts(server, picture_ids: list[int], images: list[Image.Image])
     return contexts
 
 
+def _kept_size(plugin, loaded, outputs, changed) -> bool:
+    """Whether every changed output is its input's size, as a keeps_faces plugin promises."""
+    wrong = [
+        (loaded[i][0].id, loaded[i][1].size, outputs[i].size)
+        for i in changed
+        if outputs[i].size != loaded[i][1].size
+    ]
+    if wrong:
+        logger.warning(
+            "Plugin %s keeps faces but changed the size of (picture, in, out) %s: their faces are detected again",
+            plugin.name,
+            wrong,
+        )
+    return not wrong
+
+
 def apply_plugin_to_pictures(
     server,
     plugin: ImagePlugin,
@@ -832,6 +990,8 @@ def apply_plugin_to_pictures(
             error_reporter(payload)
 
     outputs: list[Any] = [None] * len(loaded)
+    # loaded index -> skin-detail layer ids the plugin drew on that picture (a context's ``drawn_layer_ids``).
+    drawn_layers: dict[int, set[int]] = {}
     image_indices: list[int] = []
     image_inputs: list[Image.Image] = []
 
@@ -867,6 +1027,9 @@ def apply_plugin_to_pictures(
             captions=input_captions,
             **extra,
         )
+        for out_idx, context in enumerate(extra.get("picture_context") or []):
+            if context.get("drawn_layer_ids"):
+                drawn_layers[image_indices[out_idx]] = set(context["drawn_layer_ids"])
         if len(image_outputs) != len(image_inputs):
             raise ValueError(
                 f"Plugin '{plugin.name}' returned {len(image_outputs)} images for {len(image_inputs)} inputs"
@@ -904,12 +1067,26 @@ def apply_plugin_to_pictures(
 
     new_ids, duplicate_ids, imported_ids = (
         import_derived_outputs(
-            server, [loaded[i][0] for i in changed], output_entries, stack=stack
+            server,
+            [loaded[i][0] for i in changed],
+            output_entries,
+            stack=stack,
+            keep_skin_detail=True,
+            copy_faces=plugin.keeps_faces
+            and _kept_size(plugin, loaded, outputs, changed),
         )
         if changed
         else ([], [], [])
     )
     imported = dict(zip(changed, imported_ids))
+    _mark_skin_detail_applied(
+        server,
+        {
+            imported[i]: ids
+            for i, ids in drawn_layers.items()
+            if imported.get(i) is not None
+        },
+    )
     ordered_output_ids = [
         imported[i] if i in imported else loaded[i][0].id for i in range(len(loaded))
     ]
