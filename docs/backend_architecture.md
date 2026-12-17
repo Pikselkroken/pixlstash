@@ -2401,6 +2401,14 @@ through
 host. The full reasoning and its costs are in that document, under "Searching:
 the CPU copies".
 
+On a CPU host the start-up build loads the engine's own CLIP and SBERT the same
+way, before the engine is published (`vault._load_search_models`, from
+`Vault.start_engine_build` only). Left to the first search, that load ran on
+the request thread behind the worker's model loads and could pass the app's
+60 s request limit. A CUDA host still loads them on the first search, because a
+load at start-up would take VRAM outside a GPU lease. An import's build and a
+library switch do not preload, so neither waits for the models.
+
 **The anomaly-region route.** `GET /pictures/{id}/anomaly_region` hands the
 tagger load and the Grad-CAM pass to an `AnomalyRegionTask`
 (`tasks/anomaly_region_task.py`) on the GPU queue at `URGENT` priority and waits
