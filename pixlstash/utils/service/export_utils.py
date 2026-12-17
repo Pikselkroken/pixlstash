@@ -383,10 +383,24 @@ class ExportUtils:
         if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
             img.seek(0)
             loop = img.info.get("loop")
+            # An APNG can open on a still shown only where animation is not
+            # played: its first frame, which has no place in the timing.
+            poster = fmt == "PNG" and bool(img.info.get("default_image"))
             frames, durations = ExportUtils._resized_frames(img, scale)
             save_kwargs.update(
-                save_all=True, append_images=frames[1:], duration=durations
+                save_all=True,
+                append_images=frames[1:],
+                duration=durations[1:] if poster else durations,
             )
+            if fmt == "PNG":
+                # Each frame is already the whole picture, so it replaces the
+                # one before: blending it over that again, as the source's
+                # own blend and disposal would, changes a translucent frame.
+                save_kwargs.update(
+                    default_image=poster,
+                    blend=PngImagePlugin.Blend.OP_SOURCE,
+                    disposal=PngImagePlugin.Disposal.OP_NONE,
+                )
             if loop is not None:
                 save_kwargs["loop"] = loop
             if fmt == "GIF" and frames[0].mode == "RGBA":
