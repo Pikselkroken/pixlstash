@@ -6579,6 +6579,57 @@ def test_a_built_in_a_release_changed_is_updated_as_a_new_version(
     assert len(workflow_versions.list_versions(hub, key)) == 2
 
 
+def test_a_release_that_only_declares_a_type_updates_the_built_in(
+    workflow_env, tmp_path, monkeypatch
+):
+    """The Z-Image Face Detailer was filed before its file declared it a
+    detailer. Wrong if that copy stays an inpaint card ("Not a face detailer"
+    on the Detail face menu), or if a start with nothing new writes a version.
+    """
+    name = "Z-Image Face Detailer (PixlStash).json"
+    path = _shipped_builtin(tmp_path, monkeypatch, name)
+    hub, owner = workflow_env.server.hub, workflow_env.owner
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    older = {k: v for k, v in declared.items() if k != "pixlstash_workflow_type"}
+    path.write_text(json.dumps(older), encoding="utf-8")
+    (key,) = comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "inpaint"
+
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    comfyui_module.list_builtin_workflows(hub)
+    assert _by_key(_cards(owner))[key]["type"] == "detailer"
+    assert [v["source"] for v in workflow_versions.list_versions(hub, key)] == [
+        workflow_versions.FROM_RELEASE,
+        "builtin",
+    ]
+
+    comfyui_module.list_builtin_workflows(hub)
+    assert len(workflow_versions.list_versions(hub, key)) == 2
+
+
+def test_no_shipped_built_in_gets_a_version_at_a_second_start(
+    workflow_env, tmp_path, monkeypatch
+):
+    """Wrong if any shipped file's own keys read as changed against the copy
+    just filed from it: that built-in would gain a version at every start."""
+    hub = workflow_env.server.hub
+    _builtin_folder(
+        tmp_path,
+        monkeypatch,
+        {
+            entry: entry
+            for entry in os.listdir(REAL_BUILTIN_DIR)
+            if entry.endswith(".json")
+        },
+    )
+    filed = comfyui_module.list_builtin_workflows(hub)
+    assert filed
+    comfyui_module.list_builtin_workflows(hub)
+    assert {key: len(workflow_versions.list_versions(hub, key)) for key in filed} == {
+        key: 1 for key in filed
+    }
+
+
 def test_a_built_in_the_owner_edited_keeps_their_graph_after_a_release(
     workflow_env, tmp_path, monkeypatch
 ):

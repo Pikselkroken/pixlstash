@@ -870,9 +870,13 @@ def _keep_builtin_thumbnail(hub, path: str, workflow_id: str) -> None:
 def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     """Store the shipped built-in at *path* over its stored copy, if untouched.
 
-    The origin row's hash is the file as last filed. A file that still hashes
-    so is the copy already stored: nothing is read beyond it. One a release
-    changed is stored as the workflow's next version (``release``), so the
+    The origin row's hash is the file as last filed. It leaves out PixlStash's
+    own keys (``workflow_bindings.canonical``), so a file that still hashes so
+    is the copy already stored only when those keys match the copy's too: a
+    release that only declares what the graph is (a face detailer's
+    ``pixlstash_workflow_type``) changes the file as much as a new node does.
+    One a release changed is stored as the workflow's next version
+    (``release``), so the
     graph it replaces stays restorable and name, defaults, pins, recipes and
     pictures stay where they are, **only when the current version is still
     the one filed**. A copy the owner saved over is theirs: it is left alone
@@ -895,7 +899,8 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     workflow_id, filed = stored
     shipped = _load_workflow_json(path)
     shipped_hash = workflow_inbox.content_hash(shipped)
-    if shipped_hash == filed:
+    same_keys = _own_keys(shipped) == _stored_own_keys(hub, workflow_id)
+    if shipped_hash == filed and same_keys:
         return None
 
     def record(conn, _version=None):
@@ -911,7 +916,7 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
     # The version first: a save between these reads fails the store's check.
     version = workflow_versions.current_version(hub, workflow_id)
     current = workflow_versions.current_content_hash(hub, workflow_id)
-    if current == shipped_hash:
+    if current == shipped_hash and same_keys:
         with hub.transaction() as conn:
             record(conn)
         return None
@@ -943,6 +948,28 @@ def refresh_builtin_workflow(hub, name: str, path: str) -> Optional[int]:
         written,
     )
     return written
+
+
+def _own_keys(document: dict) -> dict:
+    """*document*'s top-level ``pixlstash_`` keys, as a store keeps them:
+    after ``migrate_placeholders``, which may add its bindings."""
+    migrated, _changed = workflow_bindings.migrate_placeholders(document)
+    return {k: v for k, v in migrated.items() if str(k).startswith("pixlstash_")}
+
+
+def _stored_own_keys(hub, workflow_id: str) -> Optional[dict]:
+    """:func:`_own_keys` of *workflow_id*'s current document; ``None`` for no
+    document, or one that is not a JSON object.
+
+    Raises:
+        ValueError: It will not read as JSON.
+    """
+    row = hub.fetchone(
+        "SELECT document FROM workflow_document WHERE workflow_id = ?",
+        (workflow_id,),
+    )
+    document = json.loads(row[0]) if row is not None else None
+    return _own_keys(document) if isinstance(document, dict) else None
 
 
 def _rename_builtin(hub, old: str, new: str) -> None:
