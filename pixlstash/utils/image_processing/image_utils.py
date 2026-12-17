@@ -1406,9 +1406,13 @@ class ImageUtils:
         if not pixel_sha:
             pixel_sha = ImageUtils.calculate_hash_from_bytes(image_bytes)
 
+        # A video's container is known only by its name: the staged and
+        # watch-folder imports pass no ``picture_uuid``, so the source's name
+        # says it. Without one a video falls back to MP4 below.
         inferred_ext = ""
-        if picture_uuid:
-            inferred_ext = os.path.splitext(str(picture_uuid))[1].lower().lstrip(".")
+        named = picture_uuid or original_file_name
+        if named:
+            inferred_ext = os.path.splitext(str(named))[1].lower().lstrip(".")
 
         img_format = None
         width = height = None
