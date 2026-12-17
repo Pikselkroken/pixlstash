@@ -645,6 +645,40 @@ def test_a_half_size_apng_plays_as_the_original_does(tmp_path, make):
         assert all(abs(a - b) <= 2 for a, b in zip(got, want, strict=True))
 
 
+def test_a_half_size_gif_keeps_transparency_that_starts_after_an_opaque_frame(
+    tmp_path,
+):
+    """A GIF whose first frame is opaque still clears to transparent in a
+    later frame: the export keeps a transparent palette index throughout."""
+    palette = [255, 0, 0, 0, 255, 0] + [0, 0, 0] * 254
+    red = Image.new("P", (40, 20), 0)
+    red.putpalette(palette)
+    half_green = Image.new("P", (40, 20), 255)
+    half_green.putpalette(palette)
+    half_green.paste(1, (0, 0, 20, 20))
+    red.save(
+        tmp_path / "anim.gif",
+        save_all=True,
+        append_images=[half_green],
+        duration=[100, 200],
+        disposal=2,
+        transparency=255,
+        optimize=False,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, "anim.gif"))) as out:
+        seen = [
+            (
+                frame.convert("RGBA").getpixel((2, 5)),
+                frame.convert("RGBA").getpixel((17, 5)),
+            )
+            for frame in ImageSequence.Iterator(out)
+        ]
+    assert [(left[3], right[3]) for left, right in seen] == [(255, 255), (255, 0)]
+    assert seen[0][0][:3] == (255, 0, 0)
+    assert seen[1][0][:3] == (0, 255, 0)
+
+
 def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
     """Detection boxes are on the picture as shown, so the sidecars give the
     shown size and normalise the boxes by it."""

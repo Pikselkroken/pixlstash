@@ -88,6 +88,9 @@ TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
 # file (a phone's MPO JPEG, a multi-page TIFF) is written as its first frame.
 _ANIMATED_SAVE_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
 
+# The palette index an animated GIF export keeps for a transparent pixel.
+_GIF_CLEAR_INDEX = 255
+
 # The export's own query parameters, which the listing must not read as
 # filters. The export routes' pre-check excludes the same ones.
 EXPORT_OPTION_PARAMS = frozenset(
@@ -406,8 +409,16 @@ class ExportUtils:
             if fmt == "GIF" and frames[0].mode == "RGBA":
                 # Each frame is the whole picture, so clear the last one
                 # before drawing it: a pixel that turns transparent must not
-                # keep showing the frame before.
-                save_kwargs["disposal"] = 2
+                # keep showing the frame before. Clearing needs a transparent
+                # index from the first frame on, even an opaque first frame,
+                # and palette optimisation would drop it there as unused.
+                frames = [ExportUtils._gif_frame(frame) for frame in frames]
+                save_kwargs.update(
+                    append_images=frames[1:],
+                    disposal=2,
+                    transparency=_GIF_CLEAR_INDEX,
+                    optimize=False,
+                )
             img = frames[0]
         elif scale < 1.0:
             new_width = max(1, int(img.width * scale))
@@ -415,6 +426,21 @@ class ExportUtils:
             img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
+
+    @staticmethod
+    def _gif_frame(frame):
+        """An RGBA frame as a GIF palette frame with a transparent index.
+
+        GIF transparency is one bit: a pixel under half opacity becomes
+        `_GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's colours.
+        """
+        paletted = frame.convert("RGB").quantize(colors=_GIF_CLEAR_INDEX)
+        palette = paletted.getpalette() or []
+        paletted.putpalette(palette + [0] * (768 - len(palette)))
+        clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
+        paletted.paste(_GIF_CLEAR_INDEX, mask=clear)
+        paletted.info["transparency"] = _GIF_CLEAR_INDEX
+        return paletted
 
     @staticmethod
     def _resized_frames(img, scale):
