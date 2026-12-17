@@ -219,8 +219,8 @@ const open = computed(() => props.modelValue);
           <td>Toggle zoom</td>
         </tr>
         <tr>
-          <td><kbd>I</kbd></td>
-          <td>Toggle info panel</td>
+          <td><kbd>S</kbd></td>
+          <td>Toggle info panel (in full screen, also I)</td>
         </tr>
         <tr>
           <td><KeyCap :k="stackModKey" /> + Wheel</td>

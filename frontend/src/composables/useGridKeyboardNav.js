@@ -13,7 +13,7 @@ import { useSidebarStore } from "../stores/useSidebarStore";
 import { FAVOURITE_KEY } from "../stores/useFavouritesStore";
 import { useTagClipboardStore } from "../stores/useTagClipboardStore";
 import { bareDigit } from "../utils/shortcutKeys";
-import { hasNativeCopyContext } from "../utils/dom.js";
+import { focusedControlOwnsKey, hasNativeCopyContext } from "../utils/dom.js";
 import { canCopyFiles, copyPicturesAsFiles } from "../utils/copyAsFiles.js";
 
 /**
@@ -324,6 +324,10 @@ export function useGridKeyboardNav(
     // overlay's: the grid listens on the window, and a menu has no scrim.
     if (modalDialogOpen()) return;
     if (target?.closest?.(".v-overlay__content")) return;
+    // Enter and Space press a focused toolbar button or sidebar row. A tile is
+    // a `row`, not a control, so they stay the grid's with focus on a tile or
+    // on the page. Delete yields only to a widget that already took it.
+    if (focusedControlOwnsKey(event)) return;
     if (event.key === "Escape") {
       if (overlayOwnsEscape()) return;
       const target = escapeTarget();

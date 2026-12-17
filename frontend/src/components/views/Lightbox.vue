@@ -1560,6 +1560,7 @@ import {
   toggleScore,
 } from "../../utils/utils.js";
 import {
+  focusedControlOwnsKey,
   hasNativeCopyContext,
   isEditableElement,
   isTypingTarget,
@@ -3679,6 +3680,9 @@ function handleKeydown(e) {
   ) {
     return;
   }
+  // `?` is the app's: the keyboard help opens over the lightbox too, and the
+  // shortcuts button above it says so. The lightbox has no `?` of its own.
+  if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) return;
   // Prevent other window keydown listeners (e.g. ImageGrid) from seeing this
   // event while the lightbox is open. Lightbox mounts before ImageGrid so
   // its handler runs first; without this, ImageGrid would process the same
@@ -3903,14 +3907,16 @@ function handleKeydown(e) {
     }
   }
 
-  // Space is a focused button's own key. Without this the chrome toggle below
-  // took it, so no button in the pane (a Tasks row's Stop, the Edit tab's Run)
-  // could be pressed with it. Only a keyboard-focused one: a button just
-  // clicked keeps focus without `:focus-visible`, and Space then still hides
-  // the chrome as it always has.
+  // Space is a focused control's own key, in the pane (a Tasks row's Stop, the
+  // Edit tab's Run) and in the top bar (zoom, full screen) alike. Without this
+  // the chrome toggle below took it, so none of them could be pressed with it.
+  // No `:focus-visible` test: Chromium makes a just-clicked button match it
+  // from the first keydown on, so it never told mouse focus apart. Space with
+  // focus on the picture or the page still hides the chrome.
   if (
     (e.key === " " || e.key === "Spacebar") &&
-    e.target?.closest?.(".lightbox-sidebar button:focus-visible")
+    focusedControlOwnsKey(e) &&
+    e.target.closest(".lightbox")
   ) {
     return;
   }

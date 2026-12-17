@@ -287,6 +287,44 @@ describe("boxes are drawn while asked about or switched on", () => {
     );
   });
 
+  // The top bar's buttons too: Space on the focused zoom or full-screen button
+  // presses it, and only Space with focus on the picture hides the chrome.
+  it("leaves Space on a focused top-bar button to the button", async () => {
+    const wrapper = await openMeasured();
+    for (const selector of [".zoom-btn", ".lightbox-fullscreen-btn"]) {
+      const button = wrapper.find(`.lightbox-topbar ${selector}`).element;
+      button.focus({ focusVisible: true });
+      const event = press(" ", { target: button });
+      await flush();
+      expect(event.defaultPrevented, selector).toBe(false);
+      expect(wrapper.find(".lightbox-shell").classes()).not.toContain(
+        "chrome-hidden",
+      );
+    }
+    // With focus back on the page, Space still hides the chrome.
+    document.activeElement?.blur();
+    press(" ");
+    await flush();
+    expect(wrapper.find(".lightbox-shell").classes()).toContain("chrome-hidden");
+  });
+
+  // The lightbox stops every key from reaching the page's other listeners,
+  // but `?` is the app's: the shortcuts help opens over the lightbox too.
+  it("lets ? through to the app's help shortcut, and nothing else", async () => {
+    await openMeasured();
+    const later = vi.fn();
+    window.addEventListener("keydown", later);
+    try {
+      press("?", { shiftKey: true });
+      expect(later).toHaveBeenCalledTimes(1);
+      press("ArrowRight");
+      press("?", { ctrlKey: true });
+      expect(later).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", later);
+    }
+  });
+
   it("lets a face's box go when the inspector shuts under the pointer", async () => {
     const wrapper = await openMeasured();
     await wrapper.find(".rail-face").trigger("mouseenter");

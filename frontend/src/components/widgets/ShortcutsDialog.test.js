@@ -90,3 +90,22 @@ describe("ShortcutsDialog: the shelf's cut and paste (#2204)", () => {
     ]);
   });
 });
+
+// The lightbox shows and hides its info panel on S everywhere; I does it only
+// in full screen.
+describe("ShortcutsDialog: the lightbox info panel", () => {
+  it("names S, and I only for full screen", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const wrapper = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [createPinia()], stubs: { AppDialog: AppDialogStub } },
+    });
+    const row = wrapper
+      .findAll("tr")
+      .find((r) => r.text().includes("info panel"));
+    expect(keyNames(row)).toEqual(["S"]);
+    expect(row.findAll("td")[1].text()).toBe(
+      "Toggle info panel (in full screen, also I)",
+    );
+  });
+});
