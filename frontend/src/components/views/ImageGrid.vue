@@ -1375,7 +1375,6 @@ import {
 } from "../../composables/useBottomAnchor";
 import { FLOATING_BOTTOM_GAP_PX } from "../../utils/floatingBottom";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
-import { SKIN_DETAIL } from "../../utils/skinDetail";
 import { markEnd, markStart } from "../../utils/perfMarks";
 import { useScopedNotice } from "../../composables/useScopedNotice";
 import { buildPurgeBadge } from "../../utils/retention.js";
@@ -2028,10 +2027,7 @@ async function fetchAvailablePlugins() {
   try {
     const body = await listPicturePlugins();
     const plugins = Array.isArray(body?.plugins) ? body.plugins : [];
-    // Skin detail is hidden while it is not ready (SKIN_DETAIL).
-    availablePlugins.value = plugins.filter(
-      (plugin) => plugin && plugin.name && (SKIN_DETAIL || plugin.name !== "skin_detail"),
-    );
+    availablePlugins.value = plugins.filter((plugin) => plugin && plugin.name);
   } catch (err) {
     console.warn("Failed to load image plugins:", err);
     availablePlugins.value = [];
