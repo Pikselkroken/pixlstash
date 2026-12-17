@@ -1216,9 +1216,10 @@
   pointer-events: none;
 }
 
-/* Hover-only, except a favourite's strip, which stays drawn at rest. The
-   opacity lives on the children, not the container, so one column can hold
-   both kinds. */
+/* Hover-only, except a favourite's strip, which stays drawn at rest, and a
+   strip holding keyboard focus: its stars and heart are tab stops, and a tab
+   stop is never invisible. The opacity lives on the children, not the
+   container, so one column can hold both kinds. */
 .thumbnail-top-right-badges > * {
   opacity: 0;
   transition: opacity var(--dur-1) var(--ease-standard);
@@ -1226,6 +1227,7 @@
 }
 
 .image-card:hover .thumbnail-top-right-badges > *,
+.thumbnail-top-right-badges > .star-overlay:has(:focus-visible),
 .thumbnail-top-right-badges > .star-overlay--fav-on {
   opacity: 1;
   pointer-events: auto;
@@ -1268,6 +1270,9 @@
 .image-card:hover
   .thumbnail-top-right-badges
   > .star-overlay--fav-on
+  :deep(.star-overlay__stars),
+.thumbnail-top-right-badges
+  > .star-overlay--fav-on:has(:focus-visible)
   :deep(.star-overlay__stars) {
   max-width: calc(var(--star-size, 22px) * 5 + var(--space-5));
   opacity: 1;

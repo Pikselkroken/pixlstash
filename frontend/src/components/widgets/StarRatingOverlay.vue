@@ -9,8 +9,20 @@
   >
     <template v-if="numberMode">
       <!-- A wrapper per star, so the tip takes the parent form and is built on
-           first hover: this renders on every grid tile. -->
-      <span class="star-slot">
+           first hover: this renders on every grid tile. Where the host
+           takes a rating, the wrapper is the button, so Tab reaches it and
+           Enter and Space press it; the glyph is decoration. A display-only
+           strip draws a plain wrapper and is no tab stop. -->
+      <component
+        :is="rates ? 'button' : 'span'"
+        class="star-slot"
+        v-bind="
+          rateControl(
+            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate',
+            cycleRating,
+          )
+        "
+      >
         <Tooltip
           :text="
             dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
@@ -26,13 +38,9 @@
               ? 'rgba(var(--v-theme-accent))'
               : 'rgba(var(--v-theme-on-background), 0.4)'
           "
-          :aria-label="
-            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
-          "
-          style="cursor: pointer; vertical-align: middle; display: flex"
-          @click.stop="cycleRating()"
+          style="vertical-align: middle; display: flex"
         />
-      </span>
+      </component>
       <span
         class="star-number-label"
         :style="{ opacity: dScore > 0 ? 1 : 0 }"
@@ -44,7 +52,13 @@
     <span v-else class="star-overlay__stars">
       <template v-if="stars">
       <span class="star-overlay__full">
-        <span v-for="n in max" :key="n" class="star-slot">
+        <component
+          :is="rates ? 'button' : 'span'"
+          v-for="n in max"
+          :key="n"
+          class="star-slot"
+          v-bind="rateControl(`Set rating ${n} (${n})`, () => handleClick(n))"
+        >
           <Tooltip
             :text="`Set rating ${n} (${n})`"
             activator="parent"
@@ -58,20 +72,23 @@
                 ? 'rgba(var(--v-theme-accent))'
                 : 'rgba(var(--v-theme-on-background), 0.6)'
             "
-            :aria-label="`Set rating ${n} (${n})`"
-            style="cursor: pointer"
-            @click.stop="handleClick(n)"
           />
-        </span>
+        </component>
       </span>
       <!-- The short form, "3★", for a host too narrow for the row: it shows
            only inside a `score-strip` size container (the grid tile's corner)
            below the width the row needs. Unrated is the bare uncoloured star.
            A click steps the rating, as number mode does. -->
-      <span
+      <component
+        :is="rates ? 'button' : 'span'"
         v-if="shortens"
         class="star-overlay__short star-slot"
-        @click.stop="cycleRating()"
+        v-bind="
+          rateControl(
+            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate',
+            cycleRating,
+          )
+        "
       >
         <Tooltip
           :text="
@@ -91,12 +108,8 @@
               ? 'rgba(var(--v-theme-accent))'
               : 'rgba(var(--v-theme-on-background), 0.6)'
           "
-          :aria-label="
-            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
-          "
-          style="cursor: pointer"
         />
-      </span>
+      </component>
       <span
         v-if="favouritable"
         class="star-overlay__rule"
@@ -105,8 +118,20 @@
       </template>
     </span>
     <!-- The favourite heart ends the strip. Red is the ON state only; off is
-         the light ink outline the stars use. -->
-    <span v-if="favouritable && !numberMode" class="star-slot">
+         the light ink outline the stars use. Every host that makes the strip
+         favouritable takes the toggle, so the heart is always a button. Both
+         keys stop here: the grid's window handler opens or selects on Enter
+         and Space and cancels the key, which would cancel this press too. -->
+    <button
+      v-if="favouritable && !numberMode"
+      type="button"
+      class="star-slot star-overlay__heart-button"
+      :aria-label="favourite ? 'Unfavourite' : 'Favourite'"
+      :aria-pressed="favourite ? 'true' : 'false'"
+      @click.stop="emit('toggle-favourite')"
+      @keydown.enter.stop
+      @keydown.space.stop
+    >
       <Tooltip
         :text="favourite ? 'Unfavourite' : 'Favourite'"
         shortcut="H"
@@ -118,18 +143,13 @@
         :size="iconSize"
         class="star-overlay__heart"
         :class="{ 'star-overlay__heart--on': favourite }"
-        role="button"
-        :aria-label="favourite ? 'Unfavourite' : 'Favourite'"
-        :aria-pressed="favourite ? 'true' : 'false'"
-        style="cursor: pointer"
-        @click.stop="emit('toggle-favourite')"
       />
-    </span>
+    </button>
   </div>
 </template>
 
 <script setup>
-import { computed } from "vue";
+import { computed, getCurrentInstance } from "vue";
 import Tooltip from "./Tooltip.vue";
 
 // Paths, not font glyphs: a font glyph's baseline snaps to the device pixel
@@ -162,6 +182,32 @@ const emit = defineEmits(["set-score", "toggle-favourite"]);
 
 const dScore = computed(() => Math.max(0, props.score || 0));
 
+// A host that listens for a rating gets star buttons. The display-only hosts
+// (the dedup row's hover strip, the person editor's reference pictures) listen
+// for nothing, and a star there that took focus but did nothing would be a
+// tab stop with no action.
+const rates = Boolean(getCurrentInstance()?.vnode.props?.onSetScore);
+
+/** The button half of a star slot: its label, its press, and the key stop. */
+function rateControl(label, press) {
+  if (!rates) return {};
+  return {
+    type: "button",
+    "aria-label": label,
+    onClick: (event) => {
+      event.stopPropagation();
+      press();
+    },
+    onKeydown: keepKeyFromGrid,
+  };
+}
+
+// The grid's window handler opens the lightbox on Enter and selects on Space,
+// and cancels the key, which would cancel the button's own press.
+function keepKeyFromGrid(event) {
+  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+}
+
 function handleClick(n) {
   emit("set-score", n);
 }
@@ -182,10 +228,19 @@ function cycleRating() {
 }
 
 /* Shrink-wraps its star. A real box, not `display: contents`: the tip anchors
-   to this element's rect, and a contents box has none. */
+   to this element's rect, and a contents box has none. A button with nothing
+   of its own to draw: the global reset clears its fill and border, this its
+   padding and type, and the app-wide `:focus-visible` rule (style.css) gives
+   it the focus ring. */
 .star-slot {
   display: inline-flex;
   align-items: center;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  border-radius: var(--radius-sm);
 }
 
 .star-overlay--compact {

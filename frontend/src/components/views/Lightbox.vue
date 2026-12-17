@@ -6,7 +6,9 @@
   <Teleport :to="lightboxHost" :disabled="!lightboxHost">
   <div
     v-if="open"
+    ref="lightboxRootRef"
     class="lightbox"
+    @keydown.tab="keepTabInside"
     @pointerdown.capture="noteRootPointerDown"
     @mousedown.capture="notePressOrigin"
     @mousedown="preventMiddleAutoscroll"
@@ -4972,6 +4974,80 @@ const lightboxCanvasRef = ref(null);
 const mediaInnerRef = ref(null);
 const videoMeta = ref({ duration: null });
 const videoError = ref(null); // set to MediaError when browser can't play the video
+
+// The lightbox covers the grid, so the keyboard must not stay behind it:
+// opening moves focus to the stage, the lightbox's focus home, and Tab and
+// Shift+Tab wrap inside it while it is open. On the host as well as `open`,
+// because the teleport into the host moves the element and drops its focus.
+// Focus already inside (a field the open was asked from) stays put.
+const lightboxRootRef = ref(null);
+watch(
+  [open, lightboxHost],
+  ([isOpen]) => {
+    if (!isOpen) {
+      document.removeEventListener("focusin", keepFocusOffCoveredGrid);
+      return;
+    }
+    document.addEventListener("focusin", keepFocusOffCoveredGrid);
+    if (lightboxRootRef.value?.contains(document.activeElement)) return;
+    lightboxCanvasRef.value?.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
+onUnmounted(() => {
+  document.removeEventListener("focusin", keepFocusOffCoveredGrid);
+});
+
+/**
+ * The title bar and the sidebar stay in view beside the lightbox, and Tab
+ * from them walks on in page order into the grid under it. Focus that lands
+ * in the covered part of the frame (the host's parent) goes to the stage.
+ * The grid is not made `inert` instead: its status region must still speak.
+ */
+function keepFocusOffCoveredGrid(event) {
+  const covered = lightboxHost.value?.parentElement;
+  const root = lightboxRootRef.value;
+  const target = event.target;
+  if (!covered || !root || !(target instanceof Element)) return;
+  if (!covered.contains(target) || root.contains(target)) return;
+  lightboxCanvasRef.value?.focus({ preventScroll: true });
+}
+
+const TAB_STOPS =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** The tab stops inside the lightbox, in document order. */
+function lightboxTabStops(root) {
+  return [...root.querySelectorAll(TAB_STOPS)].filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.closest("[inert]") &&
+      (el.checkVisibility?.({ visibilityProperty: true }) ?? true),
+  );
+}
+
+/**
+ * Wrap Tab at the lightbox's edges: past the last stop to the first, before
+ * the first to the last. Inside, the browser's own order runs. Menus the
+ * lightbox teleports out are not inside it, so their keys never come here.
+ */
+function keepTabInside(event) {
+  const root = lightboxRootRef.value;
+  if (!root) return;
+  const stops = lightboxTabStops(root);
+  const at = stops.indexOf(document.activeElement);
+  const atEdge = event.shiftKey ? at <= 0 : at === stops.length - 1 || at < 0;
+  if (!atEdge) return;
+  event.preventDefault();
+  const ordered = event.shiftKey ? [...stops].reverse() : stops;
+  // A stop the browser refuses (hidden in a way the check above misses) is
+  // skipped: ask whether focus landed, as GridActionPill's focusFirstIn does.
+  for (const candidate of ordered) {
+    candidate.focus();
+    if (document.activeElement === candidate) return;
+  }
+  lightboxCanvasRef.value?.focus({ preventScroll: true });
+}
 
 // On a video the filmstrip's band shows the clip's frames instead (#2147),
 // one switch away from the set's pictures. The choice holds while the
