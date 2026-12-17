@@ -35,6 +35,7 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services import skin_detail_service as S
 from pixlstash.services import studio_db
 from pixlstash.services.edit_selection import Selection
+from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
@@ -1049,6 +1050,7 @@ def create_router(server) -> APIRouter:
         def write(session: Session):
             if session.get(Picture, picture_id) is None:
                 raise _not_found("Picture not found")
+            enforce_pictures_not_locked(session, [picture_id], "save body freckles")
             _require_character(session, character_id)
             layer = _own_layer(session, character_id, body.layer_id)
             if layer.kind != "freckles":
@@ -1084,6 +1086,7 @@ def create_router(server) -> APIRouter:
             row = session.get(SkinDetailPaint, (picture_id, character_id))
             if row is None:
                 raise _not_found("This person has no body freckles on this picture")
+            enforce_pictures_not_locked(session, [picture_id], "delete body freckles")
             session.delete(row)
             session.commit()
 

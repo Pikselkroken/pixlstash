@@ -1452,6 +1452,35 @@ def test_body_freckles_are_kept_per_picture_and_person(env, body):
     assert env.client.delete(_paint_url(env.picture, env.Alder)).status_code == 404
 
 
+def test_body_freckles_on_a_picture_in_a_locked_set_are_refused(env, body):
+    set_id = env.client.post(
+        f"{API_PREFIX}/picture_sets", json={"name": "Locked body"}
+    ).json()["picture_set"]["id"]
+
+    def hold_picture(session):
+        session.add(PictureSetMember(set_id=set_id, picture_id=env.picture))
+        session.commit()
+
+    env.server.vault.db.run_task(hold_picture)
+    paint = {"layer_id": body.layer_id, "selection": _selection()}
+    url = _paint_url(env.picture, env.Alder)
+    lock = f"{API_PREFIX}/picture_sets/{set_id}"
+    try:
+        assert env.client.put(url, json=paint).status_code == 200
+        assert env.client.patch(lock, json={"locked": True}).status_code == 200
+        r = env.client.put(url, json=paint)
+        assert r.status_code == 423, r.text
+        assert r.json()["detail"]["code"] == "pictures_locked"
+        r = env.client.delete(url)
+        assert r.status_code == 423, r.text
+        assert env.client.patch(lock, json={"locked": False}).status_code == 200
+        assert env.client.delete(url).status_code == 204
+    finally:
+        env.client.patch(lock, json={"locked": False})
+        env.client.delete(url)
+        env.client.delete(lock)
+
+
 def test_a_preview_fills_the_marked_area_with_body_freckles(env, body):
     def preview(people):
         r = env.client.post(
