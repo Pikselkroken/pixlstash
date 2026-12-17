@@ -106,6 +106,18 @@ function unreadable(name, size = 1) {
   return file;
 }
 
+/**
+ * A dropped file whose read never answers, as on a network drive that went
+ * away. A browser read cannot be aborted.
+ */
+function stalled(name) {
+  const file = new File(["x"], name);
+  const hang = () => new Promise(() => {});
+  file.arrayBuffer = hang;
+  file.slice = () => ({ arrayBuffer: hang });
+  return file;
+}
+
 function status(stage, extra = {}) {
   return {
     stage,
@@ -354,6 +366,40 @@ describe("ImageImporter staging", () => {
 
     expect(api.stageFiles).not.toHaveBeenCalled();
     expect(api.commitStaging).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends as cancelled when Cancel came while a file's read hung", async () => {
+    stagedWhole();
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([new File(["a"], "a.png"), stalled("away.png")]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const tasks = useTasksStore();
+    tasks.abortImportRun(Object.keys(tasks.importRuns)[0]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.stageFiles).not.toHaveBeenCalled();
+    expect(api.cancelStaging).toHaveBeenCalledWith(
+      expect.objectContaining({ stagingId: "s1" }),
+    );
+    expect(wrapper.emitted("import-cancelled")).toHaveLength(1);
+  });
+
+  it("sends the rest of a batch without a file whose read never answers, and names it", async () => {
+    stagedWhole();
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([new File(["a"], "a.png"), stalled("away.png")]);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(api.stageFiles).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(api.stageFiles).toHaveBeenCalledTimes(1);
+    const sent = api.stageFiles.mock.calls[0][0];
+    expect(sent.files.map((f) => f.name)).toEqual(["a.png"]);
+    const run = useImportArrivalsStore().runs[0];
+    expect(run.tiles.find((t) => t.name === "away.png").state).toBe("failed");
+    expect(run.counts.failed).toBe(1);
   });
 
   it("waits out a server import that runs past ten minutes", async () => {
