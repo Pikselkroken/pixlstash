@@ -5438,6 +5438,14 @@ const searchStatus = computed(() => {
     const n = suggested.length;
     return { count: n, label: n === 1 ? "match" : "matches" };
   }
+  const query = (searchStore.searchQuery || "").trim();
+  const forQuery = query ? ` for "${query}"` : "";
+  // A failed fetch left nothing to count, so "No matches" or "0 similar faces"
+  // would describe results nobody has seen. The empty-state card gives the
+  // reason and the retry; the pill only says the search did not run.
+  if (total === 0 && imagesError.value) {
+    return { count: null, label: `Couldn't search${forQuery}` };
+  }
   if (faceLikenessSearchFaceId.value) {
     return { count: total, label: "similar faces" };
   }
@@ -5451,11 +5459,9 @@ const searchStatus = computed(() => {
     return { count: total, label: "matches for this picture" };
   }
 
-  const query = (searchStore.searchQuery || "").trim();
   const scope = selectionStore.isAllPicturesActive
     ? ""
     : ` in ${props.activeCategoryLabel}`;
-  const forQuery = query ? ` for "${query}"` : "";
   const noun = searchStore.textMatchesOnly ? "matches in text" : "matches";
   if (total === 0) {
     return { count: null, label: `No ${noun}${forQuery}${scope}` };
