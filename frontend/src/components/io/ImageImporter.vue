@@ -256,6 +256,33 @@ function logImportTrace(message, details = null) {
   console.info(`[IMPORT TRACE] ${message}`);
 }
 
+/**
+ * The positions in `batch` of the files the browser can no longer read: held
+ * open by another program, moved or deleted since the drop, or at a Windows
+ * path past 260 characters. One such file fails its whole upload request
+ * without naming itself, so each file is read before its batch goes up. A
+ * file Chromium reports as empty is read whole: a path it cannot reach comes
+ * through as zero bytes, and only a whole read touches the disk.
+ */
+async function unreadablePositions(batch) {
+  const positions = await Promise.all(
+    batch.map(async (file, position) => {
+      try {
+        await (file.size ? file.slice(0, 1) : file).arrayBuffer();
+        return null;
+      } catch (error) {
+        console.warn(
+          "[IMPORT] Could not read a dropped file",
+          file.name,
+          error,
+        );
+        return position;
+      }
+    }),
+  );
+  return new Set(positions.filter((position) => position !== null));
+}
+
 async function startImport(files, options = {}) {
   if (!files || !files.length) return;
   if (importActive.value) {
@@ -387,8 +414,29 @@ async function startImport(files, options = {}) {
         return;
       }
 
-      const batch = files.slice(i, i + BATCH_SIZE);
-      const batchKeys = fileKeys.slice(i, i + BATCH_SIZE);
+      let batch = files.slice(i, i + BATCH_SIZE);
+      let batchKeys = fileKeys.slice(i, i + BATCH_SIZE);
+      // A file the browser cannot read is set aside by name, so it costs only
+      // itself rather than the whole import.
+      const unreadable = await unreadablePositions(batch);
+      if (unreadable.size) {
+        const lostBytes = batch.reduce(
+          (sum, f, n) => (unreadable.has(n) ? sum + (f.size || 0) : sum),
+          0,
+        );
+        arrivals.markUnreadable(
+          importRunId,
+          batchKeys.filter((_, n) => unreadable.has(n)),
+          lostBytes,
+        );
+        uploadBytesTotal.value = Math.max(
+          0,
+          uploadBytesTotal.value - lostBytes,
+        );
+        batch = batch.filter((_, n) => !unreadable.has(n));
+        batchKeys = batchKeys.filter((_, n) => !unreadable.has(n));
+      }
+      if (!batch.length) continue;
       // Where each file sat in the drop, so a caption tags only the picture in
       // its own folder.
       const batchRelpaths = batch.map(importRelativePath);

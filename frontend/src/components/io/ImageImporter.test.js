@@ -83,6 +83,29 @@ function unanswered() {
   return err;
 }
 
+/**
+ * A dropped file the browser can no longer read, as Chromium refuses one that
+ * another program holds open. A zero-size one is a Windows path past 260
+ * characters: Chromium reports it as empty, so only a whole read reaches the
+ * disk and fails, and a slice of it reads as nothing.
+ */
+function unreadable(name, size = 1) {
+  const file = new File([new Uint8Array(size)], name);
+  const refuse = () =>
+    Promise.reject(
+      new DOMException(
+        "The requested file could not be read",
+        size ? "NotReadableError" : "NotFoundError",
+      ),
+    );
+  file.arrayBuffer = refuse;
+  file.slice = () =>
+    size
+      ? { arrayBuffer: refuse }
+      : { arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) };
+  return file;
+}
+
 function status(stage, extra = {}) {
   return {
     stage,
@@ -279,6 +302,45 @@ describe("ImageImporter staging", () => {
     expect(api.openStagingSession).toHaveBeenCalledWith(
       expect.objectContaining({ totalFiles: 3 }),
     );
+  });
+
+  it.each([
+    ["held open by another program", 1],
+    ["at a Windows path past 260 characters", 0],
+  ])(
+    "sends the rest of a batch without a file %s, and names it",
+    async (_why, size) => {
+      stagedWhole();
+      wrapper = mount(ImageImporter);
+      wrapper.vm.startImport([
+        new File(["a"], "a.png"),
+        unreadable("locked.png", size),
+        new File(["b"], "b.png"),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(api.stageFiles).toHaveBeenCalledTimes(1);
+      const sent = api.stageFiles.mock.calls[0][0];
+      expect(sent.files.map((f) => f.name)).toEqual(["a.png", "b.png"]);
+      const run = useImportArrivalsStore().runs[0];
+      const byKey = Object.fromEntries(run.tiles.map((t) => [t.key, t.name]));
+      expect(sent.keys.map((key) => byKey[key])).toEqual(["a.png", "b.png"]);
+      expect(run.tiles.find((t) => t.name === "locked.png").state).toBe(
+        "failed",
+      );
+      expect(run.counts.failed).toBe(1);
+      expect(wrapper.emitted("import-error")).toBeUndefined();
+    },
+  );
+
+  it("sends nothing for a batch of files it could not read", async () => {
+    stagedWhole();
+    wrapper = mount(ImageImporter);
+    wrapper.vm.startImport([unreadable("locked.png")]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(api.stageFiles).not.toHaveBeenCalled();
+    expect(api.commitStaging).toHaveBeenCalledTimes(1);
   });
 
   it("waits out a server import that runs past ten minutes", async () => {

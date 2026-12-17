@@ -101,6 +101,26 @@ describe("useImportArrivalsStore (#2512)", () => {
     expect(run.counts.unsupported).toBe(1);
   });
 
+  it("turns a file the browser could not read into a could-not-be-read tile", () => {
+    const store = useImportArrivalsStore();
+    const files = [
+      file("ok.png", 10),
+      file("locked.png", 30),
+      file("a.txt", 5),
+    ];
+    const keys = store.begin("r1", files, { bytesTotal: 45 });
+    // The caption has no tile: only its bytes leave the upload.
+    store.markUnreadable("r1", [keys[1], keys[2]], 35);
+    const run = store.runs[0];
+    expect(run.tiles.map((t) => [t.name, t.state])).toEqual([
+      ["ok.png", "uploading"],
+      ["locked.png", "failed"],
+    ]);
+    expect(run.total).toBe(1);
+    expect(run.counts.failed).toBe(1);
+    expect(run.bytesTotal).toBe(10);
+  });
+
   it("keeps a running import on navigation and lets a receipt go", () => {
     const store = useImportArrivalsStore();
     store.begin("running", [file("a.png")]);

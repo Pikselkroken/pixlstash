@@ -16,7 +16,8 @@
 //   scrapheaped matched a picture in the Scrapheap, which the import restores
 //               (`pictureId` names it)
 //   unsupported refused by name before upload, or by the server's staging
-//   failed      the server could not read or ingest it
+//   failed      the browser or the server could not read it, or the server
+//               could not ingest it
 //
 // A run cancelled while it is being checked (`stopping`) keeps what the server
 // already brought in; the files it never reached leave the group at landing.
@@ -174,6 +175,24 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
     });
   }
 
+  /**
+   * The browser could not read these files, so they are not sent: locked by
+   * another program, gone since the drop, or out of its reach. `bytes` is
+   * their share of the upload, which no longer counts toward it.
+   */
+  function markUnreadable(runId, keys, bytes = 0) {
+    const run = runById(runId);
+    if (!run) return;
+    run.bytesTotal = Math.max(0, run.bytesTotal - bytes);
+    for (const key of keys) {
+      const tile = run.tiles.find((t) => t.key === key);
+      if (!tile || tile.state !== "uploading") continue;
+      tile.state = "failed";
+      run.counts.failed += 1;
+      run.total = Math.max(0, run.total - 1);
+    }
+  }
+
   /** Every byte is staged and handed off: what is left is being checked. */
   function markChecking(runId) {
     const run = runById(runId);
@@ -296,6 +315,7 @@ export const useImportArrivalsStore = defineStore("importArrivals", () => {
     begin,
     setBytesSent,
     markSkipped,
+    markUnreadable,
     markChecking,
     markStopping,
     setProgress,
