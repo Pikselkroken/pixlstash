@@ -54,6 +54,9 @@ const GAMIFY_PREF_KEY = "pixlstash:reviewGamify";
 // only ever said the opposite, at least this many times) is held for confirm.
 const CONFLICT_MIN_OPPOSITE = 2;
 
+// Coalesces a burst of `picture_imported` events (one per file) into one read.
+const SESSIONS_REFRESH_DEBOUNCE_MS = 1500;
+
 // Variable-ratio sticker schedule: after an award, the next one lands a uniform
 // random 40–100 decisions later (mean 70). Originally 2–5 (mean 3.5), which
 // rained stickers during any real review session - scaled 20× down.
@@ -257,6 +260,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
   // in the meantime). Always false for a scoped (live-computed) response.
   const healthStale = ref(false);
   let healthPollTimer = null;
+  let sessionsRefreshTimer = null;
   // Board scope (project/set/character). When any dimension is set the rows
   // are computed live server-side for that scope instead of read from the
   // vault-wide cache; the same scope prefills the New-review dialog.
@@ -426,6 +430,18 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     } finally {
       if (requestEpoch === sessionEpoch) sessionsLoading.value = false;
     }
+  }
+
+  // An import moves the scan's staleness (`stale` on each open review, which
+  // the session view reads off this list) and there is no review event, so the
+  // socket calls this on each `picture_imported`. One read per burst of
+  // imports, and none while the overlay is shut: opening it runs load().
+  function refreshSoon() {
+    if (sessionsRefreshTimer) clearTimeout(sessionsRefreshTimer);
+    sessionsRefreshTimer = setTimeout(() => {
+      sessionsRefreshTimer = null;
+      if (overlayOpen.value) fetchSessions();
+    }, SESSIONS_REFRESH_DEBOUNCE_MS);
   }
 
   async function fetchArchived() {
@@ -771,6 +787,10 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
   }
 
   function reset() {
+    if (sessionsRefreshTimer) {
+      clearTimeout(sessionsRefreshTimer);
+      sessionsRefreshTimer = null;
+    }
     if (healthPollTimer) {
       clearTimeout(healthPollTimer);
       healthPollTimer = null;
@@ -1352,6 +1372,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     receiptFor,
     isAnomalyTag,
     fetchSessions,
+    refreshSoon,
     fetchArchived,
     fetchDetail,
     fetchQueue,

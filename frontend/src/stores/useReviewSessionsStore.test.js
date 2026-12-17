@@ -947,3 +947,53 @@ describe("receiptFor / decidedCountFor stay live after decisions", () => {
     expect(store.receiptFor(1).removed).toBe(5);
   });
 });
+
+// --- The open list follows imports ------------------------------------------------
+
+describe("refreshSoon re-reads the open reviews after an import", () => {
+  function serveOpenList(rows) {
+    apiClient.get.mockImplementation((url, config) =>
+      Promise.resolve({
+        data: url === "/reviews" && config?.params?.status === "OPEN" ? rows : [],
+      }),
+    );
+  }
+  const openListReads = () =>
+    apiClient.get.mock.calls.filter(
+      ([url, config]) => url === "/reviews" && config?.params?.status === "OPEN",
+    ).length;
+
+  it("shows the review on screen as stale once a burst of imports settles", async () => {
+    vi.useFakeTimers();
+    const store = useReviewSessionsStore();
+    store.overlayOpen = true;
+    serveOpenList([{ id: 1, tag: "cat", stale: false }]);
+    await store.fetchSessions();
+    store.openSession(1);
+    expect(store.activeSession.stale).toBe(false);
+    const before = openListReads();
+
+    serveOpenList([{ id: 1, tag: "cat", stale: true }]);
+    store.refreshSoon();
+    store.refreshSoon();
+    store.refreshSoon();
+    await vi.advanceTimersByTimeAsync(1500);
+
+    expect(openListReads()).toBe(before + 1);
+    expect(store.activeSession.stale).toBe(true);
+  });
+
+  it("reads nothing once the overlay has closed", async () => {
+    vi.useFakeTimers();
+    const store = useReviewSessionsStore();
+    store.overlayOpen = true;
+    serveOpenList([]);
+    store.refreshSoon();
+    store.overlayOpen = false;
+    store.reset();
+    await vi.advanceTimersByTimeAsync(1500);
+    store.refreshSoon();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(openListReads()).toBe(0);
+  });
+});
