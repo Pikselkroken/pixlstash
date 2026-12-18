@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from PIL import Image
 
 from pixlstash.studio_figures import figures as F
 
@@ -359,3 +360,27 @@ def test_an_uncut_picture_s_coat_wins_over_a_cut_one():
     assert F._stronger_coat(whole, 0.5, False) and not F._stronger_coat(
         whole, 0.3, False
     )
+
+
+def test_a_reference_stored_on_its_side_is_read_upright(monkeypatch, tmp_path: Path):
+    """A camera's portrait, or one turned with Rotate, keeps its pixels on their
+    side and an EXIF tag that turns them: 200 x 100 stored, 100 x 200 shown."""
+    path = tmp_path / "turned.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: turn 90 degrees clockwise to show
+    Image.new("RGB", (200, 100)).save(path, exif=exif.tobytes())
+    seen = {}
+
+    def pose(img, bboxes):
+        seen["pose"] = (img.shape[:2], bboxes)
+        return np.zeros((1, 17, 2)), np.zeros((1, 17))
+
+    def parse(im):
+        seen["parse"] = im.size
+        return np.zeros(im.size[::-1], int)
+
+    monkeypatch.setattr(F, "_pose_model", lambda: pose)
+    monkeypatch.setattr(F, "_parse_clothes", parse)
+    F._read_reference({"a": path}, {"a": F._skeleton(path)})
+    assert seen["pose"] == ((200, 100), [[0, 0, 100, 200]])
+    assert seen["parse"] == (100, 200)
