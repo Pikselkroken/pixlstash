@@ -1895,6 +1895,16 @@ carried in the 4-tuples `_load_input_images` returns and threaded into the save.
 | BMP, TIFF | nothing | — |
 | video source, or bytes a plugin already encoded | nothing — returned untouched | early return |
 
+**A transparent output is saved as an RGBA PNG, whatever the source's format.**
+An image with alpha (`Image.has_transparency_data`: `RGBA`, `LA`, `P` with a
+`transparency` entry, and so on) would lose it in the flatten to RGB that every
+other output goes through, and a JPEG source would then give a JPEG. This is
+what lets a background-removal plugin (#2150) return a cut-out. It carries the
+source's PNG text chunks as any PNG output does. A JPEG or WebP source's EXIF
+is not written into it. Thumbnails flatten the alpha (`render_thumbnail`
+converts to RGB), so the grid shows whatever RGB the plugin left under the
+transparent pixels. The lightbox shows the PNG itself.
+
 **Dropped on purpose**, because a plugin may legitimately change geometry
 (`scaling` upscales, `rotate` swaps the axes) and a carried-over measurement
 would then be false:
