@@ -34,6 +34,40 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* Holds the chrome hint over the filmstrip's band. */
+  position: relative;
+}
+
+/* A click on the picture hides the chrome: the toolbar and the inspector fade
+   with the filmstrip (LightboxFilmstrip `.hidden`). Each keeps its room, so
+   the picture stays where it is. `visibility` takes the faded controls out of
+   the tab order and the accessibility tree; it switches at the end of the
+   fade out and at the start of the fade in. Full screen has its own chrome
+   rules. */
+.lightbox-topbar {
+  transition:
+    opacity var(--dur-2) var(--ease-standard),
+    visibility var(--dur-2);
+}
+
+/* AppInspector's own width transition, with the fade added: one `transition`
+   would replace the other. */
+.lightbox-shell .lightbox-sidebar {
+  transition:
+    width var(--dur-2) var(--ease-standard),
+    min-width var(--dur-2) var(--ease-standard),
+    max-width var(--dur-2) var(--ease-standard),
+    border-color var(--dur-1) var(--ease-standard),
+    opacity var(--dur-2) var(--ease-standard),
+    visibility var(--dur-2);
+}
+
+.lightbox-shell.chrome-hidden:not(.lightbox-shell--fullscreen) .lightbox-topbar,
+.lightbox-shell.chrome-hidden:not(.lightbox-shell--fullscreen) .lightbox-sidebar,
+.lightbox-shell.chrome-hidden:not(.lightbox-shell--fullscreen) .inspector-edge-tab {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* The grid toolbar's band (Toolbar.vue `.selection-bar-overlay` is the point
@@ -518,6 +552,14 @@
   border-radius: var(--radius-lg);
 }
 
+/* Incoming media behind the outgoing picture or video frame until it is ready
+   (#3774): out of the flow, so what is held keeps its place, and still
+   loading. */
+.lightbox-incoming--held {
+  position: absolute;
+  visibility: hidden;
+}
+
 .lightbox-video-error {
   display: flex;
   flex-direction: column;
@@ -702,11 +744,14 @@
   font-size: var(--text-xs);
   z-index: var(--z-raised);
 }
+/* In the hidden filmstrip's band, centred on its 112px height
+   (LightboxFilmstrip `.lightbox-rail`); a clip's taller band holds it near
+   its foot. In full screen there is no band: the stage's foot. */
 .lightbox-chrome-hint {
   position: absolute;
-  bottom: 12px;
+  bottom: 56px;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate(-50%, 50%);
   padding: 3px 10px;
   background: rgba(var(--v-theme-scrim), 0.35);
   color: rgba(var(--v-theme-on-dark-surface), 0.55);
@@ -715,6 +760,10 @@
   pointer-events: none;
   z-index: var(--z-raised);
   white-space: nowrap;
+}
+.lightbox-shell--fullscreen .lightbox-chrome-hint {
+  bottom: var(--space-3);
+  transform: translateX(-50%);
 }
 .lightbox-chrome-hint kbd {
   font-family: inherit;
@@ -755,6 +804,23 @@
 
 .lightbox-quick:first-child {
   padding-top: 0;
+}
+
+/* Detail face on a skin-detail result: draw the skin detail again on each output. */
+.lightbox-then {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.lightbox-then input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
 }
 
 /* Two columns, so the buttons line up whichever of them are shown. */
