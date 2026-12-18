@@ -609,3 +609,63 @@ describe("Server › API reference", () => {
     expect(wrapper.find('[data-guide="api.reference"]').exists()).toBe(true);
   });
 });
+
+// A row's label is a plain div beside its control, so it does not name the
+// control. Each switch, radio and text box carries its own name, or a screen
+// reader reads an anonymous "switch" with no hint of what it turns on.
+describe("Every Server and Compute row control has a name", () => {
+  // The Vuetify stubs keep their bound attrs on the root element.
+  const controls = (wrapper) =>
+    wrapper.findAll(".s-row").flatMap((row) => [
+      ...row.findAllComponents({ name: "v-switch" }).map((sw) => ({
+        row: row.find(".s-row__label").text(),
+        name: sw.attributes("aria-label"),
+      })),
+      ...row.findAll("input").map((input) => ({
+        row: row.find(".s-row__label").text(),
+        name: input.attributes("aria-label"),
+      })),
+    ]);
+
+  it("names the Remote access and Desktop switches and the port box", async () => {
+    const desktop = installDesktop({ runtime: null, accelerators: [] });
+    desktop.getServerSettings = vi
+      .fn()
+      .mockResolvedValue({ enabled: true, port: 9537, ssl: false, urls: [] });
+    desktop.getDesktopPrefs = vi
+      .fn()
+      .mockResolvedValue({ hideToTrayOnClose: true, shellCommand: false });
+    const wrapper = mount(ComputeSection, { props: { view: "backend" } });
+    await flushPromises();
+    expect(controls(wrapper)).toEqual([
+      { row: "Enable server", name: "Enable server" },
+      { row: "Port", name: "Port" },
+      { row: "Use HTTPS (SSL)", name: "Use HTTPS (SSL)" },
+      { row: "Hide to tray on close", name: "Hide to tray on close" },
+      { row: "Shell command", name: "Shell command" },
+    ]);
+  });
+
+  it("names each GPU choice after its row", async () => {
+    compute.getComputeGpus.mockReset().mockResolvedValue(gpuAnswer());
+    compute.getUserConfig
+      .mockReset()
+      .mockResolvedValue({ auto_exclusive_after_oom: true, max_vram_gb: 8 });
+    delete window.pixlstashDesktop;
+    const wrapper = mount(ComputeSection, { props: { view: "compute" } });
+    await flushPromises();
+    const radios = wrapper
+      .findAll(".s-row")
+      .filter((row) => row.find('input[name="gpu-pick"]').exists())
+      .map((row) => ({
+        row: row.find(".s-row__label").text(),
+        name: row.find('input[name="gpu-pick"]').attributes("aria-label"),
+      }));
+    expect(radios).toEqual([
+      { row: "Auto", name: "Auto" },
+      { row: GPU_4090.name, name: GPU_4090.name },
+      { row: GPU_3060.name, name: GPU_3060.name },
+      { row: GPU_UHD.name, name: GPU_UHD.name },
+    ]);
+  });
+});
