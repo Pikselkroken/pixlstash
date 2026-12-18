@@ -1894,6 +1894,31 @@ describe("selecting rows", () => {
     ).toEqual(["-1", "0"]);
   });
 
+  it("jumps to the first and last row on Home and End", async () => {
+    const wrapper = await mountShelf([
+      adapter({ id: 1 }),
+      adapter({ id: 2 }),
+      adapter({ id: 3 }),
+    ]);
+    const store = useModelShelfStore();
+    const stops = () =>
+      wrapper.findAll(".shelf-row").map((r) => r.attributes("tabindex"));
+
+    await rowAt(wrapper, 0).trigger("keydown", { key: "End" });
+    await wrapper.vm.$nextTick();
+    expect(stops()).toEqual(["-1", "-1", "0"]);
+    expect(store.selectedRows).toHaveLength(0);
+
+    await rowAt(wrapper, 2).trigger("keydown", { key: "Home" });
+    await wrapper.vm.$nextTick();
+    expect(stops()).toEqual(["0", "-1", "-1"]);
+
+    // Shift extends to the end, as Shift+arrow does one row at a time.
+    await rowAt(wrapper, 0).trigger("keydown", { key: " " });
+    await rowAt(wrapper, 0).trigger("keydown", { key: "End", shiftKey: true });
+    expect([...store.selectedIds].sort()).toEqual([1, 2, 3]);
+  });
+
   it("extends with Shift+arrow and clears with Escape", async () => {
     const wrapper = await mountShelf([
       adapter({ id: 1 }),
@@ -3935,6 +3960,23 @@ describe("acting inside a run", () => {
     expect(
       wrapper.find(".shelf-row:not(.shelf-row--member)").attributes("tabindex"),
     ).toBe("0");
+    wrapper.unmount();
+  });
+
+  it("takes Home and End from inside the open strip", async () => {
+    const wrapper = await openRun([member(1, 0), member(2, 1), member(3, 2)]);
+    const stops = () =>
+      wrapper.findAll(".shelf-row").map((r) => r.attributes("tabindex"));
+    const members = () => wrapper.findAll(".shelf-row--member");
+    expect(members()).toHaveLength(2);
+
+    await members()[0].trigger("keydown", { key: "End" });
+    await wrapper.vm.$nextTick();
+    expect(stops()).toEqual(["-1", "-1", "0"]);
+
+    await members()[1].trigger("keydown", { key: "Home" });
+    await wrapper.vm.$nextTick();
+    expect(stops()).toEqual(["0", "-1", "-1"]);
     wrapper.unmount();
   });
 

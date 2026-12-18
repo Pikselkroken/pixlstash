@@ -245,7 +245,10 @@ describe("LightboxRecipePanel", () => {
     const promptHeading = wrapper
       .findAll(".recipe-sec")
       .find((sec) => sec.text().startsWith("Prompt"));
-    await promptHeading.find(".recipe-sec-act").trigger("click");
+    const copy = promptHeading.find(".recipe-sec-act");
+    // An icon alone: the name is the only thing a screen reader can say.
+    expect(copy.attributes("aria-label")).toBe("Copy the prompt");
+    await copy.trigger("click");
     expect(copyText).toHaveBeenCalledWith(RECIPE.positive_prompt);
   });
 

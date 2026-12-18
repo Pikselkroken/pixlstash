@@ -3533,12 +3533,25 @@ onMounted(() => {
   watch([() => route?.query?.model, drawnRows], honourModelQuery);
 });
 
+/**
+ * The drawn row a vertical key moves the cursor to.
+ *
+ * Down and Up step one row and stop at either end; Home and End jump to the
+ * first and last drawn row, the tree-grid's own keys. Null for any other key,
+ * undefined past either end.
+ */
+function verticalTarget(drawn, index, key) {
+  if (key === "Home") return drawn[0];
+  if (key === "End") return drawn.at(-1);
+  const step = { ArrowDown: 1, ArrowUp: -1 }[key];
+  return step === undefined ? null : drawn[index + step];
+}
+
 function onRowKeydown(row, event) {
   const drawn = drawnRows.value;
   const index = drawn.findIndex((drawnRow) => drawnRow.key === row.rowKey);
-  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-  if (step !== undefined) {
-    const next = drawn[index + step];
+  const next = verticalTarget(drawn, index, event.key);
+  if (next !== null) {
     if (next === undefined) return;
     event.preventDefault();
     // The cursor moves over DRAWN rows; the range it extends is over models.
@@ -3761,9 +3774,8 @@ function onMemberKeydown(row, member, event) {
   const key = memberKey(row, member);
   const drawn = drawnRows.value;
   const index = drawn.findIndex((drawnRow) => drawnRow.key === key);
-  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-  if (step !== undefined) {
-    const next = drawn[index + step];
+  const next = verticalTarget(drawn, index, event.key);
+  if (next !== null) {
     if (next === undefined) return;
     event.preventDefault();
     focusedRowKey.value = next.key;

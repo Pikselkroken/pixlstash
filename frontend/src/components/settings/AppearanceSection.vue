@@ -256,6 +256,7 @@ async function clearGuestSession() {
             :max="64"
             :step="4"
             suffix="px"
+            aria-label="Sidebar thumbnails"
           />
         </div>
 

@@ -980,6 +980,8 @@ Everything but Appearance is `!isReadOnly`.
 
 **Old ids still deep-link** (`MERGED_TABS`): `import-folders` → `libraries`, `scrapheap` and `snapshots` → `recovery`, `sharing` → `privacy`. The dialog lands on the merged pane and scrolls the `#settings-anchor-<old id>` wrapper into view, which is how the Inbox's *Manage import folders…* and the scrapheap header's *change* link still arrive at their section.
 
+**The rail takes Up, Down, Home and End** (`onMenuKeydown` with the `.settings-nav-item` rows), the optional keys of a navigation list. They move focus only; Enter, Space or a click opens a pane, and every item stays in the Tab order.
+
 **When a pane runs its work: `open` and `active`.** The panes are all mounted together and hidden with `v-show`, and the dialog's content does not outlive a close: `AppDialog` is a non-eager `v-dialog`, which unmounts its content once the close transition ends and mounts it again on the next open with `open` already true. So a section's once-per-open reads sit in an **immediate** `open` watcher (a non-immediate one never fires). A close also unmounts every pane, so a debounced save must be flushed in the unmount hook or it is lost (`ComputeSection`'s VRAM limit, `TaggerPluginSettingsPanel`).
 
 - `open` is the dialog's state. Scrapheap, Snapshots, Behaviour, Smart score, ComfyUI, both Compute views and Account get `dialogOpen` and do their open-time work (and resets) once per open. Privacy, Sharing, Libraries, Import folders, Video copies, Ghosts, Stacks, Model folders and AI-toolkit get `dialogOpen && settingsTab === '<id>'` as their `open`, so what they do on `open` happens when their tab is shown rather than when the dialog opens.
@@ -2985,7 +2987,8 @@ filtered by.
   `useGridKeyboardNav.js` but its own handler — that composable is bound to the
   picture grid's stores and its justified layout. Left/Right step one card,
   Up/Down step by `columns`, clamped to the first and last card so the last row
-  stays reachable from every column. Space toggles, Enter opens ⓘ, F2 renames,
+  stays reachable from every column, and Home/End go to the first and last card,
+  the tree grid's own keys. Space toggles, Enter opens ⓘ, F2 renames,
   Delete asks to delete the selection (manual workflows only, as the menu row).
   **Shift+F10 and the Menu key open the card menu** (#1455), which is what those
   keys mean everywhere else and in every file manager. Escape clears the
@@ -4385,6 +4388,14 @@ anything outside the file can reach them.
 | Export | Description |
 |--------|-------------|
 | `copyText(text)` | Async. Tries `navigator.clipboard.writeText`. Falls back to `document.execCommand('copy')` via a `copy` event intercept. Normalises `\r\n` on Windows. Returns `Boolean`. |
+
+---
+
+### `sliderName.js`
+
+| Export | Description |
+|--------|-------------|
+| `vSliderName` | Directive that sets `aria-label` on a `v-slider`'s `role="slider"` thumb, and follows a changed value. Vuetify 3.6 has no prop or slot for the thumb's name: an `aria-label` on `v-slider` lands on the `.v-input` wrapper, and `label` names a hidden input. Every `v-slider` carries it (`v-slider-name="'Size'"`); `SettingsSliderRow` passes its `ariaLabel` prop, because the row's title is text beside the slider, not its label. `utils/sliderName.test.js` fails on a `v-slider` without it. |
 
 ---
 
@@ -6333,8 +6344,10 @@ is a tab stop even so, because the alternative is 1,800 new stops: renaming is a
 double click on the name, or F2 on the row for the keyboard.
 
 Arrows move the stop **without** selecting, so a reader can walk the list
-without arming a verb against every row they pass; Space and Enter pick;
-Shift+arrow extends from the anchor, the keyboard's Shift+click; Escape clears;
+without arming a verb against every row they pass, and Home and End take it to
+the first and last drawn row (open run members included); Space and Enter pick;
+Shift+arrow, Shift+Home and Shift+End extend from the anchor, the keyboard's
+Shift+click; Escape clears;
 **Ctrl/Cmd+A takes every shown model**, the chord the photo grid
 (`useGridKeyboardNav`) and the duplicate queue (`useDedupQueueKeyboard`) already
 claim. It runs `selectVisible()` — the same store action the pill's *Select all

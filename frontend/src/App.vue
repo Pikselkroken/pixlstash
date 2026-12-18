@@ -1524,10 +1524,18 @@ defineExpose({
               : sidebarStore.statsOpen,
       }"
       type="button"
+      aria-label="Keyboard shortcuts"
+      aria-keyshortcuts="?"
       :disabled="librarySwitchOverlayOpen"
       @click="shortcutsDialogOpen = true"
     >
-      <Tooltip text="Keyboard shortcuts (?)" activator="parent" />
+      <!-- The face is a keycap, so the name comes from aria-label: read from
+           the "?" alone, the button was announced as a question mark. -->
+      <Tooltip
+        text="Keyboard shortcuts (?)"
+        activator="parent"
+        :describe="false"
+      />
       <v-icon size="18">mdi-keyboard</v-icon><span>?</span>
     </button>
     <ShortcutsDialog v-model="shortcutsDialogOpen" />

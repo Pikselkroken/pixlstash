@@ -1500,6 +1500,15 @@ function onKeyDown(event) {
       event.preventDefault();
       moveCursor(verticalTarget(-1));
       return;
+    // The tree grid's first and last row: here the first and last card.
+    case "Home":
+      event.preventDefault();
+      moveCursor(rowAt(0));
+      return;
+    case "End":
+      event.preventDefault();
+      moveCursor(rowAt(flatRows.value.length - 1));
+      return;
     case " ":
       event.preventDefault();
       if (entry) store.select(entry.key, { additive: true });

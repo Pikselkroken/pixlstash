@@ -262,6 +262,7 @@
             >mdi-image-size-select-large</v-icon
           >
           <v-slider
+            v-slider-name="`Thumbnail size: ${sizeLabel}`"
             class="dq-size-slider"
             :model-value="store.sizeLevel"
             :min="0"
@@ -271,7 +272,6 @@
             hide-details
             color="primary"
             thumb-color="primary"
-            :aria-label="`Thumbnail size: ${sizeLabel}`"
             @update:model-value="store.setSizeLevel($event)"
             @end="onSizeCommitted"
           />
@@ -805,6 +805,7 @@ import {
   mixedStackPrimary,
 } from "../../utils/dedup";
 import { pictureCount } from "../../utils/workflowSets";
+import { vSliderName } from "../../utils/sliderName";
 import { createDedupKeyHandler } from "../../composables/useDedupQueueKeyboard";
 import { useDedupRowExpansion } from "../../composables/useDedupRowExpansion";
 import { useMixedStackQueue } from "../../composables/useMixedStackQueue";
