@@ -287,6 +287,11 @@ READ_BLOCKED_GET_PATHS: frozenset[str] = frozenset(
         "/api/v1/studio/overview",
         # Whether the 3D-figure route's packages are installed (OWNER_ONLY).
         "/api/v1/studio/figures",
+        # Settings > Plugins (#3297): the published catalogue (OWNER_ONLY)
+        # and the install's progress, pip's error text included
+        # (LOCAL_OWNER_ONLY).
+        "/api/v1/plugins/catalogue",
+        "/api/v1/plugins/install",
         # The plugin list carries the caller's own tagger_settings, which is
         # user settings exactly like /users/me/config above - a plugin may
         # declare a free-text parameter and the owner may have typed a path

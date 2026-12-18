@@ -46,6 +46,7 @@ vi.mock("./ImportFoldersSection.vue", () => ({
 vi.mock("./VideoCopiesSection.vue", () => ({ default: sectionStub }));
 vi.mock("./StacksSection.vue", () => ({ default: sectionStub }));
 vi.mock("./ModelFoldersSection.vue", () => ({ default: sectionStub }));
+vi.mock("./PluginsSection.vue", () => ({ default: sectionStub }));
 vi.mock("./PrivacySection.vue", () => ({ default: sectionStub }));
 vi.mock("./SharingSection.vue", () => ({ default: sectionStub }));
 vi.mock("./ScrapheapSection.vue", () => ({ default: sectionStub }));
@@ -122,6 +123,7 @@ describe("UserSettingsDialog library navigation", () => {
       "settings-nav-smart-score",
       "Models & AI",
       "settings-nav-models",
+      "settings-nav-plugins",
       "settings-nav-training",
       "settings-nav-comfyui",
       "settings-nav-compute",
@@ -225,6 +227,7 @@ describe("UserSettingsDialog library navigation", () => {
         "settings-nav-behaviour",
         "settings-nav-smart-score",
         "settings-nav-models",
+        "settings-nav-plugins",
         "settings-nav-training",
         "settings-nav-comfyui",
         "settings-nav-compute",

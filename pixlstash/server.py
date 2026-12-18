@@ -165,6 +165,7 @@ from pixlstash.routes.library_layout import (
 from pixlstash.routes.model_downloads import (
     create_router as create_model_downloads_router,
 )
+from pixlstash.routes.plugins import create_router as create_plugins_router
 from pixlstash.routes.model_files import create_router as create_model_files_router
 from pixlstash.routes.model_folders import create_router as create_model_folders_router
 from pixlstash.routes.model_folders import register_model_folder
@@ -2301,6 +2302,11 @@ class Server(
         )
         self.api.include_router(
             create_model_downloads_router(self),
+            prefix=API_V1_PREFIX,
+            dependencies=gate,
+        )
+        self.api.include_router(
+            create_plugins_router(self),
             prefix=API_V1_PREFIX,
             dependencies=gate,
         )

@@ -41,6 +41,7 @@ import requests
 from platformdirs import user_data_dir
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.system_utils import child_process_env
 
 logger = get_logger(__name__)
 
@@ -608,6 +609,21 @@ def materialise(source: str, ref: str = DEFAULT_REF) -> Iterator[Path]:
             )
 
 
+@contextmanager
+def fetch_published(name: str, ref: str = DEFAULT_REF) -> Iterator[Path]:
+    """Yield the folder of the plugin the repository publishes as *name*.
+
+    The name-only half of :func:`materialise`, for a caller that must never
+    reach a file or folder on this machine: the GUI's install takes a name
+    from the catalogue and nothing else, so a path that happens to exist on
+    the server cannot be installed through it.
+    """
+    if not _NAME_RE.match(name):
+        raise PluginError(f"{name!r} is not a plugin name.")
+    with TemporaryDirectory(prefix="pixlstash-plugin-") as scratch:
+        yield _fetch_from_repository(name, ref, Path(scratch))
+
+
 # ----------------------------------------------------------------------
 # Planning and installing
 # ----------------------------------------------------------------------
@@ -934,6 +950,7 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
             capture_output=True,
             text=True,
             check=False,
+            env=child_process_env(),
         )
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().splitlines()
@@ -1153,6 +1170,7 @@ def install_requirements(changes: list[DependencyChange]) -> None:
             *pins,
         ],
         check=False,
+        env=child_process_env(),
     )
     if result.returncode != 0:
         raise PluginError(

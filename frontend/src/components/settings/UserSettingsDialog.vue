@@ -13,6 +13,7 @@ import BehaviourSection from "./BehaviourSection.vue";
 import ComfyuiHostSection from "./ComfyuiHostSection.vue";
 import ComputeSection from "./ComputeSection.vue";
 import ModelFoldersSection from "./ModelFoldersSection.vue";
+import PluginsSection from "./PluginsSection.vue";
 import AiToolkitSetup from "./AiToolkitSetup.vue";
 import PrivacySection from "./PrivacySection.vue";
 import SharingSection from "./SharingSection.vue";
@@ -151,6 +152,13 @@ const navGroups = computed(() =>
           id: "models",
           icon: "folder-multiple-outline",
           label: "Model folders",
+          show: !isReadOnly.value,
+        },
+        {
+          // The published plugin catalogue and one-click install (#3297).
+          id: "plugins",
+          icon: "puzzle-outline",
+          label: "Plugins",
           show: !isReadOnly.value,
         },
         {
@@ -437,6 +445,16 @@ watch(
         aria-labelledby="settings-nav-models"
       >
         <ModelFoldersSection :open="dialogOpen && settingsTab === 'models'" />
+      </div>
+      <div
+        v-if="!isReadOnly"
+        v-show="settingsTab === 'plugins'"
+        id="settings-pane-plugins"
+        class="settings-pane"
+        role="region"
+        aria-labelledby="settings-nav-plugins"
+      >
+        <PluginsSection :open="dialogOpen && settingsTab === 'plugins'" />
       </div>
       <div
         v-if="!isReadOnly"

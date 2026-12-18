@@ -892,6 +892,26 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # Stops a download and discards its own partial file; returns nothing but
     # whether one was running.
     ("POST", "/api/v1/model-downloads/{download_id}/cancel"): RoutePolicy(_OWNER),
+    # ── plugins.py (Settings > Plugins, #3297) ────────────────────────────
+    # The catalogue is the published repository's own text, verbatim, like the
+    # plugin lists beside it, and the install it drives is not a READ token's
+    # to make, so it carries their owner tier rather than ANY_TOKEN.
+    ("GET", "/api/v1/plugins/catalogue"): RoutePolicy(
+        _OWNER,
+        justification="Lists the plugins published in the PixlStash-plugins repository: third-party text read without importing it, like GET /pictures/plugins and GET /taggers, and the only thing it drives (POST /plugins/install) is not a READ token's; owner only",
+    ),
+    # Installing runs pip on this host and writes code the server process
+    # will import. LOCAL rather than LOOPBACK, as the accepted design for
+    # #3297 settled: the body is a catalogue name and nothing else (no path,
+    # URL or ref), so what can land is the reviewed repository at main.
+    ("POST", "/api/v1/plugins/install"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 runs pip on this host and copies a plugin into the user plugin folder, where the server process imports it; takes a catalogue name and nothing else (no host path, no URL, no ref: the plugin is fetched from the PixlStash-plugins repository at main and refused unless published there), and a package change that replaces one already installed or comes from outside PyPI stops for the owner's agreement first; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
+    ),
+    ("GET", "/api/v1/plugins/install"): RoutePolicy(
+        _LOCAL,
+        justification="§16.3 the install's own progress: the plugin name, pip's resolution and pip's error text, which can carry host paths from the server's Python environment; kept on the install's tier so a caller who cannot install is not handed it; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
+    ),
     # The delete's undo: the same files back out of the trash, so the same tier.
     ("POST", "/api/v1/model-files/delete/undo"): RoutePolicy(
         _LOCAL,

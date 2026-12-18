@@ -653,6 +653,7 @@ jobs:
           tests/test_pixlstash_tagger_dinov3.py
           tests/test_plugin_create.py
           tests/test_plugin_install.py
+          tests/test_plugin_install_routes.py
           tests/test_plugin_lifecycle_gaps.py
           tests/test_process_teardown.py
           tests/test_project_membership_service.py
