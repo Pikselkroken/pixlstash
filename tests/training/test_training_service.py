@@ -1767,6 +1767,7 @@ def test_vault_reconciles_a_surviving_trainer_before_the_worker_starts():
             reconcile_on_startup=lambda: order.append("reconcile"),
             start=lambda: order.append("start"),
         ),
+        _idle_release_loop=noop,
     )
 
     Vault.start(stand_in)

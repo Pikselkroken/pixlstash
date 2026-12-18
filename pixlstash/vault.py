@@ -408,6 +408,8 @@ class Vault:
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
+        self._idle_release_stop = threading.Event()
+        self._idle_release_thread: threading.Thread | None = None
         self._keep_models_in_memory = True
         self._max_vram_gb = None
         self._wd14_tagger_enabled = False
@@ -772,6 +774,10 @@ class Vault:
         # card for either.
         self.training_service.reconcile_on_startup()
         self.training_service.start()
+        self._idle_release_thread = threading.Thread(
+            target=self._idle_release_loop, name="idle-model-release", daemon=True
+        )
+        self._idle_release_thread.start()
         self._started = True
 
     def _create_engine(self) -> InferenceEngine:
@@ -1326,6 +1332,9 @@ class Vault:
         if timer is not None:
             timer.cancel()
         if self._started:
+            # Before the task runner: the sweep queues its unload there.
+            self._idle_release_stop.set()
+            self._idle_release_thread.join(timeout=10)
             # Stop the training poll thread first.  This does NOT kill a running
             # external trainer (by policy): it survives the restart and is
             # re-attached by reconcile_on_startup on the next start().
@@ -3441,10 +3450,29 @@ class Vault:
         self._maybe_aggressive_unload(progress)
         return progress
 
+    def _idle_release_loop(self) -> None:
+        """Run the idle sweep every ``AGGRESSIVE_UNLOAD_INTERVAL`` seconds.
+
+        The worker-progress poll runs it only while PixlStash is open in a
+        browser; this runs it on a server nobody is watching.
+        """
+        while not self._idle_release_stop.wait(self.AGGRESSIVE_UNLOAD_INTERVAL):
+            # The sweep would return here too, after the snapshot's reads.
+            if self._keep_models_in_memory:
+                continue
+            try:
+                self._maybe_aggressive_unload(self._build_worker_progress_snapshot())
+            except Exception:
+                logger.exception(
+                    "The idle sweep failed; trying again in %ss.",
+                    self.AGGRESSIVE_UNLOAD_INTERVAL,
+                )
+
     def _maybe_aggressive_unload(self, progress: dict):
         """Queue an unload of every model when all the workers are idle.
 
-        Reached from the worker-progress poll (a request thread) and from
+        Reached from the worker-progress poll (a request thread), from the
+        idle timer (:meth:`_idle_release_loop`, its own thread) and from
         switching "keep models in memory" off (the event loop), so it only
         queues the unload on the GPU worker (:meth:`_unload_models_on_worker`)
         and never waits for it.
