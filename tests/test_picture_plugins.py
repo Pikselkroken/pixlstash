@@ -1777,6 +1777,18 @@ def test_a_zero_brightness_makes_a_black_picture_not_the_original(tmp_path):
     assert out.getpixel((0, 0)) == (0, 0, 0)
 
 
+@pytest.mark.parametrize("mode", ["blur", "sharpen", "motion_blur", "camera_shake"])
+def test_a_zero_blur_strength_leaves_the_picture_unchanged(tmp_path, mode):
+    """Zero is allowed, so no mode may still apply its smallest effect."""
+    plugin = _built_in_plugin(tmp_path, "blur_sharpen")
+    picture = Image.new("RGB", (16, 16), (0, 0, 0))
+    picture.paste((255, 255, 255), (0, 0, 8, 16))
+
+    (out,) = plugin.run([picture], {"mode": mode, "strength": 0})
+
+    assert list(out.getdata()) == list(picture.getdata())
+
+
 def test_a_refused_filter_value_starts_no_run(tmp_path, monkeypatch):
     from pixlstash.image_plugins.base import PluginParameterError
 

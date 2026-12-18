@@ -170,6 +170,9 @@ class BlurSharpenPlugin(ImagePlugin):
         cls, image: Image.Image, mode: str, strength: float, angle: float = 0.0
     ) -> Image.Image:
         rgb = image.convert("RGB")
+        if strength == 0:
+            # Every mode below clamps to a smallest effect; zero means none.
+            return rgb
         if mode == "sharpen":
             factor = 1.0 + (strength * 1.5)
             return ImageEnhance.Sharpness(rgb).enhance(factor)
