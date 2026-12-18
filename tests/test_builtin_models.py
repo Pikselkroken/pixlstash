@@ -540,6 +540,7 @@ def test_a_pack_still_being_copied_in_is_not_a_pack(server_hub, tmp_path):
     and moves it into place once complete. Until then it is not a pack."""
     (tmp_path / "auraface").mkdir()
     (tmp_path / "auraface" / "glintr100.onnx").write_bytes(b"x")
+    (tmp_path / "auraface" / "scrfd_10g_bnkps.onnx").write_bytes(b"x")
     (tmp_path / ("buffalo_l" + PARTIAL_SUFFIX)).mkdir()
 
     folder_id = declare_insightface_packs(server_hub, str(tmp_path))
@@ -555,6 +556,25 @@ def test_a_pack_still_being_copied_in_is_not_a_pack(server_hub, tmp_path):
         "InsightFace auraface": "present",
         "InsightFace buffalo_l": "not_downloaded",
     }
+
+
+def test_an_auraface_folder_missing_a_file_is_not_downloaded_yet(server_hub, tmp_path):
+    """An older copy that stopped part-way left the detector alone. Face
+    detection downloads the rest when it next runs, so until then the shelf
+    does not call the pack present."""
+    (tmp_path / "auraface").mkdir()
+    (tmp_path / "auraface" / "scrfd_10g_bnkps.onnx").write_bytes(b"x")
+
+    folder_id = declare_insightface_packs(server_hub, str(tmp_path))
+    states = {
+        row["display_name"]: row["state"]
+        for row in server_hub.fetchall(
+            "SELECT m.display_name, mf.state FROM model m "
+            "JOIN model_file mf ON mf.model_id = m.id WHERE mf.model_folder_id = ?",
+            (folder_id,),
+        )
+    }
+    assert states["InsightFace auraface"] == "not_downloaded"
 
 
 def test_a_machine_that_has_never_run_face_detection_declares_nothing(

@@ -73,6 +73,7 @@ from pixlstash.utils.insightface_model_utils import (
     DEFAULT_INSIGHTFACE_ROOT,
     KNOWN_MODEL_PACKS,
     insightface_root,
+    pack_is_complete,
     recorded_insightface_root,
 )
 
@@ -286,7 +287,9 @@ def declare_insightface_packs(hub, folder_path: str) -> Optional[int]:
     entries = []
     for pack in sorted(on_disk | set(KNOWN_MODEL_PACKS)):
         absolute = os.path.join(folder_path, pack)
-        present = pack in on_disk
+        # A pack PixlStash downloads that lacks one of its files is completed
+        # the next time face detection asks for it, so it is not one yet.
+        present = pack in on_disk and pack_is_complete(absolute, pack)
         entries.append(
             DeclaredEntry(
                 relpath=pack,

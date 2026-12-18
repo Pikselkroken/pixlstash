@@ -254,12 +254,21 @@ def _pack_dir(model_pack: str) -> str:
     return os.path.join(insightface_root(), "models", model_pack)
 
 
+def pack_is_complete(pack_dir: str, model_pack: str) -> bool:
+    """Return ``True`` if *pack_dir* holds every file *model_pack* needs.
+
+    A pack PixlStash does not provision has no file list, so its folder alone
+    counts.
+    """
+    return all(
+        os.path.isfile(os.path.join(pack_dir, name))
+        for name in _PACK_FILES.get(model_pack, ())
+    )
+
+
 def _pack_is_present(model_pack: str) -> bool:
     """Return ``True`` if *model_pack*'s directory holds every file of the pack."""
-    pack_dir = _pack_dir(model_pack)
-    return all(
-        os.path.isfile(os.path.join(pack_dir, name)) for name in _PACK_FILES[model_pack]
-    )
+    return pack_is_complete(_pack_dir(model_pack), model_pack)
 
 
 def ensure_model_pack_available(model_pack: str) -> None:
