@@ -1016,7 +1016,7 @@ def create_router(server) -> APIRouter:
         ),
         response_model=PictureSetCreateResponse,
     )
-    def create_picture_set(payload: dict = Body(...)):
+    def create_picture_set(request: Request, payload: dict = Body(...)):
         name = payload.get("name")
         description = payload.get("description", "")
         project_ids, _provided = _resolve_target_project_ids(payload, None)
@@ -1072,7 +1072,11 @@ def create_router(server) -> APIRouter:
             priority=DBPriority.IMMEDIATE,
         )
         if smart is not None:
-            refresh_smart_sets(server, [set_dict["id"]])
+            refresh_smart_sets(
+                server,
+                [set_dict["id"]],
+                getattr(request.state, "origin_client_id", None),
+            )
         return {"status": "success", "picture_set": set_dict}
 
     @router.post(
@@ -1893,7 +1897,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=404, detail="Picture set not found")
         # A smart set's members follow its rule, edits, lock and projects; an
         # ordinary set is not selected, so this is one cheap read for it.
-        refresh_smart_sets(server, [id])
+        refresh_smart_sets(server, [id], origin_client_id)
         if project_changed:
             server.vault.notify(
                 EventType.CHANGED_PICTURES,

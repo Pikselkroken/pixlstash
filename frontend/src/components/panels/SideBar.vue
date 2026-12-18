@@ -1390,6 +1390,10 @@ async function projectSaved(newProjectId) {
 
 async function projectDeleted(deletedId) {
   closeProjectEditor();
+  // The server refreshed the smart sets the project scoped. The set list can
+  // already have been read again without the project by the time the delete
+  // returns, so it cannot say which sets those were: read the grid always.
+  reloadGridForSmartMembers();
   if (Number(selectedProjectId.value) === Number(deletedId)) chooseScope("any");
   await fetchProjects();
   await fetchCharacters();
@@ -2591,11 +2595,21 @@ async function toggleSetLock(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { locked: !set.locked });
+    // An unlocked smart set follows its filter again.
+    if (set.smart && set.locked) reloadGridForSmartMembers();
     refreshSidebar();
     lockedSetsStore.fetch();
   } catch (e) {
     console.error("Failed to toggle set lock", e);
   }
+}
+
+// A smart set's members change on the server when this tab resets it, unlocks
+// it or changes its projects (#2148). The change events name this tab, so the
+// grid takes them for the echo of an edit it already made and keeps its cards.
+// It made none, so it reads the view again.
+function reloadGridForSmartMembers() {
+  gridStore.refreshGridVersion();
 }
 
 // Reset to automatic (#2148): a smart set drops the owner's own additions and
@@ -2605,6 +2619,7 @@ async function resetSmartSet(set) {
   if (!set?.id) return;
   try {
     await patchPictureSet(set.id, { smart_reset: true });
+    reloadGridForSmartMembers();
     refreshSidebar();
   } catch (e) {
     console.error("Failed to reset smart set", set.id, e);
@@ -4880,6 +4895,8 @@ async function toggleSetProjectMembership(setId) {
   const membershipPatch = toggleEntityProjectPatch(set, menuProjectId.value);
   try {
     await patchPictureSet(setId, membershipPatch);
+    // A set's projects scope a smart set's filter.
+    if (set.smart) reloadGridForSmartMembers();
     const idx = pictureSets.value.findIndex((s) => s.id === setId);
     if (idx !== -1) {
       pictureSets.value[idx] = withEntityProjectIds(
