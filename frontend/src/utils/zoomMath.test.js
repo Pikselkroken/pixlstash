@@ -342,14 +342,12 @@ describe("formatZoomPercent", () => {
 });
 
 describe("visiblePart and shareInside", () => {
-  // 1600×1200 fitted to 800×600, seen through a stage 48px larger each way.
+  // 800×600 as laid out, seen through a stage 48px larger each way.
   const view = {
     stageWidth: 848,
     stageHeight: 648,
-    containerWidth: 800,
-    containerHeight: 600,
-    imageWidth: 1600,
-    imageHeight: 1200,
+    width: 800,
+    height: 600,
     transformScale: 2,
     offsetX: 0,
     offsetY: 0,
@@ -374,9 +372,9 @@ describe("visiblePart and shareInside", () => {
     expect(panned.top).toBe(middle.top);
   });
 
-  it("needs only the picture's shape, so a thumbnail does", () => {
-    const thumb = { ...view, imageWidth: 160, imageHeight: 120 };
-    expect(visiblePart(thumb).left).toBeCloseTo(visiblePart(view).left);
+  it("is all of a small picture the stage still holds when magnified", () => {
+    const small = visiblePart({ ...view, width: 400, height: 300 });
+    expect(small).toEqual({ left: 0, top: 0, right: 1, bottom: 1 });
   });
 
   it("shares by area, with nothing for a box outside", () => {

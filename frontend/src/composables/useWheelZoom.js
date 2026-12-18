@@ -341,7 +341,6 @@ export function useWheelZoom(options = {}) {
     scale,
     fitScale,
     offset,
-    container,
     announcement,
     // derived
     effectiveMaxScale,

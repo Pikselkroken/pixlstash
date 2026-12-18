@@ -73,15 +73,17 @@ const CANVAS = { w: 800, h: 600 };
 const NATURAL = { w: 1600, h: 1200 };
 const FIT = 0.5;
 
-async function openLightbox() {
+async function openLightbox(
+  allImages = [
+    { id: 7, format: "jpg", tags: [] },
+    { id: 8, format: "jpg", tags: [] },
+  ],
+) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
       initialImageId: 7,
-      allImages: [
-        { id: 7, format: "jpg", tags: [] },
-        { id: 8, format: "jpg", tags: [] },
-      ],
+      allImages,
       backendUrl: "http://test",
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
@@ -975,4 +977,30 @@ describe("Lightbox zoom map", () => {
     expect(shown()).not.toBe(before);
     expect(wrapper.find(".zoom-map--flash").exists()).toBe(true);
   });
+});
+
+// A delete shows the next picture's thumbnail before the picture itself.
+it("the map keeps a delete's preview through a re-measure (#3880)", async () => {
+  const wrapper = await openLightbox([
+    { id: 7, format: "jpg", tags: [] },
+    { id: 8, format: "jpg", tags: [], thumbnail: "/thumb-8.webp" },
+  ]);
+  await measure(wrapper);
+  press("z");
+  await flush();
+  expect(wrapper.find(".zoom-map-face").exists()).toBe(true);
+  wrapper.vm.previewDelete([7]);
+  await flush();
+  const preview = wrapper.find('.lightbox-img[aria-busy="true"]');
+  for (const [prop, value] of [["naturalWidth", 160], ["naturalHeight", 120]]) {
+    Object.defineProperty(preview.element, prop, { configurable: true, value });
+  }
+  await preview.trigger("load");
+  const shown = () => wrapper.find(".zoom-map-picture img").attributes("src");
+  expect(shown()).toBe(preview.attributes("src"));
+  // The re-measure every change of picture, and every resize, schedules.
+  await new Promise((r) => setTimeout(r, 80));
+  expect(shown()).toBe(preview.attributes("src"));
+  // Faces are placed in the full picture's pixels, which are not known yet.
+  expect(wrapper.find(".zoom-map-face").exists()).toBe(false);
 });

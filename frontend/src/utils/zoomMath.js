@@ -181,39 +181,31 @@ export function anchorZoomOffset({
 
 /**
  * The part of the picture on screen, as fractions of the picture, for a
- * surface on the translate+scale transport (Lightbox). The picture is fitted
- * to `container` and drawn at `transformScale` times that; the stage is the
- * box it is seen through, centred on the container and as large or larger
- * (the Lightbox's padding).
- *
- * Only the shape of `imageWidth` × `imageHeight` matters, so a thumbnail's
- * size does as well as the picture's own.
+ * surface on the translate+scale transport (Lightbox). `width` × `height` is
+ * the picture as laid out, before the transform: fitted, or its own size when
+ * it is smaller than the room it has. The stage is the box it is seen through,
+ * with the picture centred in it.
  *
  * @returns {{left: number, top: number, right: number, bottom: number}}
  */
 export function visiblePart({
   stageWidth,
   stageHeight,
-  containerWidth,
-  containerHeight,
-  imageWidth,
-  imageHeight,
+  width,
+  height,
   transformScale,
   offsetX,
   offsetY,
 }) {
-  const scale =
-    Math.min(containerWidth / imageWidth, containerHeight / imageHeight) *
-    transformScale;
-  const axis = (stage, natural, offset) => {
-    const drawn = natural * scale;
+  const axis = (stage, laidOut, offset) => {
+    const drawn = laidOut * transformScale;
     if (!(drawn > 0)) return [0, 1];
     const start = stage / 2 + offset - drawn / 2;
     const at = (edge) => Math.max(0, Math.min(1, (edge - start) / drawn));
     return [at(0), at(stage)];
   };
-  const [left, right] = axis(stageWidth, imageWidth, offsetX);
-  const [top, bottom] = axis(stageHeight, imageHeight, offsetY);
+  const [left, right] = axis(stageWidth, width, offsetX);
+  const [top, bottom] = axis(stageHeight, height, offsetY);
   return { left, top, right, bottom };
 }
 

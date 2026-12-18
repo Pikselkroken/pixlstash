@@ -6442,8 +6442,9 @@ function syncZoomMeasurements() {
   mapPicture.value = {
     id: String(image.value?.id),
     src: img?.getAttribute("src") ?? "",
-    width: lightboxDims.value.naturalWidth,
-    height: lightboxDims.value.naturalHeight,
+    // As laid out: a picture smaller than the stage is not blown up to fit.
+    width: lightboxDims.value.width,
+    height: lightboxDims.value.height,
     video: !img,
   };
 }
@@ -6508,10 +6509,8 @@ const zoomMapFrame = computed(() =>
   visiblePart({
     stageWidth: stageSize.value.width,
     stageHeight: stageSize.value.height,
-    containerWidth: zoom.container.value.width,
-    containerHeight: zoom.container.value.height,
-    imageWidth: mapPicture.value?.width ?? 0,
-    imageHeight: mapPicture.value?.height ?? 0,
+    width: mapPicture.value?.width ?? 0,
+    height: mapPicture.value?.height ?? 0,
     transformScale: zoom.transformScale.value,
     offsetX: zoom.offset.value.x,
     offsetY: zoom.offset.value.y,
@@ -6523,8 +6522,10 @@ const zoomMapFrame = computed(() =>
  * video: its boxes belong to the first frame. */
 const zoomMapFaces = computed(() => {
   if (!lightboxReady.value) return null;
-  if (namedFacesOf.value !== String(image.value?.id)) return null;
-  if (mapPicture.value?.video) return [];
+  if (!mapPicture.value || namedFacesOf.value !== mapPicture.value.id) {
+    return null;
+  }
+  if (mapPicture.value.video) return [];
   const { naturalWidth, naturalHeight } = lightboxDims.value;
   return faceBboxes.value.map(({ bbox, character_name: name }, idx) => ({
     label: name ? `${name}’s face` : `Face ${idx + 1}`,
@@ -6541,11 +6542,17 @@ const zoomMapFaces = computed(() => {
 function onDeletePreviewLoad(event) {
   const { naturalWidth, naturalHeight } = event.target;
   if (!deletePreview.value || !naturalWidth || !naturalHeight) return;
+  // Laid out to fill the stage's room, keeping its shape.
+  const pad = stagePadding();
+  const fitted = Math.min(
+    (stageSize.value.width - pad.x) / naturalWidth,
+    (stageSize.value.height - pad.y) / naturalHeight,
+  );
   mapPicture.value = {
     id: deletePreview.value.id,
     src: deletePreview.value.src,
-    width: naturalWidth,
-    height: naturalHeight,
+    width: naturalWidth * fitted,
+    height: naturalHeight * fitted,
     video: false,
   };
 }
