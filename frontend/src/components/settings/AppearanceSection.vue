@@ -376,15 +376,17 @@ async function clearGuestSession() {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--space-5);
-  padding-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
 }
 
 /* Switches two to a row (auto-hide + keyboard hint first), mirroring the
-   Theme / Date Format two-column row above - one row instead of two sections. */
+   Theme / Date Format two-column row above - one row instead of two sections.
+   No gap between the rows: each switch is 32px tall, and the pane must fit
+   without scrolling. */
 .appearance-switch-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--space-3) var(--space-5);
+  gap: 0 var(--space-5);
   align-items: center;
 }
 
