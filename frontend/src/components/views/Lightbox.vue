@@ -1657,6 +1657,9 @@ const props = defineProps({
   // been missed.
   resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
+  // False when the grid lists every stack member on its own, as the Random
+  // sort does (#3822). The filmstrip then shows every member too.
+  foldsStacks: { type: Boolean, default: true },
   // The grid's own stack colour for a picture, so a stack wears the same hue
   // here as in the grid. The grid numbers stacks by where they appear on it,
   // which the lightbox cannot work out alone.
@@ -2881,6 +2884,7 @@ function buildLightboxExpandedStackImages(stackId, fallbackItem, stackCount) {
 
 function collapseLightboxStackImages(images) {
   if (!Array.isArray(images) || images.length === 0) return [];
+  if (!props.foldsStacks) return images;
   const counts = new Map();
   for (const img of images) {
     const stackId = getPictureStackId(img);

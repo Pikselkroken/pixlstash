@@ -1,5 +1,9 @@
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { defineStore } from "pinia";
+
+function newRandomSeed() {
+  return Math.floor(Math.random() * 2 ** 31);
+}
 
 export const useSortStore = defineStore("sort", () => {
   const selectedSort = ref("");
@@ -8,6 +12,25 @@ export const useSortStore = defineStore("sort", () => {
   const stackThreshold = ref(null);
   const selectedSimilarityCharacter = ref(null);
   const similarityCharacterOptions = ref([]);
+  // Seed for the Random sort (#3822). The same seed keeps the same order
+  // across pages and reloads of the grid. Picking Random again draws a new
+  // one, so turning Random off and on shuffles the order.
+  const randomSeed = ref(newRandomSeed());
+
+  // Sync, so the new seed is in place before any fetch reacts to the sort.
+  watch(
+    selectedSort,
+    (next, previous) => {
+      if (next === "RANDOM" && previous !== "RANDOM") reshuffleRandom();
+    },
+    { flush: "sync" },
+  );
+
+  // A new Random order. The sort menu calls it when Random is picked while it
+  // is already the sort, which changes no sort and so wakes no watcher.
+  function reshuffleRandom() {
+    randomSeed.value = newRandomSeed();
+  }
 
   function setSortOptions(options) {
     sortOptions.value = Array.isArray(options) ? options : [];
@@ -18,6 +41,7 @@ export const useSortStore = defineStore("sort", () => {
   }
 
   return {
+    reshuffleRandom,
     setSortOptions,
     setSimilarityCharacterOptions,
     selectedSort,
@@ -26,5 +50,6 @@ export const useSortStore = defineStore("sort", () => {
     stackThreshold,
     selectedSimilarityCharacter,
     similarityCharacterOptions,
+    randomSeed,
   };
 });

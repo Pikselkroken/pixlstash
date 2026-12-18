@@ -330,7 +330,10 @@ export function useAppConfig({
     if (!configLoaded.value || configLoading.value || configApplying.value)
       return;
     const patch = {};
-    if (sortStore.selectedSort) patch.sort = sortStore.selectedSort;
+    // Random is kept for this session only (#3822). A saved "RANDOM" would
+    // make an older build, or an older backend, reject the stored sort.
+    if (sortStore.selectedSort && sortStore.selectedSort !== "RANDOM")
+      patch.sort = sortStore.selectedSort;
     patch.descending = sortStore.selectedDescending;
     patch.thumbnail_size_level = gridStore.sizeLevel;
     // Keep the legacy `columns` field in sync with the derived count so older

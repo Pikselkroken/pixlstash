@@ -477,6 +477,54 @@ describe("Toolbar - Recently changed stacks", () => {
   });
 });
 
+describe("Toolbar - the Random sort (#3822)", () => {
+  const options = [
+    { label: "Date Created", value: "DATE" },
+    { label: "Random", value: "RANDOM" },
+  ];
+
+  it("offers Random, and picking it again draws a new order", async () => {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions(options);
+    const wrapper = mountToolbar();
+    await wrapper.find(".bar-split-menu").trigger("click");
+
+    const row = wrapper.find('[data-testid="sort-RANDOM"]');
+    expect(row.exists()).toBe(true);
+    expect(row.text()).toContain("Random");
+
+    await row.trigger("click");
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    await flushPromises();
+    const firstSeed = sortStore.randomSeed;
+
+    // Paging and reloads reuse the seed: nothing here changes it.
+    await flushPromises();
+    expect(sortStore.randomSeed).toBe(firstSeed);
+
+    // Off and on again: a new seed, so a new order. Math.random is pinned so
+    // the two draws cannot collide by chance.
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.123);
+    sortStore.selectedSort = "DATE";
+    await flushPromises();
+    sortStore.selectedSort = "RANDOM";
+    await flushPromises();
+    spy.mockRestore();
+    expect(sortStore.randomSeed).toBe(Math.floor(0.123 * 2 ** 31));
+    expect(sortStore.randomSeed).not.toBe(firstSeed);
+
+    // Picking Random while it is already the sort shuffles too. The menu
+    // emits no sort change for the row that is already on.
+    const spyAgain = vi.spyOn(Math, "random").mockReturnValue(0.789);
+    await wrapper.find(".bar-split-menu").trigger("click");
+    await wrapper.find('[data-testid="sort-RANDOM"]').trigger("click");
+    await flushPromises();
+    spyAgain.mockRestore();
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    expect(sortStore.randomSeed).toBe(Math.floor(0.789 * 2 ** 31));
+  });
+});
+
 describe("Toolbar - browse only (#2160)", () => {
   // With nothing selected, the bar holds no verb that acts on pictures: Export
   // and Train LoRA live on the selection pill, Import and Review tags in the
