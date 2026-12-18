@@ -15,7 +15,7 @@ vi.mock("../api/stacks", () => ({
 }));
 
 import { useStackOrdering } from "./useStackOrdering.js";
-import { listStackPictures } from "../api/stacks";
+import { createStack, listStackPictures, setStackOrder } from "../api/stacks";
 import { useSortStore } from "../stores/useSortStore";
 import {
   resetShareDragForTests,
@@ -25,7 +25,7 @@ import {
 function makeStack(
   images,
   fetched = images,
-  { loadFoldsStacks = ref(true) } = {},
+  { loadFoldsStacks = ref(true), ...extraDeps } = {},
 ) {
   const deps = {
     allGridImages: ref(images),
@@ -43,6 +43,7 @@ function makeStack(
     selectedImageIds: ref([]),
     preserveScrollOnNextFetch: ref(false),
     loadFoldsStacks,
+    ...extraDeps,
   };
   const callbacks = new Proxy({}, { get: () => vi.fn(() => []) });
   const stack = useStackOrdering(deps, {}, vi.fn(), callbacks);
@@ -101,38 +102,53 @@ describe("useStackOrdering: the order an open stack offers", () => {
 
 // The lightbox's filmstrip draws an open stack in stack order, cover first,
 // whatever the grid is sorted by; the grid has to lay it out the same way.
-describe("useStackOrdering: the mark round an open stack (#3670)", () => {
+describe("useStackOrdering: the mat round an open stack", () => {
   const run = [member(1, 0, { stackIndex: 4 }), member(2, 1), member(3, 2)];
-  const other = { id: 9, stack_id: 8 };
+  const loose = { id: 9 };
+  const closed = { id: 10, stack_id: 8 };
 
-  it("draws the outline's sides only where the run starts and ends", () => {
+  it("closes the mat only where the run starts and ends", () => {
     const stack = makeStack(run);
-    const sides = (img, prev, next) =>
-      stack.getStackRunMark(img, prev, next).class;
-    expect(sides(run[0], other, run[1])).toEqual({
-      "stack-run-mark--start": true,
-      "stack-run-mark--end": false,
-    });
-    expect(sides(run[1], run[0], run[2])).toEqual({
-      "stack-run-mark--start": false,
-      "stack-run-mark--end": false,
-    });
-    expect(sides(run[2], run[1], undefined)).toEqual({
-      "stack-run-mark--start": false,
-      "stack-run-mark--end": true,
-    });
+    const ends = (img, prev, next) => {
+      const cls = stack.getStackRunMark(img, prev, next).class;
+      return [cls["stack-run-mark--start"], cls["stack-run-mark--end"]];
+    };
+    expect(ends(run[0], loose, run[1])).toEqual([true, false]);
+    expect(ends(run[1], run[0], run[2])).toEqual([false, false]);
+    expect(ends(run[2], run[1], undefined)).toEqual([false, true]);
+  });
+
+  it("shares a seam only with a member of another open stack", () => {
+    // Beside a loose picture, a closed stack or its own stack the member takes
+    // the whole seam; beside another open stack, half, so neither covers the
+    // other.
+    const stack = makeStack(run);
+    const shares = (img, prev, next) => {
+      const cls = stack.getStackRunMark(img, prev, next).class;
+      return [
+        cls["stack-run-mark--share-start"],
+        cls["stack-run-mark--share-end"],
+      ];
+    };
+    expect(shares(run[0], loose, run[1])).toEqual([false, false]);
+    expect(shares(run[1], run[0], run[2])).toEqual([false, false]);
+    expect(shares(run[2], run[1], closed)).toEqual([false, false]);
+    stack.expandedStackIds.value = new Set(["7", "8"]);
+    expect(shares(run[2], run[1], closed)).toEqual([false, true]);
+    expect(shares(run[0], closed, run[1])).toEqual([true, false]);
   });
 
   it("passes the stack's hue only, so no row can change its lightness", () => {
     const stack = makeStack(run);
-    expect(stack.getStackRunMark(run[0], other, run[1]).style).toEqual({
+    expect(stack.getStackRunMark(run[0], loose, run[1]).style).toEqual({
       "--stack-hue": 183,
     });
+    expect(stack.getStackMatHue(run[0])).toBe(183);
   });
 
   it("draws nothing for a closed stack or a colour it cannot read", () => {
     const stack = makeStack(run);
-    expect(stack.getStackRunMark(other, null, null)).toBeNull();
+    expect(stack.getStackRunMark(closed, null, null)).toBeNull();
     const odd = member(4, 3, { stackColor: "#3b82f6" });
     expect(stack.getStackRunMark(odd, run[2], null)).toBeNull();
   });
@@ -520,5 +536,98 @@ describe("useStackOrdering: stack colours depend on the grid, not each row", () 
     expect(stack.getStackCardColor(second)).toBe(
       stack.getStackCardColor(stack.grid.value[0]),
     );
+  });
+});
+
+describe("useStackOrdering: dropping pictures onto a stack (#3324)", () => {
+  // Stack 7 is open (makeStack); stack 9 is collapsed behind its tile 20.
+  const grid = () => [
+    member(1, 0, { stackCount: 2 }),
+    member(2, 1),
+    { id: 20, stack_id: 9, stack_position: 0, stackCount: 3 },
+    { id: 30 },
+    { id: 31 },
+  ];
+  const drag = (ids, { protectedBody = false } = {}) => {
+    const json = JSON.stringify({ type: "image-ids", imageIds: ids });
+    const dataTransfer = {
+      types: ["application/json"],
+      files: [],
+      effectAllowed: "move",
+      dropEffect: "",
+      getData: (type) =>
+        type === "application/json" && !protectedBody ? json : "",
+    };
+    return {
+      dataTransfer,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    };
+  };
+
+  beforeEach(() => {
+    createStack.mockReset();
+    createStack.mockResolvedValue({});
+  });
+
+  it("adds a loose picture to the open stack it is dropped on", () => {
+    const stack = makeStack(grid());
+    const event = drag([30]);
+    stack.handleStackReorderDrop(member(2, 1), event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    // The target leads, so the server keeps the target's stack.
+    expect(createStack).toHaveBeenCalledWith([2, 30]);
+  });
+
+  it("adds a dragged selection to a collapsed stack's tile", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(grid()[2], drag([30, 31]));
+    expect(createStack).toHaveBeenCalledWith([20, 30, 31]);
+  });
+
+  it("leaves out the dragged pictures that are already in the stack", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(member(1, 0), drag([2, 30]));
+    expect(createStack).toHaveBeenCalledWith([1, 30]);
+  });
+
+  it("refuses one member of another open stack, which would pull its siblings along", () => {
+    const stack = makeStack(grid());
+    const event = drag([2]);
+    stack.handleStackReorderDrop(grid()[2], event);
+    expect(createStack).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when dropped on a loose picture", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop({ id: 31 }, drag([30]));
+    expect(createStack).not.toHaveBeenCalled();
+  });
+
+  it("still reorders a member dropped within its own open stack", () => {
+    setStackOrder.mockClear();
+    const stack = makeStack([member(1, 0), member(2, 1, { stackCount: 2 })]);
+    stack.handleStackReorderDrop(member(1, 0), drag([2]));
+    expect(createStack).not.toHaveBeenCalled();
+    expect(setStackOrder).toHaveBeenCalledWith("7", [2, 1]);
+  });
+
+  it("refuses a picture it cannot see, whose stack is unknown", () => {
+    const stack = makeStack(grid());
+    stack.handleStackReorderDrop(member(1, 0), drag([30, 999]));
+    expect(createStack).not.toHaveBeenCalled();
+  });
+
+  it("rings the target during dragover from the grid's own drag", () => {
+    const dragSourceImageIds = ref(new Set(["30"]));
+    const stack = makeStack(grid(), grid(), { dragSourceImageIds });
+    const event = drag([30], { protectedBody: true });
+    stack.handleStackReorderDragOver(grid()[2], event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(stack.stackAddHoverId.value).toBe("20");
+
+    stack.handleStackReorderDragOver({ id: 31 }, drag([30], { protectedBody: true }));
+    expect(stack.stackAddHoverId.value).toBe(null);
   });
 });

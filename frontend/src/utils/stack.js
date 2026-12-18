@@ -10,6 +10,39 @@ export function getPictureStackId(img) {
   return String(stackId);
 }
 
+/**
+ * The grid's cards by id, keyed by the id as a string. Cards with no id are
+ * left out.
+ * @param {Array<Object>} images
+ * @returns {Map<string, Object>}
+ */
+export function indexCardsById(images) {
+  const byId = new Map();
+  for (const img of images || []) {
+    if (img?.id != null) byId.set(String(img.id), img);
+  }
+  return byId;
+}
+
+/**
+ * The grid's cards grouped by stack id, each group in grid order. Cards that
+ * are not in a stack are left out.
+ * @param {Array<Object>} images
+ * @returns {Map<string, Array<Object>>}
+ */
+export function groupCardsByStackId(images) {
+  const byStack = new Map();
+  for (const img of images || []) {
+    if (img?.id == null) continue;
+    const stackId = getPictureStackId(img);
+    if (!stackId) continue;
+    const held = byStack.get(stackId);
+    if (held) held.push(img);
+    else byStack.set(stackId, [img]);
+  }
+  return byStack;
+}
+
 export function normalizeStackIdValue(stackId) {
   if (stackId === null || stackId === undefined) return null;
   const asNumber = Number(stackId);

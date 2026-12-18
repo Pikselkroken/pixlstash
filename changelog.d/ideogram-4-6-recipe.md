@@ -1,0 +1,2 @@
+- An Ideogram 4.6 recipe in the Train dialog, for LoRAs of Ideogram 4.6. It needs ai-toolkit 0.14.2 or later and a Hugging Face token with Ideogram's licence accepted. The first run downloads about 19 GB.
+- Ideogram 4.6 LoRAs made with ai-toolkit are now listed as Ideogram 4 LoRAs, so the LoRA lists of Ideogram workflows offer them.

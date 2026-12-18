@@ -430,6 +430,44 @@ def test_across_drives_a_download_that_grew_during_the_copy_is_kept(
     assert _located(hub, default_id) == {"Growing.safetensors"}
 
 
+def test_across_drives_a_download_its_copy_now_leads_to_is_kept(
+    hub, folders, monkeypatch
+):
+    """The download goes after the row names the copy. The default folder
+    swapped for a link to Downloads by then leaves the row naming the download,
+    so removing it would leave the row naming nothing."""
+    downloads, default, default_id = folders
+    source = write_complete_adapter(downloads / "Swapped.safetensors")
+    monkeypatch.setattr(downloads_intake, "same_device", lambda *_: False)
+    register = downloads_intake._register
+
+    def register_then_a_swap(*args, **kwargs):
+        registered = register(*args, **kwargs)
+        os.rename(default, f"{default}.real")
+        os.symlink(downloads, default, target_is_directory=True)
+        return registered
+
+    monkeypatch.setattr(downloads_intake, "_register", register_then_a_swap)
+
+    assert take_in(hub, source)[0] == OUTCOME_MOVED
+    assert os.path.exists(source), "the download the row names was unlinked"
+
+
+def test_across_drives_a_default_folder_reached_through_a_link_still_takes_it(
+    hub, folders, monkeypatch
+):
+    """A default folder that is itself a link was resolved before the copy, so
+    the copy's folder still leads where it was found and the download goes."""
+    downloads, default, default_id = folders
+    os.rename(default, f"{default}.real")
+    os.symlink(f"{default}.real", default, target_is_directory=True)
+    source = write_complete_adapter(downloads / "Linked.safetensors")
+    monkeypatch.setattr(downloads_intake, "same_device", lambda *_: False)
+
+    assert take_in(hub, source)[0] == OUTCOME_MOVED
+    assert not os.path.exists(source)
+
+
 def test_an_unplugged_default_folder_is_retried_once_it_is_back(
     hub, folders, monkeypatch, tmp_path
 ):

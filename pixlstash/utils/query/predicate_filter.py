@@ -54,6 +54,11 @@ from pixlstash.utils.service.person_tags import (
 )
 
 _WORKFLOW_ID_PREFIXES = (AUTO_PREFIX, MANUAL_PREFIX)
+#: A ``file_path_prefix`` ending in this takes the whole folder, sub-folders
+#: included, on every route. The sidebar's Folders tree sends it (#3830): its
+#: rows count what is filed in a folder and below it, so the grid they open
+#: has to show the same pictures.
+SUBTREE_SUFFIX = "/**"
 
 # The Inbox's periods (``?inbox=``): how far back "recently added" reaches.
 # ``all`` is the Inbox with no cutoff, every picture with no person and no set.
@@ -324,6 +329,23 @@ def numeric_id(text: str) -> Optional[int]:
         return None
     value = int(significant)
     return value if value <= _SQLITE_MAX_INT else None
+
+
+def json_id(value: object) -> int:
+    """The row id a JSON id-list entry names: an int, or a run of ASCII digits.
+
+    ``int()`` reads ``1.5`` and ``true`` as row 1.
+
+    Raises:
+        ValueError: For any other value, ``bool`` included.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        parsed = numeric_id(value)
+        if parsed is not None:
+            return parsed
+    raise ValueError(f"not a row id: {value!r}")
 
 
 def parse_face_cluster(
@@ -616,6 +638,18 @@ class PredicateFilter(BaseModel):
         target = Picture
         if self.file_path_prefix is None:
             return []
+        if self.file_path_prefix.endswith(SUBTREE_SUFFIX):
+            folder = self.file_path_prefix[: -len(SUBTREE_SUFFIX)]
+            # Library rows are stored `/`-joined, but a row written by older
+            # code may carry `\` between its levels, so both spellings match.
+            # ponytail: a row stored absolute is counted by the tree and not
+            # matched here; add the root-joined spelling if such rows show up.
+            return [
+                or_(
+                    under_folder_clause(target.file_path, folder),
+                    under_folder_clause(target.file_path, folder.replace("/", "\\")),
+                )
+            ]
         # Either separator after the folder, compared case-sensitively: the
         # same rule as the duplicate queue's folder scope (folder_match).
         if not self.file_path_prefix_children_only:
