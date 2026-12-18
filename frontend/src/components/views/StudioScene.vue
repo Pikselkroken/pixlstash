@@ -984,7 +984,9 @@ async function save(fields) {
   if (!Object.keys(body).length) return saved;
   try {
     const sent = patchScene(props.sceneId, body);
-    saved = Promise.allSettled([saved, sent]);
+    // Settled to nothing: the barrier must not keep each answer (a whole
+    // scene) reachable from the next one.
+    saved = Promise.allSettled([saved, sent]).then(() => {});
     const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
