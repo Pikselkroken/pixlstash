@@ -7560,26 +7560,45 @@ function invalidateThumbnailIndex(index) {
   );
 }
 
+// The newest read started for each card. Reads of one card can finish out of
+// order (two undos in a row each re-read it), so only the latest one may write.
+let cardRefreshSeq = 0;
+const latestCardRefresh = new Map();
+
 async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
   const findCard = () =>
     allGridImages.value.findIndex((img) => getPictureId(img?.id) === dId);
-  if (findCard() === -1) return;
+  const startIdx = findCard();
+  if (startIdx === -1) return;
+  const seq = ++cardRefreshSeq;
+  latestCardRefresh.set(dId, seq);
+  // The card as the read found it, to tell a local edit made during the read
+  // (a star or a heart) from a value the read is meant to replace.
+  const before = { ...allGridImages.value[startIdx] };
   const latestInfo = await fetchImageInfo(imageId, {
     smartScore: options?.smartScore === true || isSmartScoreSortActive(),
     force: options?.force === true,
   });
+  if (latestCardRefresh.get(dId) !== seq) return;
+  latestCardRefresh.delete(dId);
   // Find the card again: a refetch that landed during the read rebuilt the
   // grid, so the old index may hold another picture, or this one may be gone.
   const idx = findCard();
   if (idx === -1) return;
   if (latestInfo && !Array.isArray(latestInfo)) {
     const current = allGridImages.value[idx] || {};
+    const merged = { ...current, ...latestInfo };
+    // A field changed on the card during the read is newer than the read.
+    for (const key of Object.keys(latestInfo)) {
+      if (key in current && current[key] !== before[key]) {
+        merged[key] = current[key];
+      }
+    }
     const nextImages = allGridImages.value.slice();
     nextImages[idx] = {
-      ...current,
-      ...latestInfo,
+      ...merged,
       idx: current.idx ?? idx,
     };
     allGridImages.value = nextImages;

@@ -1075,3 +1075,39 @@ describe("the receipt's second sentence", () => {
     expect(store.receipt.note).toBe("");
   });
 });
+
+describe("useOperationStore - history card refresh", () => {
+  it("leaves out pictures only a turn touched, and keeps the rest", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [
+        op({ id: 10, op_type: "pictures.rotate", target_ids: [1, 2], status: "undone" }),
+        op({ id: 11, op_type: "pictures.score", target_ids: [2, 3], status: "undone" }),
+      ],
+      picture_ids: [1, 2, 3],
+      restored_picture_ids: [],
+      scrapheaped_picture_ids: [],
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+
+    // 1 repaints through its own `pixels` event; 2 also had its rating undone.
+    expect(store.lastHistoryChange).toEqual({ ids: [2, 3] });
+  });
+
+  it("publishes nothing for the undo of a turn alone", async () => {
+    const store = await primed([op({ id: 10 })]);
+    undoLastOperation.mockResolvedValue({
+      operations: [
+        op({ id: 10, op_type: "pictures.rotate", target_ids: [1], status: "undone" }),
+      ],
+      picture_ids: [1],
+      restored_picture_ids: [],
+      scrapheaped_picture_ids: [],
+    });
+    serve([op({ id: 10, status: "undone" })]);
+    await store.undo();
+
+    expect(store.lastHistoryChange).toBeNull();
+  });
+});

@@ -459,3 +459,78 @@ describe("card refresh racing the character refetch", () => {
     wrapper.unmount();
   });
 });
+
+describe("card refresh ordering", () => {
+  // Two undos in a row each re-read the card. The reads can finish out of
+  // order, and the user can star the card while one is in flight: neither may
+  // put an older value back on the card.
+  function serveMetadata(replies) {
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/pictures/101/metadata")) {
+        const reply = replies.shift();
+        await reply.wait;
+        return { data: { id: 101, tags: [], ...reply.data } };
+      }
+      return base(url);
+    });
+  }
+
+  function deferred() {
+    let release;
+    const wait = new Promise((resolve) => {
+      release = resolve;
+    });
+    return { wait, release };
+  }
+
+  async function mountWithCard(score) {
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { id: 101, name: "rated.jpg", width: 100, height: 100, score },
+    ];
+    return wrapper;
+  }
+
+  it("keeps the newer read when an older one lands last", async () => {
+    const older = deferred();
+    const newer = deferred();
+    serveMetadata([
+      { wait: older.wait, data: { score: 4 } },
+      { wait: newer.wait, data: { score: 2 } },
+    ]);
+    const wrapper = await mountWithCard(5);
+    const { refreshGridImage } = wrapper.vm.$.setupState;
+
+    const first = refreshGridImage(101, { force: true });
+    const second = refreshGridImage(101, { force: true });
+    newer.release();
+    await second;
+    older.release();
+    await first;
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages[0].score).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("keeps a star given while the read was in flight", async () => {
+    const read = deferred();
+    serveMetadata([{ wait: read.wait, data: { score: 3 } }]);
+    const wrapper = await mountWithCard(3);
+    const { refreshGridImage } = wrapper.vm.$.setupState;
+
+    const pending = refreshGridImage(101, { force: true });
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { ...wrapper.vm.allGridImages[0], score: 5 },
+    ];
+    read.release();
+    await pending;
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages[0].score).toBe(5);
+    wrapper.unmount();
+  });
+});

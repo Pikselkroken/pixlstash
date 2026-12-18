@@ -91,6 +91,13 @@ export const GHOST_ADOPT_TIMEOUT_MS = 2500;
 const MAX_QUEUED_STEPS = 5;
 
 /**
+ * History operations whose undo and redo repaint their own cards. The server
+ * publishes a `pixels` change for them, which the grid applies for every
+ * origin, so the history card refresh leaves their pictures alone.
+ */
+const SELF_RECONCILED_OP_TYPES = new Set(["pictures.rotate"]);
+
+/**
  * `op_type` → mdi glyph. Exact matches first; anything unknown falls through
  * `OP_ICON_RULES` and finally to `FALLBACK_ICON`.
  *
@@ -911,10 +918,23 @@ export const useOperationStore = defineStore("operation", () => {
       ...(result?.restored_picture_ids ?? []),
       ...(result?.scrapheaped_picture_ids ?? []),
     ]);
-    const changed = (result?.picture_ids ?? []).filter((id) => !moved.has(id));
+    const ops = result?.operations ?? [];
+    // A turn reconciles itself: its undo or redo publishes a `pixels` event that
+    // the grid applies for every origin, this tab's own echo included. Leave out
+    // the pictures only a turn touched, so a turn's undo costs no card re-read
+    // and, under an open lightbox, no whole-grid refetch on close.
+    const reconciled = new Set();
+    const other = new Set();
+    for (const op of ops) {
+      if (op?.target_type !== "picture") continue;
+      const into = SELF_RECONCILED_OP_TYPES.has(op?.op_type) ? reconciled : other;
+      for (const id of op?.target_ids ?? []) into.add(id);
+    }
+    const changed = (result?.picture_ids ?? []).filter(
+      (id) => !moved.has(id) && (!reconciled.has(id) || other.has(id)),
+    );
     // A new object per call, so a watcher sees the same ids twice.
     if (changed.length) lastHistoryChange.value = { ids: changed };
-    const ops = result?.operations ?? [];
     if (ops.some((op) => op?.target_type === TARGET_TAG_GROUP)) {
       const tagGroups = useTagGroupsStore();
       void tagGroups.fetch({ force: true }).then(() => tagGroups.refilterGroupTerms());
