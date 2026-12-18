@@ -534,6 +534,31 @@ describe("full screen", () => {
     expect(shell.classes()).toContain("lightbox-shell--bar-down");
   });
 
+  it("keeps the bar down under the pointer when keyboard focus leaves it", async () => {
+    const wrapper = await openMeasured();
+    press("f");
+    await flush();
+    vi.useFakeTimers();
+    const shell = wrapper.find(".lightbox-shell");
+    const moveTo = (clientY) =>
+      shell.element.dispatchEvent(
+        new MouseEvent("mousemove", { bubbles: true, clientX: 300, clientY }),
+      );
+    // Tab reaches the bar, then the pointer comes to rest on it.
+    wrapper.find(".lightbox-topbar button").element.focus();
+    moveTo(10);
+    // Focus leaves the bar while the pointer stays at the top.
+    wrapper.find(".lightbox-canvas").element.focus();
+    vi.advanceTimersByTime(5000);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).toContain("lightbox-shell--bar-down");
+    // The pointer leaving still lets the bar go up after the linger.
+    moveTo(500);
+    vi.advanceTimersByTime(5000);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).not.toContain("lightbox-shell--bar-down");
+  });
+
   it("brings the edge tab out at the right edge", async () => {
     const wrapper = await openMeasured();
     press("f");

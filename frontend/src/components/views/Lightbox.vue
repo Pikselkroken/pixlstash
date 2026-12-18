@@ -1960,6 +1960,9 @@ let fullscreenBarTimer = null;
 // The keyboard focused a bar control, so the bar stays down while focus is on
 // it.
 let barHoldsFocus = false;
+// The pointer is in the top 48px or on the bar, so the bar is the pointer's
+// to keep down whatever focus does.
+let pointerAtTop = false;
 let fullscreenNoticeTimer = null;
 let fullscreenIdleTimer = null;
 
@@ -1994,6 +1997,7 @@ function onFullscreenChange() {
   fullscreenInspector.value = false;
   pointerAtRightEdge = false;
   barHoldsFocus = false;
+  pointerAtTop = false;
   hideFullscreenBar();
   clearTimeout(fullscreenNoticeTimer);
   fullscreenNotice.value = false;
@@ -2048,7 +2052,10 @@ function onTopbarFocusOut(event) {
   if (event.currentTarget.contains(event.relatedTarget)) return;
   if (!barHoldsFocus) return;
   barHoldsFocus = false;
-  if (fullscreen.value) scheduleFullscreenBarHide(FULLSCREEN_BAR_LINGER_MS);
+  // With the pointer still at the top, its own leaving starts the linger.
+  if (fullscreen.value && !pointerAtTop) {
+    scheduleFullscreenBarHide(FULLSCREEN_BAR_LINGER_MS);
+  }
 }
 
 /** The bar comes down while the pointer is at the top edge or on the bar, and
@@ -2059,6 +2066,7 @@ function noteFullscreenPointer(event) {
   const atTop =
     event.clientY <= FULLSCREEN_EDGE_PX ||
     !!event.target?.closest?.(".lightbox-topbar");
+  pointerAtTop = atTop;
   if (atTop) {
     clearTimeout(fullscreenBarTimer);
     fullscreenBarTimer = null;
