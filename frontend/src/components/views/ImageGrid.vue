@@ -8568,8 +8568,13 @@ function imageCardAriaLabel(image) {
 }
 
 async function focusGridCursor(index) {
+  const idx = Number(index);
+  // A far jump (End, Home) has just scrolled past the rendered tiles. Move the
+  // render window now: the scroll handler's debounce would leave no tile to
+  // focus, and focus would fall back to the page.
+  if (!imageCardRefs.has(idx)) recalculateVisibleRange();
   await nextTick();
-  imageCardRefs.get(Number(index))?.focus({ preventScroll: true });
+  imageCardRefs.get(idx)?.focus({ preventScroll: true });
 }
 
 function handleImageCardFocus(image) {

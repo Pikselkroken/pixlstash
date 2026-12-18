@@ -275,7 +275,10 @@
             </div>
 
             <div class="tbm-section gb-size-section">
-              <div class="gb-size-controls">
+              <!-- A key on the thumb has already moved the slider when it
+                   bubbles here, so it resizes at once; a drag resizes once,
+                   on release (@end). -->
+              <div class="gb-size-controls" @keydown="gbCommitSize">
                 <span class="gb-columns-label">Size</span>
                 <v-slider
                   class="gb-columns-slider"
@@ -287,9 +290,7 @@
                   hide-details
                   color="primary"
                   thumb-color="primary"
-                  @update:model-value="gbOnSizeInput"
-                  @start="gbOnSizeStart"
-                  @end="gbOnSizeEnd"
+                  @end="gbCommitSize"
                 />
               </div>
               <span class="gb-size-value">{{ gbSizeLabel }}</span>
@@ -850,26 +851,8 @@ watch(gbViewMenuOpen, (isOpen) => {
     gbPendingSize.value = gridStore.sizeLevel ?? DEFAULT_THUMBNAIL_SIZE_LEVEL;
 });
 
-// A drag moves only the label and resizes once, on release; every other way
-// of changing the slider (a key, a click on the track) resizes at once.
-// Vuetify fires start and end for a pointer drag only.
-let gbSizeDragging = false;
-
 function gbCommitSize() {
   gridStore.sizeLevel = gbPendingSize.value;
-}
-
-function gbOnSizeInput(level) {
-  if (!gbSizeDragging) gridStore.sizeLevel = level;
-}
-
-function gbOnSizeStart() {
-  gbSizeDragging = true;
-}
-
-function gbOnSizeEnd() {
-  gbSizeDragging = false;
-  gbCommitSize();
 }
 
 const gbCompactModeModel = computed({

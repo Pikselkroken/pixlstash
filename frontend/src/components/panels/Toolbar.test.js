@@ -729,13 +729,21 @@ describe("Toolbar - the funnel is lit by the filter strip's chips", () => {
 });
 
 describe("Toolbar - the View menu's Size slider", () => {
-  // Vuetify's slider fires start and end for a pointer drag only; a key or a
-  // click on the track sends update:modelValue alone.
+  // Like Vuetify's slider: a key on the thumb sends update:modelValue and
+  // then bubbles on; a pointer sends update:modelValue as it moves, with
+  // start and end around a drag. A press on the track moves the value
+  // before start fires.
   const VSliderStub = {
     name: "VSlider",
     props: { modelValue: { type: Number, default: 0 } },
     emits: ["update:modelValue", "start", "end"],
-    template: '<div class="v-slider-stub"></div>',
+    template:
+      '<div class="v-slider-stub"><div class="thumb" tabindex="0" @keydown="onKeydown"></div></div>',
+    methods: {
+      onKeydown(event) {
+        if (event.key === "End") this.$emit("update:modelValue", 7);
+      },
+    },
   };
 
   beforeEach(() => {
@@ -753,26 +761,23 @@ describe("Toolbar - the View menu's Size slider", () => {
   }
 
   it("resizes the grid when a key moves the slider", async () => {
-    const { wrapper, grid, slider } = await openSizeSlider();
+    const { wrapper, grid } = await openSizeSlider();
     grid.sizeLevel = 2;
-    await slider.vm.$emit("update:modelValue", 5);
-    expect(wrapper.find(".gb-size-value").text()).toBe(sizeLabelForLevel(5));
-    expect(grid.sizeLevel).toBe(5);
+    await wrapper.find(".thumb").trigger("keydown", { key: "End" });
+    expect(wrapper.find(".gb-size-value").text()).toBe(sizeLabelForLevel(7));
+    expect(grid.sizeLevel).toBe(7);
   });
 
-  it("resizes a dragged slider once, on release", async () => {
-    const { grid, slider } = await openSizeSlider();
+  it("resizes a drag from the track once, on release", async () => {
+    const { wrapper, grid, slider } = await openSizeSlider();
     grid.sizeLevel = 2;
-    await slider.vm.$emit("start", 2);
     await slider.vm.$emit("update:modelValue", 3);
+    await slider.vm.$emit("start", 3);
     await slider.vm.$emit("update:modelValue", 4);
+    expect(wrapper.find(".gb-size-value").text()).toBe(sizeLabelForLevel(4));
     expect(grid.sizeLevel).toBe(2);
-    await slider.vm.$emit("update:modelValue", 4);
     await slider.vm.$emit("end", 4);
     expect(grid.sizeLevel).toBe(4);
-    // After the drag, a key resizes at once again.
-    await slider.vm.$emit("update:modelValue", 1);
-    expect(grid.sizeLevel).toBe(1);
   });
 });
 
