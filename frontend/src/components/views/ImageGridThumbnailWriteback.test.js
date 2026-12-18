@@ -20,22 +20,26 @@ import { describe, it, expect } from "vitest";
 // Verbatim copy of the write-back loop, with `byIdentity` toggling the fix so the
 // test can prove the positional version is genuinely broken.
 function writeBack(allGridImages, gridImages, start, byIdentity) {
-  const movedIndexById = new Map();
-  if (byIdentity) {
-    for (let i = 0; i < allGridImages.length; i += 1) {
-      const existingId = allGridImages[i]?.id;
-      if (existingId == null) continue;
-      const key = String(existingId);
-      if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+  let movedIndexById = null;
+  const movedIndexOf = (id) => {
+    if (!movedIndexById) {
+      movedIndexById = new Map();
+      for (let i = 0; i < allGridImages.length; i += 1) {
+        const existingId = allGridImages[i]?.id;
+        if (existingId == null) continue;
+        const key = String(existingId);
+        if (!movedIndexById.has(key)) movedIndexById.set(key, i);
+      }
     }
-  }
+    return movedIndexById.get(String(id));
+  };
   for (let i = 0; i < gridImages.length; i++) {
     const img = gridImages[i];
     if (img.id == null) continue;
     let targetIndex = start + i;
     if (byIdentity) {
       if (String(allGridImages[targetIndex]?.id) !== String(img.id)) {
-        const moved = movedIndexById.get(String(img.id));
+        const moved = movedIndexOf(img.id);
         if (moved === undefined) continue;
         targetIndex = moved;
       }

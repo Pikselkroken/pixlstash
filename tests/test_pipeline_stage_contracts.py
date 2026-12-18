@@ -138,6 +138,8 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
         by_file.setdefault(rel, []).append((number, window))
     assert set(by_file) == {
         "inference/anime_face_detector.py",
+        "studio_figures/figures.py",
+        "studio_figures/swap.py",
         "tagger_plugins/wd14.py",
         "tasks/face_extraction_task.py",
         "utils/insightface_landmarks.py",
@@ -166,6 +168,9 @@ def test_every_cuda_ort_session_site_is_built_from_the_budget():
     assert kinds["inference/anime_face_detector.py"] == ["ladder"], kinds
     assert kinds["tasks/face_extraction_task.py"] == ["cpu", "cuda-budgeted"], kinds
     assert kinds["utils/insightface_landmarks.py"] == ["cpu"], kinds
+    # The Studio's 3D-figure route reads faces on the CPU, as the research did.
+    assert kinds["studio_figures/figures.py"] == ["cpu"], kinds
+    assert kinds["studio_figures/swap.py"] == ["cpu"], kinds
     # And the CUDA FaceAnalysis site's options really come from the budget.
     face_source = (PACKAGE / "tasks" / "face_extraction_task.py").read_text()
     assert "engine.vram_budget.ort_cuda_provider_options(" in face_source
@@ -996,7 +1001,8 @@ def test_held_pictures_do_not_crowd_a_finder_window(
         *held, waiting = vault.db.run_task(seed)
         # Each mark logs a warning: up to 400 lines a case.
         caplog.set_level(logging.ERROR, logger=UnprocessableImageRegistry.__module__)
-        unplugged = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        unplugged = tmp_path.with_name(tmp_path.name + "-unplugged")
         for pid in held:
             assert vault.db.unprocessable_images.mark_unreachable(
                 pid, str(unplugged / f"{pid}.png")
@@ -1042,14 +1048,15 @@ def test_an_unreachable_picture_is_held_out_of_the_window_not_retired(tmp_path):
         # A whole directory goes away, taking the first five pictures with it.
         # The window is suggested_task_size * (TAGGER_MAX_INFLIGHT + 1) = 4
         # rows, so they fill it completely and the sixth is never reached.
-        gone = tmp_path / "unplugged"
+        # Outside the image root: a folder missing below it is a deletion.
+        gone = tmp_path.with_name(tmp_path.name + "-unplugged")
         gone.mkdir()
         for name in names[:-1]:
             (tmp_path / name).rename(gone / name)
 
         def repoint(session: Session):
             for pid, name in zip(ids[:-1], names[:-1]):
-                session.get(Picture, pid).file_path = f"unplugged/{name}"
+                session.get(Picture, pid).file_path = str(gone / name)
             session.commit()
 
         vault.db.run_task(repoint)

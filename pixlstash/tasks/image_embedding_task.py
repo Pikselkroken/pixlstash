@@ -21,6 +21,7 @@ from pixlstash.tagger_plugins.clip_service import CLIP_MODEL_NAME
 
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.path_utils import require_regular_file
 from pixlstash.pixl_logging import get_logger
 from pixlstash.tasks.base_task import BaseTask, QueueType, TaskPriority
 from pixlstash.utils.service.scope_table import without_ids
@@ -149,19 +150,26 @@ class ImageEmbeddingTask(BaseTask):
                             full_path, count=3
                         )
                     ]
+                    if not images:
+                        # OpenCV answers a video it cannot open with no frames,
+                        # not an error. Raised here, it is judged below like a
+                        # load that raises, by the read error if there is one.
+                        ImageUtils.require_readable(full_path)
+                        raise ValueError("no frames could be read")
                 else:
+                    require_regular_file(full_path)
                     images = [Image.open(full_path).convert("RGB")]
             except Exception as exc:
-                # A file the machine cannot open just now is left out of the
-                # batch, so nothing is written or marked and it is read again
-                # later, a few times at most. Anything else is held as
-                # undecodable, MemoryError included: a picture too large to
-                # decode fails every time.
+                # A file the machine cannot read just now, MemoryError
+                # included, is left out of the batch, so nothing is written or
+                # marked and it is read again later, a few times at most.
+                # Anything else is held as undecodable.
                 registry = self._db.unprocessable_images
                 if registry.retry_after_read_error(pid, file_path, exc):
                     return []
                 logger.debug("EmbedPreload: failed to load %s: %s", file_path, exc)
                 return [(pid, file_path, None, None, None)]
+            self._db.unprocessable_images.read_succeeded(pid)
             # Hashed from the full frame, then dropped (#2748): the original
             # held to the end of the batch, beside its tensor, is what kept
             # 6.6 GB per batch of 64 24 MP photos.
@@ -463,9 +471,22 @@ class ImageEmbeddingTask(BaseTask):
                 # Renamed into place, so a cut-off write never leaves a short
                 # file under the scorer's name.
                 partial = f"{model_path}.partial"
-                with open(partial, "wb") as file_handle:
-                    file_handle.write(body)
-                os.replace(partial, model_path)
+                try:
+                    with open(partial, "wb") as file_handle:
+                        file_handle.write(body)
+                    os.replace(partial, model_path)
+                except OSError:
+                    # A full disk would otherwise keep the cut-off file.
+                    try:
+                        os.remove(partial)
+                    except OSError as rm_exc:
+                        logger.warning(
+                            "ImageEmbeddingTask: could not remove %s after a "
+                            "failed write: %s",
+                            partial,
+                            rm_exc,
+                        )
+                    raise
 
             with open(model_path, "rb") as file_handle:
                 weights = file_handle.read()

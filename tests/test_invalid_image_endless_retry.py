@@ -37,9 +37,11 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Face, Picture, Quality, Tag
 from pixlstash.db_models.tag import TAG_PENDING_SENTINEL
+from pixlstash.event_types import EventType
 from pixlstash.inference.anime_face_detector import AnimeFaceDetector
 from pixlstash.services import scrapheap_service
 from pixlstash.tasks import MissingOrientationFinder, OrientationTask, TaskType
+from pixlstash.tasks.base_task import TaskStatus
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
 from pixlstash.tasks.comfyui_extraction_task import ComfyUIExtractionTask
 from pixlstash.tasks.description_task import DescriptionTask
@@ -64,8 +66,13 @@ from pixlstash.tasks.quality_task import QualityTask
 from pixlstash.tasks.text_score_task import TextScoreTask
 from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
-from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
+from pixlstash.utils.image_processing.video_utils import VideoUtils
+from pixlstash.utils.unprocessable_image_registry import (
+    UnprocessableImageRegistry,
+    read_error_is_transient,
+)
 from pixlstash.vault import Vault
+from tests.utils import named_pipe
 
 # Bytes that exist on disk as a ``.jpg`` but are not a decodable image. cv2 and
 # the PIL fallback in ``load_image_or_video_bgr`` both refuse them.
@@ -182,6 +189,51 @@ def test_585_corrupt_image_is_suppressed_after_failed_decode(tmp_path):
         assert _count_remaining(vault, suppressed_ids=suppressed) == 0
 
 
+def test_a_video_opencv_cannot_open_is_suppressed_after_one_pass(tmp_path):
+    """OpenCV answers a video it cannot open with no frames rather than an
+    error, and that is a failed decode too."""
+    path = tmp_path / "broken.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+        assert VideoUtils.extract_representative_video_frames(path) == []
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def test_a_video_the_machine_cannot_read_just_now_is_not_marked(tmp_path, monkeypatch):
+    """OpenCV opens no frames out of file handles either, so a video with no
+    frames whose bytes cannot be read is left for the next pass."""
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"not a video")
+    path = str(path)
+
+    def _emfile(*_args, **_kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(
+        "pixlstash.utils.image_processing.image_utils.open", _emfile, raising=False
+    )
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, path)
+
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+        task._preload_images_task()
+        task._process_preloaded(task._preloaded_images)
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
 def test_585_suppression_lifts_when_file_is_modified(tmp_path):
     """#585 "until modified": rewriting the file makes the picture selectable again."""
     corrupt_path = _write_corrupt_jpeg(tmp_path / "corrupt.jpg")
@@ -265,6 +317,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
 
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, corrupt_path)
+        held = vault.db.unprocessable_images.active_suppressed_ids
 
         # The finder selects it (thumbnail_width is NULL) and builds a task,
         # and the "Upgrading thumbnails" progress count sees it as remaining.
@@ -272,7 +325,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         task = finder.find_task()
         assert task is not None
         assert task.params["picture_ids"] == [pic_id]
-        assert vault.db.run_task(vault._count_missing_thumbnails) == 1
+        assert vault.db.run_task(vault._count_missing_thumbnails, held()) == 1
 
         # The task fails to decode the source: no columns are written...
         result = task._run_task()
@@ -284,7 +337,7 @@ def test_585_thumbnail_task_suppresses_corrupt_image(tmp_path):
         assert vault.db.unprocessable_images.is_suppressed(pic_id)
         finder.on_task_complete(task, None)
         assert finder.find_task() is None
-        assert vault.db.run_task(vault._count_missing_thumbnails) == 0
+        assert vault.db.run_task(vault._count_missing_thumbnails, held()) == 0
 
 
 def test_585_quality_metadata_backfill_marks_instead_of_raising(tmp_path):
@@ -406,7 +459,7 @@ def test_an_image_on_an_unmounted_drive_is_held_out_after_a_failed_load(tmp_path
     drive.mkdir()
     path = _write_corrupt_jpeg(drive / "a.jpg")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         pic_id = _seed_picture(vault, path)
         shutil.rmtree(drive)
 
@@ -445,7 +498,7 @@ def test_a_full_registry_still_says_skip_a_file_on_an_unmounted_drive(
 def unmounted_vault(tmp_path_factory):
     """One vault whose pictures live in a folder that does not exist."""
     root = tmp_path_factory.mktemp("unmounted")
-    with Vault(image_root=str(root)) as vault:
+    with Vault(image_root=str(root / "library")) as vault:
         yield vault, root / "drive"
 
 
@@ -672,7 +725,7 @@ def test_a_picture_that_cannot_be_read_lets_the_hash_finder_run_dry(
     (tmp_path / "folder.jpg").mkdir()
     (tmp_path / "b.jpg").write_bytes(b"b")
 
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         unmounted = _seed_picture(vault, str(drive / "a.jpg"))
         not_a_file = _seed_picture(vault, str(tmp_path / "folder.jpg"))
         readable = _seed_picture(vault, str(tmp_path / "b.jpg"))
@@ -760,10 +813,10 @@ def test_a_hash_read_that_keeps_failing_holds_the_picture_at_the_limit(
     is read again a few times, then held, and the hash finder runs dry."""
     (tmp_path / "a.jpg").write_bytes(b"a")
 
-    def _no_handles(_path):
-        raise OSError(errno.EMFILE, "Too many open files")
+    def _busy(_path):
+        raise OSError(errno.EBUSY, "Device or resource busy")
 
-    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _no_handles)
+    monkeypatch.setattr(ImageUtils, "calculate_hash_from_file_path", _busy)
     with Vault(image_root=str(tmp_path)) as vault:
         pic_id = _seed_picture(vault, str(tmp_path / "a.jpg"))
         registry = vault.db.unprocessable_images
@@ -830,7 +883,7 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
     def _open(fp, *args, **kwargs):
         if str(fp) == str(path):
-            raise OSError(errno.EMFILE, "Too many open files")
+            raise OSError(errno.EBUSY, "Device or resource busy")
         return real_open(fp, *args, **kwargs)
 
     monkeypatch.setattr(Image, "open", _open)
@@ -851,6 +904,133 @@ def test_an_embedding_read_that_keeps_failing_holds_the_picture_at_the_limit(
 
         assert registry.is_suppressed(pic_id)
         assert finder.find_task() is None
+
+
+def test_a_good_read_between_failed_reads_starts_the_count_again(tmp_path, monkeypatch):
+    """A network mount that fails now and then fails a few reads of the same
+    picture over a long session. Only failures with no good read between them
+    hold it."""
+    path = tmp_path / "a.png"
+    Image.new("RGB", (4, 4)).save(path)
+    real_open = Image.open
+    reads_fail = True
+
+    def _open(fp, *args, **kwargs):
+        if reads_fail and str(fp) == str(path):
+            raise OSError(errno.EIO, "Input/output error")
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", _open)
+    with Vault(image_root=str(tmp_path)) as vault:
+        pic_id = _seed_picture(vault, str(path))
+
+        def _read(*, fail):
+            nonlocal reads_fail
+            reads_fail = fail
+            task = ImageEmbeddingTask(
+                database=vault.db, clip_workflow=None, batch=[(pic_id, str(path))]
+            )
+            task._preload_images_task()
+            if fail:
+                task._process_preloaded(task._wait_for_preload())
+
+        _read(fail=True)
+        _read(fail=False)
+        for _ in range(UnprocessableImageRegistry.TRANSIENT_MISS_LIMIT - 1):
+            _read(fail=True)
+
+        assert not vault.db.unprocessable_images.is_suppressed(pic_id)
+
+
+def _sharing_violation() -> PermissionError:
+    """What Windows raises opening a file another program keeps open."""
+    exc = PermissionError(errno.EACCES, "The file is being used by another process")
+    exc.winerror = 32
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (OSError(errno.EMFILE, "Too many open files"), True),
+        (OSError(errno.ENFILE, "Too many open files in system"), True),
+        (OSError(errno.ENOMEM, "Cannot allocate memory"), True),
+        (OSError(errno.EAGAIN, "Resource temporarily unavailable"), True),
+        (OSError(errno.EINTR, "Interrupted system call"), True),
+        (_sharing_violation(), True),
+        (OSError(errno.EIO, "Input/output error"), True),
+        (OSError(errno.ESTALE, "Stale file handle"), True),
+        (OSError(errno.ETIMEDOUT, "Connection timed out"), True),
+        (OSError(errno.EBUSY, "Device or resource busy"), True),
+        (MemoryError(), True),
+        (OSError("image file is truncated"), False),
+        (Image.UnidentifiedImageError("cannot identify image file"), False),
+        (Image.DecompressionBombError("image size exceeds limit"), False),
+        (OSError(errno.ENOENT, "No such file or directory"), False),
+        (OSError(errno.EACCES, "Permission denied"), False),
+    ],
+    ids=[
+        "EMFILE",
+        "ENFILE",
+        "ENOMEM",
+        "EAGAIN",
+        "EINTR",
+        "sharing-violation",
+        "EIO",
+        "ESTALE",
+        "ETIMEDOUT",
+        "EBUSY",
+        "MemoryError",
+        "decode-error",
+        "UnidentifiedImageError",
+        "DecompressionBombError",
+        "ENOENT",
+        "EACCES",
+    ],
+)
+def test_a_read_error_is_transient_only_when_the_machine_or_mount_failed(
+    error, transient
+):
+    """A flaky network mount, a busy file or memory pressure can clear without
+    the file changing, so the picture is read again, a few times at most. A
+    decode error carries no errno, and a missing or refused file stays so."""
+    assert read_error_is_transient(error) is transient
+
+
+def test_the_failed_read_counts_keep_to_the_registry_cap():
+    """With the cap full, a further picture is not counted, so its read is
+    retried every time rather than reaching the limit."""
+    registry = UnprocessableImageRegistry(max_entries=2)
+    busy = OSError(errno.EBUSY, "Device or resource busy")
+    for pid in range(2):
+        registry.retry_after_read_error(pid, f"{pid}.png", busy)
+
+    retried = [
+        registry.retry_after_read_error(2, "2.png", busy)
+        for _ in range(registry.TRANSIENT_MISS_LIMIT)
+    ]
+
+    assert retried == [True] * registry.TRANSIENT_MISS_LIMIT
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on Windows")
+@pytest.mark.parametrize("name", ["a.png", "a.gif"])
+def test_the_embedding_stage_holds_a_named_pipe_without_reading_it(tmp_path, name):
+    """Opening a named pipe to read waits for a writer, and the GPU worker
+    waits for the embedding preload. A .gif is first opened to check for
+    animation."""
+    path = str(tmp_path / name)
+    with Vault(image_root=str(tmp_path)) as vault, named_pipe(path) as freed:
+        pic_id = _seed_picture(vault, path)
+        task = ImageEmbeddingTask(
+            database=vault.db, clip_workflow=None, batch=[(pic_id, path)]
+        )
+
+        task._preload_images_task()
+        task._process_preloaded(task._wait_for_preload())
+
+        assert freed == [], "the embedding stage opened the named pipe"
+        assert vault.db.unprocessable_images.is_suppressed(pic_id)
 
 
 @pytest.mark.parametrize(
@@ -922,6 +1102,38 @@ def test_the_hash_finder_builds_the_suppressed_set_outside_the_read(
         assert built_while_reading == [False]
 
 
+def test_the_progress_counts_build_the_suppressed_set_outside_the_read(
+    tmp_path, monkeypatch
+):
+    """The Tasks rows leave out the same held set, read on every progress poll."""
+    with Vault(image_root=str(tmp_path)) as vault:
+        db = vault.db
+        registry = db.unprocessable_images
+        reading = []
+        built_while_reading = []
+        real_read = db.run_immediate_read_task
+        real_build = registry.active_suppressed_ids
+
+        def _read(*args, **kwargs):
+            reading.append(True)
+            try:
+                return real_read(*args, **kwargs)
+            finally:
+                reading.pop()
+
+        def _build():
+            built_while_reading.append(bool(reading))
+            return real_build()
+
+        monkeypatch.setattr(db, "run_immediate_read_task", _read)
+        monkeypatch.setattr(registry, "active_suppressed_ids", _build)
+
+        vault._build_worker_progress_snapshot()
+
+        assert built_while_reading
+        assert True not in built_while_reading
+
+
 def _give_a_thumbnail(session, picture_id):
     session.get(Picture, picture_id).thumbnail_width = 64
 
@@ -966,7 +1178,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_thumbnail,
-        lambda vault, session, _: vault._count_missing_colour_shares(session),
+        lambda vault, session, held: vault._count_missing_colour_shares(session, held),
         id="colour-shares-count",
     ),
     pytest.param(
@@ -978,12 +1190,14 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_face,
-        lambda vault, session, _: vault._count_missing_drawn_faces(session),
+        lambda vault, session, held: vault._count_missing_drawn_faces(session, held),
         id="drawn-faces-count",
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_feature_extractions(session),
+        lambda vault, session, held: vault._count_missing_feature_extractions(
+            session, held
+        ),
         id="face-extraction-count",
     ),
     pytest.param(
@@ -1002,7 +1216,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_orientations(session),
+        lambda vault, session, held: vault._count_missing_orientations(session, held),
         id="orientation-count",
     ),
     pytest.param(
@@ -1021,7 +1235,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_thumbnails(session),
+        lambda vault, session, held: vault._count_missing_thumbnails(session, held),
         id="thumbnails-count",
     ),
     pytest.param(
@@ -1040,7 +1254,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_quality(session),
+        lambda vault, session, held: vault._count_missing_quality(session, held),
         id="quality-count",
     ),
     pytest.param(
@@ -1052,7 +1266,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_text_score(session),
+        lambda vault, session, held: vault._count_missing_text_score(session, held),
         id="text-score-count",
     ),
     pytest.param(
@@ -1064,7 +1278,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_descriptions(session),
+        lambda vault, session, held: vault._count_missing_descriptions(session, held),
         id="description-count",
     ),
     pytest.param(
@@ -1076,7 +1290,9 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         None,
-        lambda vault, session, _: vault._count_missing_comfyui_extraction(session),
+        lambda vault, session, held: vault._count_missing_comfyui_extraction(
+            session, held
+        ),
         id="comfyui-count",
     ),
     pytest.param(
@@ -1088,7 +1304,7 @@ _HELD_SET_QUERIES = [
     ),
     pytest.param(
         _give_a_text_score,
-        lambda vault, session, _: vault._count_ocr_progress(session)[1],
+        lambda vault, session, held: vault._count_ocr_progress(session, held)[1],
         id="ocr-count",
     ),
 ]
@@ -1100,7 +1316,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 ):
     """The registry holds up to 100 000 pictures, more than SQLite allows as
     variables in one statement, so the held set is not bound one id each."""
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
         if make_work is not None:
@@ -1141,7 +1357,7 @@ def test_a_held_set_past_the_variable_limit_is_still_left_out(
 
 
 def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
-    with Vault(image_root=str(tmp_path)) as vault:
+    with Vault(image_root=str(tmp_path / "library")) as vault:
         held = _seed_picture(vault, str(tmp_path / "held.jpg"))
         free = _seed_picture(vault, str(tmp_path / "free.jpg"))
 
@@ -1162,6 +1378,107 @@ def test_the_tag_and_text_embedding_rows_leave_out_a_held_picture(tmp_path):
         assert progress[TaskType.TAGGER.value]["remaining"] == 1
         assert progress[TaskType.TAG_PREDICTION_BACKFILL.value]["remaining"] == 1
         assert progress[TaskType.TEXT_EMBEDDING.value]["remaining"] == 1
+
+
+def _await_a_prompt_match(session, picture_id):
+    picture = session.get(Picture, picture_id)
+    picture.comfyui_positive_prompt = "a dog"
+    picture.image_embedding = b"\x00"
+
+
+def _come_due_for_a_layout_check(session, picture_id):
+    session.get(Picture, picture_id).layout_check_due_at = 1.0
+
+
+def _await_a_source_face_match(session, picture_id):
+    session.get(Picture, picture_id).source_picture_id = picture_id
+    session.add(Face(picture_id=picture_id, face_index=0, features=b"\x00"))
+
+
+def _carry_a_face_from_another_pack(session, picture_id):
+    session.add(
+        Face(picture_id=picture_id, face_index=0, features=b"\x00", model_pack="other")
+    )
+
+
+# Rows counted with their finder's own selection, with what a picture needs to
+# be that finder's work (None: a seeded picture already is).
+_FINDER_COUNTED_ROWS = [
+    pytest.param(TaskType.PIXEL_SHA, None, id="pixel-sha"),
+    pytest.param(TaskType.PROMPT_MATCH, _await_a_prompt_match, id="prompt-match"),
+    pytest.param(TaskType.LAYOUT_MOVE, _come_due_for_a_layout_check, id="layout-move"),
+    pytest.param(
+        TaskType.SOURCE_FACE_LIKENESS,
+        _await_a_source_face_match,
+        id="source-face-likeness",
+    ),
+    pytest.param(
+        TaskType.FACE_MODEL_REFRESH,
+        _carry_a_face_from_another_pack,
+        id="face-model-refresh",
+    ),
+]
+
+
+@pytest.mark.parametrize("task_type, make_work", _FINDER_COUNTED_ROWS)
+def test_a_row_counts_what_its_finder_has_left(tmp_path, task_type, make_work):
+    """A row with nothing left reads finished, so while its finder still has
+    the free picture of these two, one of two is left."""
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        free = _seed_picture(vault, str(tmp_path / "free.jpg"))
+        if make_work is not None:
+
+            def _make_work(session):
+                make_work(session, held)
+                make_work(session, free)
+                session.commit()
+
+            vault.db.run_task(_make_work)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+
+        row = vault._build_worker_progress_snapshot()[task_type.value]
+
+        assert (row["current"], row["total"], row["remaining"]) == (1, 2, 1)
+
+
+def test_a_held_picture_does_not_keep_the_backfill_from_draining(tmp_path):
+    """A held picture is never scored, so the drain gate must not wait for it."""
+    with Vault(image_root=str(tmp_path / "library")) as vault:
+        held = _seed_picture(vault, str(tmp_path / "held.jpg"))
+        scored = _seed_picture(vault, str(tmp_path / "scored.jpg"))
+
+        def _score_one(session):
+            for picture_id in (held, scored):
+                session.get(Picture, picture_id).image_embedding = b"\x00" * 4
+            session.get(Picture, scored).smart_score = 0.6
+            session.commit()
+
+        vault.db.run_task(_score_one)
+        vault.db.unprocessable_images.mark_unreachable(
+            held, str(tmp_path / "unmounted" / "held.jpg")
+        )
+        events = []
+        vault.add_event_listener(lambda *event: events.append(event))
+
+        vault._on_task_completed(
+            SimpleNamespace(
+                type="SmartScoreTask",
+                status=TaskStatus.COMPLETED,
+                result={"changed_count": 1, "persisted_ids": [scored]},
+                params={"picture_ids": [scored]},
+            ),
+            None,
+        )
+
+        assert events == [
+            (
+                EventType.CHANGED_PICTURES,
+                {"picture_ids": [scored], "fields": ["smart_score"]},
+            )
+        ]
 
 
 class _ReadsOnlyFilesThatAreThere:
@@ -1207,3 +1524,34 @@ def test_a_picture_on_an_unmounted_drive_is_held_and_not_read(
     assert (
         vault.db.run_task(lambda session: session.get(Picture, held).ocr_text) is None
     )
+
+
+def test_a_picture_is_held_by_its_library_folder_as_the_purge_judges_it(tmp_path):
+    """A file deleted from a library folder that is there is not held, even
+    when it was the only file in its folder: the purge removes its row. A
+    picture under a library folder that is gone is held until it is back."""
+    library = tmp_path / "library"
+    with Vault(image_root=str(library)) as vault:
+        (library / "emptied").mkdir()
+        assert not vault.db.unprocessable_images.mark_unreachable(
+            1, str(library / "emptied" / "a.jpg")
+        )
+
+    drive = tmp_path / "drive"
+    registry = UnprocessableImageRegistry()
+    registry.use_library_locations(lambda: ((str(drive),), ()))
+    assert registry.mark_unreachable(2, str(drive / "sub" / "b.jpg"))
+    assert registry.is_suppressed(2)
+    drive.mkdir()
+    (drive / "c.jpg").write_bytes(b"c")
+    assert not registry.is_suppressed(2)
+
+
+def test_a_video_gone_from_disk_is_not_warned_about(tmp_path, caplog):
+    """A missing file is routine; only a file that is not a regular one warns."""
+    path = str(tmp_path / "gone.mp4")
+    with caplog.at_level(logging.DEBUG):
+        cap = VideoUtils.open_capture(path)
+    assert not cap.isOpened()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], caplog.text
+    assert any(path in r.getMessage() for r in caplog.records), caplog.text
