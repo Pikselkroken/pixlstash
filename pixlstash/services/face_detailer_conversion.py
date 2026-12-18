@@ -25,6 +25,7 @@ would change the prompt or the noise schedule is refused instead.
 from __future__ import annotations
 
 import copy
+import math
 import re
 
 from pixlstash.services.inpaint_conversion import (
@@ -45,12 +46,16 @@ from pixlstash.services.workflow_io import is_picture_loader
 # The Impact Pack's nodes that crop to a region, redraw it and paste it back.
 # The AnimateDiff one redraws the frames of a video.
 _DETAILER_RE = re.compile(
-    r"^(FaceDetailer|DetailerForEach|MaskDetailer)(?!.*AnimateDiff)"
+    r"^(FaceDetailer|DetailerForEach|MaskDetailer|SEGSDetailer)(?!.*AnimateDiff)"
 )
 # Its pipes: one wire that carries the model, the prompts and the VAE together.
 _PIPE_INPUTS = ("detailer_pipe", "basic_pipe", "base_basic_pipe")
 _UNPACK_RE = re.compile(r"^From(Basic|Detailer)Pipe(_v2|_SDXL)?$")
 _UNPACKED = ("model", "clip", "vae", "positive", "negative")
+
+# The most InpaintCropImproved takes.
+_MAX_CROP_FACTOR = 100.0
+_MAX_SIDE = 16384
 
 _DRAWS_WITH = ("model", "vae", "positive", "negative")
 _SAMPLES_WITH = ("seed", "steps", "cfg", "sampler_name", "scheduler", "denoise")
@@ -312,6 +317,13 @@ def _looks_for_a_face(nodes: dict, detailer: str) -> bool:
     return False
 
 
+def _number(value) -> float | None:
+    """A typed number, or ``None`` for a wire and for one no size can be."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
 def _crop_factor(nodes: dict, detailer: str) -> float:
     """How much wider than the face the crop is: the graph's own number."""
     inputs = nodes[detailer]["inputs"]
@@ -321,20 +333,20 @@ def _crop_factor(nodes: dict, detailer: str) -> float:
         places.append(nodes[segs[0]]["inputs"])
     for place in places:
         for name in ("bbox_crop_factor", "crop_factor"):
-            value = place.get(name)
-            if isinstance(value, (int, float)) and value >= 1:
-                return float(value)
+            value = _number(place.get(name))
+            if value is not None and value >= 1:
+                return min(value, _MAX_CROP_FACTOR)
     return CROP_WIDGETS["context_from_mask_extend_factor"]
 
 
 def _target_side(inputs: dict, factor: float) -> int:
     """The side the detailer draws its crop at: ``guide_size`` is the face's
     or the crop's, whichever ``guide_size_for`` says, up to ``max_size``."""
-    guide, top = inputs.get("guide_size"), inputs.get("max_size")
-    if not isinstance(guide, (int, float)) or not isinstance(top, (int, float)):
+    guide, top = _number(inputs.get("guide_size")), _number(inputs.get("max_size"))
+    if guide is None or top is None:
         return DEFAULT_TARGET
     side = guide * factor if inputs.get("guide_size_for", True) is True else guide
-    return max(64, int(min(side, top)) // 16 * 16)
+    return max(64, int(min(side, top, _MAX_SIDE)) // 16 * 16)
 
 
 def _picture_links(nodes: dict, link) -> list:

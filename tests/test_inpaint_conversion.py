@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -861,6 +862,9 @@ def test_the_crop_keeps_the_size_the_detailer_draws_at():
     assert side(guide_size=512, bbox_crop_factor=3.0, max_size=1280) == 1280
     assert side(guide_size=640, guide_size_for=False) == 640
     assert side(guide_size=["99", 0]) == 1024
+    # A file may hold a number no node takes.
+    assert side(guide_size=math.inf, bbox_crop_factor=math.inf) == 1024
+    assert side(guide_size=1e9, max_size=1e9) == 16384
 
 
 def _piped() -> dict:
@@ -939,8 +943,11 @@ def _segs() -> dict:
     return graph
 
 
-def test_a_segs_detailer_takes_its_crop_from_the_detector_node():
-    part = _wired(convert_to_face_detailer(_segs()))
+@pytest.mark.parametrize("cls", ["DetailerForEach", "SEGSDetailer"])
+def test_a_segs_detailer_takes_its_crop_from_the_detector_node(cls):
+    graph = _segs()
+    graph["8"]["class_type"] = cls
+    part = _wired(convert_to_face_detailer(graph))
     assert part["crop"]["context_from_mask_extend_factor"] == 2.5
     assert part["sampler"]["denoise"] == 0.45
 
