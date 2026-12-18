@@ -3844,7 +3844,14 @@ function handleKeydown(e) {
       copyMedia(buildContextMenuImage());
       return;
     }
-    if (isReadOnly.value) return;
+    // A guest still steps by stack with Ctrl+← and Ctrl+→ (below): only the
+    // keys after this change the library.
+    if (
+      isReadOnly.value &&
+      !["ArrowLeft", "Left", "ArrowRight", "Right"].includes(e.key)
+    ) {
+      return;
+    }
     if (commandKey === "v" && !e.shiftKey) {
       // Ctrl+V pastes the copied tags onto the picture, wherever focus is;
       // a text field keeps its own paste (the guard on this block).

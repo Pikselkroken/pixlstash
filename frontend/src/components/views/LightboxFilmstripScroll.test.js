@@ -14,7 +14,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
-import { apiClient } from "../../utils/apiClient";
+import { apiClient, isReadOnly } from "../../utils/apiClient";
 import { applyStackBadgeTint, getStackColor } from "../../utils/utils.js";
 
 vi.mock("../../utils/apiClient", () => ({
@@ -361,6 +361,25 @@ describe("Lightbox stack chip", () => {
     // ⌘ does the same as Ctrl, as in the grid.
     await key("ArrowRight", { metaKey: true });
     expect(activeId(wrapper)).toBe(2);
+  });
+
+  it("steps by stack with Ctrl in a read-only session too", async () => {
+    isReadOnly.value = true;
+    try {
+      const wrapper = await openLightboxOn(1, STACK);
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", ctrlKey: true }),
+      );
+      await flush();
+      expect(activeId(wrapper)).toBe(2);
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", metaKey: true }),
+      );
+      await flush();
+      expect(activeId(wrapper)).toBe(9);
+    } finally {
+      isReadOnly.value = false;
+    }
   });
 });
 
