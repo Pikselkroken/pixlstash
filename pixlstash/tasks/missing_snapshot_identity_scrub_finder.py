@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import Snapshot
 from pixlstash.pixl_logging import get_logger
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseTaskFinder
 from pixlstash.tasks.snapshot_identity_scrub_task import SnapshotIdentityScrubTask
 

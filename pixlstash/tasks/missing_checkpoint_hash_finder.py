@@ -6,7 +6,7 @@ import os
 
 from pixlstash.hub.db import HubDatabase
 from pixlstash.services.builtin_models import UNHASHED_FOLDER_SQL
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 from pixlstash.tasks.base_task_finder import BaseDeferringFinder
 from pixlstash.tasks.checkpoint_hash_task import CheckpointHashTask
 

@@ -4,8 +4,11 @@ A stop waits for its stuck workers once, not once each.
 No ``Server`` here: a bare runner with fake tasks reaches everything under test.
 """
 
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -82,3 +85,19 @@ def test_a_stop_waits_for_its_stuck_workers_once_not_once_each(monkeypatch):
     # A wait per stuck worker takes 2 s or more; under 1.9 leaves a loaded
     # runner 0.9 s over the budget.
     assert elapsed < 1.9, f"stop() took {elapsed:.2f} s on a 1 s budget"
+
+
+@pytest.mark.parametrize("module", ["pixlstash.task_runner", "pixlstash.work_planner"])
+def test_the_runner_imports_before_anything_else(module):
+    """The runner and the planner import before the tasks package has.
+
+    A subprocess, since this session has imported both already.
+    """
+    proc = subprocess.run(
+        [sys.executable, "-c", f"import {module}"],
+        capture_output=True,
+        text=True,
+        cwd=str(Path(__file__).resolve().parents[1]),
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr

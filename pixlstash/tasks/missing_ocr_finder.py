@@ -2,7 +2,7 @@
 
 from typing import Callable
 
-from pixlstash.task_runner import TaskCancelledError
+from pixlstash.tasks.base_task import TaskCancelledError
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder
 from .ocr_task import OcrTask
