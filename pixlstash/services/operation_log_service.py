@@ -63,6 +63,7 @@ from sqlalchemy import event as sa_event
 from sqlmodel import Session, select
 
 from pixlstash.db_models import (
+    Character,
     Detection,
     Face,
     Operation,
@@ -71,6 +72,7 @@ from pixlstash.db_models import (
     PictureSet,
     PictureSetMember,
     PictureStack,
+    Project,
     Tag,
     TagPrediction,
 )
@@ -1291,6 +1293,22 @@ def _apply_tag_predictions(session: Session, picture_id: int, predictions) -> No
         )
 
 
+def _alive_ids(session: Session, model, ids: set[int]) -> set[int]:
+    """Return the ids in ``ids`` whose ``model`` row still exists.
+
+    A set, project or person deleted after an operation was recorded is gone
+    from its table, and its member rows went with it. Writing the recorded id
+    back would fail the foreign key, so the undo or redo skips that part, the
+    same way it skips a picture or a face that no longer exists.
+    """
+    if not ids:
+        return set()
+    return {
+        int(row_id)
+        for row_id in session.exec(select(model.id).where(model.id.in_(ids))).all()
+    }
+
+
 def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
     wanted = {int(sid) for sid in set_ids or []}
     existing = {
@@ -1302,7 +1320,17 @@ def _apply_sets(session: Session, picture_id: int, set_ids) -> None:
     for set_id, row in existing.items():
         if set_id not in wanted:
             session.delete(row)
-    for set_id in sorted(wanted - set(existing)):
+    to_add = wanted - set(existing)
+    alive = _alive_ids(session, PictureSet, to_add)
+    for set_id in sorted(to_add):
+        if set_id not in alive:
+            logger.warning(
+                "operation_log: set %d no longer exists; picture %d is not put "
+                "back in it",
+                set_id,
+                picture_id,
+            )
+            continue
         session.add(PictureSetMember(set_id=set_id, picture_id=picture_id))
 
 
@@ -1319,7 +1347,17 @@ def _apply_projects(session: Session, picture_id: int, project_ids) -> None:
     for project_id, row in existing.items():
         if project_id not in wanted:
             session.delete(row)
-    for project_id in sorted(wanted - set(existing)):
+    to_add = wanted - set(existing)
+    alive = _alive_ids(session, Project, to_add)
+    for project_id in sorted(to_add):
+        if project_id not in alive:
+            logger.warning(
+                "operation_log: project %d no longer exists; picture %d is not "
+                "put back in it",
+                project_id,
+                picture_id,
+            )
+            continue
         session.add(PictureProjectMember(picture_id=picture_id, project_id=project_id))
 
 
@@ -1332,6 +1370,11 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
             select(Face).where(Face.picture_id == picture_id)
         ).all()
     }
+    alive = _alive_ids(
+        session,
+        Character,
+        {int(cid) for cid in assignments.values() if cid is not None},
+    )
     for face_id_raw, character_id in assignments.items():
         try:
             face_id = int(face_id_raw)
@@ -1351,6 +1394,15 @@ def _apply_characters(session: Session, picture_id: int, assignments) -> None:
             logger.warning(
                 "operation_log: face %d of picture %d no longer exists; its "
                 "character assignment could not be restored",
+                face_id,
+                picture_id,
+            )
+            continue
+        if character_id is not None and int(character_id) not in alive:
+            logger.warning(
+                "operation_log: person %s no longer exists; face %d of picture %d "
+                "is not put back on them",
+                character_id,
                 face_id,
                 picture_id,
             )
@@ -2046,6 +2098,16 @@ def apply_state_in_session(
                     picture.favourite = bool(value)
                     session.add(picture)
                 elif facet == FACET_PROJECT_ID:
+                    if value is not None and not _alive_ids(
+                        session, Project, {int(value)}
+                    ):
+                        logger.warning(
+                            "operation_log: project %s no longer exists; picture "
+                            "%d keeps its current main project",
+                            value,
+                            picture_id,
+                        )
+                        continue
                     picture.project_id = int(value) if value is not None else None
                     session.add(picture)
                 elif facet == FACET_PENDING_CHARACTER_ID:

@@ -43,8 +43,10 @@ from sqlalchemy import event
 from sqlmodel import delete, select, update
 
 from pixlstash.db_models import (
+    Face,
     Operation,
     Picture,
+    PictureProjectMember,
     PictureSet,
     PictureSetMember,
     PictureStack,
@@ -888,6 +890,96 @@ def test_record_failure_rolls_back_set_membership(monkeypatch, client, server):
     )
     assert members == []
     assert _operations(server, op_type="picture_sets.members.add") == []
+
+
+def _picture_memberships(server, picture_id):
+    """The picture's main project, its project rows and its set rows."""
+
+    def _read(session):
+        picture = session.get(Picture, picture_id)
+        projects = session.exec(
+            select(PictureProjectMember.project_id).where(
+                PictureProjectMember.picture_id == picture_id
+            )
+        ).all()
+        sets = session.exec(
+            select(PictureSetMember.set_id).where(
+                PictureSetMember.picture_id == picture_id
+            )
+        ).all()
+        return picture.project_id, sorted(projects), sorted(sets)
+
+    return server.vault.db.run_task(_read)
+
+
+def test_undo_and_redo_skip_a_project_deleted_since(client, server):
+    """A deleted project is not written back, so redo does not fail.
+
+    Its member rows went with the project. Redo used to put them back and
+    the foreign key turned the redo into a server error.
+    """
+    picture_id = _upload(client)
+    project_id = client.post(f"{API}/projects", json={"name": "Gone soon"}).json()["id"]
+    added = client.patch(
+        f"{API}/pictures/project",
+        json={"picture_ids": [picture_id], "project_id": project_id, "mode": "add"},
+    )
+    assert added.status_code == 200, added.text
+    assert client.delete(f"{API}/projects/{project_id}").status_code == 200
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+
+
+def test_undo_and_redo_skip_a_set_deleted_since(client, server):
+    """The same for a set: undo of a removal and redo of an add both skip it."""
+    picture_id = _upload(client)
+    set_id = client.post(f"{API}/picture_sets", json={"name": "Gone soon"}).json()[
+        "picture_set"
+    ]["id"]
+    added = client.post(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert added.status_code == 200, added.text
+    removed = client.delete(f"{API}/picture_sets/{set_id}/members/{picture_id}")
+    assert removed.status_code == 200, removed.text
+    assert client.delete(f"{API}/picture_sets/{set_id}").status_code == 200
+
+    undone = client.post(f"{API}/operations/undo")
+    assert undone.status_code == 200, undone.text
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _picture_memberships(server, picture_id) == (None, [], [])
+
+
+def test_undo_and_redo_skip_a_person_deleted_since(client, server):
+    """A face is not put back on a person who was deleted since."""
+    picture_id = _upload(client)
+
+    def _add_face(session):
+        face = Face(picture_id=picture_id, frame_index=0, face_index=0)
+        session.add(face)
+        session.commit()
+        session.refresh(face)
+        return face.id
+
+    face_id = server.vault.db.run_task(_add_face)
+    character_id = client.post(f"{API}/characters", json={"name": "Gone soon"}).json()[
+        "character"
+    ]["id"]
+    assigned = client.post(
+        f"{API}/characters/{character_id}/faces",
+        json={"face_assignments": [{"picture_id": picture_id, "face_id": face_id}]},
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert client.delete(f"{API}/characters/{character_id}").status_code == 200
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    redone = client.post(f"{API}/operations/redo")
+    assert redone.status_code == 200, redone.text
+    face = server.vault.db.run_task(lambda session: session.get(Face, face_id))
+    assert face.character_id is None
 
 
 def test_stacking_is_recorded_and_undone(client, server):
