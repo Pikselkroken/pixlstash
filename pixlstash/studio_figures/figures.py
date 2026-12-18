@@ -124,8 +124,8 @@ class CastMember:
     cx_px: float  # planned centre column, frame pixels
     feet_px: float  # planned feet row, frame pixels
     height_m: float | None = None  # None: the adult default by InsightFace gender
-    # Their stored face box in each reference picture (``swap.own_face``).
-    face_boxes: dict[Path, list[float]] = field(default_factory=dict)
+    # Their stored face boxes in each reference picture (``swap.own_face``).
+    face_boxes: dict[Path, list[list[float]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -626,10 +626,10 @@ def _face_app():
 
 
 def _gender_votes(
-    paths: list[Path], face_boxes: dict[Path, list[float]]
+    paths: list[Path], face_boxes: dict[Path, list[list[float]]]
 ) -> list[tuple[str, int]]:
     """InsightFace's gender and age on the person's face in each reference picture (a CNN classifier): the one at
-    their stored box in *face_boxes*, else the biggest (``swap.own_face``)."""
+    their stored boxes in *face_boxes*, else the biggest (``swap.own_face``)."""
     app = _face_app()
     votes = []
     for path in paths:

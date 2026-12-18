@@ -87,9 +87,9 @@ class CastPlan:
     outfit: str = ""
     looks: str = ""
     doing: str = ""
-    # Their stored face box in each reference picture, [x0, y0, x1, y1] pixels
+    # Their stored face boxes in each reference picture, [x0, y0, x1, y1] pixels
     # as shown; a picture with none (a thumbnail standing in) is left out.
-    face_boxes: dict[Path, list[float]] = field(default_factory=dict)
+    face_boxes: dict[Path, list[list[float]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -238,7 +238,7 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
         paths = [p for p in files.values() if p]
         if not paths:
             raise NotReady(f"{who.name} has no reference picture to take a face from.")
-        face_boxes: dict[Path, list[float]] = {}
+        face_boxes: dict[Path, list[list[float]]] = {}
         for face in session.exec(
             select(Face)
             .where(
@@ -248,7 +248,7 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
             .order_by(Face.face_index)
         ).all():
             if face.bbox:
-                face_boxes.setdefault(files[face.picture_id], face.bbox)
+                face_boxes.setdefault(files[face.picture_id], []).append(face.bbox)
         outfit = studio.item(session, member.get("outfit_set_id"))
         cast.append(
             CastPlan(

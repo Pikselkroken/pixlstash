@@ -300,14 +300,19 @@ def test_the_head_is_the_person_s_own_face_in_a_group_picture(monkeypatch, tmp_p
         SimpleNamespace(bbox=np.array([800.0, 200.0, 860.0, 260.0])),
     ]
     monkeypatch.setattr(swap, "face_app", lambda: SimpleNamespace(get=lambda a: faces))
-    head = swap.head_picture(path, near=[768.0, 128.0, 896.0, 320.0])
+    head = swap.head_picture(path, near=[[768.0, 128.0, 896.0, 320.0]])
+    assert head.getpixel((head.width // 2, head.height // 2)) == (0, 0, 255)
+    # Shown twice (a character sheet), their first box missed: the next one.
+    head = swap.head_picture(
+        path, near=[[384.0, 384.0, 512.0, 512.0], [768.0, 128.0, 896.0, 320.0]]
+    )
     assert head.getpixel((head.width // 2, head.height // 2)) == (0, 0, 255)
     # With no stored box (a thumbnail standing in), the biggest face.
     head = swap.head_picture(path, near=None)
     assert head.getpixel((head.width // 2, head.height // 2)) == (255, 0, 0)
     # Their face was not detected (a box drawn by hand): no face, not a neighbour's.
     with pytest.raises(ValueError):
-        swap.head_picture(path, near=[384.0, 384.0, 512.0, 512.0])
+        swap.head_picture(path, near=[[384.0, 384.0, 512.0, 512.0]])
 
 
 def test_an_acronym_keeps_its_capitals_in_the_words():
