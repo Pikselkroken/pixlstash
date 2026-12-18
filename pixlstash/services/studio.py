@@ -639,7 +639,7 @@ def _reference_clip(
     summary = f"[{task}] The target video shows {shows}" + (
         f" in {place}" if place else ""
     )
-    summary += f", {conditions.lower()}." if conditions else "."
+    summary += f", {conditions[:1].lower()}{conditions[1:]}." if conditions else "."
     if still:
         retention.append(
             f"{still} ([Shot 1] first frame): fully_preserved - the shot begins "
@@ -658,7 +658,7 @@ def _reference_clip(
     beats.append("Everyone keeps their face, hair and clothes from start to end.")
     sound = (
         f"The natural ambience of {location.name}"
-        + (f", {conditions.lower()}" if conditions else "")
+        + (f", {conditions[:1].lower()}{conditions[1:]}" if conditions else "")
         + "."
         if location is not None
         else "Quiet natural ambience."

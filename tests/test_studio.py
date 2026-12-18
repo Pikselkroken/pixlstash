@@ -557,6 +557,9 @@ def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
     assert "pe:1[" in grounded
     for prompt in (still, grounded):
         assert "Drizzle over Paris, LED-lit evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, drizzle over Paris, LED-lit evening." in clip["prompt"]
+    assert "Neon rain street, drizzle over Paris, LED-lit evening." in clip["prompt"]
 
 
 def test_a_collage_has_a_figure_for_a_person_without_a_reference():
