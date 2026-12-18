@@ -1,0 +1,82 @@
+// The "Remove location and generation data" box in the share dialog (#3143).
+//
+// A new link removes metadata unless the owner unticks the box, the box
+// remembers the last choice, and a file the server cannot clean (a video) has
+// the box greyed and off, so the link never claims a removal that does not
+// happen.
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount } from "@vue/test-utils";
+import { nextTick } from "vue";
+
+vi.mock("../../utils/apiClient", () => ({ API_BASE_URL: "http://127.0.0.1:9537/api/v1" }));
+vi.mock("../../api/config", () => ({ patchUserConfig: vi.fn(async () => ({})) }));
+const createToken = vi.fn(async () => ({ token: "test-token" }));
+vi.mock("../../api/users", () => ({ createToken: (...a) => createToken(...a) }));
+
+import ShareDialog from "./ShareDialog.vue";
+
+const stubs = {
+  AppDialog: { template: "<div><slot /><slot name='footer' /></div>" },
+  AppInput: true,
+  AppButton: {
+    emits: ["click"],
+    template: "<button class='btn' @click=\"$emit('click')\"><slot /></button>",
+  },
+  "v-checkbox": {
+    props: ["modelValue", "label", "disabled"],
+    emits: ["update:modelValue"],
+    template:
+      "<button role='checkbox' :aria-label='label' :aria-checked='String(!!modelValue)' :disabled='disabled' @click=\"$emit('update:modelValue', !modelValue)\" />",
+  },
+};
+
+async function dialog(props) {
+  const wrapper = mount(ShareDialog, {
+    props: { modelValue: false, resourceType: "picture", resourceId: 7, ...props },
+    global: { stubs },
+  });
+  await wrapper.setProps({ modelValue: true });
+  await nextTick();
+  return wrapper;
+}
+
+const stripBox = (wrapper) =>
+  wrapper.find('[aria-label="Remove location and generation data"]');
+
+async function create(wrapper) {
+  const button = wrapper.findAll("button.btn").find((b) => b.text() === "Create link");
+  await button.trigger("click");
+  for (let i = 0; i < 3; i += 1) await nextTick();
+  return createToken.mock.calls.at(-1)[0];
+}
+
+beforeEach(() => {
+  createToken.mockClear();
+  localStorage.clear();
+});
+
+describe("the remove-metadata box", () => {
+  it("is ticked for a new link, and the link asks for the strip", async () => {
+    const wrapper = await dialog({ resourceFormat: "png" });
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("true");
+    expect((await create(wrapper)).strip_metadata).toBe(true);
+  });
+
+  it("remembers an untick for the next link", async () => {
+    const wrapper = await dialog({ resourceFormat: "png" });
+    await stripBox(wrapper).trigger("click");
+    expect((await create(wrapper)).strip_metadata).toBe(false);
+
+    const next = await dialog({ resourceFormat: "png" });
+    expect(stripBox(next).attributes("aria-checked")).toBe("false");
+  });
+
+  it("is greyed and off for a video, which is sent as stored", async () => {
+    const wrapper = await dialog({ resourceFormat: "mp4" });
+    expect(stripBox(wrapper).attributes("disabled")).toBeDefined();
+    expect(stripBox(wrapper).attributes("aria-checked")).toBe("false");
+    expect(wrapper.text()).toMatch(/shared exactly as stored/);
+    expect((await create(wrapper)).strip_metadata).toBe(false);
+  });
+});

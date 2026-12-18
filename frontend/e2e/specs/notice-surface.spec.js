@@ -98,8 +98,9 @@ test.describe('notice surface', () => {
     })
   })
 
-  // Spec §6 rule 1 + check 6 — a 3s window to hit "Undo" fails WCAG 2.2.1.
-  test('a success carrying an action never auto-dismisses', async ({
+  // Spec §6 rule 1 + check 6 — a 3s window to hit "Undo" fails WCAG 2.2.1, so
+  // an action gets the 10s action window. It still goes by itself (#3668).
+  test('a success carrying an action outlasts its level window, then goes', async ({
     notices,
   }) => {
     await notices.push({
@@ -111,6 +112,7 @@ test.describe('notice surface', () => {
     await expect(card.locator('.notice-action')).toHaveText('Undo')
     await notices.page.waitForTimeout(6_000)
     await expect(card).toBeVisible()
+    await expect(card).toHaveCount(0, { timeout: 6_000 })
   })
 
   // ── Coalescing (check 5) ────────────────────────────────────────────────

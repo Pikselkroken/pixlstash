@@ -36,6 +36,7 @@ from pixlstash.db_models import TAG_PENDING_SENTINEL, Picture, Tag
 from pixlstash.db_models.tag import is_tag_sentinel
 from pixlstash.hub.registry import LibraryError, LibraryNotFoundError
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services import operation_log_service
 from pixlstash.services.set_lock_service import locked_picture_ids
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 
@@ -137,9 +138,11 @@ def _read_source(session: Session, ids: list[int]):
     return rows, locked_picture_ids(session, list(pictures))
 
 
-def _copy_into(target, source_root: str, row) -> str:
+def _copy_into(target, source, row) -> str:
     """Put one picture into *target*. Returns ``new``, ``duplicate`` or ``scrapheaped``."""
-    source_path = ImageUtils.resolve_picture_path(source_root, row.file_path)
+    source_path = source.library_picture_path(row.file_path)
+    if source_path is None:
+        raise FileNotFoundError(f"Picture {row.id} has no file in this library.")
     with open(source_path, "rb") as handle:
         data = handle.read()
     ext = os.path.splitext(row.file_path)[1].lower()
@@ -231,6 +234,12 @@ def register_routes(router, server):
                 # the source soft delete so a switch cannot retarget either
                 # the copy's source files or the ids being moved to Scrapheap.
                 source = server.vault
+                # The Scrapheap step refuses to add to a batch another change
+                # is newer than, which would leave the copies made by then.
+                source.db.run_immediate_read_task(
+                    operation_log_service.enforce_batch_is_latest,
+                    operation_log_service.request_context(request)["batch_id"],
+                )
                 rows, locked = source.db.run_immediate_read_task(
                     _read_source, payload.picture_ids
                 )
@@ -238,7 +247,7 @@ def register_routes(router, server):
                     if row.id in locked:
                         continue
                     try:
-                        outcomes[row.id] = _copy_into(target, source.image_root, row)
+                        outcomes[row.id] = _copy_into(target, source, row)
                     except Exception:
                         # Left where it is: nothing here is touched until the
                         # copy is committed there.

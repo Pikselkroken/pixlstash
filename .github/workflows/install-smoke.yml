@@ -7,7 +7,8 @@ name: Install smoke (pip, 3 OSes)
 #
 # NOT on every PR. Installing torch three times is minutes of runner per run,
 # and the fast PR gate is deliberately kept fast; this fires on release prep and
-# on demand, which is when packaging can actually have broken.
+# on demand, which is when packaging can actually have broken. On a v* tag,
+# publish-pypi.yml calls it, and publishes only once every leg has passed.
 #
 # What stays manual (and why): importing a picture and looking at the grid needs
 # a human or a browser harness, GPU/overlay behaviour needs real hardware, and
@@ -20,12 +21,16 @@ on:
         description: "Existing release tag to rebuild with this workflow (e.g. v1.13.2). Run from main; see rebuild-release.yml."
         required: false
         type: string
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Existing release tag to build, passed on by publish-pypi.yml on a rebuild."
+        required: false
+        type: string
   push:
     branches:
       - 'release-**'
       - 'rc-prep-**'
-    tags:
-      - 'v*'
 
 permissions:
   contents: read
@@ -54,6 +59,12 @@ jobs:
           # that quietly requires 3.11+ is invisible on the version everyone
           # develops against, and only surfaces as a user's failed install.
           - { name: ubuntu / py3.11 (floor), os: ubuntu-latest, python: '3.11' }
+          # requires-python has no ceiling, so a pip install, or the Windows
+          # installer when it finds no 3.12 or 3.11 (its `py -3` fallback), can
+          # land on a newer Python than the 3.12 the Docker image and the
+          # desktop app bundle. If this leg fails on a dependency, raise that
+          # dependency's floor rather than capping Python.
+          - { name: windows / py3.13, os: windows-latest, python: '3.13' }
 
     steps:
       # Actions are pinned by commit SHA, not tag: a tag is mutable, so a
