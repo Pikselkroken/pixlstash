@@ -11700,8 +11700,7 @@ a node of the group that feeds a sampler outside it is not one: with no sampler
 before it, it prepares an input (img2img's `ImageScale`) and is left alone;
 with one, it is a hires fix in pixel space (upscale, re-encode, second
 sampler), whose re-encode and sampler `node_groups` does not claim, and the
-stage is refused rather than half taken out. A sampler no output reads does
-not count: ComfyUI never runs it. Then:
+stage is refused rather than half taken out. Then:
 
 - **Prune**: a node some output read before and none reads now is deleted, or
   `judge` would report an orphaned upscaler or detector model as missing and
@@ -11717,6 +11716,7 @@ node of the stage went. A node that cannot go (a FaceDetailer whose MASK or
 DETAILER_PIPE is read, a class this ComfyUI does not know, a pixel-space hires
 fix, a SeedVR2 node feeding a sampler, a graph that loops) raises `LookupError`
 naming it, which the run reports as `stage_not_skippable: {stage, message}`.
+Only a sampler some output reads counts here: ComfyUI never runs the others.
 It blocks the card, `allow_unchecked` included, and **never falls back to a
 full run**: the owner asked for a run without the stage. With ComfyUI
 unreachable a graph holding the stage is refused the same way; one without it
