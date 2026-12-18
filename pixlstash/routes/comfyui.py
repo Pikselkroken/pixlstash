@@ -35,7 +35,6 @@ from pixlstash.hub.workflow_card_reads import (
     run_filed_workflow_ids,
     workflow_of_variant,
 )
-from pixlstash.hub.registry import LibraryRegistry
 from pixlstash.hub.workflow_group_writes import (
     create_manual_workflow,
     set_group_attributes,
@@ -1046,9 +1045,10 @@ def _rename_builtin(hub, old: str, new: str) -> None:
 def _retire_builtin(hub, name: str) -> None:
     """Hide a retired built-in's live copy, unless the owner edited it.
 
-    The origin row is re-keyed afterwards so this runs once: a copy the owner
-    shows again stays shown at the next start. Callers hold
-    ``workflow_inbox.INBOX_LOCK``.
+    The hide is the machine-wide one: the release retires the built-in for
+    every library on the hub, and a library where the owner shows it again
+    keeps its own answer. The origin row is re-keyed afterwards so this runs
+    once. Callers hold ``workflow_inbox.INBOX_LOCK``.
     """
     stored = workflow_origin.stored_with_hash(hub, workflow_origin.BUILTIN_ORIGIN, name)
     if stored is None:
@@ -1056,13 +1056,7 @@ def _retire_builtin(hub, name: str) -> None:
     workflow_id, filed = stored
     current = workflow_versions.current_content_hash(hub, workflow_id)
     if filed is not None and current == filed:
-        library = LibraryRegistry(hub).active_library()
-        set_group_attributes(
-            hub,
-            workflow_id,
-            hidden=True,
-            library_uuid=library.uuid if library else None,
-        )
+        set_group_attributes(hub, workflow_id, hidden=True)
         logger.info(
             "Hid built-in workflow %s (%s): PixlStash no longer ships it.",
             name,

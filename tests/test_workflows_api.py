@@ -6887,6 +6887,10 @@ def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     _fill_builtin_folder(builtin, {})
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert _detail(owner, wid)["hidden"] is True
+    # Hidden in every library on the hub, not only the one open at start-up.
+    with monkeypatch.context() as other:
+        other.setattr(workflow_env.server.vault, "_library_uuid", _h("another"))
+        assert _detail(owner, wid)["hidden"] is True
 
     assert (
         owner.patch(f"{API}/workflows/{wid}", json={"hidden": False}).status_code == 200
