@@ -180,6 +180,60 @@ export function anchorZoomOffset({
 }
 
 /**
+ * The part of the picture on screen, as fractions of the picture, for a
+ * surface on the translate+scale transport (Lightbox). The picture is fitted
+ * to `container` and drawn at `transformScale` times that; the stage is the
+ * box it is seen through, centred on the container and as large or larger
+ * (the Lightbox's padding).
+ *
+ * Only the shape of `imageWidth` × `imageHeight` matters, so a thumbnail's
+ * size does as well as the picture's own.
+ *
+ * @returns {{left: number, top: number, right: number, bottom: number}}
+ */
+export function visiblePart({
+  stageWidth,
+  stageHeight,
+  containerWidth,
+  containerHeight,
+  imageWidth,
+  imageHeight,
+  transformScale,
+  offsetX,
+  offsetY,
+}) {
+  const scale =
+    Math.min(containerWidth / imageWidth, containerHeight / imageHeight) *
+    transformScale;
+  const axis = (stage, natural, offset) => {
+    const drawn = natural * scale;
+    if (!(drawn > 0)) return [0, 1];
+    const start = stage / 2 + offset - drawn / 2;
+    const at = (edge) => Math.max(0, Math.min(1, (edge - start) / drawn));
+    return [at(0), at(stage)];
+  };
+  const [left, right] = axis(stageWidth, imageWidth, offsetX);
+  const [top, bottom] = axis(stageHeight, imageHeight, offsetY);
+  return { left, top, right, bottom };
+}
+
+/**
+ * How much of `box` lies inside `part`, 0 to 1 by area. Both are
+ * `{left, top, right, bottom}` in the same unit. A box with no area is not
+ * something to look for, and counts as all inside.
+ *
+ * @returns {number}
+ */
+export function shareInside(box, part) {
+  const area = (box.right - box.left) * (box.bottom - box.top);
+  if (!(area > 0)) return 1;
+  const width = Math.min(box.right, part.right) - Math.max(box.left, part.left);
+  const height =
+    Math.min(box.bottom, part.bottom) - Math.max(box.top, part.top);
+  return (Math.max(0, width) * Math.max(0, height)) / area;
+}
+
+/**
  * A wheel event's deltaY in PIXELS regardless of the device's delta mode.
  * Line-mode wheels (classic mice on Firefox/Linux report DOM_DELTA_LINE) and
  * page-mode wheels would otherwise feed tiny 1–3 unit deltas into arithmetic

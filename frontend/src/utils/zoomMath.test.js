@@ -10,6 +10,8 @@ import {
   atFitFloor,
   formatZoomPercent,
   normalizeWheelDelta,
+  shareInside,
+  visiblePart,
   zoomStepScale,
   ZOOM_EXIT_GESTURE_GAP_MS,
   ZOOM_EXIT_RESISTANCE,
@@ -336,5 +338,53 @@ describe("formatZoomPercent", () => {
     expect(formatZoomPercent(null)).toBe("");
     expect(formatZoomPercent(NaN)).toBe("");
     expect(formatZoomPercent(undefined)).toBe("");
+  });
+});
+
+describe("visiblePart and shareInside", () => {
+  // 1600×1200 fitted to 800×600, seen through a stage 48px larger each way.
+  const view = {
+    stageWidth: 848,
+    stageHeight: 648,
+    containerWidth: 800,
+    containerHeight: 600,
+    imageWidth: 1600,
+    imageHeight: 1200,
+    transformScale: 2,
+    offsetX: 0,
+    offsetY: 0,
+  };
+
+  it("is the whole picture at fit, margin and all", () => {
+    expect(visiblePart({ ...view, transformScale: 1 })).toEqual({
+      left: 0,
+      top: 0,
+      right: 1,
+      bottom: 1,
+    });
+  });
+
+  it("is the stage over the drawn size, moved against the pan", () => {
+    const middle = visiblePart(view);
+    expect(middle.right - middle.left).toBeCloseTo(848 / 1600);
+    expect(middle.left).toBeCloseTo(1 - middle.right);
+    // Dragged right by 160 of the 1600 drawn pixels: the part is further left.
+    const panned = visiblePart({ ...view, offsetX: 160 });
+    expect(panned.left).toBeCloseTo(middle.left - 0.1);
+    expect(panned.top).toBe(middle.top);
+  });
+
+  it("needs only the picture's shape, so a thumbnail does", () => {
+    const thumb = { ...view, imageWidth: 160, imageHeight: 120 };
+    expect(visiblePart(thumb).left).toBeCloseTo(visiblePart(view).left);
+  });
+
+  it("shares by area, with nothing for a box outside", () => {
+    const box = { left: 0, top: 0, right: 0.2, bottom: 0.2 };
+    const half = { left: 0.1, top: 0, right: 1, bottom: 1 };
+    expect(shareInside(box, half)).toBeCloseTo(0.5);
+    // Outside on both axes: two negative overlaps must not make a share.
+    expect(shareInside(box, { left: 0.5, top: 0.5, right: 1, bottom: 1 })).toBe(0);
+    expect(shareInside({ ...box, right: 0 }, half)).toBe(1);
   });
 });

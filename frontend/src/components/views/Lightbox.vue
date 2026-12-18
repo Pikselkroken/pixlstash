@@ -337,6 +337,8 @@
           :class="{
             'lightbox-canvas--idle': fullscreenIdle,
             'lightbox-canvas--edge-tab': edgeTabShown,
+            'lightbox-canvas--map-beside': zoomMapShown && stageSize.width < 960,
+            'lightbox-canvas--map-under': zoomMapShown && stageSize.width < 660,
           }"
           tabindex="0"
           aria-label="Image - right-click or press the menu key for actions"
@@ -457,6 +459,7 @@
                   style="width: 100%; height: 100%"
                   aria-busy="true"
                   draggable="false"
+                  @load="onDeletePreviewLoad"
                   @error="deletePreview = null"
                 />
                 <template v-else>
@@ -835,6 +838,17 @@
             Edit
             <kbd aria-hidden="true">E</kbd>
           </button>
+
+          <LightboxZoomMap
+            :shown="zoomMapShown"
+            :picture="mapPicture"
+            :frame="zoomMapFrame"
+            :faces="zoomMapFaces"
+            :stage-height="stageSize.height"
+            @zoom-out="zoomOutFromMap"
+            @zoom-to-face="zoomToFace"
+            @focus-lost="focusLightboxCanvas"
+          />
 
           <!-- The zoom announcer: the button's aria-label carries the live
                value (no aria-live on the button); this hidden status node
@@ -1514,6 +1528,7 @@ import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import {
   normalizeWheelDelta,
   ZOOM_EXIT_GESTURE_GAP_MS,
+  visiblePart,
 } from "../../utils/zoomMath";
 import { nextFreeCharacterName } from "../../utils/characterCreateFlow.js";
 import { bareDigit } from "../../utils/shortcutKeys";
@@ -1543,6 +1558,7 @@ import {
 } from "../../composables/usePaintSelection";
 import { cropFramings } from "../../utils/cropFramings";
 import LightboxActionReceipt from "../widgets/LightboxActionReceipt.vue";
+import LightboxZoomMap from "../widgets/LightboxZoomMap.vue";
 import LightboxSaveAsDialog from "../widgets/LightboxSaveAsDialog.vue";
 import PluginParametersUI from "../widgets/PluginParametersUI.vue";
 import RailPicture from "../panels/RailPicture.vue";
@@ -2617,6 +2633,7 @@ watch(open, (value) => {
     chromeRevealTimestamp.value = 0;
     addToSetControlKey.value += 1;
     zoom.reset();
+    mapPicture.value = null;
   } else {
     // Snapshot the grid sequence up front so prev/next stay stable for the
     // whole lifetime of the lightbox regardless of edits or background refetches.
@@ -6417,6 +6434,18 @@ function syncZoomMeasurements() {
     naturalWidth: lightboxDims.value.naturalWidth,
     naturalHeight: lightboxDims.value.naturalHeight,
   });
+  stageSize.value = {
+    width: containerWidth + pad.x,
+    height: containerHeight + pad.y,
+  };
+  const img = openPictureImgEl();
+  mapPicture.value = {
+    id: String(image.value?.id),
+    src: img?.getAttribute("src") ?? "",
+    width: lightboxDims.value.naturalWidth,
+    height: lightboxDims.value.naturalHeight,
+    video: !img,
+  };
 }
 
 watch(image, () => scheduleLightboxDimsUpdate());
@@ -6462,6 +6491,82 @@ function handleVideoError(event) {
   videoError.value = err ?? { code, message: msg };
   if (code === 4 && !videoCopy.value) void askForCopy(false);
 }
+
+// ── The map of a zoomed picture (#3880) ────────────────────────────────────
+// What is on the stage, which is not always `image`: stepping keeps the
+// outgoing picture up until the next one is ready, and a delete shows the next
+// one's thumbnail first. So this changes only as the stage does.
+const mapPicture = ref(null);
+/** `.lightbox-canvas`, padding included: what the picture is seen through. */
+const stageSize = ref({ width: 0, height: 0 });
+
+const zoomMapShown = computed(
+  () => isZoomed.value && !!mapPicture.value && !chromeHidden.value,
+);
+
+const zoomMapFrame = computed(() =>
+  visiblePart({
+    stageWidth: stageSize.value.width,
+    stageHeight: stageSize.value.height,
+    containerWidth: zoom.container.value.width,
+    containerHeight: zoom.container.value.height,
+    imageWidth: mapPicture.value?.width ?? 0,
+    imageHeight: mapPicture.value?.height ?? 0,
+    transformScale: zoom.transformScale.value,
+    offsetX: zoom.offset.value.x,
+    offsetY: zoom.offset.value.y,
+  }),
+);
+
+/** The open picture's faces for the map, or null until they and the names of
+ * their people are read, so its button never changes its text. None on a
+ * video: its boxes belong to the first frame. */
+const zoomMapFaces = computed(() => {
+  if (!lightboxReady.value) return null;
+  if (namedFacesOf.value !== String(image.value?.id)) return null;
+  if (mapPicture.value?.video) return [];
+  const { naturalWidth, naturalHeight } = lightboxDims.value;
+  return faceBboxes.value.map(({ bbox, character_name: name }, idx) => ({
+    label: name ? `${name}’s face` : `Face ${idx + 1}`,
+    named: !!name,
+    box: {
+      left: bbox[0] / naturalWidth,
+      top: bbox[1] / naturalHeight,
+      right: bbox[2] / naturalWidth,
+      bottom: bbox[3] / naturalHeight,
+    },
+  }));
+});
+
+function onDeletePreviewLoad(event) {
+  const { naturalWidth, naturalHeight } = event.target;
+  if (!deletePreview.value || !naturalWidth || !naturalHeight) return;
+  mapPicture.value = {
+    id: deletePreview.value.id,
+    src: deletePreview.value.src,
+    width: naturalWidth,
+    height: naturalHeight,
+    video: false,
+  };
+}
+
+function zoomOutFromMap() {
+  zoom.snapTo(zoom.fitScale.value);
+  // The map is gone, so the second press of a double-click on it lands on the
+  // picture: not a press of its own, or it would zoom straight back in.
+  pressSeenSinceOpen = false;
+  focusLightboxCanvas();
+}
+
+function zoomToFace(index) {
+  const [left, top, right, bottom] = faceBboxes.value[index].bbox;
+  zoom.zoomToBox({ left, top, right, bottom });
+}
+
+// Nothing of the picture is on the stage, so there is nothing to map.
+watch([fullImageError, videoError], ([pictureFailed, videoFailed]) => {
+  if (pictureFailed || videoFailed) mapPicture.value = null;
+});
 
 onMounted(() => {
   updateViewportMetrics();
@@ -6596,6 +6701,8 @@ function onTouchEnd(event) {
 }
 
 const faceBboxes = ref([]);
+// The picture `faceBboxes` belongs to, once its people's names are in too.
+const namedFacesOf = ref(null);
 // The Edit tab's skin detail preview ({url, label}), drawn over the picture.
 const skinPreview = ref(null);
 const skinPreviewBusy = ref(false);
@@ -6760,6 +6867,7 @@ async function fetchFaceBboxes(imageId) {
     if (faceBboxesRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) return;
     faceBboxes.value = firstFrameFaces;
+    namedFacesOf.value = null;
     // Fetch character names asynchronously to avoid delaying tag loading
     Promise.all(
       firstFrameFaces.map(async (face) => {
@@ -6784,6 +6892,7 @@ async function fetchFaceBboxes(imageId) {
       if (faceBboxesRequestId !== requestId) return;
       if (!image.value || image.value.id !== requestedImageId) return;
       faceBboxes.value = [...firstFrameFaces];
+      namedFacesOf.value = String(requestedImageId);
     });
   } catch (e) {
     console.error("Error in fetchFaceBboxes:", e);

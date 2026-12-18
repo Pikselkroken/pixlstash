@@ -75,6 +75,13 @@ test.describe('lightbox keys', () => {
     await expect(zoomButton(page)).toHaveAttribute('aria-label', /^Zoom 100% - click to fit/)
     await page.keyboard.press('z')
     await expect(zoomButton(page)).toHaveAttribute('aria-label', /% \(fit\)/)
+
+    // The map of the zoomed picture is the same way out, for the mouse. Both
+    // presses of a double-click: the second lands on the picture under it.
+    await page.keyboard.press('z')
+    await page.getByRole('button', { name: 'Zoom out to the whole picture' }).dblclick()
+    await expect(zoomButton(page)).toHaveAttribute('aria-label', /% \(fit\)/)
+    await expect(shell(page)).not.toHaveClass(/chrome-hidden/)
   })
 
   test('Space hides the chrome and Space brings it back', async ({ page }) => {

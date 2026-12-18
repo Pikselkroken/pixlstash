@@ -865,3 +865,114 @@ describe("Lightbox wheel - zoom or browse", () => {
     expect(src(wrapper)).toBe(before);
   });
 });
+
+// The map of a zoomed picture (#3880): the way out of a kept zoom.
+describe("Lightbox zoom map", () => {
+  const map = (wrapper) => wrapper.find(".zoom-map");
+  const chromeHidden = (wrapper) =>
+    wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");
+
+  async function openZoomed() {
+    const wrapper = await openMeasured();
+    press("z");
+    await wrapper.vm.$nextTick();
+    return wrapper;
+  }
+
+  /** One press as a browser sends it, `detail` counting the clicks so far. */
+  async function click(wrapper, selector, detail = 1) {
+    const el = wrapper.find(selector).element;
+    for (const type of ["mousedown", "click"]) {
+      el.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, cancelable: true, detail }),
+      );
+    }
+    await wrapper.vm.$nextTick();
+  }
+
+  it("shows while zoomed in, framing the part on screen", async () => {
+    const wrapper = await openMeasured();
+    expect(map(wrapper).exists()).toBe(false);
+    press("z");
+    await wrapper.vm.$nextTick();
+    // 100% of 1600×1200 through an 800×600 stage: the middle half.
+    const { left, width } = wrapper.find(".zoom-map-frame").element.style;
+    expect([left, width]).toEqual(["25%", "50%"]);
+  });
+
+  it("a click on it zooms out, and the next picture opens whole", async () => {
+    const wrapper = await openZoomed();
+    await click(wrapper, ".zoom-map-out");
+    expect(zoomLabel(wrapper)).toBe("50%");
+    expect(map(wrapper).exists()).toBe(false);
+    expect(document.activeElement).toBe(wrapper.find(".lightbox-canvas").element);
+    press("ArrowRight");
+    await flush();
+    await measure(wrapper);
+    expect(zoomLabel(wrapper)).toBe("50%");
+  });
+
+  it("a double-click on it does not zoom back in or hide the controls", async () => {
+    const wrapper = await openZoomed();
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 5000);
+    await click(wrapper, ".zoom-map-out");
+    // The map is gone: the second press lands on the picture under it.
+    await click(wrapper, ".lightbox-canvas", 2);
+    wrapper
+      .find(".lightbox-canvas")
+      .element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await wrapper.vm.$nextTick();
+    vi.restoreAllMocks();
+    expect(zoomLabel(wrapper)).toBe("50%");
+    expect(chromeHidden(wrapper)).toBe(false);
+  });
+
+  it("keeps a click beside its buttons to itself", async () => {
+    const wrapper = await openZoomed();
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 5000);
+    await click(wrapper, ".zoom-map");
+    vi.restoreAllMocks();
+    expect(chromeHidden(wrapper)).toBe(false);
+    expect(wrapper.emitted("close")).toBeUndefined();
+    expect(map(wrapper).exists()).toBe(true);
+  });
+
+  it("hides with the controls, and Esc still closes the lightbox", async () => {
+    const wrapper = await openZoomed();
+    press(" ");
+    await wrapper.vm.$nextTick();
+    expect(map(wrapper).exists()).toBe(false);
+    press(" ");
+    await wrapper.vm.$nextTick();
+    expect(map(wrapper).exists()).toBe(true);
+    press("Escape");
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("zooms to a face out of view, filling half the stage", async () => {
+    const wrapper = await openZoomed();
+    await flush();
+    const button = wrapper.find(".zoom-map-face");
+    expect(button.text()).toBe("Zoom to Face 1");
+    await button.trigger("click");
+    // A 200×100 face in a 600px-high stage: 300 / 200.
+    expect(zoomLabel(wrapper)).toBe("150%");
+    expect(wrapper.find(".zoom-map-face").exists()).toBe(false);
+  });
+
+  it("changes picture, and flashes, only when the next one is on the stage", async () => {
+    const wrapper = await openZoomed();
+    const shown = () => wrapper.find(".zoom-map-picture img").attributes("src");
+    const before = shown();
+    press("ArrowRight");
+    await flush();
+    expect(shown()).toBe(before);
+    expect(wrapper.find(".zoom-map--flash").exists()).toBe(false);
+    await measure(wrapper);
+    await wrapper.vm.$nextTick();
+    expect(shown()).not.toBe(before);
+    expect(wrapper.find(".zoom-map--flash").exists()).toBe(true);
+  });
+});

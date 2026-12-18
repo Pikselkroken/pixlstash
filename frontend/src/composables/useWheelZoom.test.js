@@ -218,3 +218,24 @@ describe("useWheelZoom - snap toggle", () => {
     expect(zoom.offset.value).toEqual({ x: 400, y: 300 });
   });
 });
+
+describe("useWheelZoom - zoomToBox", () => {
+  it("fills half the shorter side with the box and centres it", () => {
+    const zoom = measured(useWheelZoom());
+    zoom.zoomToBox({ left: 700, top: 400, right: 900, bottom: 600 });
+    expect(zoom.scale.value).toBe(1.5);
+    // The box's centre (800, 500) is 100 natural px above the picture's.
+    expect(zoom.offset.value).toEqual({ x: 0, y: 150 });
+    expect(zoom.announcement.value).toBe("Zoom 150%");
+  });
+
+  it("stops at 200% for a small box, and at fit for a huge one", () => {
+    const zoom = measured(useWheelZoom());
+    zoom.zoomToBox({ left: 0, top: 0, right: 20, bottom: 20 });
+    expect(zoom.scale.value).toBe(2);
+    // Clamped: the picture's corner, never past its edge.
+    expect(zoom.offset.value).toEqual({ x: 1200, y: 900 });
+    zoom.zoomToBox({ left: 0, top: 0, right: 1600, bottom: 1200 });
+    expect(zoom.atFit.value).toBe(true);
+  });
+});

@@ -274,6 +274,27 @@ export function useWheelZoom(options = {}) {
     announceNow();
   }
 
+  /**
+   * Bring a box of the picture (natural px) to the middle: its longer side
+   * fills `fill` of the viewport's shorter one, never past `limit`. Clamped at
+   * the edges, and announced at once, as a snap is.
+   */
+  function zoomToBox({ left, top, right, bottom }, { fill = 0.5, limit = 2 } = {}) {
+    const side = Math.max(right - left, bottom - top);
+    if (scale.value === null || !(side > 0)) return;
+    const room = Math.min(container.value.width, container.value.height);
+    scale.value = Math.max(
+      fitScale.value,
+      Math.min(limit, effectiveMaxScale.value, (room * fill) / side),
+    );
+    offset.value = {
+      x: (natural.value.width / 2 - (left + right) / 2) * scale.value,
+      y: (natural.value.height / 2 - (top + bottom) / 2) * scale.value,
+    };
+    reclampOffset();
+    announceNow();
+  }
+
   /** The two snap stops as a toggle: at fit (within slack) → 100%; anywhere
    * else → fit. Centre-anchored unless an anchor (e.g. a double-click point)
    * is given. */
@@ -320,6 +341,7 @@ export function useWheelZoom(options = {}) {
     scale,
     fitScale,
     offset,
+    container,
     announcement,
     // derived
     effectiveMaxScale,
@@ -334,6 +356,7 @@ export function useWheelZoom(options = {}) {
     wheelZoom,
     snapTo,
     toggleSnap,
+    zoomToBox,
     panBy,
     reset,
   };
