@@ -56,6 +56,8 @@
             "
             @click.stop="onThumbClick(item, $event)"
             @contextmenu.prevent.stop="emit('context-menu', item, $event)"
+            @pointerenter="onThumbPoint(item, $event)"
+            @pointerleave="onThumbPoint(null, $event)"
           >
             <Tooltip
               :text="item.description || 'Image'"
@@ -171,7 +173,14 @@ const emit = defineEmits([
   "pick",
   "pick-range",
   "context-menu",
+  "point",
 ]);
+
+// The thumb the pointer is on, or null as it leaves one: the picture a click
+// would open. A finger has no resting place to say so from.
+function onThumbPoint(item, event) {
+  if (event.pointerType !== "touch") emit("point", item);
+}
 
 function isPicked(item) {
   return item.id != null && props.pickedIds.includes(String(item.id));

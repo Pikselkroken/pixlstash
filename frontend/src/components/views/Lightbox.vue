@@ -1055,7 +1055,8 @@
         @context-menu="onFilmstripContextMenu"
         @toggle-expand="toggleFilmstripStackExpand"
         @prefetch="prefetchFilmstripStackMembers"
-        @visible-range="filmstripVisible = $event"
+        @visible-range="onFilmstripRange"
+        @point="onFilmstripPoint"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
       >
         <template v-if="bandOptions.length > 1" #lead>
@@ -1449,6 +1450,7 @@ import {
   watch,
 } from "vue";
 import { useWheelZoom } from "../../composables/useWheelZoom";
+import { useImageWindow } from "../../composables/useImageWindow";
 import {
   TEXT_TAB,
   usePictureText,
@@ -1465,7 +1467,6 @@ import {
   setInternalDragPayload,
   dedupeDetections,
   displayedAspectRatio,
-  preloadBitmap,
 } from "../../utils/media.js";
 import {
   API_BASE_URL,
@@ -3090,17 +3091,25 @@ const lightboxStackTint = computed(() => getLightboxStackColor(image.value));
  * @param {1|-1} direction
  */
 function stepStack(direction) {
-  const place = lightboxStackPlace.value;
+  const target = memberStepTarget(image.value?.id, direction);
+  if (!target) return;
+  unfoldStackForReader(getPictureStackId(image.value));
+  stepTo(target, direction);
+}
+
+/**
+ * Where a member step from `fromId`, a picture of the stack on screen, lands.
+ * Only looks: the stack stays folded.
+ */
+function memberStepTarget(fromId, direction) {
   const stackId = getPictureStackId(image.value);
-  if (!place || !stackId) return;
-  const ids = getLightboxStackOrder(stackId).filter(
-    (id) => !pendingDeletes.value.has(id),
+  if (!stackId || !lightboxStackPlace.value) return null;
+  const rows = buildLightboxExpandedStackImages(stackId, null, 0).filter(
+    (row) => !pendingDeletes.value.has(String(row.id)),
   );
-  const index = ids.indexOf(String(image.value.id));
-  if (index < 0) return;
-  const targetId = ids[(index + direction + ids.length) % ids.length];
-  unfoldStackForReader(stackId);
-  setLightboxImageById(targetId);
+  const index = rows.findIndex((row) => String(row.id) === String(fromId));
+  if (index < 0 || rows.length < 2) return null;
+  return rows[(index + direction + rows.length) % rows.length];
 }
 
 // The header chip and the menu need the order of the picture on screen even
@@ -3432,14 +3441,31 @@ function showPrevImage() {
   return navigateLightboxImage(-1);
 }
 
+// Where each way of stepping lands is asked twice: by the step itself, and by
+// `lightboxWindow`, which loads that picture ahead. One rule for both, so they
+// cannot disagree. Each returns a row, or null with nowhere to go.
+
+// The way the reader last stepped, so more is loaded ahead of them than behind.
+const stepDirection = ref(1);
+
+function stepTo(target, direction) {
+  if (!target) return;
+  stepDirection.value = direction;
+  setLightboxImageById(target.id);
+}
+
 function navigateLightboxImage(direction) {
+  stepTo(pictureStepTarget(image.value?.id, direction), direction);
+}
+
+/** Where ← or → from `fromId` lands. */
+function pictureStepTarget(fromId, direction) {
   const sorted = filmstripImages.value;
-  if (!image.value || !sorted.length) return;
-  let idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
-  if (idx === -1) return;
+  let idx = filmstripIndexById.value.get(String(fromId)) ?? -1;
+  if (idx === -1) return null;
   // A stack unfolded only to show this member is still folded to ← and →:
   // step from the end of its run, so the step leaves the stack.
-  const stackId = getPictureStackId(image.value);
+  const stackId = getPictureStackId(sorted[idx]);
   if (stackId && lightboxAutoExpandedStackIds.has(stackId)) {
     const inStack = (i) => getPictureStackId(sorted[i]) === stackId;
     let first = idx;
@@ -3447,11 +3473,10 @@ function navigateLightboxImage(direction) {
     while (inStack(first - 1)) first -= 1;
     while (inStack(last + 1)) last += 1;
     // The stack is the whole strip: folded, there is nowhere to step.
-    if (first === 0 && last === sorted.length - 1) return;
+    if (first === 0 && last === sorted.length - 1) return null;
     idx = direction > 0 ? last : first;
   }
-  const nextIdx = (idx + direction + sorted.length) % sorted.length;
-  setLightboxImageById(sorted[nextIdx]?.id ?? null);
+  return sorted[(idx + direction + sorted.length) % sorted.length] ?? null;
 }
 
 /**
@@ -3461,10 +3486,14 @@ function navigateLightboxImage(direction) {
  * @param {1|-1} direction
  */
 function navigateLightboxStack(direction) {
+  stepTo(stackStepTarget(image.value?.id, direction), direction);
+}
+
+/** Where Ctrl+← or Ctrl+→ from `fromId` lands. */
+function stackStepTarget(fromId, direction) {
   const sorted = filmstripImages.value;
-  if (!image.value || !sorted.length) return;
-  const idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
-  if (idx === -1) return;
+  const idx = filmstripIndexById.value.get(String(fromId)) ?? -1;
+  if (idx === -1) return null;
   const count = sorted.length;
   const runStart = (i) => {
     const stackId = getPictureStackId(sorted[i]);
@@ -3473,15 +3502,15 @@ function navigateLightboxStack(direction) {
     }
     return i;
   };
-  const stackId = getPictureStackId(image.value);
+  const stackId = getPictureStackId(sorted[idx]);
   let last = idx;
   while (stackId && getPictureStackId(sorted[last + 1]) === stackId) last += 1;
   const first = runStart(idx);
   // The stack is the whole strip: there is no other stack to go to.
-  if (first === 0 && last === count - 1) return;
+  if (first === 0 && last === count - 1) return null;
   const target =
     direction > 0 ? (last + 1) % count : runStart((first - 1 + count) % count);
-  setLightboxImageById(sorted[target]?.id ?? null);
+  return sorted[target] ?? null;
 }
 
 /**
@@ -5274,6 +5303,10 @@ const fullImageSrc = computed(() => {
 // ponytail: one flat ceiling; past it the new picture shows as it streams in.
 const LIGHTBOX_SWAP_WAIT_MS = 2000;
 
+// Every picture held off-screen: the one being stepped to, and the ones
+// `lightboxWindow` says to keep ready.
+const imageWindow = useImageWindow({ parallel: 2 });
+
 // The URL the <img> shows. Stepping to the next picture used to swap the keyed
 // <img> at once, so the stage stood empty until the new file arrived and
 // decoded. Now the picture on screen stays until the next one is decoded, and
@@ -5310,7 +5343,7 @@ watch(
       return;
     }
     if (src === shownImageSrc.value) return;
-    void preloadBitmap(src, LIGHTBOX_SWAP_WAIT_MS).then(() => {
+    void imageWindow.ready(src, LIGHTBOX_SWAP_WAIT_MS).then(() => {
       // Overtaken: the reader stepped on again meanwhile.
       if (fullImageSrc.value === src) shownImageSrc.value = src;
     });
@@ -6498,6 +6531,10 @@ const fullImageError = computed(
     fullImageErrorSrc.value === fullImageSrc.value,
 );
 
+// The URL the stage has finished with, loaded or failed. Nothing is loaded
+// ahead until it is the open picture's.
+const stageLoadedSrc = ref("");
+
 function mediaEventSrc(event) {
   return event?.target?.getAttribute?.("src") || "";
 }
@@ -6505,6 +6542,7 @@ function mediaEventSrc(event) {
 function handleFullImageLoad(event) {
   // Ignore a late event from the element replaced by a reactive src change.
   if (mediaEventSrc(event) !== fullImageSrc.value) return;
+  stageLoadedSrc.value = fullImageSrc.value;
   fullImageErrorSrc.value = "";
   releaseFrameHold();
   updateLightboxDims();
@@ -6516,6 +6554,7 @@ function handleFullImageError(event) {
   console.warn("Full image load error for", event?.target?.src || failedSrc);
   releaseFrameHold();
   fullImageErrorSrc.value = failedSrc;
+  stageLoadedSrc.value = failedSrc;
 }
 
 function handleVideoError(event) {
@@ -7063,39 +7102,194 @@ async function handleCreatePersonSaved(savedCharacter) {
   emit("character-created");
 }
 
-// Keep preload Image objects alive so the browser doesn't discard the
-// in-flight requests. Replaced on every navigation.
-let _preloadImages = [];
+// ── Pictures loaded ahead (#3879) ────────────────────────────────────────
+// The pictures around the open one in the filmstrip, and the ones an arrow key
+// leads to, so a step or a click shows its picture at once. `useImageWindow`
+// loads them, in this order, once the open picture is up.
 
-function preloadAdjacentImages() {
-  const images = filmstripImages.value;
-  if (!images.length || !image.value) return;
-  const idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
-  if (idx === -1) return;
-  const candidates = [];
-  if (idx + 1 < images.length) candidates.push(images[idx + 1]);
-  if (idx - 1 >= 0) candidates.push(images[idx - 1]);
-  _preloadImages = candidates.flatMap((img) => {
-    // Only preload still images - video files are large; let the browser
-    // fetch them on demand rather than pre-requesting gigabytes of video.
-    if (isSupportedVideoFile(getLightboxFormat(img))) return [];
-    const url = appendShareToken(
-      buildMediaUrl({ backendUrl: backendUrl.value, image: img }),
-    );
-    if (!url) return [];
-    const probe = new Image();
-    probe.src = url;
-    // Decoded ahead too, so stepping onto it swaps in at once (#3774).
-    probe.decode?.().catch((err) => {
-      console.warn(
-        "Could not decode neighbour %s ahead; it decodes when shown",
-        url,
-        err,
-      );
-    });
-    return [probe];
-  });
+// The filmstrip is held for one strip length ahead of the open picture, and
+// this much of one behind it.
+const WINDOW_BEHIND = 2 / 3;
+// ponytail: megapixels stand in for memory, as a row carries no file size.
+// About 2 bytes a pixel for a PNG, so 600 MB and 200 MB at the very most.
+const WINDOW_MEGAPIXELS = { desktop: 300, phone: 100 };
+const WINDOW_COVERS = { desktop: 2, phone: 1 };
+const WINDOW_MEMBERS = { desktop: 3, phone: 2 };
+// How long the strip has to stand still before a scroll counts.
+const FILMSTRIP_REST_MS = 200;
+
+// The strip as it last stood still. `away` is the reader having scrolled the
+// open picture out of view; a step brings it back, so it ends there.
+const filmstripRest = ref({ first: 0, last: 0, away: false });
+// The thumb under the pointer, and after it left, the last one that was: what
+// has been loaded for it stays until the reader moves on.
+const filmstripPoint = ref({ id: null, over: false });
+let latestPoint = null;
+let filmstripRestTimer = null;
+
+// A strip sliding under a resting pointer points at every thumb that passes,
+// so a point counts only once the strip stands still.
+function onFilmstripPoint(item) {
+  latestPoint = item ? String(item.id) : null;
+  if (!filmstripRestTimer) applyFilmstripPoint();
 }
+
+function applyFilmstripPoint() {
+  const id = latestPoint ?? filmstripPoint.value.id;
+  filmstripPoint.value = { id, over: latestPoint !== null };
+}
+
+function onFilmstripRange(range) {
+  filmstripVisible.value = range;
+  clearTimeout(filmstripRestTimer);
+  filmstripRestTimer = setTimeout(() => {
+    filmstripRestTimer = null;
+    applyFilmstripPoint();
+    // A strip that is not drawn (fullscreen, a clip's frames in its place)
+    // reports one thumb at most, which says nothing about its length.
+    if (range.last <= range.first) return;
+    const idx = filmstripCurrentIndex.value;
+    const away = idx < range.first || idx > range.last;
+    filmstripRest.value = { ...range, away };
+  }, FILMSTRIP_REST_MS);
+}
+
+watch(
+  () => [open.value, image.value?.id],
+  ([isOpen], [wasOpen] = []) => {
+    filmstripRest.value = { ...filmstripRest.value, away: false };
+    if (isOpen !== wasOpen) {
+      stepDirection.value = 1;
+      latestPoint = null;
+    }
+    if (latestPoint === null) filmstripPoint.value = { id: null, over: false };
+  },
+);
+
+/** Up to `count` rows reached by taking `step` again and again. */
+function walkSteps(step, direction, count) {
+  const rows = [];
+  let row = image.value;
+  while (rows.length < count) {
+    row = step(row.id, direction);
+    if (!row || String(row.id) === String(image.value.id)) break;
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** The filmstrip's rows worth holding, the likeliest first. */
+function filmstripRowsToHold() {
+  const rows = filmstripImages.value;
+  if (band.value !== "pictures" || !rows.length) return [];
+  const { offsets, widths } = filmstripLayout.value;
+  const end = (i) => offsets[i] + widths[i];
+  const first = Math.min(filmstripRest.value.first, rows.length - 1);
+  const last = Math.min(filmstripRest.value.last, rows.length - 1);
+  const idx = filmstripCurrentIndex.value;
+  const picked = [];
+  if (filmstripRest.value.away) {
+    const middle = (first + last) / 2;
+    for (let i = first; i <= last; i += 1) picked.push(i);
+    picked.sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+  } else if (idx >= 0) {
+    const ahead = stepDirection.value;
+    const length = end(last) - offsets[first];
+    // From the open picture's edge, not the view's: holding → keeps it at the
+    // right edge, with nothing ahead of it in view.
+    const within = (i, reach) =>
+      i >= 0 &&
+      i < rows.length &&
+      (i > idx ? offsets[i] - end(idx) : offsets[idx] - end(i)) < reach;
+    let more = true;
+    for (let k = 1; more; k += 1) {
+      const front = within(idx + k * ahead, length);
+      const back = within(idx - k * ahead, length * WINDOW_BEHIND);
+      if (front) picked.push(idx + k * ahead);
+      if (back) picked.push(idx - k * ahead);
+      more = front || back;
+    }
+  }
+  return picked.map((i) => rows[i]);
+}
+
+/** What to hold, in loading order: `[{ url, decode }]`. */
+const lightboxWindow = computed(() => {
+  if (!open.value || image.value?.id == null) return [];
+  const size = isMobile.value ? "phone" : "desktop";
+  const ahead = stepDirection.value;
+  const nearest = [];
+  const further = [];
+  for (const direction of [ahead, -ahead]) {
+    const members = walkSteps(
+      memberStepTarget,
+      direction,
+      WINDOW_MEMBERS[size],
+    );
+    const covers = walkSteps(stackStepTarget, direction, WINDOW_COVERS[size]);
+    nearest.push(
+      ...walkSteps(pictureStepTarget, direction, 1),
+      ...members.slice(0, 1),
+      ...covers.slice(0, 1),
+    );
+    further.push(...members.slice(1), ...covers.slice(1));
+  }
+  const { id: pointId, over } = filmstripPoint.value;
+  const pointed =
+    band.value === "pictures" && pointId
+      ? [filmstripImageById.value.get(pointId)].filter(Boolean)
+      : [];
+
+  const seen = new Set([String(image.value.id)]);
+  const wanted = [];
+  let room = WINDOW_MEGAPIXELS[size] * 1e6;
+  // `always` is held whatever it weighs; the rest until the budget is spent.
+  const add = (rows, { always = false, decode = false } = {}) => {
+    for (const row of rows) {
+      if (seen.has(String(row.id))) continue;
+      // Still pictures only: a video has no such URL.
+      const url = buildFullImageSrc(row);
+      if (!url) continue;
+      const pixels = Number(row.width) * Number(row.height) || 0;
+      if (!always && !pixels) continue;
+      if (!always && pixels > room) return;
+      room -= pixels;
+      seen.add(String(row.id));
+      wanted.push({ url, decode });
+    }
+  };
+  if (over) add(pointed, { always: true, decode: true });
+  // Only these are decoded: the browser keeps few decoded pictures, and a
+  // whole strip of them would push out the one needed next.
+  add(nearest, { always: true, decode: true });
+  add([...further, ...filmstripRowsToHold()]);
+  add(pointed, { always: true });
+  return wanted;
+});
+
+// The open picture goes first; a video streams on its own.
+const stageSettled = computed(() =>
+  fullImageSrc.value
+    ? stageLoadedSrc.value === fullImageSrc.value
+    : Boolean(videoSrc.value),
+);
+
+watch(
+  [open, lightboxWindow, fullImageSrc, stageSettled],
+  ([isOpen, wanted, current, settled]) => {
+    if (!isOpen) {
+      stageLoadedSrc.value = "";
+      imageWindow.clear();
+      return;
+    }
+    imageWindow.plan(current, wanted);
+    if (settled) imageWindow.start();
+  },
+);
+onUnmounted(() => {
+  clearTimeout(filmstripRestTimer);
+  imageWindow.clear();
+});
 
 const comfyMetadata = ref(null);
 
@@ -7128,7 +7322,6 @@ watch(
       fetchDetections(newId);
       fetchLightboxMetadata(newId);
       fetchComfyWorkflow(newId);
-      preloadAdjacentImages();
     } else {
       faceBboxes.value = [];
       detectionBboxes.value = [];

@@ -52,6 +52,22 @@ describe("LightboxFilmstrip picks", () => {
     expect(strip.emitted("select")).toBeUndefined();
   });
 
+  it("says which thumb the pointer is on, but not a finger", async () => {
+    const strip = mountStrip();
+    const thumb = strip.findAll(".filmstrip-thumb")[1];
+    const pointer = (type, pointerType) => {
+      const event = new Event(type);
+      event.pointerType = pointerType;
+      thumb.element.dispatchEvent(event);
+    };
+    pointer("pointerenter", "touch");
+    pointer("pointerleave", "touch");
+    expect(strip.emitted("point")).toBeUndefined();
+    pointer("pointerenter", "mouse");
+    pointer("pointerleave", "mouse");
+    expect(strip.emitted("point")).toEqual([[ITEMS[1]], [null]]);
+  });
+
   it("hands a right-click on a thumb to the lightbox's menu", async () => {
     const strip = mountStrip();
     await strip.findAll(".filmstrip-thumb")[1].trigger("contextmenu");
