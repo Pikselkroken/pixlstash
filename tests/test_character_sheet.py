@@ -1684,7 +1684,31 @@ def test_prompt_route_hands_out_the_canvas(client):
         f"{API_PREFIX}/character-sheets/prompt",
         json={"kind": "location", "description": "a walled garden", "single": True},
     ).json()
-    assert (wide["width"], wide["height"]) == (2560, 1440)
+    assert (wide["width"], wide["height"]) == (2720, 1536)
+    # The owner's size picks the canvas; 16 is Restore a Frame's own.
+    for megapixels, canvas in ((8, (3840, 2176)), (16, (5440, 3072))):
+        sized = client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": megapixels,
+            },
+        ).json()
+        assert (sized["width"], sized["height"]) == canvas
+    assert (
+        client.post(
+            f"{API_PREFIX}/character-sheets/prompt",
+            json={
+                "kind": "location",
+                "description": "x",
+                "single": True,
+                "megapixels": 2,
+            },
+        ).status_code
+        == 422
+    )
     assert (
         "wide establishing photograph of one place, a walled garden" in wide["prompt"]
     )
@@ -1856,6 +1880,102 @@ def test_embellish_prepares_the_graph_before_it_is_sent(monkeypatch):
     assert prompt_llm.embellish("http://x", loader, "a pub", prepare=prepare) == "ok"
     # The shelf's loader is what ComfyUI is sent.
     assert order == [("prepare", "CLIPLoader"), ("submit", "PixlStashClipLoader")]
+
+
+def test_a_stopped_embellish_is_dropped_from_comfyui_and_answers_409(
+    client, monkeypatch
+):
+    dropped = []
+    polls = []
+
+    def history(_base_url, prompt_id):
+        # The owner presses Abort while it is still queued. The ask is kept
+        # under its library: the same id from another library stops nothing.
+        polls.append(prompt_id)
+        (scope,) = [k[0] for k in prompt_llm._asks if k[1] == "ask-1"]
+        assert scope
+        assert prompt_llm.stop("ask-1", scope="another-library") is False
+        assert prompt_llm.stop("ask-1", scope=scope) is True
+        return {}
+
+    monkeypatch.setattr(
+        prompt_llm, "_submit_comfyui_prompt", lambda *_a, **_k: {"prompt_id": "p3"}
+    )
+    monkeypatch.setattr(prompt_llm, "_fetch_comfyui_history", history)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    monkeypatch.setattr(prompt_llm, "POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        workflows_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    resp = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "ask-1"},
+    )
+    assert resp.status_code == 409, resp.text
+    assert polls == ["p3"]
+    assert [d[1] for d in dropped] == ["p3"]
+    # Over: stopping it again stops nothing.
+    again = client.post(f"{API_PREFIX}/item-sheets/prompt/embellish/ask-1/stop")
+    assert again.status_code == 200, again.text
+    assert again.json() == {"stopped": False}
+    bad = client.post(
+        f"{API_PREFIX}/item-sheets/prompt/embellish",
+        json={"loader": loader, "prompt": "a pub", "ask_id": "../x"},
+    )
+    assert bad.status_code == 422
+
+
+def test_an_embellish_stopped_before_it_is_sent_is_taken_back(monkeypatch):
+    dropped = []
+
+    def submit(_base_url, _graph, client_id=None):
+        # A second ask under the same id is refused: it would leave this one
+        # with no way to stop it.
+        with pytest.raises(prompt_llm.PromptLlmUnavailable):
+            prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+        prompt_llm.stop("ask-2")
+        return {"prompt_id": "p4"}
+
+    monkeypatch.setattr(prompt_llm, "_submit_comfyui_prompt", submit)
+    monkeypatch.setattr(prompt_llm, "_drop_prompt", lambda *a: dropped.append(a))
+    loader = {
+        "class_type": "CLIPLoader",
+        "inputs": {"clip_name": "q.safetensors", "type": "krea2"},
+    }
+    with pytest.raises(prompt_llm.PromptLlmStopped):
+        prompt_llm.embellish("http://x", loader, "a pub", ask_id="ask-2")
+    assert dropped == [("http://x", "p4")]
+    assert prompt_llm.stop("ask-2") is False
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_stopped_embellish_is_interrupted_only_while_it_runs(monkeypatch, running):
+    posted = []
+    queue = {
+        "queue_running": [[1, "p5" if running else "someone-else", {}]],
+        "queue_pending": [[2, "someone-else" if running else "p5", {}]],
+    }
+    fake = SimpleNamespace(
+        get=lambda *_a, **_k: SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: queue
+        ),
+        post=lambda url, json=None, **_k: (
+            posted.append((url, json)) or SimpleNamespace(status_code=200, text="")
+        ),
+        RequestException=prompt_llm.requests.RequestException,
+    )
+    monkeypatch.setattr(prompt_llm, "requests", fake)
+    prompt_llm._drop_prompt("http://x", "p5")
+    deleted = ("http://x/queue", {"delete": ["p5"]})
+    # Another's run is never interrupted: an older ComfyUI stops whatever runs.
+    if running:
+        assert posted == [("http://x/interrupt", {"prompt_id": "p5"}), deleted]
+    else:
+        assert posted == [deleted]
 
 
 def test_using_a_sheet_files_six_panels_on_the_character(client, sheet_id):

@@ -412,11 +412,13 @@ def create_router(server) -> APIRouter:
             "`picture_ids` are its angles in order. A person's `headshot_ids` "
             "(up to four) and `body_ids` (up to two) fill their card as a "
             "character sheet does, and `picture_count` is how many pictures "
-            "they are in."
+            "they are in. Set `stills_only` to exclude videos from item angles and cast cards."
         ),
         response_model=Overview,
     )
-    def overview(request: Request, project_id: Optional[str] = None):
+    def overview(
+        request: Request, project_id: Optional[str] = None, stills_only: bool = False
+    ):
         scope = _parse_scope(project_id)
 
         def fetch(session: Session):
@@ -475,7 +477,7 @@ def create_router(server) -> APIRouter:
                 if (c.name or "").strip()
             ]
             people_ids = {c.id for c in people}
-            tiles = studio.sheet_tiles(session, people)
+            tiles = studio.sheet_tiles(session, people, stills_only=stills_only)
 
             item_rows = session.exec(
                 select(StudioItem, PictureSet)
@@ -497,6 +499,7 @@ def create_router(server) -> APIRouter:
                     .where(
                         PictureSetMember.set_id.in_(set_ids),
                         Picture.deleted.is_(False),
+                        Picture.is_video.is_(False) if stills_only else True,
                     )
                     # Stills first, in angle order, then videos: a view number
                     # names the same picture here as in the shot's `angles`.

@@ -613,7 +613,7 @@ def test_a_text_encoder_of_another_type_keeps_the_fill_graph(clip_type):
     "graph, says",
     [
         (_already_inpaint, "already inpaints"),
-        (lambda: fill_outpaint_graph(), "already outpaints"),
+        (fill_outpaint_graph, "already outpaints"),
         (_video, "video"),
         (_upscale, "upscale"),
     ],

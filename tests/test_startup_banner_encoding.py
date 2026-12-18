@@ -3,7 +3,7 @@
 On Windows the standard streams default to the legacy ANSI codepage
 (``cp1252``), which cannot encode the box-drawing glyphs in the startup banner.
 That raised ``UnicodeEncodeError`` and took the whole backend down at startup.
-``_force_utf8_streams`` must reconfigure the streams so the banner (and any
+``force_utf8_streams`` must reconfigure the streams so the banner (and any
 other non-ASCII output) prints cleanly.
 """
 
@@ -11,7 +11,7 @@ import io
 
 import pytest
 
-from pixlstash.app import _force_utf8_streams
+from pixlstash.utils.std_streams import force_utf8_streams
 from pixlstash.server import Server
 
 _BANNER_ROWS = [
@@ -32,12 +32,12 @@ def test_banner_crashes_on_cp1252_stream(monkeypatch):
         Server._print_banner("1.6.0", _BANNER_ROWS)
 
 
-def test_force_utf8_streams_lets_banner_print(monkeypatch):
+def testforce_utf8_streams_lets_banner_print(monkeypatch):
     """After reconfiguring to UTF-8, the banner prints without crashing."""
     monkeypatch.setattr("sys.stdout", _cp1252_stream())
     monkeypatch.setattr("sys.stderr", _cp1252_stream())
 
-    _force_utf8_streams()
+    force_utf8_streams()
 
     import sys
 
@@ -47,7 +47,7 @@ def test_force_utf8_streams_lets_banner_print(monkeypatch):
     Server._print_banner("1.6.0", _BANNER_ROWS)
 
 
-def test_force_utf8_streams_tolerates_missing_reconfigure(monkeypatch):
+def testforce_utf8_streams_tolerates_missing_reconfigure(monkeypatch):
     """A stream without ``reconfigure`` (frozen builds) is skipped, not fatal."""
 
     class _NoReconfigure:
@@ -57,4 +57,4 @@ def test_force_utf8_streams_tolerates_missing_reconfigure(monkeypatch):
     monkeypatch.setattr("sys.stderr", None)
 
     # Best-effort: should return cleanly rather than raising.
-    _force_utf8_streams()
+    force_utf8_streams()
