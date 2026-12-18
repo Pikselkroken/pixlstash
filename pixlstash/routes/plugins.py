@@ -50,12 +50,6 @@ class CatalogueResponse(BaseModel):
             "install route's gate applies."
         )
     )
-    in_docker: bool = Field(
-        description=(
-            "The server runs in a container, where packages a plugin adds do "
-            "not outlive the container."
-        )
-    )
 
 
 class PluginInstallRequest(BaseModel):
@@ -172,7 +166,6 @@ def create_router(server) -> APIRouter:
         return CatalogueResponse(
             plugins=[CatalogueEntry(**vars(entry)) for entry in entries],
             can_install=_caller_is_local(request),
-            in_docker=server.running_in_docker(),
         )
 
     @router.post(

@@ -209,14 +209,6 @@
           PixlStash, or over your local network or Tailscale. To allow it from
           anywhere, set <code>allow_remote_host_ops</code> in server settings.
         </p>
-        <p v-if="catalogue.in_docker" class="pl-note">
-          PixlStash runs in a container here. Installed plugins stay, but
-          packages they add are lost when the container is recreated, and some
-          images cannot add packages at all.
-        </p>
-        <p v-else-if="desktop" class="pl-note">
-          An app update removes the packages plugins added. The plugins stay.
-        </p>
         <p class="pl-note">
           Plugins run with PixlStash's access. Custom plugins:
           <code>pixlstash-cli plugins install</code>

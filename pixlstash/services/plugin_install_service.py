@@ -163,7 +163,15 @@ def _install(name: str, skip_packages: bool, accept: frozenset[str]) -> None:
                 return
 
         _set(step="installing_plugin")
-        plugin_install.install(plan)
+        try:
+            plugin_install.install(plan)
+        except plugin_install.AlreadyInstalled as exc:
+            # The message tells a terminal user to pass --force; this page has
+            # no such option, and the list it showed was out of date.
+            raise plugin_install.PluginError(
+                f"{plan.display_name} is already installed. Check again to "
+                "update the list."
+            ) from exc
         _set(plugin_installed=True)
         logger.info("Installed plugin %s to %s", plan.name, plan.destination)
         message: Optional[str] = None

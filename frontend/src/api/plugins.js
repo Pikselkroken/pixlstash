@@ -14,7 +14,7 @@ import { unwrap } from "../utils/unwrap";
 const CATALOGUE_URL = "/plugins/catalogue";
 const INSTALL_URL = "/plugins/install";
 
-/** `{plugins, can_install, in_docker}`: what the plugins repository publishes. */
+/** `{plugins, can_install}`: what the plugins repository publishes. */
 export async function getPluginCatalogue() {
   return unwrap(apiClient.get(CATALOGUE_URL));
 }

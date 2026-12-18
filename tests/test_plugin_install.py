@@ -21,6 +21,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1979,6 +1980,100 @@ def test_a_pip_that_cannot_resolve_is_a_refusal_not_a_crash(monkeypatch, tmp_pat
 
     with pytest.raises(PluginError, match="no matching distribution"):
         plugin_install.resolve_requirements(requirements)
+
+
+# ----------------------------------------------------------------------
+# Where packages go on the desktop app and in Docker
+# ----------------------------------------------------------------------
+#
+# The desktop app's bundled Python is read-only (AppImage), signed (macOS) or
+# replaced by every update (Windows). pip pointed at it fails, breaks the
+# signature, or falls back to a per-user folder other Pythons share.
+
+
+@pytest.fixture
+def bundled_runtime(monkeypatch, tmp_path, plugin_root):
+    """Run as the desktop app's Python, which has runtime.json beside it."""
+    resources = tmp_path / "resources"
+    _write(resources / "runtime.json", "{}")
+    monkeypatch.setattr(sys, "prefix", str(resources / "python"))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    version = f"py{sys.version_info.major}.{sys.version_info.minor}"
+    folder = plugin_root / "plugin-packages" / version
+    folder.mkdir(parents=True)
+    return folder
+
+
+def test_the_desktop_app_installs_packages_into_the_user_data_folder(
+    bundled_runtime, monkeypatch
+):
+    change = plugin_install.DependencyChange(
+        "flask", "3.1.3", download_info=_entry("flask", "3.1.3")["download_info"]
+    )
+
+    command = _installed_command(change, monkeypatch)
+    assert command[command.index("--target") + 1] == str(bundled_runtime)
+    assert "--upgrade" in command
+    assert command[-1] == change.pin
+    # A filter that imports the package works without a restart.
+    assert str(bundled_runtime) in sys.path
+
+
+def test_the_desktop_app_resolves_against_the_user_data_folder(
+    bundled_runtime, pip_report, tmp_path, monkeypatch
+):
+    """What earlier plugins put there is installed, not new."""
+    pip_report(("flask", "3.1.3"), installed={})
+    served = plugin_install.subprocess.run
+    envs = []
+
+    def recording_run(command, **kwargs):
+        envs.append(kwargs["env"])
+        return served(command, **kwargs)
+
+    monkeypatch.setattr(plugin_install.subprocess, "run", recording_run)
+    requirements = _write(tmp_path / "requirements.txt", "flask\n")
+
+    plugin_install.resolve_requirements(requirements)
+    assert str(bundled_runtime) in envs[0]["PYTHONPATH"].split(os.pathsep)
+
+
+def test_the_desktop_app_refuses_to_replace_a_package_it_ships(
+    bundled_runtime, pip_report, tmp_path, monkeypatch
+):
+    """The folder comes last on sys.path, so the app's own copy would win."""
+    pip_report(("pillow", "11.0.0"), installed={"pillow": "12.3.0"})
+    requirements = _write(tmp_path / "requirements.txt", "pillow==11.0.0\n")
+
+    def found_in(folder):
+        return lambda _name: SimpleNamespace(locate_file=lambda _path: folder)
+
+    monkeypatch.setattr(
+        plugin_install, "distribution", found_in(tmp_path / "resources" / "python")
+    )
+    with pytest.raises(PluginError, match="cannot replace its own packages"):
+        plugin_install.resolve_requirements(requirements)
+
+    # One an earlier plugin put in the folder can be replaced.
+    monkeypatch.setattr(plugin_install, "distribution", found_in(bundled_runtime))
+    (change,) = plugin_install.resolve_requirements(requirements)
+    assert change.moves
+
+
+def test_a_replaced_package_leaves_one_version_in_the_folder(
+    bundled_runtime, monkeypatch
+):
+    """pip --target --upgrade leaves the old dist-info beside the new one."""
+    for version in ("1.0", "2.0"):
+        _write(
+            bundled_runtime / f"zz_pkg-{version}.dist-info" / "METADATA",
+            f"Metadata-Version: 2.1\nName: zz-pkg\nVersion: {version}\n",
+        )
+
+    _installed_command(plugin_install.DependencyChange("zz-pkg", "2.0"), monkeypatch)
+    assert [path.name for path in bundled_runtime.glob("*.dist-info")] == [
+        "zz_pkg-2.0.dist-info"
+    ]
 
 
 # ----------------------------------------------------------------------

@@ -52,7 +52,6 @@ function catalogue(overrides = {}) {
   return {
     plugins: [SEPIA, BOORU, BLUR],
     can_install: true,
-    in_docker: false,
     ...overrides,
   };
 }
@@ -257,13 +256,6 @@ describe("PluginsSection", () => {
     // Headless: no desktop bridge, so it says what to do instead of a button.
     expect(bar.text()).toContain("Restart PixlStash to load them.");
     expect(wrapper.find("[data-testid='plugins-restart']").exists()).toBe(false);
-  });
-
-  it("says packages do not outlive a container", async () => {
-    getPluginCatalogue.mockResolvedValue(catalogue({ in_docker: true }));
-    const wrapper = await mountPane();
-
-    expect(wrapper.text()).toContain("lost when the container is recreated");
   });
 
   it("shows why the catalogue could not be read", async () => {

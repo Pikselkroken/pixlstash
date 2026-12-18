@@ -2427,7 +2427,7 @@ backend half is in backend §8.4.
 
 | Method | Path | Policy | Answer |
 |---|---|---|---|
-| GET | `/plugins/catalogue` | owner only | `{plugins: [{kind: "captioning"\|"image", name, display_name, summary, author, license, installed, problem}], can_install, in_docker}`. 502 when the plugins repository cannot be downloaded |
+| GET | `/plugins/catalogue` | owner only | `{plugins: [{kind: "captioning"\|"image", name, display_name, summary, author, license, installed, problem}], can_install}`. 502 when the plugins repository cannot be downloaded |
 | POST | `/plugins/install` | local owner only | The install status, at once. Body `{name, skip_packages?, accept?: [key...]}`; any other field is a 422, so there is no URL, ref or path. 409 while another install runs |
 | GET | `/plugins/install` | local owner only | The install status |
 

@@ -901,12 +901,18 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         justification="Lists the plugins published in the PixlStash-plugins repository: third-party text read without importing it, like GET /pictures/plugins and GET /taggers, and the only thing it drives (POST /plugins/install) is not a READ token's; owner only",
     ),
     # Installing runs pip on this host and writes code the server process
-    # will import. LOCAL rather than LOOPBACK, as the accepted design for
-    # #3297 settled: the body is a catalogue name and nothing else (no path,
-    # URL or ref), so what can land is the reviewed repository at main.
+    # will import. LOCAL rather than LOOPBACK on purpose, as the maintainer's
+    # design for #3297 asks: the body is a catalogue name and nothing else (no
+    # path, URL or ref), so what can land is the reviewed repository at main.
+    # It is the first LOCAL route that runs third-party code here. The
+    # LOOPBACK installs (POST /studio/figures/install, POST
+    # /comfyui/pack/install, POST /comfyui/node-packs/{pack_id}/install) are
+    # also fixed or curated lists. This one follows the #3297 ruling instead,
+    # because the pane must work from a browser on the LAN, over Tailscale and
+    # in Docker, where the peer is never loopback. Do not "fix" it to match.
     ("POST", "/api/v1/plugins/install"): RoutePolicy(
         _LOCAL,
-        justification="§16.3 runs pip on this host and copies a plugin into the user plugin folder, where the server process imports it; takes a catalogue name and nothing else (no host path, no URL, no ref: the plugin is fetched from the PixlStash-plugins repository at main and refused unless published there), and a package change that replaces one already installed or comes from outside PyPI stops for the owner's agreement first; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
+        justification="§16.3 runs pip on this host and copies a plugin into the user plugin folder, where the server process imports it; takes a catalogue name and nothing else (no host path, no URL, no ref: the plugin is fetched from the PixlStash-plugins repository at main and refused unless published there), and a package change that replaces one already installed or comes from outside PyPI stops for the owner's agreement first. LOCAL rather than LOOPBACK is deliberate, per the maintainer's #3297 design: the caller only picks among reviewed catalogue names, and the pane must work from the LAN, over Tailscale and in Docker, where the peer is never loopback. The loopback installs (POST /studio/figures/install, POST /comfyui/pack/install, POST /comfyui/node-packs/{pack_id}/install) are not the model for it; owner + loopback/LAN/Tailscale, or remote owner iff allow_remote_host_ops=true (§16.3.1)",
     ),
     ("GET", "/api/v1/plugins/install"): RoutePolicy(
         _LOCAL,

@@ -2186,15 +2186,32 @@ on the same `plugin_install` steps. There is no second installer.
   `plugin_install` pass `env=child_process_env()`, because resolving a source
   distribution runs its `setup.py` and the server's environment holds the
   desktop session token.
-- **Where pip writes depends on the install mode.** pip installs into the
-  interpreter that runs the server. In a pip or venv install that persists.
-  In the desktop app it is the bundled Python, whose site-packages an app
-  update replaces wholesale, so packages a plugin added are gone after an
-  update while the plugin file stays. In the Docker images the plugin file
-  lands in the `/home/pixlstash` volume and persists, but packages do not: the
-  CPU image's `/opt/venv` belongs to root and pip fails, and the GPU image's
-  writes live in the container layer until it is recreated. The catalogue
-  returns `in_docker` and the pane says so.
+- **Where pip writes depends on the install mode.** In a pip or venv install
+  that the user can write to, pip installs into the interpreter that runs the
+  server, as before. The desktop app's bundled Python, a Docker image's
+  environment and any environment the server cannot write to take
+  `plugin_install.packages_dir()` instead:
+  `<user data>/plugin-packages/py<major>.<minor>`, installed with
+  `pip install --no-deps --target <dir> --upgrade`. The bundled runtime is
+  recognised by the `runtime.json` the desktop build writes beside `python/`,
+  so the desktop CLI, which has no `PIXLSTASH_INSTALL_TYPE`, takes the same
+  path as the server. That folder survives an app update and a recreated
+  container (it is in the `/home/pixlstash` volume). It is per Python version,
+  so a Python upgrade in the app starts it empty.
+  `plugin_install.activate_packages()` appends it to `sys.path` last, as
+  `studio_figures.extra.activate()` does, so the app's own packages always win.
+  `app.main` calls it before the server loads any plugin, and
+  `install_requirements` calls it after an install. Two consequences:
+  `resolve_requirements` puts the folder on the dry run's `PYTHONPATH` and on
+  `sys.path`, so pip and the `installed` versions see what earlier plugins
+  added there; and it refuses a plan that moves a package the app ships (one
+  not in the folder), because that copy would still win. A package an earlier
+  plugin put in the folder can be replaced; `--upgrade` swaps its files and
+  `_drop_replaced_metadata` removes the old `*.dist-info` that pip leaves.
+- **Reinstalling is not offered.** The pane shows *Install* only for a plugin
+  that is not installed. If the list was out of date, `install` raises
+  `AlreadyInstalled` and the service answers in the pane's words instead of
+  the CLI's `--force` hint.
 
 Authorization: the catalogue is `OWNER_ONLY`, like `GET /pictures/plugins`. Both
 install routes are `LOCAL_OWNER_ONLY`, as the accepted design settled (§16.3).

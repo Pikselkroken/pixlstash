@@ -29,6 +29,7 @@ from pixlstash.hub.bootstrap import (  # noqa: E402
 )
 from pixlstash.hub.cli_hint import cli_hint  # noqa: E402
 from pixlstash.hub.db import HubPermissionError  # noqa: E402
+from pixlstash.plugin_install import activate_packages  # noqa: E402
 from pixlstash.startup_permissions import (  # noqa: E402
     PERMISSION_REPAIR_ENV,
     find_startup_permission_issues,
@@ -711,6 +712,9 @@ def main():
     _configure_logging(server_config)
     if gpu_select.NOTE is not None:
         logger.log(*gpu_select.NOTE)
+    # Before any plugin loads: the packages plugins installed on the desktop app
+    # or in Docker live in the user data folder, not in this Python's own.
+    activate_packages()
 
     def build_server() -> Server:
         return Server(

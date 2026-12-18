@@ -20,6 +20,7 @@ whoever can write to the plugin directory can already install a plugin by hand.
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 import os
 import re
@@ -27,10 +28,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError
+from importlib.metadata import Distribution, PackageNotFoundError, distribution
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,6 +42,7 @@ from urllib.parse import urlparse
 import requests
 from platformdirs import user_data_dir
 
+from pixlstash.hub.cli_hint import running_in_docker
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.system_utils import child_process_env
 
@@ -96,6 +99,10 @@ class PluginError(Exception):
     """A refusal carrying a message written for the person at the terminal."""
 
 
+class AlreadyInstalled(PluginError):
+    """The plugin is installed already, and replacing it was not asked for."""
+
+
 @dataclass
 class PluginClass:
     """One plugin class found in a source file, without importing it."""
@@ -137,6 +144,45 @@ def user_dir(kind: str) -> Path:
     Not created here; ``install`` makes it when it first writes something.
     """
     return Path(user_data_dir("pixlstash"), *_SUBDIRS[kind])
+
+
+def packages_dir() -> Path | None:
+    """Return the folder plugin packages go into, or None for this Python's own.
+
+    The desktop app's bundled Python cannot take them. A Linux AppImage is
+    read-only, a signed macOS app must not change, and a Windows update
+    replaces the install folder. pip pointed at it fails, breaks the app's
+    signature, or falls back to a per-user folder that every other Python on
+    the machine shares. A Docker image's environment is either read-only or
+    lost when the container is recreated. Those installs put the packages in
+    the user data folder instead, as :mod:`pixlstash.studio_figures.extra`
+    does. An environment the user can write to, such as a venv they installed
+    PixlStash into, keeps them as before.
+
+    The folder is per Python version, because a compiled package built for one
+    does not load in the next.
+    """
+    bundled = (Path(sys.prefix).parent / "runtime.json").is_file()
+    writable = os.access(sysconfig.get_paths()["purelib"], os.W_OK)
+    if not bundled and writable and not running_in_docker():
+        return None
+    version = f"py{sys.version_info.major}.{sys.version_info.minor}"
+    return Path(user_data_dir("pixlstash"), "plugin-packages", version)
+
+
+def activate_packages() -> None:
+    """Put :func:`packages_dir` on ``sys.path`` so plugins can import from it.
+
+    Last, as :func:`pixlstash.studio_figures.extra.activate` does, so the app's
+    own packages always win. A plugin package therefore cannot replace one the
+    app ships, and :func:`resolve_requirements` refuses such a plan before
+    anything is installed.
+    """
+    folder = packages_dir()
+    if folder is None or not folder.is_dir() or str(folder) in sys.path:
+        return
+    sys.path.append(str(folder))
+    importlib.invalidate_caches()
 
 
 def builtin_names(kind: str) -> set[str]:
@@ -741,7 +787,9 @@ def install(plan: InstallPlan, *, force: bool = False) -> None:
     }
     existing = sorted(path for path in candidates if path.exists())
     if existing and not force:
-        raise PluginError(f"{existing[0]} already exists. Pass --force to replace it.")
+        raise AlreadyInstalled(
+            f"{existing[0]} already exists. Pass --force to replace it."
+        )
 
     # Reinstalling a plugin over itself is a plausible gesture - you edited the
     # installed file, or you tab-completed the path out of the plugin directory
@@ -930,8 +978,20 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
     plugin, and choosing one is theirs to do.
 
     Nothing here decides whether the answer is acceptable; it says what would
-    happen, and the caller shows it to the person who has to agree to it.
+    happen, and the caller shows it to the person who has to agree to it. The
+    one exception is a plan this install cannot carry out: with a
+    :func:`packages_dir`, a package the app itself ships cannot be replaced,
+    so that plan is refused here, before anything is installed.
     """
+    folder = packages_dir()
+    env = child_process_env()
+    if folder is not None:
+        # pip and `metadata_version` below must both see what plugins already
+        # installed there, or every one of those would read as new.
+        activate_packages()
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, [env.get("PYTHONPATH"), str(folder)])
+        )
     with TemporaryDirectory(prefix="pixlstash-deps-") as scratch:
         report = Path(scratch) / "report.json"
         result = subprocess.run(
@@ -950,7 +1010,7 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
             capture_output=True,
             text=True,
             check=False,
-            env=child_process_env(),
+            env=env,
         )
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip().splitlines()
@@ -988,6 +1048,23 @@ def resolve_requirements(requirements: Path) -> list[DependencyChange]:
                 bool(entry.get("is_direct")),
             )
         )
+    if folder is not None:
+        shipped = [
+            change
+            for change in changes
+            if change.moves
+            and Path(distribution(change.name).locate_file("")).resolve()
+            != folder.resolve()
+        ]
+        if shipped:
+            raise PluginError(
+                "The plugin needs "
+                + ", ".join(f"{change.name} {change.version}" for change in shipped)
+                + ", but PixlStash ships "
+                + ", ".join(f"{change.name} {change.installed}" for change in shipped)
+                + " and cannot replace its own packages in this install. "
+                "Nothing was installed."
+            )
     return sorted(changes, key=lambda change: change.name.lower())
 
 
@@ -1156,10 +1233,16 @@ def install_requirements(changes: list[DependencyChange]) -> None:
     names its own URL, so there is nothing left for an index to answer, and
     passing it would break the fallback pin for a report without
     ``download_info``.
+
+    With a :func:`packages_dir` the packages go there, with ``--target``.
+    ``--upgrade`` lets a newer version replace one a plugin installed there
+    before.
     """
     if not changes:
         return
     pins = [change.pin for change in changes]
+    folder = packages_dir()
+    target = [] if folder is None else ["--target", str(folder), "--upgrade"]
     result = subprocess.run(
         [
             sys.executable,
@@ -1167,6 +1250,7 @@ def install_requirements(changes: list[DependencyChange]) -> None:
             "pip",
             "install",
             "--no-deps",
+            *target,
             *pins,
         ],
         check=False,
@@ -1178,6 +1262,40 @@ def install_requirements(changes: list[DependencyChange]) -> None:
             f"{result.returncode}). The plugin was installed; its "
             "dependencies were not."
         )
+    if folder is not None:
+        _drop_replaced_metadata(folder, changes)
+        activate_packages()
+
+
+def _drop_replaced_metadata(folder: Path, changes: list[DependencyChange]) -> None:
+    """Remove the metadata of each version in *folder* that *changes* replaced.
+
+    ``pip install --target --upgrade`` replaces a package's files but leaves
+    the old ``*.dist-info`` beside the new one. Two copies of the metadata make
+    the installed version a guess, for :func:`resolve_requirements` and for
+    the plugin itself.
+    """
+    wanted = {_canonical_name(change.name): change.version for change in changes}
+    for info in folder.glob("*.dist-info"):
+        found = Distribution.at(info)
+        name = _canonical_name(found.metadata["Name"] or "")
+        if name not in wanted or found.version == wanted[name]:
+            continue
+        try:
+            shutil.rmtree(info)
+        except OSError as exc:
+            logger.warning(
+                "Could not remove the replaced package metadata %s: %s. The "
+                "installed version of %s may read wrong until it is removed.",
+                info,
+                exc,
+                name,
+            )
+
+
+def _canonical_name(name: str) -> str:
+    """Return *name* the way pip compares project names (PEP 503)."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 # ----------------------------------------------------------------------

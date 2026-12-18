@@ -260,6 +260,20 @@ def test_a_local_owner_installs_a_published_filter(env, tmp_path):
     assert installed["sepia"] is True
 
 
+def test_an_installed_plugin_is_not_installed_again(env, tmp_path):
+    """The pane offers no --force, so the CLI's hint would mislead."""
+    owner = env["owner"]
+    for _attempt in range(2):
+        r = owner.post(INSTALL, json={"name": "sepia", "skip_packages": True})
+        assert r.status_code == 200, r.text
+        status = _settled()
+    assert status["status"] == "failed", status
+    assert status["message"] == (
+        f"{status['display_name']} is already installed. Check again to update "
+        "the list."
+    )
+
+
 def test_a_captioning_plugin_waits_for_a_restart(env, tmp_path):
     r = env["owner"].post(INSTALL, json={"name": "booru"})
     assert r.status_code == 200, r.text
