@@ -814,7 +814,7 @@ def test_summaries_count_one_picture_or_many_in_plain_words(client, server):
 
     assert summary("pictures.score") == "Rated 1 picture"
     assert summary("pictures.favourite") == "Favourited 2 pictures"
-    assert summary("picture_sets.members.add") == "Added 1 picture to a set"
+    assert summary("picture_sets.members.add") == "Added 1 picture to plural-words"
     assert summary("stacks.create") == "Stacked 2 pictures"
 
 
@@ -841,11 +841,31 @@ def test_set_membership_is_recorded_and_undone(client, server):
     operations = _operations(server, op_type="picture_sets.members.add")
     assert len(operations) == 1
     assert operations[0]["target_ids"] == [picture_id]
+    assert operations[0]["summary"] == "Added 1 picture to trip"
 
     assert client.post(f"{API}/operations/undo").status_code == 200
     assert server.vault.db.run_task(members) == []
     assert client.post(f"{API}/operations/redo").status_code == 200
     assert server.vault.db.run_task(members) == [picture_id]
+
+
+def test_the_undo_line_of_a_set_change_names_the_set(client, server):
+    """The Set menu and the lightbox's G add in bulk; the line says which set."""
+    ids = [_upload(client), _upload(client)]
+    created = client.post(f"{API}/picture_sets", json={"name": "Calendar 2027"})
+    set_id = created.json()["picture_set"]["id"]
+
+    resp = client.post(
+        f"{API}/picture_sets/{set_id}/members", json={"picture_ids": ids}
+    )
+    assert resp.status_code == 200, resp.text
+    resp = client.delete(f"{API}/picture_sets/{set_id}/members/{ids[0]}")
+    assert resp.status_code == 200, resp.text
+
+    added = _operations(server, op_type="picture_sets.members.add")
+    removed = _operations(server, op_type="picture_sets.members.remove")
+    assert [o["summary"] for o in added] == ["Added 2 pictures to Calendar 2027"]
+    assert [o["summary"] for o in removed] == ["Removed 1 picture from Calendar 2027"]
 
 
 def test_set_membership_undo_and_redo_announce_set_ids(monkeypatch, client, server):

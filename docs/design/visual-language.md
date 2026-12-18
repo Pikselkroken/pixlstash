@@ -832,9 +832,10 @@ Motion is feedback. Durations and easings live in `design-tokens.css`:
 - `--dur-4` (420ms): the one exception — an expressive **one-shot** for a delight
   moment (a chip flying into the sidebar, a badge landing, a sticker drop). Never
   for a routine interaction; a bulk action that animates this slow feels sluggish.
-- `--dur-attention` (500ms): the closed-inspector nudge only (§12, "Closed
-  inspector") — a one-shot that has to be *noticed* at the edge of the screen,
-  which is why it is longer than the routine ceiling.
+- `--dur-attention` (500ms): two one-shots that have to be *noticed* at the edge
+  of the screen, which is why it is longer than the routine ceiling: the
+  closed-inspector nudge (§12, "Closed inspector"), and the flash of the
+  lightbox's zoom map when you land zoomed in on another picture.
 - `--ease-standard` for most; `--ease-decelerate` for elements entering the screen;
   `--ease-accelerate` for elements leaving it; `--ease-spring` for a physical
   **landing with a slight overshoot** — the punctuation at the end of a flight, not
