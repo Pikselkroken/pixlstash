@@ -92,7 +92,7 @@
         <div v-if="createFolderError" class="browse-create-error">
           {{ createFolderError }}
         </div>
-        <div class="browse-entries">
+        <div ref="entriesRef" class="browse-entries" tabindex="-1">
           <div v-if="browseLoading" class="browse-loading">
             <v-progress-circular indeterminate size="24" />
           </div>
@@ -100,22 +100,31 @@
             {{ browseError }}
           </div>
           <template v-else>
-            <div
+            <!-- Rows are buttons, like the rail's: Tab reaches them, and Enter
+                 or Space opens one (AppDialog leaves Enter on a button to the
+                 button). A row that cannot be picked stays focusable so its
+                 reason is still read out; the click handler refuses it. -->
+            <button
               v-if="browseParent"
+              type="button"
               class="browse-entry browse-entry--up"
+              aria-label="Up one folder"
               @click="browseUp"
             >
               <v-icon size="16">mdi-arrow-up</v-icon>
               <span class="browse-entry-name">..</span>
-            </div>
-            <div
+            </button>
+            <button
               v-for="entry in browseEntries"
               :key="entry.path"
+              type="button"
               class="browse-entry"
               :class="{
                 'browse-entry--disabled': !!entryDisabledReason(entry.path),
                 'browse-entry--picked': entry.path === pickedFile,
               }"
+              :data-path="entry.path"
+              :aria-disabled="entryDisabledReason(entry.path) ? 'true' : undefined"
               @click="entryClick(entry)"
             >
               <Tooltip
@@ -132,7 +141,7 @@
               >
                 {{ entryDisabledReason(entry.path) }}
               </span>
-            </div>
+            </button>
           </template>
         </div>
       </div>
@@ -151,7 +160,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import {
   browseFilesystem,
   createFilesystemFolder,
@@ -196,6 +205,7 @@ const creatingFolder = ref(false);
 const newFolderName = ref("");
 const createFolderError = ref("");
 const createFolderInputRef = ref(null);
+const entriesRef = ref(null);
 
 const selectedName = computed(() => {
   const path = props.pickModelFile ? pickedFile.value : browsePath.value;
@@ -295,7 +305,16 @@ function entryDisabledReason(entryPath) {
   return null;
 }
 
-async function browseDir(path) {
+/**
+ * Browse to `path`. Opening a row removes that row, and the browser drops focus
+ * to <body>, so a keyboard user would start again from the top of the page.
+ * When focus was in the listing, it moves to the row for `focusPath` in the new
+ * one (the folder just left, after going up), else to its first row.
+ */
+async function browseDir(path, { focusPath = "" } = {}) {
+  const focusInListing = Boolean(
+    entriesRef.value?.contains(document.activeElement),
+  );
   browseLoading.value = true;
   browseError.value = "";
   // A choice belongs to the directory it was made in: keeping it across a
@@ -316,6 +335,23 @@ async function browseDir(path) {
   } finally {
     browseLoading.value = false;
   }
+  if (focusInListing) {
+    await nextTick();
+    focusListingRow(focusPath);
+  }
+}
+
+function focusListingRow(path) {
+  const listing = entriesRef.value;
+  if (!listing) return;
+  const rows = [...listing.querySelectorAll(".browse-entry")];
+  const wanted = trimSeparators(path);
+  const row =
+    (wanted && rows.find((el) => trimSeparators(el.dataset.path) === wanted)) ||
+    rows[0];
+  // An empty or failed listing has no row; the list itself keeps focus in the
+  // dialog, next to the rows that will appear.
+  (row || listing).focus();
 }
 
 watch(browseShowHidden, () => {
@@ -353,7 +389,9 @@ function entryClick(entry) {
 }
 
 function browseUp() {
-  if (browseParent.value) browseDir(browseParent.value);
+  if (browseParent.value) {
+    browseDir(browseParent.value, { focusPath: browsePath.value });
+  }
 }
 
 function selectPath() {
@@ -565,7 +603,13 @@ const { pending: createFolderLoading, run: createFolder } =
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  width: 100%;
   padding: var(--space-3) var(--space-5);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   font-size: var(--text-base);
   transition: background 0.15s;

@@ -6,7 +6,7 @@
 // one slip of the pointer away from writing a file nobody chose - and the flag
 // is opt-in on both sides, so every other picker keeps a directory-only list.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 
 const browseFilesystem = vi.fn();
@@ -258,5 +258,126 @@ describe("FolderBrowser drives and places", () => {
     expect(wrapper.findAll(".browse-entry").length).toBeGreaterThan(0);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+// Windows round 13: the rows were click-only divs, so the keyboard could reach
+// the rail and the footer but never open a folder in the list.
+describe("FolderBrowser keyboard reach", () => {
+  const SUB = {
+    path: "/home/u/Downloads/sub",
+    parent: "/home/u/Downloads",
+    entries: [
+      { name: "deeper", path: "/home/u/Downloads/sub/deeper", is_dir: true, is_file: false },
+    ],
+  };
+
+  let wrapper;
+
+  async function openAttached(props = {}) {
+    wrapper = mount(FolderBrowser, {
+      ...globalOpts,
+      attachTo: document.body,
+      props: { open: false, ...props },
+    });
+    await wrapper.setProps({ open: true });
+    await settle();
+    return wrapper;
+  }
+
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await wrapper.vm.$nextTick();
+  }
+
+  function row(path) {
+    return wrapper.find(`.browse-entry[data-path="${path}"]`);
+  }
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+  });
+
+  it("makes every row a button, and keeps a refused row focusable", async () => {
+    await openAttached({ registeredPaths: ["/home/u/Downloads/sub"] });
+
+    const rows = wrapper.findAll(".browse-entry");
+    expect(rows.length).toBe(3);
+    for (const r of rows) {
+      expect(r.element.tagName).toBe("BUTTON");
+      expect(r.attributes("type")).toBe("button");
+    }
+    expect(wrapper.find(".browse-entry--up").attributes("aria-label")).toBe(
+      "Up one folder",
+    );
+    // aria-disabled, not disabled: the row stays in the Tab order so its
+    // reason is read out, and the click handler refuses it.
+    const sub = row("/home/u/Downloads/sub");
+    expect(sub.attributes("aria-disabled")).toBe("true");
+    expect(sub.attributes("disabled")).toBeUndefined();
+    expect(row("/home/u/Downloads/loose.safetensors").attributes("aria-disabled")).toBeUndefined();
+  });
+
+  it("moves focus to the first row of the folder it opens", async () => {
+    await openAttached();
+    const sub = row("/home/u/Downloads/sub");
+    sub.element.focus();
+    expect(document.activeElement).toBe(sub.element);
+
+    browseFilesystem.mockResolvedValue(SUB);
+    // Enter or Space on a focused button is a click.
+    await sub.trigger("click");
+    await settle();
+
+    expect(browseFilesystem).toHaveBeenLastCalledWith(
+      "/home/u/Downloads/sub",
+      expect.any(Object),
+    );
+    // The first row is the up row, so a second Enter goes straight back.
+    expect(document.activeElement).toBe(
+      wrapper.find(".browse-entry--up").element,
+    );
+  });
+
+  it("puts focus on the folder it came from after going up", async () => {
+    browseFilesystem.mockResolvedValue(SUB);
+    await openAttached();
+    const up = wrapper.find(".browse-entry--up");
+    up.element.focus();
+
+    browseFilesystem.mockResolvedValue(LISTING);
+    await up.trigger("click");
+    await settle();
+
+    expect(browseFilesystem).toHaveBeenLastCalledWith(
+      "/home/u/Downloads",
+      expect.any(Object),
+    );
+    expect(document.activeElement).toBe(row("/home/u/Downloads/sub").element);
+  });
+
+  it("keeps focus in the list when the opened folder has no rows", async () => {
+    await openAttached();
+    const sub = row("/home/u/Downloads/sub");
+    sub.element.focus();
+
+    browseFilesystem.mockResolvedValue({ path: "/home/u/Downloads/sub", parent: null, entries: [] });
+    await sub.trigger("click");
+    await settle();
+
+    expect(document.activeElement).toBe(wrapper.find(".browse-entries").element);
+  });
+
+  it("leaves focus alone when the list did not have it", async () => {
+    await openAttached();
+    const select = selectButton(wrapper);
+    select.element.focus();
+
+    browseFilesystem.mockResolvedValue(SUB);
+    await row("/home/u/Downloads/sub").trigger("click");
+    await settle();
+
+    expect(document.activeElement).toBe(select.element);
   });
 });
