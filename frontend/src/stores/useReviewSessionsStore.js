@@ -450,6 +450,15 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     }
   }
 
+  // A detail fetched while a review was open holds its receipt from that
+  // moment. Once the review closes, drop it so openArchived fetches the
+  // server's final receipt instead of showing the open-time one.
+  function forgetDetail(id) {
+    if (!(id in details.value)) return;
+    const { [id]: _closed, ...rest } = details.value;
+    details.value = rest;
+  }
+
   // Fold an OPEN review's pre-session server receipt into the local tally EXACTLY
   // once, so the receipt/decided-count includes decisions made in earlier
   // sittings while still deriving from a single source (the tally). The one-shot
@@ -916,6 +925,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     try {
       await archiveReview(id);
       sessions.value = sessions.value.filter((s) => s.id !== id);
+      forgetDetail(id);
       if (view.value.type === "session" && view.value.id === id) showBoard();
       fetchArchived();
       fetchSessions();
@@ -930,6 +940,7 @@ export const useReviewSessionsStore = defineStore("reviewSessions", () => {
     try {
       await abortReview(id);
       sessions.value = sessions.value.filter((s) => s.id !== id);
+      forgetDetail(id);
       if (view.value.type === "session" && view.value.id === id) showBoard();
       fetchSessions();
     } catch (e) {

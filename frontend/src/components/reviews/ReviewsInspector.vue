@@ -314,8 +314,10 @@ const archivedGroups = computed(() => {
 
 // A receipt now only exists for a kept ending, so the number is what is still
 // true in the library: the decided rows (`progress.done`, skips excluded).
+// "Decided", not "kept": on the receipt itself "kept" counts the cards left as
+// they were, which is only part of this number.
 function archivedSummary(a) {
-  const kept = a.progress?.done ?? 0;
+  const decided = a.progress?.done ?? 0;
   const t = whenOf(a);
   const when =
     t == null
@@ -324,7 +326,7 @@ function archivedSummary(a) {
           month: "short",
           day: "numeric",
         });
-  return when ? `${kept} kept · ${when}` : `${kept} kept`;
+  return when ? `${decided} decided · ${when}` : `${decided} decided`;
 }
 
 // Per-item delete: focus the next row's delete button, or the pane's title when
