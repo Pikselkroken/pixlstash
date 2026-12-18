@@ -318,8 +318,10 @@ def test_a_plugin_whose_version_raises_does_not_break_tagging(monkeypatch):
     assert workflow.active_model_version() == "stub_tagger@unknown"
 
 
-def test_a_plugin_that_exits_costs_its_tags_not_the_run(monkeypatch):
-    """A SystemExit let out of the workflow fails the whole TagTask."""
+def test_a_plugin_that_exits_fails_like_one_that_raises(monkeypatch):
+    """Wrong if the workflow answers "no tags": the pictures keep their pending
+    mark and are handed out again on every planner sweep. The task runner fails
+    the task on a SystemExit as on any error, and tagging then pauses."""
 
     def _exit(*_args, **_kwargs):
         raise SystemExit(3)
@@ -329,7 +331,8 @@ def test_a_plugin_that_exits_costs_its_tags_not_the_run(monkeypatch):
     monkeypatch.setattr(plugin, "model_version", _exit, raising=False)
     workflow = _workflow(monkeypatch, plugin)
 
-    assert workflow.tag_images(["/tmp/a.png"]) == {}
+    with pytest.raises(SystemExit):
+        workflow.tag_images(["/tmp/a.png"])
     assert workflow.active_model_version() == "stub_tagger@unknown"
 
 

@@ -605,8 +605,8 @@ class TaggingWorkflow:
                 len(image_paths),
             )
             return {str(p): [] for p in image_paths}
-        # SystemExit too: a sys.exit() in plugin code would otherwise end the
-        # tagging run, as the plugin loaders already guard against.
+        # SystemExit too, so a plugin that quits is logged with its name like
+        # one that raises. The task runner fails the task for either.
         except (Exception, SystemExit):
             logger.exception(
                 "[TaggingWorkflow] Plugin %r failed during tag_images.", plugin_name
