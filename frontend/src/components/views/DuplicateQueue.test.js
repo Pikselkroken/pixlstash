@@ -2749,6 +2749,99 @@ describe("DuplicateQueue: a bulk gesture the server stops part way", () => {
   });
 });
 
+describe("DuplicateQueue: a verdict on a row the server no longer holds", () => {
+  // A rescan replaced the group after the page was read. The server refuses
+  // with 400 and names the group by its internal signature, which is for the
+  // server log, not for the person reading the notice.
+  const SIGNATURE = "ab".repeat(32);
+  const stale = {
+    response: {
+      status: 400,
+      data: { detail: `No duplicate group with signature '${SIGNATURE}'` },
+    },
+  };
+  const noticeTexts = () =>
+    [...errorSpy.mock.calls, ...useNoticeStore().warning.mock.calls].map(
+      (call) => call[0],
+    );
+
+  it("says the group changed, re-reads the list, and hides the signature", async () => {
+    const { wrapper } = await mountQueue([group("g1"), group("g2")]);
+    keepGroupSeparate.mockRejectedValue(stale);
+    listGroups.mockClear();
+
+    wrapper.findComponent({ name: "DedupGroupRow" }).vm.$emit("keep-separate");
+    await flushPromises();
+
+    expect(listGroups).toHaveBeenCalled();
+    expect(useNoticeStore().warning).toHaveBeenCalledWith(
+      "Could not record that decision. The group changed since the page was read. The list has been re-read, so check it and try again.",
+    );
+    expect(noticeTexts().join(" ")).not.toContain(SIGNATURE);
+    wrapper.unmount();
+  });
+
+  it("says the same for a bulk keep separate", async () => {
+    const { wrapper, store } = await mountQueue([group("g1"), group("g2")]);
+    store.toggleSelected(0);
+    store.selectRange(1);
+    applyVerdictBatch.mockRejectedValue(stale);
+    listGroups.mockClear();
+
+    await wrapper
+      .findAll(".grow")[0]
+      .find('[data-testid="dedup-keep-separate"]')
+      .trigger("click");
+    await flushPromises();
+
+    expect(listGroups).toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Kept 0 of 2 groups separate. A group changed since the page was read, so the rest were left alone. The list has been re-read, so check it and try again.",
+    );
+    expect(noticeTexts().join(" ")).not.toContain(SIGNATURE);
+    wrapper.unmount();
+  });
+
+  it("leaves the signature out of a bulk clear that stopped part way", async () => {
+    const { wrapper, store } = await mountQueue([group("g1")]);
+    listGroups.mockResolvedValue({
+      groups: [
+        { ...group("g8"), verdict: "keep_separate", decided_at: "2026-07-29" },
+        { ...group("g9"), verdict: "stacked", decided_at: "2026-07-29" },
+      ],
+      total: 2,
+      offset: 0,
+      limit: 20,
+      scan: { status: "complete", scanned_pictures: 1, total_pictures: 1 },
+    });
+    await store.toggleDecided();
+    await wrapper.vm.$nextTick();
+    const rows = wrapper.findAll(".grow");
+    await rows[0].trigger("click", { ctrlKey: true });
+    await rows[1].trigger("click", { ctrlKey: true });
+    reopenGroup
+      .mockResolvedValueOnce({ batch_id: "cli-test-1" })
+      .mockRejectedValueOnce({
+        response: {
+          status: 400,
+          data: { detail: `No verdict recorded for signature '${SIGNATURE}'` },
+        },
+      });
+
+    await wrapper
+      .findAll('[data-testid="dedup-clear-decision"]')
+      .find((b) => b.text().includes("Clear 2 decisions"))
+      .trigger("click");
+    await flushPromises();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Cleared 1 of 2 decisions; the rest kept theirs.",
+    );
+    expect(noticeTexts().join(" ")).not.toContain(SIGNATURE);
+    wrapper.unmount();
+  });
+});
+
 describe("DuplicateQueue: a picture scrapheaped elsewhere", () => {
   /** A `pictures_changed` frame, as `useUpdatesSocket` hands it to the store. */
   const removed = (picture_ids) => ({

@@ -788,6 +788,22 @@ export function isLockedRefusal(err) {
 }
 
 /**
+ * Whether a verdict was refused because its row no longer matches the server.
+ *
+ * The verdict routes answer 400 only when the group they were sent is not the
+ * one the server holds: a rescan replaced it, or a member was deleted or moved
+ * since the page was read. The detail then names the group by its internal
+ * signature, which is for the server log and means nothing to the person, and
+ * pressing again fails the same way until the list is re-read.
+ *
+ * @param {*} err
+ * @returns {boolean}
+ */
+export function isStaleGroupRefusal(err) {
+  return Number(err?.response?.status) === 400;
+}
+
+/**
  * The picture sets a refusal named, in the shape a row already carries them.
  *
  * A 423 is FRESHER truth about a row than the page it was read from, and its

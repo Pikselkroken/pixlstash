@@ -78,6 +78,7 @@ import {
   includedUnits,
   flaggedStackIdSet,
   isLockedRefusal,
+  isStaleGroupRefusal,
   lockedSets,
   mixedStackEngineMarks,
 } from "../utils/dedup";
@@ -2422,12 +2423,13 @@ export const useDedupStore = defineStore("dedup", () => {
           commitStackedGroups(targets.slice(0, progress.done));
           narrateVerdictOperation();
         }
-        if (isAmbiguousMutationError(err)) {
+        if (mustRereadAfterVerdictError(err)) {
           await reconcileAfterUncertainMutation(err);
         }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
+          stale: isStaleGroupRefusal(err),
           completed: progress.done,
           requested: targets.length,
         };
@@ -2460,7 +2462,7 @@ export const useDedupStore = defineStore("dedup", () => {
     } catch (err) {
       error.value = err;
       console.warn(`[dedup] failed to stack group ${group.signature}`, err);
-      if (isAmbiguousMutationError(err)) {
+      if (mustRereadAfterVerdictError(err)) {
         await reconcileAfterUncertainMutation(err);
       }
       return null;
@@ -2574,12 +2576,13 @@ export const useDedupStore = defineStore("dedup", () => {
           commitSeparatedGroups(targets.slice(0, progress.done));
           narrateVerdictOperation();
         }
-        if (isAmbiguousMutationError(err)) {
+        if (mustRereadAfterVerdictError(err)) {
           await reconcileAfterUncertainMutation(err);
         }
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
+          stale: isStaleGroupRefusal(err),
           completed: progress.done,
           requested: targets.length,
         };
@@ -2605,7 +2608,7 @@ export const useDedupStore = defineStore("dedup", () => {
         `[dedup] failed to keep group ${group.signature} separate`,
         err,
       );
-      if (isAmbiguousMutationError(err)) {
+      if (mustRereadAfterVerdictError(err)) {
         await reconcileAfterUncertainMutation(err);
       }
       return null;
@@ -2678,9 +2681,23 @@ export const useDedupStore = defineStore("dedup", () => {
     return Number(err?.response?.status) >= 500;
   }
 
+  /**
+   * Whether a refused verdict leaves the queue untrustworthy until re-read.
+   *
+   * A 5xx may have committed anyway. A 400 means the row was already stale:
+   * pressing again would be refused the same way until the list is re-read.
+   *
+   * @param {*} err
+   * @returns {boolean}
+   */
+  function mustRereadAfterVerdictError(err) {
+    return isAmbiguousMutationError(err) || isStaleGroupRefusal(err);
+  }
+
   async function reconcileAfterUncertainMutation(mutationError) {
-    // A 5xx can arrive after the transaction committed. Re-read before a retry
-    // so the user never submits the same verdict against a stale row.
+    // A 5xx can arrive after the transaction committed, and a 400 means the
+    // row no longer matches the server. Re-read before a retry so the user
+    // never submits the same verdict against a stale row.
     await loadFirstPage();
     await refreshCounts();
     error.value = mutationError;
