@@ -229,9 +229,54 @@ export function useGridKeyboardNav(
     return true;
   }
 
+  /**
+   * Put the cursor on `newIdx` and show it, the way the arrow keys do: a plain
+   * key selects that picture alone, Shift selects from the anchor to it, and
+   * Ctrl or ⌘ moves the cursor without touching the selection.
+   */
+  function moveCursorTo(newIdx, event) {
+    cursorIdx.value = newIdx;
+    const cursorImg = allGridImages.value[newIdx];
+    if (cursorImg && cursorImg.id) {
+      if (event.shiftKey) {
+        const anchorIndex =
+          lastSelectedImageId != null
+            ? allGridImages.value.findIndex(
+                (item) =>
+                  getPictureId(item?.id) === getPictureId(lastSelectedImageId),
+              )
+            : newIdx;
+        const start = Math.min(anchorIndex, newIdx);
+        const end = Math.max(anchorIndex, newIdx);
+        selectedImageIds.value = selectableRange(start, end);
+      } else if (!event.ctrlKey && !event.metaKey) {
+        selectedImageIds.value = [cursorImg.id];
+        lastSelectedImageId = cursorImg.id;
+      }
+    }
+    scrollCursorIntoView(newIdx);
+    focusCursor(newIdx);
+  }
+
+  /**
+   * Whether Home or End is the grid's to move the cursor with: nothing is open
+   * over the grid, and focus is on a tile or on no control at all. A focused
+   * list or table elsewhere uses Home and End itself and keeps its focus.
+   */
+  function gridOwnsJumpKey(event) {
+    if (lightboxOpen.value || reviewOverlayOpen?.value) return false;
+    if (toolbarSelectionMenuOpen?.value || modalDialogOpen()) return false;
+    const target = event?.target;
+    if (!(target instanceof Node)) return false;
+    if (target === document.body || target === document.documentElement) {
+      return true;
+    }
+    return scrollWrapper.value?.contains(target) === true;
+  }
+
   function onGlobalKeyPress(key, event) {
     // Ctrl+Home on a picture of an open stack makes it the cover; anywhere
-    // else Home keeps scrolling to the top.
+    // else Home scrolls to the top and takes the cursor there.
     if (
       key === "Home" &&
       (event?.ctrlKey || event?.metaKey) &&
@@ -278,6 +323,12 @@ export function useGridKeyboardNav(
       if (scrollWrapper.value.scrollTop !== newScrollTop) {
         scrollWrapper.value.scrollTop = newScrollTop;
       }
+    }
+    // Home and End also take the cursor to the first or last picture.
+    if ((key === "Home" || key === "End") && gridOwnsJumpKey(event)) {
+      const last = allGridImages.value.length - 1;
+      const landed = key === "Home" ? skipGhosts(0, 1) : skipGhosts(last, -1);
+      if (landed !== null) moveCursorTo(landed, event);
     }
   }
 
@@ -435,31 +486,7 @@ export function useGridKeyboardNav(
       // ahead is ghosted, stay put rather than parking on an inert cell.
       const landed = skipGhosts(newIdx, travel);
       if (landed === null) return;
-      newIdx = landed;
-      cursorIdx.value = newIdx;
-      const cursorImg = allGridImages.value[newIdx];
-      if (cursorImg && cursorImg.id) {
-        if (event.shiftKey) {
-          const anchorIndex =
-            lastSelectedImageId != null
-              ? allGridImages.value.findIndex(
-                  (item) =>
-                    getPictureId(item?.id) ===
-                    getPictureId(lastSelectedImageId),
-                )
-              : newIdx;
-          const start = Math.min(anchorIndex, newIdx);
-          const end = Math.max(anchorIndex, newIdx);
-          selectedImageIds.value = selectableRange(start, end);
-        } else if (!event.ctrlKey && !event.metaKey) {
-          // Plain arrow: move cursor and select only this image
-          selectedImageIds.value = [cursorImg.id];
-          lastSelectedImageId = cursorImg.id;
-        }
-        // Ctrl+Arrow: move cursor without changing selection
-      }
-      scrollCursorIntoView(newIdx);
-      focusCursor(newIdx);
+      moveCursorTo(landed, event);
     } else if (
       (event.key === "PageDown" || event.key === "PageUp") &&
       event.shiftKey &&
