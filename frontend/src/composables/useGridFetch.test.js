@@ -245,6 +245,35 @@ describe("useGridFetch streaming path", () => {
     expect(grid.loadFoldsStacks.value).toBe(true);
   });
 
+  it("keeps every stack member under the Random sort, with its seed on every request (#3822)", async () => {
+    getPictureCount.mockResolvedValue({ count: 2 });
+    streamPictures.mockResolvedValue({
+      pictures: [
+        { id: 1, stack_id: 7 },
+        { id: 2, stack_id: 7 },
+      ],
+      done: true,
+      next_offset: 2,
+    });
+    const { grid } = makeHarness({
+      selectedSort: "RANDOM",
+      storeOverrides: { randomSeed: 4242 },
+    });
+
+    await grid.fetchAllGridImages({ force: true });
+    const streamQuery = streamPictures.mock.calls[0][0];
+    expect(streamQuery).toContain("sort=RANDOM");
+    expect(streamQuery).toContain("sort_seed=4242");
+    expect(getPictureCount.mock.calls[0][0]).toContain("sort_seed=4242");
+    expect(grid.loadFoldsStacks.value).toBe(false);
+    expect(grid.buildPictureIdsQueryParams()).toContain("sort_seed=4242");
+
+    useSortStore().selectedSort = "DATE";
+    await grid.fetchAllGridImages({ force: true });
+    expect(streamPictures.mock.calls.at(-1)[0]).not.toContain("sort_seed");
+    expect(grid.loadFoldsStacks.value).toBe(true);
+  });
+
   it("issues a singleton character fetch while a duplicate scan is running", async () => {
     getPictureCount.mockResolvedValue({ count: 1 });
     streamPictures.mockResolvedValue({

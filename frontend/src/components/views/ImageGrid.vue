@@ -20,6 +20,7 @@
     :stackUpdate="wsStore.wsStackUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
+    :folds-stacks="loadFoldsStacks || isScrapheapView"
     :stackColorFor="getStackCardColor"
     :showProblemIcon="gridStore.showProblemIcon"
     :favouritable="!isScrapheapView"
