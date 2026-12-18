@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from pixlstash.services.character_sheet import _phrase
+
 # The research's background-region sentence (idea 109), word for word.
 BACKGROUND = (
     "This part of the picture shows only the place itself, empty: no people "
@@ -57,26 +59,17 @@ def glue(name: str, n: int) -> str:
     return f"{name} is the person in <Picture {n}>."
 
 
-def _lower_first(text: str) -> str:
-    """*text* with its first letter lower case, unless its first word is an
-    acronym ("LED strip top" and "LED-lit vest" stay as they are)."""
-    first = re.split(r"[\s-]", text, maxsplit=1)[0]
-    if len(first) > 1 and first.isupper():
-        return text
-    return text[0].lower() + text[1:]
-
-
 def _upper_first(text: str) -> str:
     return text[0].upper() + text[1:] if text else text
 
 
 def clause(name: str, outfit: str) -> str:
-    """'<name> wears <outfit>.', the outfit's first letter lower case; empty
-    for a person with no outfit text."""
-    text = (outfit or "").strip().rstrip(".")
+    """'<name> wears <outfit>.', the outfit's first letter lower case unless
+    its first word is an acronym; empty for a person with no outfit text."""
+    text = _phrase(outfit)
     if not text:
         return ""
-    return f"{name} wears {_lower_first(text)}."
+    return f"{name} wears {text}."
 
 
 def _and(names: list[str]) -> str:

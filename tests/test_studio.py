@@ -565,6 +565,7 @@ def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
 def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
     people, outfits, cast = _three_people()
     cast[0]["pose"] = "TV-ready smile"
+    cast[1]["pose"] = "N95 mask pulled down"
     scene = _scene(
         cast=cast, setting={"time": "LED-lit evening", "light": "LED strips overhead"}
     )
@@ -580,6 +581,7 @@ def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
     assert "in <Subject 1>, LED-lit evening." in prompt
     assert "live-action video: LED strips overhead." in prompt
     assert "; TV-ready smile." in prompt
+    assert "; N95 mask pulled down." in prompt
     assert "ambience of Neon rain street, LED-lit evening." in prompt
 
 
