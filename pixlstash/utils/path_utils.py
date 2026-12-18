@@ -238,15 +238,17 @@ def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
     handle = open(
         path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
     )
-    status = os.fstat(handle.fileno())
-    if not stat.S_ISREG(status.st_mode):
+    try:
+        status = os.fstat(handle.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+            raise OSError(f"{path} has changed since it was recorded")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise shutil.SpecialFileError(f"{path} is not a regular file")
-    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
-        handle.close()
-        raise OSError(f"{path} has changed since it was recorded")
-    if _NONBLOCK:
-        os.set_blocking(handle.fileno(), True)
+        raise
     return handle
 
 

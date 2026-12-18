@@ -1682,9 +1682,7 @@ def test_a_job_does_not_train_into_a_source_folder_the_path_rules_now_refuse(
         assert os.listdir(shelf) == []
         assert importer.calls == []
 
-        monkeypatch.setattr(
-            reference_folder_validator, "_get_blocklist", lambda: frozenset()
-        )
+        monkeypatch.setattr(reference_folder_validator, "_get_blocklist", frozenset)
         allowed = enqueue("allowed")
         _run_to_terminal(hub, service, allowed, expect="completed")
     finally:

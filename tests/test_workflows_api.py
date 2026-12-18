@@ -29793,8 +29793,6 @@ def test_a_layout_that_cannot_be_kept_never_fails_the_save(saving):
 
 
 def test_a_hub_failure_while_writing_a_layout_never_fails_the_save(saving):
-    import sqlite3
-
     r = _put_graph(saving, saving.manual, _strength(0.7), editor=_editor())
     assert r.status_code == 200, r.text
 
