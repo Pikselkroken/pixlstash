@@ -59,7 +59,11 @@ from pixlstash.utils.comfyui_utilities import (
     find_comfy_workflow,
     summarize_comfy_workflow,
 )
-from pixlstash.services.a1111_recipe import A1111Recipe, reduce_a1111
+from pixlstash.services.a1111_recipe import (
+    A1111Recipe,
+    readable_prompt,
+    reduce_a1111,
+)
 from pixlstash.services.comfyui_recipe_service import (
     collect_node_classes,
     detect_lora_targets,
@@ -1969,8 +1973,8 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         "reason": "a1111",
         "source": "a1111",
         "summary": "A1111 parameters",
-        "positive_prompt": widgets.get("positive", {}).get("text") or None,
-        "negative_prompt": widgets.get("negative", {}).get("text") or None,
+        "positive_prompt": readable_prompt(widgets.get("positive", {}).get("text")),
+        "negative_prompt": readable_prompt(widgets.get("negative", {}).get("text")),
         # `_integer_text` has already refused anything `int()` would, so this
         # cannot raise; belt and braces so the two cannot drift apart, since
         # the version of this that trusted `str.isdigit()` was a 500 on a
@@ -2770,7 +2774,13 @@ class ComfyUIPictureRecipeResponse(BaseModel):
     preflight: Optional[ComfyUIPreflightResponse] = None
 
 
-def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
+def _recipe_extras(
+    server,
+    request,
+    pic_id: int,
+    graph: Optional[dict],
+    payload: Optional[dict] = None,
+) -> dict:
     """The half of a picture's recipe that is about this LIBRARY, not the file.
 
     Which shelf row each model is, which pictures a run actually loaded, the
@@ -2779,10 +2789,17 @@ def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
     "what was this made with", and a caller that wants the graph's bytes asks
     the other route for them.
 
-    ``graph`` is the API graph, or ``None`` for an A1111 picture - whose models
-    are read from its infotext, so it gets the resolution lock, the seed text
-    and the topology without a graph to reduce.
+    ``graph`` is the API graph, or ``None`` for an A1111 picture or an editor
+    graph that would not convert. Those have no graph to reduce, so their
+    ``payload`` (the branch's own answer) supplies the models and LoRAs it
+    already read, and each LoRA's weight where its ``lora_slots`` give one.
     """
+    payload = payload or {}
+    fallback_strengths = {
+        slot["value"]: slot["strengths"]["model"]
+        for slot in payload.get("lora_slots") or []
+        if "model" in slot.get("strengths", {})
+    }
     owner = server.auth.is_unscoped_owner_request(request)
     pics = server.vault.db.run_immediate_read_task(
         Picture.find, id=pic_id, select_fields=["id", "workflow_topology_hash"]
@@ -2792,7 +2809,7 @@ def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
         **describe_recipe(
             getattr(server, "hub", None),
             graph,
-            ([], []),
+            (payload.get("models") or [], payload.get("loras") or []),
             # Not read at all for a caller who will not be served it: the rows
             # name other pictures, and one nobody is going to see is one worth
             # not fetching.
@@ -2802,6 +2819,7 @@ def _recipe_extras(server, request, pic_id: int, graph: Optional[dict]) -> dict:
             if owner
             else [],
             owner=owner,
+            fallback_strengths=fallback_strengths,
         ),
         "topology_hash": topology,
     }
@@ -4041,12 +4059,15 @@ def create_router(server) -> APIRouter:
                 source_is_imported, source_label = _picture_source_origin(
                     server, pic_id
                 )
+                payload = _editor_graph_recipe_payload(
+                    editor_graph, conversion_problems
+                )
                 return {
-                    **_editor_graph_recipe_payload(editor_graph, conversion_problems),
+                    **payload,
                     "source_is_imported": source_is_imported,
                     "source_label": source_label,
                     **_picture_workflow(server, pic_id),
-                    **_recipe_extras(server, request, pic_id, None),
+                    **_recipe_extras(server, request, pic_id, None, payload),
                     # After the extras on purpose: it replaces the stored
                     # column, which describes a different reading of this file.
                     "topology_hash": _editor_graph_topology(None, editor_graph),
@@ -4057,12 +4078,13 @@ def create_router(server) -> APIRouter:
             if a1111 is None:
                 return {"available": False, "reason": "no_prompt_chunk"}
             source_is_imported, source_label = _picture_source_origin(server, pic_id)
+            payload = _a1111_recipe_payload(a1111)
             return {
-                **_a1111_recipe_payload(a1111),
+                **payload,
                 "source_is_imported": source_is_imported,
                 "source_label": source_label,
                 **_picture_workflow(server, pic_id),
-                **_recipe_extras(server, request, pic_id, None),
+                **_recipe_extras(server, request, pic_id, None, payload),
             }
 
         graph = sanitize_prompt_graph(prompt_graph)

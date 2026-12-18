@@ -5016,7 +5016,10 @@ tensor data, not the file, so it could never resolve); a credential-named field
 is dropped; **everything else is a parameter**, unknown fields included, and a
 parameter is not even *named* in the recipe, because A1111 omits a field that
 holds its default. `<lora:…>` tags are cut from every value, hires and ADetailer
-prompts included. **A model named inside a ControlNet compound value is an asset
+prompts included. The cut leaves the commas around a tag (`portrait, , sharp`) in the stored
+text. The recipe route tidies them for display (`readable_prompt`) and the
+reduction keeps them, because the prompt is an instance widget and a change
+there would give every A1111 picture a new instance hash. **A model named inside a ControlNet compound value is an asset
 too** (#1375): the extension writes its whole setup into one field
 (`ControlNet 0: "Module: canny, Model: control_x [hash], Weight: 1"`), where
 the field is not named for a model and the name inside carries no extension, so
