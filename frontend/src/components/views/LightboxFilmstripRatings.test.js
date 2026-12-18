@@ -400,6 +400,10 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
     wrapper.vm.restoreRating(2, "score", 1, 4);
     await flush();
     expect(item(wrapper, 2).rating).toBe(4);
+    // Nor does the refused rating come back when the grid hands over new rows.
+    await wrapper.setProps({ allImages: PAIR() });
+    await flush();
+    expect(item(wrapper, 2).rating).toBe(4);
   });
 
   it("keeps a rating made while an older read was still out", async () => {

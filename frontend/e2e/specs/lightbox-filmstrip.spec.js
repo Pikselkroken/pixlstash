@@ -19,12 +19,18 @@ function activePlacement(page) {
   })
 }
 
-/** The thumb drawn at a point across the strip's viewport, or null. */
+/**
+ * The thumb drawn at a point across the strip's viewport, or null where the
+ * strip is blank. Thumbs stand 2px apart, and which pictures the suite has
+ * imported decides where those gaps fall: a point in one takes the next thumb.
+ */
 function thumbAt(page, fraction) {
   return page.evaluate((f) => {
     const view = document.querySelector('.filmstrip-viewport').getBoundingClientRect()
-    const hit = document.elementFromPoint(view.left + view.width * f, view.top + view.height / 2)
-    const thumb = hit?.closest('.filmstrip-thumb')
+    const x = view.left + view.width * f
+    const thumbOver = (at) =>
+      document.elementFromPoint(at, view.top + view.height / 2)?.closest('.filmstrip-thumb')
+    const thumb = thumbOver(x) ?? thumbOver(x + 2)
     if (!thumb) return null
     const r = thumb.getBoundingClientRect()
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
