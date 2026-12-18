@@ -78,7 +78,17 @@ const CARD_CONTENT_FIELDS = new Set([
 // every origin. The one exception is STACK_UPDATED_AT: the membership edit that
 // produced this event also advanced the stack timestamp, so that active sort
 // requires a grid reorder rather than a badge-only refresh.
-const STACK_FACET_FIELDS = new Set(["stack_count"]);
+//
+// `stack_id` rides with it when the membership itself moved: pictures were
+// stacked, merged or unstacked by the stacks routes. A badge patch cannot show
+// that, because cards have to fold away or appear. The acting tab refetches
+// its own grid after the write, so only the other tabs re-read theirs.
+const STACK_FACET_FIELDS = new Set(["stack_count", "stack_id"]);
+
+// `set_ids` is the other listing-only card value: the sets a card draws as
+// tabs. It changes nothing the grid sorts or filters on in its own event, so
+// it gets one batched re-read for every origin, the own tab's undo included.
+const SET_FACET_FIELDS = new Set(["set_ids"]);
 
 function isStackUpdatedSortValue(value) {
   return String(value || "").toUpperCase() === "STACK_UPDATED_AT";
@@ -135,7 +145,7 @@ function createSyncScheduler() {
 /**
  * @param {Object} deps
  * @param {() => string|null} deps.getMyClientId   Active tab's client id.
- * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, applyRotatedCards, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
+ * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
@@ -725,12 +735,33 @@ export function useGridRealtimeSync(deps) {
       fieldsAreStackFacetsOnly(fields) &&
       pictureIds.length
     ) {
+      const ownOrigin =
+        originClientId && myClientId && originClientId === myClientId;
+      const membershipMoved = fields.includes("stack_id");
       // Membership edits advance PictureStack.updated_at. Under the special
       // stack-time sort that changes the order of the whole deck list, so a
       // badge-only refresh would leave the rows in the old order. Re-read the
-      // collapsed grid (or defer it under the frozen lightbox) instead.
-      if (isStackUpdatedSortValue(getSelectedSort())) {
+      // collapsed grid (or defer it under the frozen lightbox) instead. Not
+      // for the acting tab's own membership edit: it refetches after the
+      // write, in the new order, and a second reload would race that refetch.
+      if (
+        isStackUpdatedSortValue(getSelectedSort()) &&
+        !(membershipMoved && ownOrigin)
+      ) {
         return reloadOrDefer("stack-time-sort-changed");
+      }
+      if (membershipMoved && !ownOrigin) {
+        if (source === "ui") return reloadOrDefer("foreign-ui-stack-membership");
+        // From outside the UI: never reshuffle under the user, as for any
+        // other external change that moves cards.
+        if (deferWhileLightboxOpen()) {
+          return {
+            action: TARGETED,
+            reason: "external-stack-membership-lightbox-deferred",
+          };
+        }
+        enqueueSortPill(pictureIds);
+        return { action: PILL, reason: "external-stack-membership" };
       }
       if (deferWhileLightboxOpen()) {
         // §9.1: nothing mutates the grid under the frozen filmstrip.
@@ -742,6 +773,18 @@ export function useGridRealtimeSync(deps) {
       }
       grid.refreshStackFacets?.(pictureIds);
       return { action: TARGETED, reason: "stack-facet-refresh" };
+    }
+
+    // Set-membership-only update: only the cards' tabs change, which an open
+    // lightbox's frozen filmstrip does not draw, so nothing is deferred.
+    if (
+      changeKind === "updated" &&
+      fields.length &&
+      fields.every((field) => SET_FACET_FIELDS.has(field)) &&
+      pictureIds.length
+    ) {
+      void grid.refreshSetIds?.(pictureIds);
+      return { action: TARGETED, reason: "set-facet-refresh" };
     }
 
     if (originClientId && myClientId && originClientId === myClientId) {
