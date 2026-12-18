@@ -714,6 +714,56 @@ def test_unique_export_stem_stays_linear_on_a_large_duplicate_run():
     assert len(claimed) == 2000
 
 
+@pytest.mark.parametrize("letter", ["n", "é", "\U0001f600"])
+def test_unique_export_stem_keeps_a_suffixed_long_name_within_the_limit(letter):
+    """Two pictures with the same long original name must both export.
+
+    On Windows the export failed with "Invalid argument" at the second
+    picture: its ``_2`` name was 256 characters, one more than a folder entry
+    may hold. The cut counts UTF-8 bytes and must not split a character.
+    """
+    stem = "photo_" + letter * (250 - 6)
+    stem = stem.encode()[:250].decode("utf-8", "ignore")
+    claimed: dict = {}
+    handed_out = [_unique_export_stem(stem, claimed, ext=".png") for _ in range(12)]
+
+    assert handed_out[0] == stem
+    assert len(set(handed_out)) == 12, handed_out
+    for name in handed_out:
+        assert len(f"{name}.png".encode()) <= 255, name
+        assert name.startswith("photo_" + letter), name
+    assert handed_out[1].endswith("_2") and handed_out[11].endswith("_12")
+
+
+def test_unique_export_stem_stays_linear_when_long_names_share_a_cut(monkeypatch):
+    """Long names that differ only at the end, such as a prompt cut short and
+    a counter, are cut to the same head once they need a suffix. Wrong if
+    each one rescans the suffixes the others already took: a large export of
+    such names then slows down with the square of its size."""
+    calls = 0
+
+    def counting_normalize(form, value):
+        nonlocal calls
+        calls += 1
+        return unicodedata.normalize(form, value)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.service.export_utils.unicodedata",
+        SimpleNamespace(normalize=counting_normalize),
+    )
+    stems = ["a" * 245 + f"{i:06d}" for i in range(300)]
+    claimed: dict = {}
+    handed_out = [
+        _unique_export_stem(stem, claimed, ext=".png") for stem in stems + stems
+    ]
+
+    assert handed_out[:300] == stems
+    assert len({name.casefold() for name in handed_out}) == 600
+    assert all(len(f"{name}.png".encode()) <= 255 for name in handed_out)
+    # A few name checks per picture, not one per suffix taken before it.
+    assert calls <= 8 * len(handed_out), calls
+
+
 def test_export_status_unknown_task_returns_404():
     temp_dir, client, server = _setup()
     try:
