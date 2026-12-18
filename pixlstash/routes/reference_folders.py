@@ -1791,7 +1791,7 @@ def create_router(server) -> APIRouter:
             scope = _resolve_scope_path(root, payload.scope_path)
             pictures = _pictures_for_metadata_scope(session, folder_id, root, scope)
             tags_count = 0
-            descriptions_count = 0
+            described: list[int] = []
             skipped_count = 0
             retagged: list[int] = []
             # A sidecar import deletes+rewrites confirmed Tag rows and overwrites
@@ -1863,7 +1863,7 @@ def create_router(server) -> APIRouter:
                             pic.description_file_mtime = get_sidecar_mtime(
                                 description_path
                             )
-                            descriptions_count += 1
+                            described.append(pic.id)
                             dirty = True
                     if dirty:
                         session.add(pic)
@@ -1876,27 +1876,39 @@ def create_router(server) -> APIRouter:
                     detail=f"Could not import metadata: {exc}",
                 )
             server.vault.db.tag_resets.mark_reset(retagged)
-            return scope, tags_count, descriptions_count, skipped_count
+            return scope, tags_count, described, skipped_count
 
-        scope, tags_count, descriptions_count, skipped_count = server.vault.db.run_task(
+        scope, tags_count, described, skipped_count = server.vault.db.run_task(
             import_metadata, priority=DBPriority.IMMEDIATE
         )
         from pixlstash.event_types import EventType
 
+        origin_client_id = getattr(request.state, "origin_client_id", None)
         server.vault.notify(
             EventType.CHANGED_PICTURES,
             {
                 "source": "ui",
-                "origin_client_id": getattr(request.state, "origin_client_id", None),
+                "origin_client_id": origin_client_id,
                 "change_kind": "updated",
             },
         )
+        if described:
+            # The grid's rail and an open lightbox re-read a picture's
+            # description on this event, not on the id-less one above.
+            server.vault.notify(
+                EventType.CHANGED_DESCRIPTIONS,
+                {
+                    "picture_ids": described,
+                    "origin_client_id": origin_client_id,
+                    "change_kind": "updated",
+                },
+            )
         return ReferenceFolderMetadataResponse(
             status="success",
             scope_path=scope,
             types=sorted(requested_types),
             tags_count=tags_count,
-            descriptions_count=descriptions_count,
+            descriptions_count=len(described),
             skipped_count=skipped_count,
         )
 

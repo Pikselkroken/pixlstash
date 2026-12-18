@@ -1098,6 +1098,7 @@ def create_router(server) -> APIRouter:
                     # this change takes out of that set.
                     identity_changed = identity_changed or project_change.changed
                 local_project_membership_updated = False
+                cleared_description_ids: list[int] = []
                 if updated:
                     session.add(character)
 
@@ -1142,8 +1143,12 @@ def create_router(server) -> APIRouter:
                         for pic_id in character_pic_ids:
                             pic = session.get(Picture, pic_id)
                             if pic:
-                                if pic.id not in locked_pics:
+                                if (
+                                    pic.id not in locked_pics
+                                    and pic.description is not None
+                                ):
                                     pic.description = None
+                                    cleared_description_ids.append(pic.id)
                                 pic.text_embedding = None
                                 session.add(pic)
 
@@ -1177,9 +1182,17 @@ def create_router(server) -> APIRouter:
                 # (and its attributes expired) by the time the handler returns.
                 payload = character.model_dump(exclude_unset=False)
                 payload["project_ids"] = character_project_ids(session, id)
-                return (payload, local_project_membership_updated)
+                return (
+                    payload,
+                    local_project_membership_updated,
+                    cleared_description_ids,
+                )
 
-            char, project_membership_updated = server.vault.db.run_task(
+            (
+                char,
+                project_membership_updated,
+                cleared_description_ids,
+            ) = server.vault.db.run_task(
                 alter_char,
                 id,
                 name,
@@ -1191,6 +1204,17 @@ def create_router(server) -> APIRouter:
                 EventType.CHANGED_CHARACTERS,
                 {"origin_client_id": origin_client_id},
             )
+            if cleared_description_ids:
+                # The rail and an open lightbox re-read the description on this
+                # event; without it they keep showing the cleared text.
+                server.vault.notify(
+                    EventType.CHANGED_DESCRIPTIONS,
+                    {
+                        "picture_ids": cleared_description_ids,
+                        "origin_client_id": origin_client_id,
+                        "change_kind": "updated",
+                    },
+                )
             if project_membership_updated:
                 server.vault.notify(
                     EventType.CHANGED_PICTURES,

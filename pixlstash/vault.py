@@ -2187,14 +2187,15 @@ class Vault:
         found = self.db.run_task(_set_sentinel)
         if not found:
             return False
-        self.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": [picture_id],
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
+        announcement = {
+            "picture_ids": [picture_id],
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+        }
+        self.notify(EventType.CHANGED_PICTURES, dict(announcement))
+        # The rail and an open lightbox re-read the description on this event,
+        # so they show the "Generating description" state straight away.
+        self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         self.redescribe_picture_interactive(picture_id, engine_name=engine_name)
         return True
 
@@ -2251,14 +2252,13 @@ class Vault:
         reset_ids = self.db.run_task(_set_sentinels)
         if not reset_ids:
             return 0
-        self.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": reset_ids,
-                "origin_client_id": origin_client_id,
-                "change_kind": "updated",
-            },
-        )
+        announcement = {
+            "picture_ids": reset_ids,
+            "origin_client_id": origin_client_id,
+            "change_kind": "updated",
+        }
+        self.notify(EventType.CHANGED_PICTURES, dict(announcement))
+        self.notify(EventType.CHANGED_DESCRIPTIONS, dict(announcement))
         return len(reset_ids)
 
     def generate_text_embedding(self, query: str) -> Optional[np.ndarray]:
@@ -2351,6 +2351,11 @@ class Vault:
             picture_ids = result.get("caption_updated_picture_ids") or []
             if picture_ids:
                 self._queue_changed_tags_notification(picture_ids)
+            described_ids = result.get("description_updated_picture_ids") or []
+            if described_ids:
+                self.notify(
+                    EventType.CHANGED_DESCRIPTIONS, {"picture_ids": described_ids}
+                )
             return
 
         if task.type == "SmartScoreTask":

@@ -2950,6 +2950,12 @@ watch(
   },
 );
 
+// Above this many pictures a descriptions_changed event refreshes no cards.
+// Cards show no description, so a bulk reset or a folder's sidecar read-in
+// would only cost one metadata read per card. The rail and the lightbox
+// re-read their own picture from the same event.
+const MAX_DESCRIPTION_CARD_REFRESH = 50;
+
 watch(
   () => wsStore.wsDescriptionUpdate,
   (payload) => {
@@ -2961,6 +2967,7 @@ watch(
       ? payload.pictureIds
       : [];
     if (!pictureIds.length) return;
+    if (pictureIds.length > MAX_DESCRIPTION_CARD_REFRESH) return;
     for (const id of pictureIds) {
       refreshGridImage(id);
     }

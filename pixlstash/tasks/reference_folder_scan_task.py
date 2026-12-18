@@ -1057,6 +1057,7 @@ class ReferenceFolderScanTask(BaseTask):
                 caption_updates.append(update)
 
         caption_updated_picture_ids: list[int] = []
+        description_updated_picture_ids: list[int] = []
         if caption_updates:
 
             def apply_caption_updates(
@@ -1144,6 +1145,12 @@ class ReferenceFolderScanTask(BaseTask):
             caption_updated_picture_ids = self._db.run_task(
                 apply_caption_updates, caption_updates, priority=DBPriority.LOW
             )
+            applied = set(caption_updated_picture_ids)
+            description_updated_picture_ids = [
+                u["pic_id"]
+                for u in caption_updates
+                if "new_description" in u and u["pic_id"] in applied
+            ]
             logger.info(
                 "Reference folder %s: reconciled sidecar data for %d existing pictures.",
                 self._folder_path,
@@ -1168,6 +1175,8 @@ class ReferenceFolderScanTask(BaseTask):
             "removed_count": len(removed_ids),
             "caption_updated_count": len(caption_updated_picture_ids),
             "caption_updated_picture_ids": caption_updated_picture_ids,
+            # The subset whose description was read in, for descriptions_changed.
+            "description_updated_picture_ids": description_updated_picture_ids,
             "imported_picture_ids": imported_picture_ids,
             "moved_picture_ids": moved_picture_ids,
             "external_moved_picture_ids": external_moved_picture_ids,
