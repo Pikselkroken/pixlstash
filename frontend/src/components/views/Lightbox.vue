@@ -4215,12 +4215,15 @@ function handleKeydown(e) {
 
   // Space is a focused button's own key. Without this the chrome toggle below
   // took it, so no button in the pane (a Tasks row's Stop, the Edit tab's Run)
-  // could be pressed with it. Only a keyboard-focused one: a button just
-  // clicked keeps focus without `:focus-visible`, and Space then still hides
-  // the chrome as it always has.
+  // or the filmstrip (a picture, its star or heart, the ratings switch) could
+  // be pressed with it. Only a keyboard-focused one: a button just clicked
+  // keeps focus without `:focus-visible`, and Space then still hides the
+  // chrome as it always has.
   if (
     (e.key === " " || e.key === "Spacebar") &&
-    e.target?.closest?.(".lightbox-sidebar button:focus-visible")
+    e.target?.closest?.(
+      ".lightbox-sidebar button:focus-visible, .lightbox-rail button:focus-visible",
+    )
   ) {
     return;
   }

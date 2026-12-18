@@ -292,6 +292,61 @@ describe("the lane under a thumb", () => {
     expect(document.activeElement).toBe(rate);
   });
 
+  it("presses the row's own stars with Enter and Space", async () => {
+    // The real stars: icons Vuetify makes focusable (role "button") but gives
+    // no key of their own.
+    const { VIcon } = await vi.importActual("vuetify/components");
+    const { createVuetify } = await import("vuetify");
+    const strip = mount(LightboxFilmstrip, {
+      props: {
+        items: [{ id: 5, index: 0, rating: 2 }],
+        offsets: [0],
+        widths: [98],
+        ratings: true,
+      },
+      global: {
+        plugins: [createVuetify({ components: { VIcon } })],
+        stubs: {
+          "transition-group": false,
+          Tooltip: true,
+          "v-icon": VIcon,
+        },
+      },
+      attachTo: document.body,
+    });
+    const rate = strip.find(".filmstrip-rate").element;
+    const openFromKeyboard = async () => {
+      rate.focus();
+      rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+      await flush();
+    };
+    const key = (k) => {
+      const event = new KeyboardEvent("keydown", {
+        key: k,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement.dispatchEvent(event);
+      return event;
+    };
+
+    await openFromKeyboard();
+    expect(document.activeElement.getAttribute("aria-label")).toBe(
+      "Set rating 2 (2)",
+    );
+    expect(key("Enter").defaultPrevented).toBe(true);
+    await flush();
+    expect(strip.emitted("set-score")[0][1]).toBe(2);
+    expect(row(strip).exists()).toBe(false);
+    expect(document.activeElement).toBe(rate);
+
+    await openFromKeyboard();
+    expect(key(" ").defaultPrevented).toBe(true);
+    await flush();
+    expect(strip.emitted("set-score")[1][1]).toBe(2);
+    expect(document.activeElement).toBe(rate);
+  });
+
   it("names the cover in the stack bar, where pressing it does nothing", async () => {
     const strip = mountStrip([
       { id: 7, stackPlace: { position: 0, count: 2 } },
@@ -310,7 +365,7 @@ describe("the lane under a thumb", () => {
 });
 
 describe("rating a neighbour from the lightbox's filmstrip", () => {
-  async function openOn(id, allImages, props = {}) {
+  async function openOn(id, allImages, props = {}, stubs = {}) {
     const wrapper = mount(Lightbox, {
       props: {
         open: false,
@@ -342,6 +397,7 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
             methods: { reveal() {} },
             template: "<div></div>",
           },
+          ...stubs,
         },
       },
       attachTo: document.body,
@@ -379,6 +435,36 @@ describe("rating a neighbour from the lightbox's filmstrip", () => {
     // The same star again clears it.
     await rate(wrapper, 2, 5);
     expect(item(wrapper, 2).rating).toBe(0);
+  });
+
+  it("leaves Space to a filmstrip button the keyboard is on", async () => {
+    // The real strip: Space on its focused heart must press the heart, not
+    // hide the lightbox's controls.
+    const wrapper = await openOn(1, PAIR(), {}, {
+      LightboxFilmstrip: false,
+      Tooltip: true,
+    });
+    const hidden = () =>
+      wrapper.find(".lightbox-shell").classes().includes("chrome-hidden");
+    const space = (target) => {
+      const event = new KeyboardEvent("keydown", {
+        key: " ",
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+    const fav = wrapper.findAll(".lightbox-rail .filmstrip-fav")[1].element;
+    fav.focus();
+    expect(space(fav).defaultPrevented).toBe(false);
+    await flush();
+    expect(hidden()).toBe(false);
+    // Anywhere else it still hides them.
+    fav.blur();
+    expect(space(window).defaultPrevented).toBe(true);
+    await flush();
+    expect(hidden()).toBe(true);
   });
 
   it("hearts it, and puts back what the server refused", async () => {

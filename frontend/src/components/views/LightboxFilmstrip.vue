@@ -232,6 +232,7 @@
           ref="rateRowRef"
           class="filmstrip-rate-row"
           :style="{ left: `${rateRowLeft}px` }"
+          @keydown="onRateRowKeydown"
         >
           <StarRatingOverlay
             :score="ratingItem.rating"
@@ -411,6 +412,19 @@ function onRateKeydown(event) {
   event.preventDefault();
   event.stopPropagation();
   closeRateRowFromInside();
+}
+// The full-size stars are icons that Vuetify makes focusable but gives no
+// key, so Enter and Space press the one the focus is on. A real button
+// presses itself. Stopped here, so Space does not also hide the lightbox's
+// controls.
+function onRateRowKeydown(event) {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const star = event.target;
+  if (!(star instanceof Element) || star.tagName === "BUTTON") return;
+  if (star.getAttribute("role") !== "button") return;
+  event.preventDefault();
+  event.stopPropagation();
+  star.click();
 }
 function listenWhileRating(on) {
   const change = on ? "addEventListener" : "removeEventListener";
