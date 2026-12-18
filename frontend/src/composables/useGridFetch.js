@@ -1409,10 +1409,14 @@ export function useGridFetch(
         );
 
         if (total === 0) {
+          lastFetchedGridImages.value = [];
           hasLoadedOnce.value = true;
           initialRender.value = false;
           lastFetchSuccess.value = { key: fetchKey, at: Date.now() };
-          return;
+          // An empty grid is a finished load like any other: what waits on
+          // one (the selection, the pills) must see it.
+          fetchSucceeded = true;
+          return { success: true, fetchMode, error: null };
         }
 
         // 3. First (+ optional tail) batches + pre-launch background.

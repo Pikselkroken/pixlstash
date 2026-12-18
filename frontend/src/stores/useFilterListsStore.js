@@ -3,7 +3,9 @@
 // owner) the workflows; and the tags the rail marks as anomalies.
 //
 // One copy, read at most every 30 s per list, so the field and a rail that
-// remounts per selection share a read instead of each keeping its own.
+// remounts per selection share a read instead of each keeping its own. A tag
+// change from anywhere (an edit, an undo, the tagger) marks the tag list stale
+// through `markStale`, so the next read goes to the server.
 //
 // `GET /tags`, `/pictures/comfyui_models` and `/pictures/comfyui_loras` answer
 // within the calling credential's scope, and the anomaly tags are the calling
@@ -91,6 +93,19 @@ export const useFilterListsStore = defineStore("filterLists", () => {
     return request;
   }
 
+  /**
+   * Make the next `load(kind)` read from the server.
+   *
+   * A read already in flight may have been answered before the change, so it
+   * no longer owns the slot and does not write.
+   *
+   * @param {"tags"|"models"|"loras"|"workflows"|"anomalies"} kind
+   */
+  function markStale(kind) {
+    delete fetchedAt[kind];
+    inFlight.delete(kind);
+  }
+
   function reset() {
     inFlight.clear();
     fetchedAt = {};
@@ -100,5 +115,5 @@ export const useFilterListsStore = defineStore("filterLists", () => {
   const unsubscribe = onSessionReset(reset);
   onScopeDispose(() => unsubscribe());
 
-  return { lists, load, reset };
+  return { lists, load, markStale, reset };
 });

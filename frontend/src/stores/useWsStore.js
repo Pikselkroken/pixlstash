@@ -127,6 +127,20 @@ export const useWsStore = defineStore("ws", () => {
     pendingExternalImportIds.value = [];
   }
 
+  // A load can show a picture the pill still holds (a re-read for a tag
+  // change, an undo, the lightbox closing): the pill then offers it no more.
+  function dropPendingExternalImportIds(ids) {
+    if (!Array.isArray(ids) || !ids.length) return;
+    if (!pendingExternalImportIds.value.length) return;
+    const shown = new Set(ids.map(String));
+    const kept = pendingExternalImportIds.value.filter(
+      (id) => !shown.has(String(id)),
+    );
+    if (kept.length !== pendingExternalImportIds.value.length) {
+      pendingExternalImportIds.value = kept;
+    }
+  }
+
   // A picture the "new pictures" pill holds is placed by that pill's click, so
   // this pill leaves it out, whichever path raises it.
   function addSortChangedExternalIds(ids) {
@@ -176,6 +190,7 @@ export const useWsStore = defineStore("ws", () => {
     sortChangedExternalCount,
     addPendingExternalImportIds,
     clearPendingExternalImportIds,
+    dropPendingExternalImportIds,
     addSortChangedExternalIds,
     clearSortChangedExternalIds,
   };

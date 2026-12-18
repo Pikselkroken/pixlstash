@@ -6763,10 +6763,11 @@ function _pushLightboxRoute(id) {
 }
 
 // Moving the open lightbox is two writes, not one: the id the lightbox renders
-// from AND the `?overlay=` query the lightbox is addressable by (§7). Three
-// call sites move it - opening one, a plugin run creating a picture, a ComfyUI
-// run stacking one - and the two that only wrote the id left the URL pointing
-// at the previous picture, so a reload or a shared link went back to it.
+// from AND the `?overlay=` query the lightbox is addressable by (§7). It is
+// moved by opening one, a plugin run creating a picture, a ComfyUI run stacking
+// one, and every step the lightbox takes by itself (`show-picture`). A move that
+// only wrote the id left the URL pointing at the previous picture, so a reload
+// or a shared link went back to it.
 function moveLightboxTo(id) {
   lightboxImageId.value = id;
   _pushLightboxRoute(id);
@@ -7003,6 +7004,15 @@ function onGridVisibleMetadataReady(payload) {
 }
 
 function onGridFetchDone(payload) {
+  // Every load that finished on screen settles what the grid now shows: the
+  // selection and the New pictures pill keep only what still applies. A load
+  // parked under the open lightbox changed nothing on screen yet.
+  if (payload?.success === true && !lightboxOpen.value) {
+    dropSelectionNotShown();
+    wsStore.dropPendingExternalImportIds(
+      lastFetchedGridImages.value.map((img) => img?.id),
+    );
+  }
   const loadId = Number(payload?.loadId) || 0;
   const record = gridFetchTelemetryByLoadId.get(loadId);
   if (record) {
@@ -7937,12 +7947,12 @@ function _resetGridState({ keepSelection = false } = {}) {
 const SORT_ONLY_WATCH_INDICES = [10, 11, 12, 15];
 
 /**
- * After a new sort (#3823): drop selected pictures the rebuilt grid does not
- * show, such as members of a stack the reset closed, so an action on the
- * selection never reaches a picture the user cannot see. Then bring the
- * chosen picture into view at its new place, with the keyboard cursor on it.
+ * Keep only the selected pictures the grid shows, so an action on the
+ * selection never reaches a picture the user cannot see: members of a stack a
+ * reset closed (#3823), or pictures a filter no longer matches after a re-read.
+ * Returns the selection that is left.
  */
-function followSelectionAfterSort({ reveal = true } = {}) {
+function dropSelectionNotShown() {
   const shown = gridCardById.value;
   const kept = selectedImageIds.value.filter((id) => shown.has(String(id)));
   if (kept.length !== selectedImageIds.value.length) {
@@ -7954,6 +7964,16 @@ function followSelectionAfterSort({ reveal = true } = {}) {
   ) {
     lastSelectedImageId.value = null;
   }
+  return kept;
+}
+
+/**
+ * After a new sort (#3823): drop the selection the rebuilt grid does not show,
+ * then bring the chosen picture into view at its new place, with the keyboard
+ * cursor on it.
+ */
+function followSelectionAfterSort({ reveal = true } = {}) {
+  const kept = dropSelectionNotShown();
   if (!reveal || !kept.length) return;
   // The picture last clicked, else the first selected one in the new order.
   const keptIds = new Set(kept.map(String));

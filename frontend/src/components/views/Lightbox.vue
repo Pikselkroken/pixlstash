@@ -2321,8 +2321,8 @@ function setLightboxImageById(nextId) {
  * is usually in neither the frozen snapshot nor the live list, and a plain
  * `initialImageId` move found nothing and did nothing. Its grid row is read by
  * id and slotted in after the picture the run started from, so next/prev and
- * the filmstrip agree with what is on screen; then the grid is told, so the
- * URL follows. Its stack is re-read too, so every member's count and place
+ * the filmstrip agree with what is on screen; the move tells the grid, so
+ * the URL follows. Its stack is re-read too, so every member's count and place
  * match what the run left (the stack chip hides while they disagree). A run's own result comes through here too (`showRunResult`),
  * which first checks the reader is still on the picture it was made from.
  */
@@ -2379,15 +2379,13 @@ async function showEditResult(id, sourceId) {
     compare.value = { resultId: idKey, beforeSrc, beforeId: String(sourceId) };
     comparePosition.value = 50;
   }
-  emit("show-picture", id);
 }
 
 /**
  * A run started from the grid has landed a newer member in the stack of the
  * picture it was made from (`useGridComfyuiRuns`): go to it as *Show it*
  * does, unless the reader has since moved off that picture and its stack.
- * Decided here because only the lightbox knows what is on screen: the grid's
- * `lightboxImageId` does not follow filmstrip steps.
+ * Decided here because only the lightbox knows what is on screen.
  */
 function showRunResult(id, sourceId, stackId) {
   const shown = image.value;
@@ -2414,7 +2412,8 @@ const emit = defineEmits([
   // the lightbox asks for it rather than hosting a second one.
   "run-recipe",
   "use-as-input",
-  // The Edit tab (#1381): step to its result, or open the Run popup on it.
+  // The picture on screen changed by the lightbox's own move (a step, the
+  // Edit tab's *Show it* #1381), so the grid moves `?overlay=` with it.
   "show-picture",
   "edit-more-options",
   // Delete / Backspace on the picture on screen (#2346).
@@ -3267,10 +3266,29 @@ const filmstripImages = computed(() => {
 watch(
   () => initialImageId.value,
   (newId) => {
+    // The grid catching up with a move this lightbox made (the watch below):
+    // the picture is already on screen, and setting it again from the snapshot
+    // would only redo the work.
+    if (newId != null && String(newId) === String(image.value?.id ?? "")) {
+      return;
+    }
     setLightboxImageById(newId);
     void ensureLightboxFilmstripForImage();
   },
   { immediate: true },
+);
+
+// Every move the lightbox makes by itself (arrow keys, the filmstrip, a
+// delete that steps on, *Show it*) is told to the grid, so `?overlay=` names
+// the picture on screen. Without it the URL kept the first picture and a
+// reload went back to it.
+watch(
+  () => image.value?.id,
+  (id) => {
+    if (!open.value || id == null) return;
+    if (String(id) === String(initialImageId.value ?? "")) return;
+    emit("show-picture", id);
+  },
 );
 
 const pendingAllImagesUpdate = ref(false);

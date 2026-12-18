@@ -154,3 +154,90 @@ describe("a tag edit from this tab", () => {
     expect(await gridQueriesAfterOwnTagEdit()).toBeGreaterThan(0);
   });
 });
+
+// A re-read of the grid (here the one a tag edit sets off under a tag filter)
+// can drop pictures. The selection kept them, so the toolbar went on saying
+// "2 selected" over pictures the grid no longer showed, even an empty grid.
+// And the New pictures pill went on offering pictures the re-read had shown.
+describe("a re-read that changes what the grid shows", () => {
+  function serve(ids) {
+    apiGet.mockImplementation((url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/count")) {
+        return Promise.resolve({ data: { count: ids.length } });
+      }
+      if (value.includes("/pictures/stream")) {
+        return Promise.resolve({
+          data: {
+            pictures: ids.map((id) => ({
+              id,
+              created_at: "2026-01-01T00:00:00Z",
+            })),
+          },
+        });
+      }
+      return Promise.resolve({ data: { pictures: [], count: 0, total: 0 } });
+    });
+  }
+
+  async function reReadShowing(wrapper, ids) {
+    serve(ids);
+    useWsStore().wsTagUpdate = { key: 1, pictureIds: [7], external: false };
+    await vi.advanceTimersByTimeAsync(1500);
+  }
+
+  it("drops the selected pictures it no longer shows", async () => {
+    useFilterStore().tagFilter = ["beach"];
+    serve([7, 8, 9]);
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.selectedImageIds = [7, 9];
+
+    await reReadShowing(wrapper, [8, 9]);
+
+    expect(wrapper.vm.selectedImageIds).toEqual([9]);
+    wrapper.unmount();
+  });
+
+  it("drops the whole selection when the grid is left empty", async () => {
+    useFilterStore().tagFilter = ["beach"];
+    serve([7, 8]);
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.selectedImageIds = [7, 8];
+
+    await reReadShowing(wrapper, []);
+
+    expect(wrapper.vm.allGridImages).toEqual([]);
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("counts a full reload that comes back empty as a finished load", async () => {
+    serve([7, 8]);
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    wrapper.vm.selectedImageIds = [7, 8];
+
+    serve([]);
+    const result = await wrapper.vm.fetchAllGridImages({ force: true });
+
+    expect(result?.success).toBe(true);
+    expect(wrapper.vm.selectedImageIds).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("takes the pictures it shows off the New pictures pill", async () => {
+    useFilterStore().tagFilter = ["beach"];
+    serve([7]);
+    const wrapper = mountGrid();
+    await vi.advanceTimersByTimeAsync(3000);
+    const ws = useWsStore();
+    ws.addPendingExternalImportIds([9, 10]);
+
+    await reReadShowing(wrapper, [7, 9]);
+
+    expect(ws.pendingExternalImportIds).toEqual([10]);
+    wrapper.unmount();
+  });
+});
