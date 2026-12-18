@@ -76,6 +76,9 @@ _WINDOWS_DEVICE_NAME_RE = re.compile(
 # The longest name one folder entry may have: 255 UTF-16 units on NTFS, 255
 # bytes on ext4. A name of at most 255 UTF-8 bytes fits both.
 _MAX_NAME_BYTES = 255
+# A suffixed name keeps room for this many digits: more pictures than one
+# export can hold.
+_MAX_SUFFIX_DIGITS = 10
 
 # What ai-toolkit's data loader lists (``image_extensions`` in
 # ``toolkit/data_loader.py``). Anything else in a dataset folder is skipped
@@ -144,8 +147,9 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
 
     Args:
         stem: The candidate stem, already through :func:`safe_archive_stem`.
-        claimed: Case-folded stem -> highest suffix tried for it. Updated in
-            place, so one dict per export run is the whole bookkeeping.
+        claimed: Case-folded stem -> highest suffix tried for it, and one such
+            count per cut head that long stems share. Updated in place, so one
+            dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
         ext: The longest extension the caller will add to the stem. A
             suffixed stem is cut short so that stem and extension stay within
@@ -180,16 +184,21 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
         return unicodedata.normalize("NFC", value).casefold()
 
     key = _key(stem)
-    suffix = claimed.get(key, 1)
+    # Leave room for the longest suffix an export can reach, so the cut does
+    # not move as the suffix grows. Cut on a byte count without splitting a
+    # multi-byte character.
+    room = _MAX_NAME_BYTES - len(f"{sep}{'9' * _MAX_SUFFIX_DIGITS}{ext}".encode())
+    head = stem.encode()[:room].decode("utf-8", "ignore")
+    # Stems that differ only past the cut get the same suffixed names, so they
+    # share one counter. It is kept under a key no stem can spell, because
+    # safe_archive_stem removes control characters.
+    counter = key if head == stem else f"\0{_key(head)}"
+    suffix = claimed.get(counter, 1)
     candidate = stem
     while _key(candidate) in claimed:
         suffix += 1
-        tail = f"{sep}{suffix}"
-        room = _MAX_NAME_BYTES - len(f"{tail}{ext}".encode())
-        # Cut on a byte count without splitting a multi-byte character.
-        head = stem.encode()[:room].decode("utf-8", "ignore")
-        candidate = f"{head}{tail}"
-    claimed[key] = suffix
+        candidate = f"{head}{sep}{suffix}"
+    claimed[counter] = suffix
     claimed[_key(candidate)] = suffix
     return candidate
 
