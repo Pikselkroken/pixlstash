@@ -903,7 +903,7 @@ def test_all_routes_declare_access_policy(built_app):
 def test_read_blocked_get_paths_name_declared_owner_class_gets():
     """No entry in ``READ_BLOCKED_GET_PATHS`` may be a path nothing declares.
 
-    The frozenset is matched against ``request.url.path`` exactly, so a typo, a
+    The frozenset is matched against the routed path exactly, so a typo, a
     removed route or a route since loosened leaves a string that silently
     protects nothing while reading as protection. Derived from
     ``ROUTE_POLICIES`` one class wider than the §16.3 locality tier, because the
@@ -1863,7 +1863,7 @@ def test_project_references_outside_the_query_chokepoint(built_app):
     2. **READ-reachability, over typed *and* known-opaque project routes.** This is
        the assertion that carries the actual safety argument: the paths yielded by
        the inventory are the same ``/api/v1/…`` strings ``READ_SAFE_POST_PATHS``
-       holds and ``auth.py`` compares ``request.url.path`` against, so a project
+       holds and ``auth.py`` compares the routed path against, so a project
        body field becoming READ-reachable fails here.
     3. Every route with an **opaque** body that a READ token can reach is on a
        hand-vetted list. Nothing can enumerate a ``dict`` body's keys, so this does
