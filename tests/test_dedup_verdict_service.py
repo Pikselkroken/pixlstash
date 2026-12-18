@@ -2529,6 +2529,62 @@ def test_undo_of_a_clear_restacks_and_re_decides_and_redo_clears_again(server):
     assert _stacks(server) == []
 
 
+def test_clearing_a_decision_that_shifted_a_stack_covers_the_whole_stack(server):
+    """A verdict that only shifts a stack's other members stores just its moves.
+
+    The loner joins the front of an existing stack, so the members already
+    there are only renumbered and the verdict's row leaves them out. The clear
+    puts them back in order, announces them, and records them, so undoing the
+    clear restores every position.
+    """
+    x, y, z, loner = _seed(
+        server,
+        [
+            {"pixel_sha": "xxx", "size_bytes": 100},
+            {"pixel_sha": "yyy", "size_bytes": 100},
+            {"pixel_sha": "aaa", "size_bytes": 100},
+            {"pixel_sha": "aaa", "size_bytes": 100},
+        ],
+    )
+
+    def pre_stack(session):
+        stack = PictureStack(name="existing")
+        session.add(stack)
+        session.commit()
+        session.refresh(stack)
+        for position, picture_id in enumerate([x, y, z]):
+            pic = session.get(Picture, picture_id)
+            pic.stack_id = int(stack.id)
+            pic.stack_position = position
+            session.add(pic)
+        session.commit()
+
+    def positions():
+        return {
+            pid: (_picture(server, pid).stack_id, _picture(server, pid).stack_position)
+            for pid in (x, y, z, loner)
+        }
+
+    _run(server, pre_stack)
+    start = positions()
+    _scan(server)
+    signature = _one_signature(server)
+    _run(server, verdicts.apply_stack_verdict_in_session, signature, loner, [], None)
+    stacked = positions()
+    assert stacked[loner][1] == 0
+    assert set(json.loads(_operations(server)[-1].before_state)) == {str(loner)}
+
+    cleared = _run(server, verdicts.reopen_verdict_in_session, signature)
+    assert positions() == start
+    assert {x, y} <= set(cleared["event_picture_ids"])
+    assert set(json.loads(_operations(server)[-1].target_ids)) == {x, y, z, loner}
+
+    _run(server, operation_log_service.undo_in_session, None)
+    assert positions() == stacked
+    _run(server, operation_log_service.redo_in_session)
+    assert positions() == start
+
+
 def test_clearing_one_group_of_a_bulk_batch_leaves_the_others_alone(server):
     """A bulk auto-stack coalesces many groups into ONE batch id.
 
