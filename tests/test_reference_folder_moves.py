@@ -1167,6 +1167,18 @@ def test_applying_a_move_leaves_a_locked_sets_members_as_they_are(server, tmp_pa
         for name, review in reviews.items()
         if name != "into-open.png"
     }
+    # The undo step counts the one move that changed, not the five reviews.
+    recorded = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Operation)
+            .where(
+                Operation.op_type
+                == move_reconciliation_service.OP_EXTERNAL_MOVE_RECONCILE
+            )
+            .order_by(Operation.id.desc())
+        ).first()
+    )
+    assert recorded.summary == "Reconciled 1 move(s) made outside PixlStash"
 
 
 def test_a_reference_folder_cannot_be_given_a_layout_over_http(server, tmp_path):

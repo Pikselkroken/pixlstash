@@ -685,8 +685,13 @@ def register_routes(router, server):
                 op_type="pictures.project",
                 picture_ids=picture_ids,
                 expand_stacks=True,
-                summary=f"Changed project membership ({mode}) "
-                f"for {len(picture_ids)} picture(s)",
+                summary=operation_log_service.changed_pictures_summary(
+                    lambda count: (
+                        f"Changed project membership ({mode}) for {count} picture(s)"
+                    ),
+                    operation_log_service.FACET_PROJECTS,
+                    operation_log_service.FACET_PROJECT_ID,
+                ),
                 **operation_log_service.request_context(request),
             )
         )
@@ -861,7 +866,10 @@ def register_routes(router, server):
             only_unscored,
             op_type="pictures.score",
             picture_ids=ordered_picture_ids,
-            summary=f"Rated {len(ordered_picture_ids)} picture(s)",
+            summary=operation_log_service.changed_pictures_summary(
+                lambda count: f"Rated {count} picture(s)",
+                operation_log_service.FACET_SCORE,
+            ),
             **operation_log_service.request_context(request),
         )
 
@@ -950,7 +958,10 @@ def register_routes(router, server):
                 expand_stacks=favourite,
                 # Deleted members are renumbered too.
                 expand_stacks_include_deleted=favourite,
-                summary=f"{verb} {len(picture_ids)} picture(s)",
+                summary=operation_log_service.changed_pictures_summary(
+                    lambda count: f"{verb} {count} picture(s)",
+                    operation_log_service.FACET_FAVOURITE,
+                ),
                 **operation_log_service.request_context(request),
             )
         )

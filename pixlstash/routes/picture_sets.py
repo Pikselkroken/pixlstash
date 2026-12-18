@@ -2343,6 +2343,9 @@ def create_router(server) -> APIRouter:
                 status_code=400, detail="All picture ids must be integers"
             )
         allow_empty = payload.get("allow_empty", False) is True
+        # Filled by the change, read by the summary: the set's new size once
+        # stacks are expanded and Scrapheap pictures are left out.
+        member_count: list[int] = []
 
         def bulk_replace(session, set_id, picture_ids):
             picture_set = session.get(PictureSet, set_id)
@@ -2406,6 +2409,7 @@ def create_router(server) -> APIRouter:
                 remove_project_ids=[],
             )
             session.flush()
+            member_count.append(len(member_ids))
             return {"members": len(member_ids), "removed": removed}
 
         def _current_members(session):
@@ -2425,7 +2429,9 @@ def create_router(server) -> APIRouter:
             picture_ids=picture_ids,
             resolve_picture_ids=_current_members,
             expand_stacks=True,
-            summary=f"Replaced a set's members with {len(picture_ids)} picture(s)",
+            summary=lambda _before, _after: (
+                f"Replaced a set's members with {member_count[-1]} picture(s)"
+            ),
             **operation_log_service.request_context(request),
         )
         if result is None:

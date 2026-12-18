@@ -518,6 +518,45 @@ def diff_states(
 SummarySpec = Union[str, Callable[[dict, dict], Optional[str]], None]
 
 
+def changed_pictures_summary(
+    sentence: Callable[[int], str], *facets: str, key: Optional[str] = None
+) -> Callable[[dict, dict], Optional[str]]:
+    """Build a summary that counts the pictures whose *facets* changed.
+
+    A request names the pictures the user selected, and some of them may already
+    hold the new value. Hearting A and B, then B and C, changes only C, so the
+    second step must say 1 picture, not 2.
+
+    Args:
+        sentence: Builds the summary from the count.
+        *facets: The facets whose change is counted.
+        key: For a dict facet, count only a change of this key. ``"id"`` on the
+            stack facet counts the pictures that joined or left a stack, not the
+            members a merge only renumbered.
+
+    Returns:
+        A :data:`SummarySpec` builder. It returns ``None`` when none of the
+        changed pictures changed one of *facets*.
+    """
+
+    def build(before: dict, after: dict) -> Optional[str]:
+        count = 0
+        for picture_id, new in after.items():
+            old = before.get(picture_id) or {}
+            for facet in facets:
+                if facet not in new:
+                    continue
+                if key is not None and (old.get(facet) or {}).get(key) == (
+                    new[facet] or {}
+                ).get(key):
+                    continue
+                count += 1
+                break
+        return sentence(count) if count else None
+
+    return build
+
+
 SERVER_BATCH_ID_PREFIX = "srv-"
 """Namespace for a batch id the *server* minted.
 
