@@ -974,18 +974,38 @@ const gbCollapseAllStacksDisabled = computed(
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  flex-shrink: 0;
+  /* Where this bar GIVES: in a narrow bar (a small window with the right rail
+     open) the left group shrinks, so the app-wide tail on the right keeps its
+     room. Sort's value is what gives, down to an ellipsis; the split button
+     keeps room for its toggle and chevron. If the bar is narrower still, the
+     group's end is clipped rather than painted under the search field. The
+     clip margin keeps the focus glow of the last button. */
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: clip;
+  overflow-clip-margin: var(--space-3);
+}
+/* The floor: the direction toggle plus the chevron (both glyph-wide). */
+.selection-bar-left .bar-split-button {
+  min-width: calc(2 * var(--control-h-bar));
+}
+.selection-bar-left .bar-split-menu {
+  min-width: 0;
+  overflow: hidden;
 }
 /* The right group takes the bar's spare room so the search field can grow
    into it (to its 560 px cap; past that the room sits before the field). The
-   margin keeps the elastic left|right gap from closing to nothing. */
+   margin keeps the elastic left|right gap from closing to nothing. In a narrow
+   bar the search field shrinks with the left group. The tail (TbGlobalActions)
+   never shrinks: its buttons are fixed-width icons. */
 .selection-bar-right {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-3);
   margin-left: var(--space-5);
-  flex: 1 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1011,8 +1031,12 @@ const gbCollapseAllStacksDisabled = computed(
 .selection-bar-overlay--searching .tb-view {
   display: none;
 }
-.selection-bar-overlay--searching .selection-bar-right {
-  flex-shrink: 1;
+/* While searching the left group keeps its width, as it did before the bar
+   could give, so its split button needs no floor (its menu may be hidden). */
+.selection-bar-overlay--searching .selection-bar-left {
+  flex-shrink: 0;
+}
+.selection-bar-overlay--searching .selection-bar-left .bar-split-button {
   min-width: 0;
 }
 @container selbar (max-width: 700px) {
@@ -1189,6 +1213,11 @@ const gbCollapseAllStacksDisabled = computed(
     border-left: none;
     border-radius: var(--radius-sm);
   }
+
+  /* No toggle and no chevron here, so the floor is one glyph's width. */
+  .selection-bar-left .bar-split-button {
+    min-width: var(--control-h-bar);
+  }
 }
 
 /* Stack time is conditional on the stacked lens. The small filter glyph makes
@@ -1210,6 +1239,28 @@ const gbCollapseAllStacksDisabled = computed(
   .tb-label,
   .bar-btn-sort-secondary {
     display: none;
+  }
+}
+
+/* At 420px or less (the shared toolbar's redo step) the bar cannot hold every
+   control even as glyphs. The sort direction toggle steps aside, as it does on
+   touch screens: the sort panel's header carries the same Ascending/Descending
+   button. While searching the menu is the part that steps aside (above), so
+   the toggle stays. */
+@container selbar (max-width: 420px) {
+  .selection-bar-overlay:not(.selection-bar-overlay--searching)
+    .bar-split-toggle {
+    display: none;
+  }
+
+  .selection-bar-overlay:not(.selection-bar-overlay--searching)
+    .selection-bar-left
+    .bar-split-button {
+    min-width: var(--control-h-bar);
+  }
+
+  .bar-split-menu {
+    border-radius: var(--radius-sm);
   }
 }
 

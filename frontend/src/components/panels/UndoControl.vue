@@ -474,8 +474,10 @@ defineExpose({
   }
 }
 
+/* `.uc` raises this above the global `.bar-btn.bar-btn--icon { display: flex }`
+   in App.css, which has the same specificity and loads later. */
 @container toolbar (max-width: 420px) {
-  .uc-btn--redo {
+  .uc .uc-btn--redo {
     display: none;
   }
 }

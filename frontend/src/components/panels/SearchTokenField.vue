@@ -833,6 +833,15 @@ defineExpose({ focus });
     width: 160px;
   }
 }
+/* At 420px or less the resting field may get only a glyph's room, so it shows
+   the glyph alone. Its name stays "Search" and its summary stays its
+   description, so nothing is lost to assistive technology. */
+@container selbar (max-width: 420px) {
+  .stf-rest-text,
+  .stf-rest-kbd {
+    display: none;
+  }
+}
 .stf-rest,
 .stf-field {
   display: flex;
