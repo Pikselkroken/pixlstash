@@ -294,6 +294,19 @@ def sample_path_within(run_dir: str, filename: str) -> str:
     end-to-end; the sibling joins were already safe (a symlinked *run* is caught
     here, a symlinked *file* inside a real ``samples/`` by the second call).
 
+    **What the joins do not cover.** They check a path, not the file later
+    read. The route hands the path to ``FileResponse``, which stats it and
+    then opens it, both by name: a link swapped in after the check is
+    followed, and a FIFO swapped in between that stat and that open blocks a
+    worker thread until something opens it to write. This is accepted because
+    both sample routes (this one and the shelf's, through
+    :func:`model_sample_path_within`) are ``LOCAL_OWNER_ONLY``: the bytes go
+    only to the owner, never to a program or other OS user that can write into
+    the served folder, so a swapped link shows that writer nothing. What such
+    a writer can cause is the hang. Serve a handle checked with
+    ``open_within`` instead if a sample route gains a recipient other than the
+    owner, or if a hang is reported.
+
     Args:
         run_dir: The run's directory, itself already contained within a
             registered output root.

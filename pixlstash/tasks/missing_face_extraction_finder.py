@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 
 from pixlstash.db_models import Picture
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseTaskFinder
 from .device_release_task import DeviceReleaseTask
@@ -136,17 +136,16 @@ class MissingFaceExtractionFinder(BaseTaskFinder):
         return engine is not None and getattr(engine, "keep_models_in_memory", False)
 
     @staticmethod
-    def fetch_missing_features(session: Session, limit: int, suppressed_ids=None):
+    def fetch_missing_features(
+        session: Session, limit: int, suppressed_ids: set[int] | None = None
+    ):
         """Up to *limit* pictures with no face rows yet, by id, none of *suppressed_ids*."""
         stmt = select(Picture).where(~Picture.faces.any())
-        if suppressed_ids:
-            # At the query, not in `_filter_and_claim`: a run of undecodable
-            # pictures long enough to fill the window would otherwise hand back
-            # a candidate list that claims nothing, forever, and the work behind
-            # them would never be reached at all.
-            stmt = stmt.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        # At the query, not in `_filter_and_claim`: a run of undecodable
+        # pictures long enough to fill the window would otherwise hand back
+        # a candidate list that claims nothing, forever, and the work behind
+        # them would never be reached at all.
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return session.exec(
             stmt.options(selectinload(Picture.faces)).order_by(Picture.id).limit(limit)
         ).all()
