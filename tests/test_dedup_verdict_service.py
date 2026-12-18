@@ -297,9 +297,11 @@ def test_stacking_unions_tags_onto_every_member(server):
     assert _tags(server, ids[1]) == expected
 
 
-def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server):
-    # The tagger predicted the flaw on both, but only the first carries the tag,
-    # so only the first is charged for it until the union copies the tag over.
+def _seed_a_pair_the_union_penalises(server) -> list[int]:
+    """Two exact copies with a watermark predicted on both, tagged on the first.
+
+    Only the first is charged for the flaw until the union copies the tag over.
+    """
     ids = _seed(
         server,
         [
@@ -327,17 +329,84 @@ def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server):
 
     _run(server, predict)
     _scan(server)
-    _run(
-        server,
-        verdicts.apply_stack_verdict_in_session,
-        _one_signature(server),
-        None,
-        [],
-        None,
-    )
+    return ids
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        lambda vault, sig: verdicts.apply_stack_verdict(
+            vault, sig, origin_client_id="tab-1"
+        ),
+        lambda vault, sig: verdicts.apply_verdict_batch(
+            vault,
+            [{"verdict": VERDICT_STACKED, "signature": sig}],
+            origin_client_id="tab-1",
+        ),
+        lambda vault, sig: verdicts.bulk_auto_stack(vault, origin_client_id="tab-1"),
+    ],
+    ids=["one group", "verdict batch", "auto-stack"],
+)
+def test_the_tag_union_clears_the_score_of_a_member_it_newly_penalises(server, stack):
+    # The member is recorded for the tab that stacked, so that tab's card is
+    # refreshed once it is scored again, not after the whole scoring backlog.
+    ids = _seed_a_pair_the_union_penalises(server)
+    stack(server.vault, _one_signature(server))
     assert _tags(server, ids[1]) == {"watermark"}
     assert _picture(server, ids[1]).smart_score is None
     assert _picture(server, ids[0]).smart_score == 0.5
+    assert server.vault.interactive_rescore_registry.snapshot() == {ids[1]: "tab-1"}
+
+
+def test_a_refused_verdict_batch_leaves_no_member_waiting_for_a_rescore(server):
+    """The second action is refused, so the batch rolls back the first one's
+    union and the member keeps its score. It is not left in the rescore
+    registry, where no rescore would ever take it out.
+    """
+    ids = _seed_a_pair_the_union_penalises(server)
+    with pytest.raises(DedupVerdictError, match="No duplicate group"):
+        verdicts.apply_verdict_batch(
+            server.vault,
+            [
+                {"verdict": VERDICT_STACKED, "signature": _one_signature(server)},
+                {"verdict": VERDICT_STACKED, "signature": "0" * 64},
+            ],
+            origin_client_id="tab-1",
+        )
+    assert _picture(server, ids[1]).smart_score == 0.5
+    assert server.vault.interactive_rescore_registry.snapshot() == {}
+
+
+def test_a_refused_stack_verdict_leaves_no_member_waiting_for_a_rescore(server):
+    """The verdict joins a batch that another change followed, so recording it
+    is refused (409) after the union ran. The rollback restores the member's
+    score, and the member is not left in the rescore registry either.
+    """
+    ids = _seed_a_pair_the_union_penalises(server)
+
+    def add_tag(session, tag):
+        session.add(Tag(picture_id=ids[0], tag=tag))
+        session.flush()
+
+    for tag, batch_id in (("earlier", "stale-batch"), ("newer", None)):
+        operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            add_tag,
+            tag,
+            op_type="test.tag",
+            picture_ids=[ids[0]],
+            batch_id=batch_id,
+        )
+    with pytest.raises(HTTPException) as refused:
+        verdicts.apply_stack_verdict(
+            server.vault,
+            _one_signature(server),
+            batch_id="stale-batch",
+            origin_client_id="tab-1",
+        )
+    assert refused.value.status_code == 409
+    assert _picture(server, ids[1]).smart_score == 0.5
+    assert server.vault.interactive_rescore_registry.snapshot() == {}
 
 
 def test_the_tag_union_skips_pipeline_sentinels(server):
@@ -3262,6 +3331,42 @@ def test_auto_stack_keeps_the_leader_of_a_stack_an_earlier_page_touched(server):
     assert leaders == [stacked_a]
 
 
+def test_auto_stack_ignores_a_stack_only_an_undone_page_touched(server):
+    """The same paged run, but the first page is undone before the second page
+    runs under the same batch id, and the first group is left off it. Its
+    verdict is reopened, so the run has touched nothing the second group holds,
+    and the second group keeps its own preselection, as a group no page touched
+    does.
+    """
+    stacked_a, stacked_b, copy_a, copy_b = _seed(
+        server,
+        [
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 1.0},
+            {"pixel_sha": "aaa"},
+            {"pixel_sha": "bbb", "smart_score": 4.0},
+        ],
+    )
+    _stack_pictures(server, [stacked_a, stacked_b])
+    _scan(server)
+    first, second = _planned_signatures(server)
+    assert _preselected_cover(server, second) == copy_b
+
+    _run(server, verdicts.bulk_auto_stack_in_session, None, "paged", False, 1)
+    _run(server, operation_log_service.undo_batch_in_session, "paged")
+    report = _run(
+        server,
+        lambda session: verdicts.bulk_auto_stack_in_session(
+            session, batch_id="paged", limit=1, skip_signatures=[first]
+        ),
+    )
+
+    assert [item["signature"] for item in report["results"]] == [second]
+    members = (stacked_a, stacked_b, copy_a, copy_b)
+    leaders = [pid for pid in members if _picture(server, pid).stack_position == 0]
+    assert leaders == [copy_b]
+
+
 def test_the_dry_run_leaves_out_a_group_an_earlier_group_will_fold(server):
     """Each group's other member carries a tag its cover lacks, but the run
     applies only the first group, so the preview counts one group and one cover
@@ -3392,7 +3497,7 @@ def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
     notifications = []
 
     class FakeDatabase:
-        def run_task(self, func, *args):
+        def run_task(self, func, *args, **kwargs):
             assert func is verdicts.bulk_auto_stack_in_session
             return {
                 "dry_run": False,
@@ -3402,6 +3507,7 @@ def test_bulk_wrapper_emits_aggregated_ids_and_keeps_them_out_of_response():
 
     class FakeVault:
         db = FakeDatabase()
+        interactive_rescore_registry = None
 
         def notify(self, event_type, payload):
             notifications.append((event_type, payload))
