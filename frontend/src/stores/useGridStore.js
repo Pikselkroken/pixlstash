@@ -40,7 +40,8 @@ export const useGridStore = defineStore("grid", () => {
   const visibleRangeLabel = ref(null);
   // Total number of pictures matching the active filter/sort (the full fetched
   // set, not the virtualised window). Published by ImageGrid; read by the Filter
-  // menu header to show a live "N matches" count.
+  // menu header to show a live "N matches" count. Null while the grid has not
+  // counted the view: its read is still out, or failed.
   const matchCount = ref(0);
   const gridVersion = ref(0);
   const wsUpdateKey = ref(0);

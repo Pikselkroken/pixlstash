@@ -14,6 +14,8 @@ try:  # Windows-only; turns a file descriptor into the handle Windows checks.
 except ImportError:  # POSIX
     msvcrt = None
 
+from pixlstash.utils.win32_api import win32
+
 # Windows' extended-length prefixes, and a drive path after the first one.
 _EXTENDED_PREFIX = "\\\\?\\"
 _EXTENDED_UNC_PREFIX = "\\\\?\\UNC\\"
@@ -202,6 +204,23 @@ def require_regular_file(path: str) -> None:
         raise shutil.SpecialFileError(f"{path} is not a regular file")
 
 
+# The reparse tag of a Windows junction. ``stat`` names it only on Windows.
+JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_junction(path: str) -> bool:
+    """Whether *path* is a Windows junction, which ``os.path.islink`` does not see.
+
+    What ``os.path.isjunction`` does on 3.12, spelled out so 3.11 gets it too.
+    Only the junction tag counts, not every reparse point: a cloud placeholder
+    directory is one too.
+
+    Raises:
+        OSError: *path* cannot be read.
+    """
+    return getattr(os.lstat(path), "st_reparse_tag", 0) == JUNCTION_TAG
+
+
 # Windows has no O_NONBLOCK, and opening a named pipe there does not wait.
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
@@ -219,15 +238,17 @@ def open_unchanged(path: str, size: int, mtime_ns: int) -> BinaryIO:
     handle = open(
         path, "rb", opener=lambda name, flags: os.open(name, flags | _NONBLOCK)
     )
-    status = os.fstat(handle.fileno())
-    if not stat.S_ISREG(status.st_mode):
+    try:
+        status = os.fstat(handle.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            raise shutil.SpecialFileError(f"{path} is not a regular file")
+        if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
+            raise OSError(f"{path} has changed since it was recorded")
+        if _NONBLOCK:
+            os.set_blocking(handle.fileno(), True)
+    except BaseException:
         handle.close()
-        raise shutil.SpecialFileError(f"{path} is not a regular file")
-    if (status.st_size, status.st_mtime_ns) != (size, mtime_ns):
-        handle.close()
-        raise OSError(f"{path} has changed since it was recorded")
-    if _NONBLOCK:
-        os.set_blocking(handle.fileno(), True)
+        raise
     return handle
 
 
@@ -273,10 +294,7 @@ def open_folder_nofollow(folder: str) -> int:
 def final_path_of_handle(handle: int) -> str:
     """The path Windows resolves an open *handle* to, spelled as ``realpath``
     spells it, so it compares with a path resolved that way."""
-    # Windows-only, and it would pull the database stack into every importer.
-    from pixlstash.trusted_sqlite import _win32
-
-    api = _win32()
+    api = win32()
     buffer = ctypes.create_unicode_buffer(32768)
     if not api.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0):
         raise ctypes.WinError(ctypes.get_last_error())

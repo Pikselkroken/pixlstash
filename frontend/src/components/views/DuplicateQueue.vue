@@ -1807,9 +1807,10 @@ async function onStack(group) {
     const pictures = targets.reduce((n, g) => n + store.stackSizeFor(g), 0);
     const result = await store.stack(group);
     if (result?.failed) {
+      const because = serverReason(store.error);
       const sentence = result.uncertain
         ? `The server outcome became uncertain after ${result.completed} of ${result.requested} confirmed stacks. The queue was reloaded from the server before you retry.`
-        : `Stacked ${result.completed} of ${result.requested} groups. The remaining groups stayed in the queue.`;
+        : `Stacked ${result.completed} of ${result.requested} groups.${because} The remaining groups stayed in the queue.`;
       announcement.value = sentence;
       noticeStore.error(sentence);
       return;
@@ -1824,8 +1825,7 @@ async function onStack(group) {
     );
     const completed = targets.length - unresolved.length;
     if (completed > 0) {
-      const detail = serverDetail(store.error);
-      const because = detail ? ` ${detail}` : "";
+      const because = serverReason(store.error);
       const sentence = `Stacked ${completed} of ${targets.length} groups.${because} The remaining ${unresolved.length} ${unresolved.length === 1 ? "group is" : "groups are"} still selected, and one undo reverses the completed ${completed === 1 ? "stack" : "stacks"}.`;
       announcement.value = sentence;
       noticeStore.error(sentence);
@@ -1915,9 +1915,10 @@ async function onKeepSeparate(group) {
     return;
   }
   if (result.failed) {
+    const because = serverReason(store.error);
     const sentence = result.uncertain
       ? `The server outcome became uncertain after ${result.completed} of ${result.requested} confirmed decisions. The queue was reloaded from the server before you retry.`
-      : `Kept ${result.completed} of ${result.requested} groups separate. The remaining groups stayed selected in the queue.`;
+      : `Kept ${result.completed} of ${result.requested} groups separate.${because} The remaining groups stayed selected in the queue.`;
     announcement.value = sentence;
     noticeStore.error(sentence);
     return;
@@ -1953,8 +1954,9 @@ async function onClearDecision(group) {
     return;
   }
   if (cleared < signatures.length) {
+    const because = serverReason(store.error);
     noticeStore.error(
-      `Cleared ${cleared} of ${signatures.length} decisions; the rest kept theirs.`,
+      `Cleared ${cleared} of ${signatures.length} decisions; the rest kept theirs.${because}`,
     );
   }
   if (signatures.length > 1) {
@@ -1966,6 +1968,12 @@ async function onClearDecision(group) {
   announcement.value = returned
     ? "Decision cleared. The group is back in the review queue."
     : "Decision cleared. The group returns to the queue after the next scan.";
+}
+
+/** The server's reason as a sentence to follow another, or "". */
+function serverReason(err) {
+  const detail = serverDetail(err);
+  return detail ? ` ${detail}` : "";
 }
 
 /**
@@ -1988,8 +1996,7 @@ function reportVerdictFailure(what, err, group = null) {
     );
     return;
   }
-  const detail = serverDetail(err);
-  const because = detail ? ` ${detail}` : "";
+  const because = serverReason(err);
   announcement.value = `Could not ${what}.${because} The group is still in the queue, so nothing was lost.`;
   noticeStore.error(
     `Could not ${what}.${because} The group is still in the queue, so you can try again.`,
@@ -2617,9 +2624,10 @@ async function confirmAutoStack(total) {
   autoStackOpen.value = false;
   if (result?.interrupted) {
     const made = Number(result.groups ?? 0).toLocaleString();
-    announcement.value = `Created ${made} stacks before an error stopped the run. Undo reverses them in one step.`;
+    const because = serverReason(store.error);
+    announcement.value = `Created ${made} stacks before an error stopped the run.${because} Undo reverses them in one step.`;
     noticeStore.warning(
-      `Created ${made} stacks before an error stopped the run. The rest stayed in the queue.`,
+      `Created ${made} stacks before an error stopped the run.${because} The rest stayed in the queue.`,
     );
   } else if (result?.batch_id) {
     const made = Number(result.groups ?? 0).toLocaleString();

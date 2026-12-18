@@ -207,10 +207,29 @@ describe("ReviewsInspector Open tab", () => {
     expect(item("End review")).toBeDefined();
     w.unmount();
   });
+
+  it("moves between the row menu's items with the arrow keys", async () => {
+    // Vuetify's activator focuses the first item; moving on is the surface's.
+    seedStore({
+      sessions: [{ id: 9, tag: "hat", scope: {}, stats: { found: 5 }, progress: { done: 2 } }],
+    });
+    const w = mountInspector();
+    const menu = w.find(".rvi-open .ctx-menu");
+    const items = menu.findAll(".ctx-item");
+    expect(items).toHaveLength(2);
+    expect(menu.attributes("tabindex")).toBe("-1");
+
+    await menu.trigger("keydown", { key: "ArrowDown" });
+    await menu.trigger("keydown", { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1].element);
+    await menu.trigger("keydown", { key: "ArrowUp" });
+    expect(document.activeElement).toBe(items[0].element);
+    w.unmount();
+  });
 });
 
 describe("ReviewsInspector Archived tab", () => {
-  it("groups receipts by week and says what each kept", async () => {
+  it("groups receipts by week and says how many cards each decided", async () => {
     seedStore({
       archived: [
         archivedRow(1, "shirt", { daysAgo: 1, done: 8 }),
@@ -223,8 +242,10 @@ describe("ReviewsInspector Archived tab", () => {
     expect(w.findAll(".rvi-sec").map((s) => s.text())).toEqual(["This week", "Earlier"]);
     const rows = w.findAll(".rvi-archived");
     expect(rows[0].text()).toContain("shirt");
-    expect(rows[0].text()).toContain("8 kept");
-    expect(rows[1].text()).toContain("0 kept");
+    expect(rows[0].text()).toContain("8 decided");
+    expect(rows[1].text()).toContain("0 decided");
+    // "kept" on a receipt means cards left as they were; the row never says it.
+    expect(rows[0].text()).not.toContain("kept");
     expect(w.text()).not.toContain("reviewed ·");
     w.unmount();
   });
