@@ -90,6 +90,11 @@ export const useEntityListsStore = defineStore("entityLists", () => {
   const fetchedAt = ref(zeroed());
   // kind → a request is in flight (whether or not there is a cache to show).
   const pending = ref(falsed());
+  // The set a Set menu last added pictures to, `{ id, name }` or null: one
+  // value for every Set menu, so the grid's and the lightbox's mark the same
+  // set, and the lightbox's G adds to it (#3898). It goes with the lists on a
+  // reset, because another library gives the id to another set.
+  const lastUsedSet = ref(null);
 
   // kind → the in-flight promise, so N callers asking at once cost one request.
   // Deliberately a plain Map: nothing renders off it (mirrors useDedupStore's
@@ -285,6 +290,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     lists.value = emptyLists();
     fetchedAt.value = zeroed();
     pending.value = falsed();
+    lastUsedSet.value = null;
   }
 
   // Logout / login / share-token entry / vault switch all funnel through the
@@ -298,6 +304,7 @@ export const useEntityListsStore = defineStore("entityLists", () => {
     lists,
     fetchedAt,
     pending,
+    lastUsedSet,
     // getters
     characters,
     pictureSets,

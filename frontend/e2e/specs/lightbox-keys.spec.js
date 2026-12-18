@@ -1,11 +1,11 @@
 import { test, expect } from '../fixtures/test.js'
 
-// The lightbox's own keys (Lightbox.vue's keydown handler): Z, Space, S, A, T
-// and 1–5, each checked by what it changes, and each checked again from inside
+// The lightbox's own keys (Lightbox.vue's keydown handler): Z, Space, S, T,
+// 1–5 and the left-hand keys A, D, X, G and Q, each checked by what it changes, and each checked again from inside
 // the tag field, where it must type and change nothing.
 //
-// A adds to the set last added to from this lightbox, so the spec makes its
-// own set and deletes it afterwards.
+// G adds to the set last added to in this window, so the spec makes its own
+// set and deletes it afterwards.
 
 const zoomButton = (page) => page.locator('.lightbox .zoom-btn')
 const shell = (page) => page.locator('.lightbox-shell')
@@ -115,25 +115,22 @@ test.describe('lightbox keys', () => {
     }
   })
 
-  test('A adds the next picture to the set last added to', async ({
+  test('G opens the Set menu, then adds the next picture to the set last added to', async ({
     page,
     lightbox,
     apiContext,
   }) => {
-    const name = `e2e lightbox A ${Date.now()}`
+    const name = `e2e lightbox G ${Date.now()}`
     const created = await apiContext.post('/api/v1/picture_sets', { data: { name } })
     expect(created.ok(), await created.text()).toBe(true)
     const set = await created.json()
     const setId = set.id ?? set.picture_set?.id
     try {
-      // Nothing added yet this lightbox: A has no set to add to.
-      await page.keyboard.press('a')
-      expect(await setMembers(apiContext, setId)).toEqual([])
-
       const first = await shownPictureId(lightbox)
       expect(first).toBe(openPictureId(page))
       const setButton = page.locator('.lightbox').getByRole('button', { name: 'Set', exact: true })
-      await setButton.click()
+      // Nothing added yet in this window: G has no set, so it opens the menu.
+      await page.keyboard.press('g')
       // The menu floats outside the control; the control carries `open`.
       const control = page.locator('.lightbox .ate.open')
       await expect(control).toHaveCount(1)
@@ -147,13 +144,72 @@ test.describe('lightbox keys', () => {
       await lightbox.showNext()
       await expect.poll(() => shownPictureId(lightbox)).not.toBe(first)
       const second = await shownPictureId(lightbox)
-      await page.keyboard.press('a')
+      await page.keyboard.press('g')
       await expect
         .poll(() => setMembers(apiContext, setId))
         .toEqual([first, second].sort())
     } finally {
       const res = await apiContext.delete(`/api/v1/picture_sets/${setId}`)
       expect(res.ok()).toBe(true)
+    }
+  })
+
+  test('A and D step, X deletes and Ctrl+Z brings the picture back', async ({
+    page,
+    lightbox,
+    apiContext,
+  }) => {
+    const first = openPictureId(page)
+    await page.keyboard.press('d')
+    await expect.poll(() => shownPictureId(lightbox)).not.toBe(first)
+    const second = await shownPictureId(lightbox)
+    await page.keyboard.press('a')
+    await expect.poll(() => shownPictureId(lightbox)).toBe(first)
+
+    const deleted = async () => {
+      const res = await apiContext.get(`/api/v1/pictures/${first}/metadata`)
+      return res.ok() ? Boolean((await res.json()).deleted) : true
+    }
+    expect(await deleted()).toBe(false)
+    await page.keyboard.press('x')
+    try {
+      await expect.poll(() => shownPictureId(lightbox)).toBe(second)
+      await expect.poll(deleted).toBe(true)
+    } finally {
+      await page.keyboard.press('Control+z')
+      await expect.poll(deleted, { timeout: 10_000 }).toBe(false)
+    }
+  })
+
+  test('Q asks for its tag, adds it, and takes it off again', async ({
+    page,
+    apiContext,
+  }) => {
+    const id = openPictureId(page)
+    const tag = `e2e-key-${Date.now()}`
+    const config = (tags) =>
+      apiContext.patch('/api/v1/users/me/config', { data: { tag_shortcuts: tags } })
+    const tagged = async () => {
+      const res = await apiContext.post('/api/v1/pictures/tags/bulk_fetch', {
+        data: { picture_ids: [Number(id)] },
+      })
+      return (await res.json())[0].tags.some((t) => t.tag === tag)
+    }
+    try {
+      await page.keyboard.press('q')
+      const field = page.getByRole('textbox', { name: 'Tag for Q' })
+      await expect(field).toBeFocused()
+      await field.fill(tag)
+      await page.keyboard.press('Enter')
+      const row = page.getByRole('checkbox', { name: tag })
+      await expect(row).toHaveAttribute('aria-checked', 'true')
+      expect(await tagged()).toBe(true)
+
+      await page.keyboard.press('q')
+      await expect(row).toHaveAttribute('aria-checked', 'false')
+      expect(await tagged()).toBe(false)
+    } finally {
+      expect((await config(['', ''])).ok()).toBe(true)
     }
   })
 
@@ -169,7 +225,7 @@ test.describe('lightbox keys', () => {
       await lightbox.tagInput.click()
       await expect(lightbox.tagInput).toBeFocused()
 
-      const typed = 'zsat 12345'
+      const typed = 'zsat dxqrg 12345'
       for (const key of typed) await page.keyboard.press(key === ' ' ? 'Space' : key)
       await expect(lightbox.tagInput).toHaveValue(typed)
 

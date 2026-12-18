@@ -356,7 +356,9 @@ Every facet is checked the same way: the strip's "N of M" is the API's `/picture
 | Z | 100% and back to fit, on the fixture's tallest picture, which is larger than the stage (fit is the zoom floor) | ✅ |
 | Space, S, T | Chrome hidden and back; sidebar closed and back; caret in the tag field | ✅ |
 | 1–5 | Stars and the API's score | ✅ |
-| A | Adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |
+| A, D, X | The previous and next picture; X moves the picture to the Scrapheap and Ctrl+Z brings it back | ✅ |
+| G | Opens the Set menu before any set was used, then adds the next picture to the set last added to, in a set the spec makes and deletes | ✅ |
+| Q | With no tag, asks for one and puts it on the picture; then takes it off again | ✅ |
 | typing safety | Every lightbox key typed into the tag field types and changes nothing | ✅ |
 
 ---

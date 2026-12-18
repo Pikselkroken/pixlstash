@@ -11,6 +11,7 @@ vi.mock("../../utils/apiClient", async () => {
 });
 
 import ShortcutsDialog from "./ShortcutsDialog.vue";
+import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
 const AppDialogStub = { template: "<div><slot /></div>" };
 
@@ -65,6 +66,41 @@ describe("ShortcutsDialog: the stack reorder keys", () => {
     expect(stackRows("Mozilla/5.0 (X11; Linux x86_64)")).toEqual([
       ["Ctrl", "←", "Ctrl", "→"],
       ["Ctrl", "Home"],
+    ]);
+  });
+});
+
+describe("ShortcutsDialog: the lightbox's left-hand keys (#3898)", () => {
+  function lightboxRows(tags) {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const pinia = createPinia();
+    if (tags) useUserPrefsStore(pinia).hydrateTagShortcuts({ tag_shortcuts: tags });
+    const rows = mount(ShortcutsDialog, {
+      props: { modelValue: true },
+      global: { plugins: [pinia], stubs: { AppDialog: AppDialogStub } },
+    }).findAll("tr");
+    const start = rows.findIndex((row) => row.text() === "Lightbox");
+    return rows.slice(start + 1).map((row) =>
+      row.findAll("td").map((td) => td.text().replace(/\s+/g, " ")),
+    );
+  }
+
+  it("lists each key, A and D beside the arrows", () => {
+    const rows = lightboxRows(["portfolio", ""]);
+    expect(rows).toContainEqual(["← → A D", "Previous / next image"]);
+    expect(rows).toContainEqual([
+      "Ctrl ← Ctrl → Ctrl A Ctrl D",
+      "Previous / next stack",
+    ]);
+    expect(rows).toContainEqual(["G", "Add to the set last added to"]);
+    expect(rows).toContainEqual([
+      "Delete / X",
+      "Delete the picture (on the Edit tab, X is Extend)",
+    ]);
+    expect(rows).toContainEqual(["Q", "Add or remove the tag “portfolio”"]);
+    expect(rows).toContainEqual([
+      "R",
+      "Add or remove a tag you choose: press R to choose it (on the Edit tab: Rectangle)",
     ]);
   });
 });
