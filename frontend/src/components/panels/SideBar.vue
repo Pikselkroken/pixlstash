@@ -141,7 +141,7 @@ import { errorDetail } from "../../utils/apiError";
 import {
   assignmentMessage,
   faceAssignmentOutcome,
-  idsWithAFace,
+  idsThatJoined,
   noFaceNote,
 } from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
@@ -4501,7 +4501,7 @@ async function onCharacterDrop(characterId, event) {
     await fetchCharacterThumbnail(characterId);
     emit("images-assigned-to-character", {
       characterId,
-      imageIds: idsWithAFace(imageIds, outcome),
+      imageIds: idsThatJoined(imageIds, outcome),
     });
   } catch (e) {
     const detail = errorDetail(e) || e?.message || String(e);

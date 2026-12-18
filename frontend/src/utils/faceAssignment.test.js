@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assignmentMessage,
   faceAssignmentOutcome,
-  idsWithAFace,
+  idsThatJoined,
 } from "./faceAssignment.js";
 
 describe("faceAssignment", () => {
@@ -11,11 +11,26 @@ describe("faceAssignment", () => {
       assigned_picture_ids: [1],
       pending_picture_ids: [2],
       no_face_picture_ids: [3],
+      left_out_picture_ids: [3],
     });
     expect(outcome).toMatchObject({ joined: 2, noFace: 1, total: 3 });
-    expect(idsWithAFace(["1", "2", "3"], outcome)).toEqual(["1", "2"]);
+    expect(idsThatJoined(["1", "2", "3"], outcome)).toEqual(["1", "2"]);
     expect(assignmentMessage(outcome, "Wren")).toBe(
       "Assigned 2 of 3 to Wren; 1 has no face",
+    );
+  });
+
+  // A stack leaves Unassigned once any member joins (stack-atomic), so a
+  // collapsed stack whose cover has no face still loses its tile.
+  it("keeps a faceless cover whose stack partner joined", () => {
+    const outcome = faceAssignmentOutcome({
+      assigned_picture_ids: [11],
+      no_face_picture_ids: [10],
+      left_out_picture_ids: [],
+    });
+    expect(idsThatJoined(["10"], outcome)).toEqual(["10"]);
+    expect(assignmentMessage(outcome, "Wren")).toBe(
+      "Assigned 1 of 2 to Wren; 1 has no face",
     );
   });
 

@@ -319,6 +319,8 @@ function assignAnswer({ assigned = [], pending = [], noFace = [] } = {}) {
     assigned_picture_ids: assigned,
     pending_picture_ids: pending,
     no_face_picture_ids: noFace,
+    // The pictures here are not stacked, so every one with no face is left out.
+    left_out_picture_ids: noFace,
   };
 }
 

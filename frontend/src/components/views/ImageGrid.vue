@@ -1507,7 +1507,7 @@ import {
 import { listProjects } from "../../api/projects";
 import {
   faceAssignmentOutcome,
-  idsWithAFace,
+  idsThatJoined,
   noFaceNote,
 } from "../../utils/faceAssignment.js";
 import {
@@ -4125,7 +4125,7 @@ async function handleCreatePersonSaved(savedCharacter) {
     // A picture with no face was not assigned, so the Unassigned view keeps
     // its tile. The new person still needs the sidebar refresh.
     const assignedPictureIds = outcome
-      ? idsWithAFace(pending.pictureIds, outcome)
+      ? idsThatJoined(pending.pictureIds, outcome)
       : pending.pictureIds;
     if (assignedPictureIds.length) {
       // Standard post-assign bookkeeping: prunes the Unassigned view when

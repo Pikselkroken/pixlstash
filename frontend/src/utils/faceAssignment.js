@@ -7,15 +7,18 @@
  * for face detection and joins once it runs, or was scanned and has no face,
  * so nothing was assigned. A waiting picture counts as joined: it is not a
  * failure. Only the pictures with no face are left out, so the app never says
- * a picture was assigned when nothing was.
+ * a picture was assigned when nothing was. A stack counts as assigned once any
+ * member joins, so a faceless picture whose stack partner joined still leaves
+ * the Unassigned view: the answer lists the rest as `left_out_picture_ids`.
  */
 
 /**
  * The counts in one answer.
  *
  * @param {Object} response - the route's answer.
- * @returns {{joined: number, noFace: number, total: number, noFaceIds: Set<string>}}
+ * @returns {{joined: number, noFace: number, total: number, leftOutIds: Set<string>}}
  *   `joined` includes the pictures still waiting for face detection.
+ *   `leftOutIds` are the pictures with no face whose stack had no member join.
  */
 export function faceAssignmentOutcome(response) {
   const assigned = response?.assigned_picture_ids ?? [];
@@ -26,13 +29,16 @@ export function faceAssignmentOutcome(response) {
     joined,
     noFace: noFace.length,
     total: joined + noFace.length,
-    noFaceIds: new Set(noFace.map(String)),
+    leftOutIds: new Set((response?.left_out_picture_ids ?? []).map(String)),
   };
 }
 
-/** `ids` without the pictures the answer found no face in. */
-export function idsWithAFace(ids, outcome) {
-  return ids.filter((id) => !outcome.noFaceIds.has(String(id)));
+/**
+ * `ids` without the pictures the assignment left out: no face, and no member
+ * of their stack joined either.
+ */
+export function idsThatJoined(ids, outcome) {
+  return ids.filter((id) => !outcome.leftOutIds.has(String(id)));
 }
 
 /**

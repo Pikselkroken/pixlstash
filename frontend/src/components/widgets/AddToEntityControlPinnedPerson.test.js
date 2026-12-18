@@ -191,6 +191,7 @@ describe("assigning pictures to a person", () => {
       face_ids: [5],
       assigned_picture_ids: [10],
       no_face_picture_ids: [11],
+      left_out_picture_ids: [11],
     });
     expect(wrapper.find(".ate-status").text()).toBe(
       "Assigned 1 of 2 to Wren; 1 has no face",

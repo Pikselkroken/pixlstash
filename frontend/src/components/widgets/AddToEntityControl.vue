@@ -295,7 +295,7 @@ import { API_BASE_URL } from "../../utils/apiClient";
 import {
   assignmentMessage,
   faceAssignmentOutcome,
-  idsWithAFace,
+  idsThatJoined,
 } from "../../utils/faceAssignment.js";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
@@ -1483,7 +1483,7 @@ async function toggleCharacter(item) {
       if (outcome.joined) {
         emit("added", {
           characterId: item.id,
-          pictureIds: idsWithAFace(ids, outcome),
+          pictureIds: idsThatJoined(ids, outcome),
         });
       }
       // Only pictures that actually have faces - a faceless picture cannot be

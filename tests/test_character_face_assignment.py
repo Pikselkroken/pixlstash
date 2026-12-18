@@ -560,6 +560,7 @@ def test_assignment_reports_which_pictures_joined_waited_or_had_no_face():
             assert body["assigned_picture_ids"] == [face_pid]
             assert body["pending_picture_ids"] == [pending_pid]
             assert body["no_face_picture_ids"] == [no_face_pid]
+            assert body["left_out_picture_ids"] == [no_face_pid]
 
             def pending_of(session, pic_id):
                 return session.get(Picture, pic_id).pending_character_id
@@ -578,6 +579,16 @@ def test_assignment_reports_which_pictures_joined_waited_or_had_no_face():
             assert again["already_assigned_ids"] == [face_fid]
             assert again["assigned_picture_ids"] == [face_pid]
             assert again["no_face_picture_ids"] == []
+
+            # A stack leaves Unassigned once any member joins, so a faceless
+            # cover whose partner joined is no face, but not left out.
+            _stack(client, [no_face_pid, face_pid])
+            stacked = _assign_pictures(
+                client, _create_character(client, "Stacked"), [no_face_pid]
+            )
+            assert stacked["assigned_picture_ids"] == [face_pid]
+            assert stacked["no_face_picture_ids"] == [no_face_pid]
+            assert stacked["left_out_picture_ids"] == []
 
 
 def test_removing_faces_passes_over_a_face_that_is_not_there():
