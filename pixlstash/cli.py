@@ -39,6 +39,7 @@ from pixlstash.hub.registry import (
 from pixlstash.hub.schema import HubSchemaTooNewError
 from pixlstash import plugin_create, plugin_install
 from pixlstash.plugin_install import PluginError
+from pixlstash.utils.std_streams import force_utf8_streams
 
 # Exit codes. 0 success, 1 a refusal the user can act on (not a vault, already
 # registered, library is active), 2 argparse usage error, 3 the hub itself
@@ -806,6 +807,7 @@ def _add_plugin_parsers(groups: argparse._SubParsersAction) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the CLI and return a process exit code."""
+    force_utf8_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
 
