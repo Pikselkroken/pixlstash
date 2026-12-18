@@ -377,9 +377,9 @@ onBeforeUnmount(() => clearTimeout(flashTimer));
   flex: 1;
 }
 
-/* The widest map, 232px, with the padding and the border. */
+/* Set in Lightbox.css, where the undo receipt clears the same width. */
 .zoom-map--wide {
-  width: 242px;
+  width: var(--zoom-map-w);
 }
 
 .zoom-map-faces {

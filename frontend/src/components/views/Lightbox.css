@@ -434,6 +434,8 @@
 /* The stage: a shade darker than the filmstrip and the rail, so the picture
    is the brightest thing in the column. */
 .lightbox-main {
+  /* The zoom map at its widest: its 232px map, the padding and the border. */
+  --zoom-map-w: 242px;
   flex: 1;
   display: grid;
   grid-template-columns: 1fr;
@@ -1180,10 +1182,10 @@
   );
 }
 
-/* The undo receipt clears the map's foot: 242px is the panel at its widest, so
-   beside a narrower one it stands a little right of centre. */
+/* The undo receipt clears the map's foot at its widest, so beside a narrower
+   one it stands a little right of centre. */
 .lightbox-canvas--map-beside ~ .lightbox-receipt-slot {
-  left: 242px;
+  left: var(--zoom-map-w);
 }
 
 .compare-exit > button {
