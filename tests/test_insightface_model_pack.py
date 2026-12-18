@@ -29,6 +29,7 @@ from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 import pixlstash.utils.insightface_model_utils as model_utils
 from pixlstash.vault import Vault
 
@@ -630,7 +631,10 @@ def test_model_pack_set_on_written_faces_including_sentinel(tmp_path, monkeypatc
     assert all(f.model_pack == "auraface" for f in faces)
     # The no-face picture got a sentinel row (face_index == -1).
     assert any(f.face_index == -1 for f in by_pic.get(pic_none_id, []))
-    _ = pic_face_id  # used implicitly above
+    # The detected face keeps the face detailer's box: widened 1.25x about its
+    # centre, without the round-up, so Detail face need not detect again.
+    (found,) = by_pic[pic_face_id]
+    assert found.detail_bbox == [7.5, 7.5, 32.5, 32.5]
 
 
 # --------------------------------------------------------------------------- #
@@ -718,6 +722,7 @@ def test_refresh_updates_in_place_preserving_character(tmp_path):
         frame_index=0,
         face_index=0,
         bbox=[10, 10, 30, 30],
+        detail_bbox=[12.5, 12.5, 27.5, 27.5],
         features=np.ones(512, dtype="float32").tobytes(),
         model_pack="auraface",
     )
@@ -737,6 +742,7 @@ def test_refresh_updates_in_place_preserving_character(tmp_path):
     assert refreshed.model_pack == "auraface"
     assert refreshed.character_id == char_id
     assert refreshed.features == np.ones(512, dtype="float32").tobytes()
+    assert refreshed.detail_bbox == [12.5, 12.5, 27.5, 27.5]
 
 
 def test_refresh_handles_new_detection_and_removal(tmp_path):
@@ -1109,7 +1115,9 @@ def test_a_refresh_that_runs_out_of_file_handles_does_not_hold_the_picture(
         )
         monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
         monkeypatch.setattr(
-            "pixlstash.tasks.face_model_refresh_task.open", _no_handles, raising=False
+            "pixlstash.utils.image_processing.image_utils.open",
+            _no_handles,
+            raising=False,
         )
         task._run_task()
 
@@ -1365,6 +1373,7 @@ class _AsyncFakeDB:
         self.image_root = image_root
         self._commit_delay_s = commit_delay_s
         self._executor = ThreadPoolExecutor(max_workers=2)
+        self.unprocessable_images = UnprocessableImageRegistry()
 
     def submit_task(self, fn, *args, priority=None, **kwargs):
         def _work():

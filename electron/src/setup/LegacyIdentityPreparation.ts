@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { SAFE_PATH } from '../backend/pythonFlags';
 
 const execFileP = promisify(execFile);
 
@@ -24,6 +25,7 @@ export async function prepareLegacyIdentity(
   run: ExecRunner = execFileP,
 ): Promise<string> {
   const args = [
+    SAFE_PATH,
     '-m',
     'pixlstash.cli',
     '--hub',
