@@ -20,10 +20,11 @@ import threading
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter, grey_dilation
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -81,7 +82,7 @@ def head_picture(path: Path, side: int = HEAD_SIDE) -> Image.Image:
     Raises:
         ValueError: no face in the picture.
     """
-    im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    im = exif_transposed(Image.open(path)).convert("RGB")
     f = biggest_face(im)
     if f is None:
         raise ValueError(f"No face found in the reference picture {path}.")

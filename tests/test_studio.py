@@ -1,6 +1,7 @@
 """The Studio (#2819): scene shots, the scene routes, takes and items."""
 
 import gc
+import io
 import json
 import math
 import os
@@ -1825,6 +1826,31 @@ def test_a_location_picture_is_turned_into_pictures_in_no_set(env, monkeypatch):
         json={"picture_id": picture_id, "sides": ["up"]},
     )
     assert wrong.status_code == 422
+
+
+def test_a_location_picture_whose_exif_does_not_parse_is_turned(env, monkeypatch):
+    """The library imports such a picture as stored. Wrong if the turn fails."""
+    buffer = io.BytesIO()
+    Image.fromarray(_ramp(320, 180)).save(
+        buffer, "PNG", exif=b"XX*\x00\x08\x00\x00\x00"
+    )
+    status = upload_pictures_and_wait(
+        env.client, [("file", ("damaged-exif.png", buffer.getvalue(), "image/png"))]
+    )
+    picture_id = status["results"][0]["picture_id"]
+    monkeypatch.setattr(
+        location_angles,
+        "_room_camera",
+        lambda frame: (0.7 * frame.width, frame.height / 2),
+    )
+
+    made = env.client.post(
+        f"{API_PREFIX}/item-sheets/turns",
+        json={"picture_id": picture_id, "sides": ["left"]},
+    )
+
+    assert made.status_code == 200, made.text
+    assert len(made.json()["picture_ids"]) == 1
 
 
 def test_only_an_item_that_exists_is_starred(env):
