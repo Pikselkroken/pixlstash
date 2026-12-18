@@ -42,8 +42,15 @@ from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
+from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
+from .tasks.missing_face_model_refresh_finder import MissingFaceModelRefreshFinder
+from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from .tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from .tasks.ocr_task import OcrTask
+from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
@@ -80,6 +87,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
+from pixlstash.services import mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -2868,6 +2876,15 @@ class Vault:
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.FACE_MODEL_REFRESH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingFaceModelRefreshFinder.stale_pack_filter(
+                        self._insightface_model_pack
+                    ),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.DRAWN_FACES:
                 # A whole-library backfill; `planner_managed` would read finished.
                 missing = int(
@@ -2917,6 +2934,13 @@ class Vault:
                     or 0
                 )
                 label = "likeness_pairs"
+            elif worker_type == TaskType.SOURCE_FACE_LIKENESS:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingSourceFaceLikenessCharacterFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.WATCH_FOLDERS:
                 label = "watch_folder_import"
                 active_wf_tasks = (
@@ -3021,6 +3045,13 @@ class Vault:
                     or 0
                 )
                 label = "text_score"
+            elif worker_type == TaskType.PROMPT_MATCH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingPromptMatchFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
@@ -3078,6 +3109,11 @@ class Vault:
                     total = 0
                     missing = 0
                     worker_active_override = False
+            elif worker_type == TaskType.STACK_COHESION:
+                total, missing = self.db.run_immediate_read_task(
+                    self._count_stack_cohesion
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.CHECKPOINT_HASH:
                 # The one worker here whose denominator is the model shelf and
                 # not the picture library. Left in the `planner_managed` default
@@ -3115,6 +3151,13 @@ class Vault:
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.PIXEL_SHA:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    PixelShaTask.missing_pixel_sha_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.COLOUR_SHARES:
                 # The colour backfill (#2151) walks the whole library once; in
                 # `planner_managed` it would read finished all the way through.
@@ -3133,6 +3176,13 @@ class Vault:
                     or 0
                 )
                 label = "smart_scored"
+            elif worker_type == TaskType.LAYOUT_MOVE:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    LayoutMoveTask.due_filter(time.time()),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
@@ -3170,6 +3220,26 @@ class Vault:
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
+
+    @staticmethod
+    def _count_stack_cohesion(session: Session) -> tuple[int, int]:
+        """Live stacks, and those the cohesion finder still owes a cached row;
+        its unit is a stack, not a picture."""
+        total = len(mixed_stack_service.live_stack_ids_in_session(session))
+        missing = len(
+            mixed_stack_service.stale_cohesion_stack_ids_in_session(session, total)
+        )
+        return total, missing
+
+    @staticmethod
+    def _count_pictures_where(
+        session: Session, suppressed_ids: set[int], conditions: tuple
+    ) -> int:
+        """Pictures matching a finder's own WHERE terms, leaving out the held
+        ones as the finder does, so its row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(*conditions)
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(stmt).one()
 
     @staticmethod
     def _count_total_snapshots(session: Session) -> int:
