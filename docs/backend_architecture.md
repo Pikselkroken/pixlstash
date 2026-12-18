@@ -11700,7 +11700,8 @@ a node of the group that feeds a sampler outside it is not one: with no sampler
 before it, it prepares an input (img2img's `ImageScale`) and is left alone;
 with one, it is a hires fix in pixel space (upscale, re-encode, second
 sampler), whose re-encode and sampler `node_groups` does not claim, and the
-stage is refused rather than half taken out. Then:
+stage is refused rather than half taken out. A sampler no output reads does
+not count: ComfyUI never runs it. Then:
 
 - **Prune**: a node some output read before and none reads now is deleted, or
   `judge` would report an orphaned upscaler or detector model as missing and

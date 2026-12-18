@@ -2737,10 +2737,13 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         return seen
 
     def samplers(nodes: set[str]) -> set[str]:
+        # ComfyUI runs only what an output reads, so a dead sampler is no pass.
         return {
             n
             for n in nodes
-            if n not in in_stage and _samples(graph[n].get("class_type"))
+            if n not in in_stage
+            and (live_before is None or n in live_before)
+            and _samples(graph[n].get("class_type"))
         }
 
     # A stage runs after the picture is made. A node of the group that feeds a

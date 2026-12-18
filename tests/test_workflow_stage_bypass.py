@@ -437,6 +437,52 @@ def test_a_seedvr2_upscale_of_the_input_refuses_naming_the_upscaler():
         bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
 
 
+def _dead_second_pass(graph: dict, image: list) -> dict:
+    """A re-encode of *image* and a sampler whose result no output reads."""
+    graph["22"] = {
+        "class_type": "VAEEncode",
+        "inputs": {"pixels": image, "vae": ["4", 2]},
+    }
+    graph["23"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "model": ["4", 0],
+            "positive": ["6", 0],
+            "negative": ["7", 0],
+            "latent_image": ["22", 0],
+        },
+    }
+    return graph
+
+
+def test_a_sampler_no_output_reads_does_not_refuse_the_upscale():
+    """ComfyUI runs only what an output reads, so a dead branch is no second pass."""
+    graph = _base()
+    graph["20"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "x"}}
+    graph["21"] = {
+        "class_type": "ImageUpscaleWithModel",
+        "inputs": {"upscale_model": ["20", 0], "image": ["8", 0]},
+    }
+    graph["9"]["inputs"]["images"] = ["21", 0]
+    _dead_second_pass(graph, ["21", 0])
+
+    changes = bypass_stage(graph, UPSCALE, OBJECT_INFO)
+
+    assert _actions(changes) == {"21": "bypassed", "20": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["8", 0]
+
+
+def test_a_sampler_no_output_reads_does_not_refuse_seedvr2():
+    graph = _seedvr2_pack(_base(), ["8", 0])
+    graph["9"]["inputs"]["images"] = ["42", 0]
+    _dead_second_pass(graph, ["42", 0])
+
+    changes = bypass_stage(graph, UPSCALE, SEEDVR2_PACK_INFO)
+
+    assert _actions(changes) == {"42": "bypassed", "40": "pruned", "41": "pruned"}
+    assert graph["9"]["inputs"]["images"] == ["8", 0]
+
+
 def test_a_graph_that_loops_is_refused_not_crashed():
     graph = _base()
     graph["21"] = {
