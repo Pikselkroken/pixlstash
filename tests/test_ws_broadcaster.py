@@ -32,6 +32,17 @@ def test_source_from_defaults_to_external_and_reads_data():
     assert WsBroadcasterMixin._source_from({"source": "user"}) == "ui"
     # Unknown values fall back to the external default.
     assert WsBroadcasterMixin._source_from({"source": "bogus"}) == "external"
+    # Only the app's frontend sends X-Client-Id, so an event that carries one
+    # and names no source is an owner action through the app.
+    assert WsBroadcasterMixin._source_from({"origin_client_id": "tab-1"}) == "ui"
+    assert WsBroadcasterMixin._source_from({"origin_client_id": ""}) == "external"
+    # An explicit source still wins.
+    assert (
+        WsBroadcasterMixin._source_from(
+            {"source": "external", "origin_client_id": "tab-1"}
+        )
+        == "external"
+    )
 
 
 def test_origin_from_defaults_to_none_and_reads_data():
