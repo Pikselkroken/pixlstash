@@ -190,3 +190,51 @@ describe("grid under the review board", () => {
     expect(wrapper.vm.reviewOverlayOpen).toBe(true);
   });
 });
+
+// A Shift range runs from one anchor, the picture last clicked or moved to,
+// whether a click or a key set it and whether a click or a key extends it.
+// These drive the real grid's click handler and its keyboard handler together,
+// so the keyboard gets useMultiSelect's ref exactly as ImageGrid passes it.
+describe("grid selection anchor, mouse and keyboard together", () => {
+  const PICTURES = Array.from({ length: 12 }, (_, i) => ({ id: 101 + i }));
+  const key = (init) => ({ preventDefault: vi.fn(), target: null, ...init });
+
+  function gridWithPictures() {
+    const wrapper = mountGrid();
+    wrapper.vm.allGridImages = PICTURES.map((img, idx) => ({ ...img, idx }));
+    return wrapper;
+  }
+
+  it("a click, then Shift+Right twice, selects that picture and the next two", () => {
+    const wrapper = gridWithPictures();
+    const pictures = wrapper.vm.allGridImages;
+    wrapper.vm.handleImageCardClick(pictures[1], 1, click());
+    wrapper.vm.handleKeyDown(key({ key: "ArrowRight", shiftKey: true }));
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 103]);
+    wrapper.vm.handleKeyDown(key({ key: "ArrowRight", shiftKey: true }));
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 103, 104]);
+  });
+
+  it("an arrow key moves the anchor, so a later Shift+click ranges from there", () => {
+    const wrapper = gridWithPictures();
+    const pictures = wrapper.vm.allGridImages;
+    wrapper.vm.handleImageCardClick(pictures[0], 0, click());
+    wrapper.vm.handleKeyDown(key({ key: "ArrowRight" }));
+    wrapper.vm.handleKeyDown(key({ key: "ArrowRight", shiftKey: true }));
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 103]);
+    wrapper.vm.handleImageCardClick(pictures[4], 4, click({ shiftKey: true }));
+    expect(wrapper.vm.selectedImageIds).toEqual([102, 103, 104, 105]);
+  });
+
+  it("Shift+PageDown after a click selects from the clicked picture", () => {
+    const wrapper = gridWithPictures();
+    const pictures = wrapper.vm.allGridImages;
+    wrapper.vm.handleImageCardClick(pictures[1], 1, click());
+    wrapper.vm.handleKeyDown(key({ key: "PageDown", shiftKey: true }));
+    const landed = wrapper.vm.cursorIdx;
+    expect(landed).toBeGreaterThan(1);
+    expect(wrapper.vm.selectedImageIds).toEqual(
+      PICTURES.slice(1, landed + 1).map((img) => img.id),
+    );
+  });
+});
