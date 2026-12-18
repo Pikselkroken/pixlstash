@@ -489,14 +489,14 @@ describe("loading the neighbours ahead (#3879)", () => {
     const width = window.innerWidth;
     window.innerWidth = 600;
     try {
-      let wrapper = await openOn(10, WITH_STACK);
+      const wrapper = await openOn(10, WITH_STACK);
       await stageLoads(wrapper);
       expect(await drain()).toEqual([20, 11, 3, 17, 12, 16]);
       wrapper.unmount();
 
       probes = [];
       const large = rows(1, 40, { width: 5000, height: 5000 });
-      wrapper = await openWithStrip(20, large, 17, 21);
+      await openWithStrip(20, large, 17, 21);
       // 100 megapixels: four of 25.
       expect(await drain()).toEqual([21, 19, 22, 18]);
     } finally {
