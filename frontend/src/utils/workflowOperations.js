@@ -171,7 +171,7 @@ export const OPERATIONS = [
     id: "face_detailer",
     label: "Face detailer",
     icon: "mdi-face-recognition",
-    where: "Detail face, in the Edit tab,",
+    where: "Detail faces, in the Edit tab,",
     guide: "face-detailer",
     whyNot: (card) =>
       DETAILER_TYPES.has(card?.type) ? "" : wrongType(card, "a face detailer"),

@@ -1631,7 +1631,7 @@ export const CONCEPTS = [
         id: "face-detailer",
         name: "Face detailer",
         sentence: "A face detailer workflow redraws one face at full size and puts it back into the picture.",
-        entry: "lightbox › Edit › Quick changes › Detail face",
+        entry: "lightbox › Edit › Quick changes › Detail faces",
         needs: [],
         unstable: false,
         steps: [

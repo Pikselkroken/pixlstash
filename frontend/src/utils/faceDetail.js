@@ -86,7 +86,7 @@ export function faceBlockedReason(face, name, loraState, models) {
   }
   if (loraState === undefined) return "Looking for this person's LoRA…";
   if (loraState === "unread") {
-    return `Could not read ${name || "this person"}'s LoRAs. Try Detail face again.`;
+    return `Could not read ${name || "this person"}'s LoRAs. Try Detail faces again.`;
   }
   if (loraState === null) return `${name || "This person"} has no LoRA.`;
   if (loraState === false) {
