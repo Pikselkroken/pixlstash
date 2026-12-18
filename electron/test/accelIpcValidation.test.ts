@@ -68,11 +68,11 @@ describe('accel:install leaves a server running when the install fails', () => {
     );
   });
 
-  it('shows the error itself once the restart has reloaded the window', () => {
+  it('shows the error itself whether or not the restart succeeds', () => {
     assert.match(
       body,
-      /await startWithOverlayFallback\(await activeOverlayAccel\(\)\);\s*(?:\/\/.*\s*)*dialog\.showErrorBox\(/,
-      'the restart replaces the Settings page awaiting the install, so it cannot show the error',
+      /await startWithOverlayFallback\(await activeOverlayAccel\(\)\);\s*\} catch \(\w+\) \{[\s\S]*?\);\s*\}\s*(?:\/\/.*\s*)*dialog\.showErrorBox\(/,
+      'the restart replaces the Settings page awaiting the install, even when it then fails, so that page cannot show the error',
     );
   });
 });

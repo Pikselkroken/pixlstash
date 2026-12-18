@@ -2377,15 +2377,15 @@ function registerIpc(): void {
       if (stopped) {
         try {
           await startWithOverlayFallback(await activeOverlayAccel());
-          // The start reloaded the window, so the Settings page awaiting this
-          // call is gone and cannot show the error.
-          dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
         } catch (relaunchError) {
           // The install's error is the one to report.
           console.error(
             `[overlay] backend did not start again after the failed ${accel} install: ${(relaunchError as Error).message}`,
           );
         }
+        // The start reloads the window, and can fail after it has, so the
+        // Settings page awaiting this call may be gone and cannot show the error.
+        dialog.showErrorBox('GPU acceleration install failed', (installError as Error).message);
       }
       throw installError;
     }
