@@ -131,6 +131,11 @@ jobs:
           npm ci
           npm test
 
+      # `--quiet` reports errors only, so the warning-level rules stay advisory.
+      - name: Lint Frontend
+        working-directory: frontend
+        run: npm run lint -- --quiet
+
       # `npm run lint` is `tsc --noEmit`. `npm test` compiles with
       # tsconfig.test.json, which only covers src/ + test/; the lint pass is
       # what type-checks the main-process build as electron-builder will.
