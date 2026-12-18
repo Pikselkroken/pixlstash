@@ -665,10 +665,10 @@ def test_a_text_encoder_of_another_type_keeps_the_fill_graph(clip_type):
 @pytest.mark.parametrize(
     "graph",
     [
-        lambda: _already_inpaint(),
+        _already_inpaint,
         lambda: fill_outpaint_graph("a pier"),
-        lambda: _video(),
-        lambda: _upscale(),
+        _video,
+        _upscale,
     ],
     ids=["inpaint", "outpaint", "video", "upscale"],
 )
