@@ -1156,6 +1156,40 @@ describe("the library's tag list", () => {
     expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
   });
 
+  it("forgets the arrowed recent tag once it is added", async () => {
+    window.localStorage.clear();
+    const libraries = useLibrariesStore();
+    libraries.libraries = [{ uuid: "lib-a", name: "A", is_active: true }];
+    vi.mocked(listTags).mockResolvedValue([
+      { tag: "alpha", count: 2 },
+      { tag: "bravo", count: 2 },
+    ]);
+    const wrapper = await mountTags([1]);
+    const input = wrapper.find(".rail-tags__input");
+    input.element.focus();
+    for (const tag of ["alpha", "bravo"]) {
+      await input.setValue(tag);
+      await input.trigger("keydown", { key: "Enter" });
+      await flush();
+    }
+    input.element.blur();
+    await flush();
+    input.element.focus();
+    await flush();
+    bulkAddTag.mockClear();
+
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+
+    // A second Enter on the empty field adds nothing: the arrowed row is gone.
+    await input.trigger("keydown", { key: "Enter" });
+    await flush();
+    expect(bulkAddTag).toHaveBeenCalledTimes(1);
+    expect(input.attributes("aria-activedescendant")).toBeUndefined();
+  });
+
   it("marks the new session's anomalies only", async () => {
     bulkFetchTags.mockImplementation(async (ids) =>
       ids.map((id) => ({ id, tags: [{ id: id * 10, tag: "watermark" }] })),

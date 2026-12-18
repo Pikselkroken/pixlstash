@@ -1583,6 +1583,9 @@ async function commit() {
   // Empty at once, so the next tag can be typed while this one is written;
   // a failed add gives its text back unless something new was typed.
   draft.value = "";
+  // Reset here: an arrowed recent tag takes the draft from empty back to
+  // empty in one tick, which the draft watcher never sees.
+  suggestionIndex.value = -1;
   dismissedFor.value = null;
   retagNote.value = "";
   keepInSight(tags);
