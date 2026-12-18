@@ -1,5 +1,5 @@
 // A clip the browser refuses gets a playable copy, and a clip with sound its
-// waveform under the frames (#2807).
+// waveform under the frames (#2807). Space on the clip is the clip's own key.
 
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 
@@ -314,5 +314,34 @@ describe("the waveform under the frames", () => {
   it("does not ask on a picture", async () => {
     await openOn(7);
     expect(fetchWaveform).not.toHaveBeenCalled();
+  });
+});
+
+describe("Space on the clip", () => {
+  const hidden = (w) => w.find(".lightbox-shell").classes().includes("chrome-hidden");
+  const space = (target) => {
+    const event = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it("is the clip's own play and pause, and leaves the chrome as it is", async () => {
+    const w = await openOn(9, { attachTo: document.body });
+    const video = w.find("video").element;
+
+    // The chrome stays shown, and the press is left to the clip.
+    expect(space(video).defaultPrevented).toBe(false);
+    await settle();
+    expect(hidden(w)).toBe(false);
+
+    // Off the clip, Space still hides the chrome.
+    space(window);
+    await settle();
+    expect(hidden(w)).toBe(true);
+
+    // With the chrome hidden, Space on the clip does not bring it back.
+    expect(space(video).defaultPrevented).toBe(false);
+    await settle();
+    expect(hidden(w)).toBe(true);
   });
 });
