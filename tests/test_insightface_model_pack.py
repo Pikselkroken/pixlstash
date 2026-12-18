@@ -600,6 +600,29 @@ def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatc
             errors.append(exc)
 
     other_worker = threading.Thread(target=_ask_for_the_pack)
+    # Set when the other worker reaches the lock, or, with no lock, once it
+    # has looked for the pack. Either way the first download then goes on.
+    reached = threading.Event()
+    real_lock = model_utils._provision_lock
+    real_is_present = model_utils._pack_is_present
+
+    class _Lock:
+        def __enter__(self):
+            if threading.current_thread() is other_worker:
+                reached.set()
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc_info):
+            return real_lock.__exit__(*exc_info)
+
+    def _is_present(model_pack):
+        present = real_is_present(model_pack)
+        if threading.current_thread() is other_worker:
+            reached.set()
+        return present
+
+    monkeypatch.setattr(model_utils, "_provision_lock", _Lock())
+    monkeypatch.setattr(model_utils, "_pack_is_present", _is_present)
     downloads = []
 
     def _download(*_args, **_kwargs):
@@ -607,7 +630,7 @@ def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatc
         if len(downloads) == 1:
             # The other worker asks while this download is still running.
             other_worker.start()
-            other_worker.join(timeout=0.5)
+            assert reached.wait(timeout=10)
         return str(snapshot_dir)
 
     hub = types.SimpleNamespace(snapshot_download=_download)
