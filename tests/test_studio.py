@@ -228,6 +228,40 @@ def test_a_three_quarter_turn_in_a_full_body_shot_is_the_three_quarter_angle():
     assert shot["references"] == [10, 100, 42, 52, 62]
 
 
+def test_a_sleeve_an_amount_or_a_longer_number_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+        36: Item("Book", "a paperback", [131, 132, 133, 134]),
+    }
+    mira = {**cast[0], "pose": "in three-quarter sleeves"}
+    juno = {**cast[1], "pose": "in a 3/4 sleeve top"}
+    theo = {**cast[2], "pose": "wearing number 13/4"}
+    states = ["three quarters eaten", "three-quarters filled"]
+    states += ["three quarters drunk", "three quarters of the way full"]
+    states += ["open at page 3/45"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=10,
+    )
+    # Every outfit's and prop's Front angle.
+    assert shot["references"] == [10, 100, 41, 51, 61, 81, 91, 111, 121, 131]
+
+
 def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
     people, outfits, cast = _three_people()
     basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
