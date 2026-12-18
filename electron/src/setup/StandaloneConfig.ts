@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
+import { SAFE_PATH } from '../backend/pythonFlags';
 
 const execFileP = promisify(execFile);
 
@@ -34,7 +35,7 @@ export async function standaloneConfigPath(
   run: ExecRunner = execFileP,
 ): Promise<string | null> {
   try {
-    const { stdout } = await run(interpreter, ['-c', STANDALONE_CONFIG_SCRIPT], {
+    const { stdout } = await run(interpreter, [SAFE_PATH, '-c', STANDALONE_CONFIG_SCRIPT], {
       timeout: 8000,
     });
     const path = stdout.trim();

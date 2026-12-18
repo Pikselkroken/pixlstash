@@ -116,9 +116,8 @@ export function setDropRefusal(drag, targets) {
 }
 
 // Membership changes made from this window. The grid patches its cards'
-// `set_ids` from these, because the server's echo of this tab's own change is
-// suppressed (useGridRealtimeSync) and the tabs would otherwise wait for the
-// next fetch.
+// `set_ids` from these at once; the server's `set_ids` event re-reads them
+// when it arrives.
 const membershipListeners = new Set();
 
 /**
