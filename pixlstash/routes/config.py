@@ -35,7 +35,12 @@ from pixlstash.services import (
     scrapheap_service,
     workflow_ghost_service,
 )
-from pixlstash.services import display_preferences, run_log, vram_history
+from pixlstash.services import (
+    display_preferences,
+    run_log,
+    tag_shortcuts as tag_shortcut_service,
+    vram_history,
+)
 from pixlstash.services.comfyui_service import live_runs
 from pixlstash.services.model_downloads import live_downloads
 from pixlstash.resources.arbiter import arbiter
@@ -97,6 +102,10 @@ def create_router(server) -> APIRouter:
             payload["ai_toolkit_python"] = None
         payload["similarity_character"] = (
             library_settings_service.get_similarity_character(server.vault.db)
+        )
+        # The tags of the lightbox's Q and R keys.
+        payload["tag_shortcuts"] = tag_shortcut_service.read(
+            server.hub, getattr(user, "id", None)
         )
         # A table of its own in the hub (no new columns on ``user``).
         payload["auto_exclusive_after_oom"] = vram_history.auto_exclusive_after_oom(
@@ -337,6 +346,13 @@ def create_router(server) -> APIRouter:
         tagger_settings: Optional[dict] = None
         font_size: Optional[str] = Field(
             default=None, description="`small`, `medium` or `large`."
+        )
+        tag_shortcuts: Optional[list[str]] = Field(
+            default=None,
+            description=(
+                "The tags the lightbox's Q and R keys switch: two strings, Q's "
+                "then R's, blank for a key with no tag."
+            ),
         )
 
     class PenalisedTagsResponse(BaseModel):
@@ -669,6 +685,17 @@ def create_router(server) -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="auto_exclusive_after_oom must be true or false"
             )
+        tag_shortcuts = None
+        if tag_shortcut_service.CONFIG_KEY in patch_data:
+            # Its own hub table too: checked before any write, stored after the
+            # user row, so a refused PATCH saves nothing.
+            require_hub(server, "No hub is attached to keep the Q and R tags in.")
+            try:
+                tag_shortcuts = tag_shortcut_service.validate(
+                    patch_data.pop(tag_shortcut_service.CONFIG_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         font_size = None
         if display_preferences.CONFIG_KEY in patch_data:
             # Its own hub table, not the user row. Checked here, before any
@@ -847,6 +874,12 @@ def create_router(server) -> APIRouter:
             # After the commit, so the ping goes out with consent persisted
             # and the cohort classification above already on disk.
             server.send_telemetry_ping_after_opt_in()
+        tag_shortcuts_changed = tag_shortcuts is not None and tag_shortcuts != (
+            tag_shortcut_service.read(server.hub, user_id)
+        )
+        if tag_shortcuts_changed:
+            tag_shortcut_service.write(server.hub, user_id, tag_shortcuts)
+            updated = True
         # Written only when it differs, so an unchanged size is not an update.
         font_size_changed = font_size is not None and font_size != (
             display_preferences.read(server.hub, user_id)
