@@ -13075,7 +13075,10 @@ training run's import are refused with the reason. As the shelf's ai-toolkit
 folder it gets no new run: the training job fails, and the log says why. A
 folder PixlStash owns is not held to the rules (`refused_by_path_rules`): the
 managed store sits beside the server config, which an operator may keep under
-a refused prefix such as `/etc`. `GET /model-folders` gives a refused folder's
+a refused prefix such as `/etc`. Once a relocation has moved one to a place a
+request chose, the scan holds it to the rules again
+(`refused_after_relocation`); the rest of this paragraph still exempts it.
+`GET /model-folders` gives a refused folder's
 reason as its `refused` (null otherwise), and Settings shows it under the path
 of a pinned or listed folder.
 
