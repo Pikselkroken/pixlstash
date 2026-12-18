@@ -65,6 +65,31 @@ export async function setActiveLibrary(uuid) {
 }
 
 /**
+ * The release `downgradeActiveLibrary` takes the library down to, or "" when
+ * this version has none. Read from `GET /version`, which is outside `/api/v1`.
+ *
+ * @returns {Promise<string>}
+ */
+export async function fetchDowngradeTarget() {
+  const response = await fetch("/version");
+  if (!response.ok) return "";
+  const data = await response.json();
+  return typeof data?.downgrade_to === "string" ? data.downgrade_to : "";
+}
+
+/**
+ * Take the open library down to 2.0.4 (every build after it).
+ *
+ * The server closes the library and keeps it closed until it stops: opening it
+ * again here would upgrade it again. A 409 means nothing changed.
+ *
+ * @returns {Promise<Object>} `{ version, library, backup }`.
+ */
+export async function downgradeActiveLibrary() {
+  return unwrap(apiClient.post(`${ACTIVE_LIBRARY_URL}/downgrade`));
+}
+
+/**
  * Ask what a folder is before offering to add it.
  *
  * Answers one of five verdicts - `attached`, `overlaps`, `vault`, `pictures`,
@@ -150,6 +175,17 @@ export async function discardLibrary(uuid) {
  */
 export async function listLibraryFolders() {
   return unwrap(apiClient.get("/library/folders"));
+}
+
+/**
+ * The pictures filed in one Folders-tree folder and below it (#3831): the
+ * pictures its count counts. Owner only.
+ *
+ * @param {string} path - a `path` from `listLibraryFolders`.
+ * @returns {Promise<{picture_ids: number[]}>}
+ */
+export async function listLibraryFolderPictures(path) {
+  return unwrap(apiClient.get("/library/folders/pictures", { params: { path } }));
 }
 
 /**
