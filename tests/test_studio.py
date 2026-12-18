@@ -215,6 +215,19 @@ def test_a_fill_level_or_a_sleeve_length_is_not_the_three_quarter_angle():
     assert shot["references"] == [10, 100, 41, 51, 62, 81, 91, 111, 121]
 
 
+def test_a_three_quarter_turn_in_a_full_body_shot_is_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "three-quarter full-body pose"}
+    juno = {**cast[1], "pose": "3/4 full body view"}
+    theo = {**cast[2], "pose": "three quarter full-length portrait"}
+    scene = _scene(cast=[mira, juno, theo])
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props={}
+    )
+    # All three outfits' ¾ angles.
+    assert shot["references"] == [10, 100, 42, 52, 62]
+
+
 def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
     people, outfits, cast = _three_people()
     basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}

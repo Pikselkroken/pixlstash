@@ -354,9 +354,11 @@ def _angle(pose: str, view: int) -> int:
     # A space, a hyphen, or an en or em dash between two words.
     gap = r"[\s\-\u2013\u2014]"
     # ¾ is a turn, not a fill level or a length: "three quarters full",
-    # "three-quarter-length sleeves".
+    # "three-quarter-length sleeves". "Full body" and "full length" are
+    # framing: "three-quarter full-body pose" is a turn.
+    amount = rf"(?:full|empty)\b(?!{gap}*(?:body|length))|length"
     if re.search(
-        rf"(?:¾|3\s*/\s*4|three{gap}*quarters?\b)(?!{gap}*(?:full|empty|length))",
+        rf"(?:¾|3\s*/\s*4|three{gap}*quarters?\b)(?!{gap}*(?:{amount})\b)",
         words,
     ):
         return 1
