@@ -380,6 +380,7 @@ export const CONCEPTS = [
           { say: "Open the lightbox on one of two selected pictures, then use the strip along its bottom to move to the other." },
           { say: "Drag the strip to look along it without changing the picture." },
           { say: "Ctrl-click thumbs, or Shift-click to pick every thumb up to one, then right-click a picked thumb to delete, save, compare or stack them." },
+          { say: "Click the small stars under a thumb to rate that picture without opening it. The star button at the strip's left end hides or shows the ratings." },
         ],
       },
       {

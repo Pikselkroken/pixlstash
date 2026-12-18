@@ -238,6 +238,7 @@
 // below is a refusal sentence, and a second copy of them would drift.
 
 import { computed, h, onMounted, onUnmounted, ref, watch } from "vue";
+import { VIcon } from "vuetify/components";
 
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
@@ -260,6 +261,7 @@ import {
   MAX_BASE_MODEL_LOOKUP,
   trashName,
 } from "../../utils/modelShelf";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { withRef } from "../../utils/withRef.js";
 import { hideSetsVerb } from "../../utils/workflowSets";
@@ -1154,10 +1156,12 @@ const VerbItems = (props) => {
       },
       [
         title ? h(Tooltip, { text: title, activator: "parent" }) : null,
-        h("i", {
-          class: `v-icon mdi ${icon} ctx-icon`,
-          "aria-hidden": "true",
-        }),
+        icon.startsWith("svg:")
+          ? h(VIcon, { class: "ctx-icon", icon })
+          : h("i", {
+              class: `v-icon mdi ${icon} ctx-icon`,
+              "aria-hidden": "true",
+            }),
         h("span", { class: "ctx-label-text" }, label),
         kbd ? h("span", { class: "ctx-shortcut" }, kbd) : null,
       ],
@@ -1306,7 +1310,7 @@ const VerbItems = (props) => {
     // their reason on a selection that is not a run's member: this is where a
     // reader who has never opened a stack finds out that opening one is a
     // gesture, which a hidden item could never tell them.
-    item("mdi-arrow-collapse-up", "Make this the cover", {
+    item(COVER_OUTLINE, "Make this the cover", {
       verb: "make-cover",
       on: () => props.onVerb("make-cover"),
       disabled: !props.coverable,

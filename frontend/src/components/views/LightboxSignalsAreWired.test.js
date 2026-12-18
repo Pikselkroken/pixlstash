@@ -44,6 +44,7 @@ const OVERLAY_SIGNALS = [
   ["wsPixelsUpdate", "pixelsUpdate"],
   ["wsFacesUpdate", "facesUpdate"],
   ["wsStackUpdate", "stackUpdate"],
+  ["wsRatingUpdate", "ratingUpdate"],
   ["wsResync", "resync"],
 ];
 

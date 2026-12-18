@@ -19,6 +19,7 @@
     :pixelsUpdate="wsStore.wsPixelsUpdate"
     :facesUpdate="wsStore.wsFacesUpdate"
     :stackUpdate="wsStore.wsStackUpdate"
+    :ratingUpdate="wsStore.wsRatingUpdate"
     :resync="wsStore.wsResync"
     :showStacks="gridStore.showStacks"
     :folds-stacks="loadFoldsStacks || isScrapheapView"
@@ -32,7 +33,7 @@
     :pluginProgress="pluginProgress"
     :pluginProgressPercent="pluginProgressPercent"
     :comfyuiConfigured="filterStore.comfyuiConfigured"
-    :guestScore="lightboxGuestScore"
+    :guestScores="guestScoreMap"
     :editRequest="lightboxEditRequest"
     :compareRequest="lightboxCompareRequest"
     :view-label="activeCategoryLabel"
@@ -1072,7 +1073,7 @@
                     :text="`Make this the cover (${stackKeyHints.cover})`"
                     activator="parent"
                   />
-                  <v-icon>mdi-image-multiple</v-icon>
+                  <v-icon :icon="COVER_OUTLINE" />
                   <span class="stack-order-btn__label">Make cover</span>
                 </button>
                 <button
@@ -1376,6 +1377,7 @@ import {
   useBottomAnchor,
 } from "../../composables/useBottomAnchor";
 import { FLOATING_BOTTOM_GAP_PX } from "../../utils/floatingBottom";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 import { lightboxCloseTarget } from "../../utils/lightboxRoute";
 import { markEnd, markStart } from "../../utils/perfMarks";
 import { useScopedNotice } from "../../composables/useScopedNotice";
@@ -6898,16 +6900,6 @@ function runDisplay2GridAction(action, id) {
   emit("clear-search", "");
 }
 const lightboxInitialExpandedStackIds = ref([]);
-const lightboxGuestScore = computed(() => {
-  const id = lightboxImageId.value;
-  if (id == null) return 0;
-  // guestScoreMap holds optimistic updates; fall back to img.score which the
-  // backend now returns pre-overridden with the guest score for READ sessions.
-  const fromMap = guestScoreMap.value.get(Number(id));
-  if (fromMap != null) return fromMap;
-  const img = allGridImages.value?.find((i) => i.id === Number(id));
-  return img?.score ?? 0;
-});
 // Set to true when a tag edit in the lightbox was deferred (applyTagFilter on). Triggers a filtered grid refetch once the lightbox closes.
 const pendingTagFilterRefresh = ref(false);
 // Set to true when a grid-mutating operation (set removal, stack change,

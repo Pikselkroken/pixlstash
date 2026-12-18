@@ -107,7 +107,7 @@
               activator="parent"
               :describe="false"
             />
-            <v-icon size="14">mdi-star-outline</v-icon>
+            <v-icon size="14" :icon="COVER_OUTLINE" />
             Make cover
           </button>
         </div>
@@ -232,7 +232,7 @@
               :open="starMenuOpen"
             >
               <span class="lightbox-star-mobile-label">{{
-                isReadOnly ? guestScore || 0 : image?.score || 0
+                shownScore(image)
               }}</span>
             </AppBarButton>
           </template>
@@ -243,7 +243,7 @@
               class="ctx-item"
               role="menuitemradio"
               :aria-checked="
-                (isReadOnly ? guestScore || 0 : image?.score || 0) === n
+                shownScore(image) === n
                   ? 'true'
                   : 'false'
               "
@@ -267,7 +267,7 @@
                 n === 0 ? "No rating" : n
               }}</span>
               <v-icon
-                v-if="(isReadOnly ? guestScore || 0 : image?.score || 0) === n"
+                v-if="shownScore(image) === n"
                 class="ctx-check"
                 >mdi-check</v-icon
               >
@@ -1049,6 +1049,8 @@
         :hidden="chromeHidden"
         :read-only="isReadOnly"
         :picked-ids="filmstripPicks"
+        :ratings="sidebarStore.filmstripRatings"
+        :favouritable="!isReadOnly && favouritable"
         @select="selectImageByIndex"
         @pick="onFilmstripPick"
         @pick-range="onFilmstripPickRange"
@@ -1058,6 +1060,9 @@
         @visible-range="onFilmstripRange"
         @point="onFilmstripPoint"
         @stack-move="(item, where) => moveStackMember(item.id, where)"
+        @toggle-ratings="sidebarStore.toggleFilmstripRatings()"
+        @set-score="(item, n) => ratePicture(filmstripRow(item.id), n)"
+        @toggle-favourite="(item) => favouritePicture(filmstripRow(item.id))"
       >
         <template v-if="bandOptions.length > 1" #lead>
           <Segmented
@@ -1113,8 +1118,8 @@
             :picture-id="image.id"
             :card="image"
             :image="image"
-            :score="isReadOnly ? guestScore || 0 : image?.score || 0"
-            :readonly="!isReadOnly && isCurrentLocked"
+            :score="shownScore(image)"
+            :readonly="!!ratingBlock(image)"
             :favouritable="!isReadOnly && favouritable"
             :title="pictureName"
             :takes-tag-key="false"
@@ -1601,6 +1606,7 @@ import {
   rotateSkipNote,
 } from "../../utils/rotate.js";
 import { errorDetail } from "../../utils/apiError";
+import { COVER_OUTLINE } from "../../utils/iconPaths";
 
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
@@ -1672,6 +1678,9 @@ const props = defineProps({
   // Signals pictures were stacked, merged or unstacked in another tab or
   // window (`stack_id`).
   stackUpdate: { type: Object, default: () => ({}) },
+  // Signals the named pictures were rated or hearted, or that was undone, in
+  // any tab or window.
+  ratingUpdate: { type: Object, default: () => ({}) },
   // Signals the live stream reopened, so any of the signals above may have
   // been missed.
   resync: { type: Object, default: () => ({}) },
@@ -1694,7 +1703,8 @@ const props = defineProps({
   pluginProgress: { type: Object, default: null },
   pluginProgressPercent: { type: Number, default: 0 },
   comfyuiConfigured: { type: Boolean, default: false },
-  guestScore: { type: Number, default: 0 },
+  // A guest's own ratings by picture id, newer than the rows' (see shownScore).
+  guestScores: { type: Map, default: () => new Map() },
   // The grid's *Edit…* (`{pictureIds}`, a new object per gesture): open on
   // the Edit tab, with *Apply to* offering every picture named.
   editRequest: { type: Object, default: null },
@@ -1725,6 +1735,7 @@ const {
   pixelsUpdate,
   facesUpdate,
   stackUpdate,
+  ratingUpdate,
   resync,
   showStacks,
   showProblemIcon,
@@ -1734,7 +1745,7 @@ const {
   pluginProgress,
   pluginProgressPercent,
   comfyuiConfigured,
-  guestScore,
+  guestScores,
   editRequest,
   compareRequest,
 } = toRefs(props);
@@ -2105,12 +2116,26 @@ const lightboxImages = computed(() => {
   ) {
     return frozenAllImages.value;
   }
-  return Array.isArray(allImages.value) ? allImages.value : [];
+  return liveImages();
 });
 
-function captureFrozenAllImages() {
+// Opened before the grid had a row (a reload, and always the detached window),
+// the snapshot stays empty and the live list is read instead. It is the grid's
+// to write, so a rating changed here waits in this map: id → its new fields.
+const liveRatings = ref(new Map());
+
+function liveImages() {
   const list = Array.isArray(allImages.value) ? allImages.value : [];
-  frozenAllImages.value = list.slice();
+  const ratings = liveRatings.value;
+  if (!ratings.size) return list;
+  return list.map((item) => {
+    const changed = ratings.get(String(item?.id));
+    return changed ? { ...item, ...changed } : item;
+  });
+}
+
+function captureFrozenAllImages() {
+  frozenAllImages.value = liveImages().slice();
 }
 
 const allImageById = computed(() => {
@@ -2635,6 +2660,7 @@ watch(open, (value) => {
     // Release the frozen navigation backbone so the next open re-snapshots the
     // current grid, and so closed-lightbox reads fall through to live allImages.
     frozenAllImages.value = null;
+    liveRatings.value = new Map();
     pluginMenuOpen.value = false;
     chromeHidden.value = false;
     chromeRevealTimestamp.value = 0;
@@ -3364,24 +3390,158 @@ watch(open, (isOpen) => {
   }
 });
 
-function setScore(n) {
-  if (!image.value) return;
+/** The rating a picture shows: a guest sees their own, over the owner's. */
+function shownScore(item) {
   if (isReadOnly.value) {
-    emit("set-guest-score", image.value, n);
+    return guestScores.value.get(Number(item?.id)) ?? item?.score ?? 0;
+  }
+  return item?.score || 0;
+}
+
+/** Why a picture cannot be rated, or "". A guest's own rating always can. */
+function ratingBlock(item) {
+  if (isReadOnly.value) return "";
+  // The server leaves a deleted picture's score alone, and says nothing.
+  if (props.inScrapheap) return "Restore this picture to rate it";
+  // Score is label/curation data: a locked picture can't be re-scored.
+  return lockedSetsStore.isLocked(item?.id)
+    ? lockedSetsStore.lockReason(item.id)
+    : "";
+}
+
+/** Rate the picture on screen. */
+function setScore(n) {
+  ratePicture(image.value, n);
+}
+
+/** Favourite, or unfavourite, the picture on screen. */
+function toggleFavourite() {
+  favouritePicture(image.value);
+}
+
+/**
+ * Rate a picture this Lightbox holds: the one on screen, or a neighbour from
+ * its stars in the filmstrip.
+ */
+function ratePicture(item, n) {
+  if (!item) return;
+  if (isReadOnly.value) {
+    emit("set-guest-score", item, n);
     return;
   }
-  // Score is label/curation data: a locked picture can't be re-scored.
-  if (isCurrentLocked.value) return;
-  const previous = image.value.score;
-  image.value.score = toggleScore(previous, n);
-  emit("apply-score", image.value, image.value.score, previous);
+  if (ratingBlock(item)) return;
+  const previous = item.score;
+  const score = toggleScore(previous, n);
+  writeRatings(new Map([[String(item.id), { score }]]));
+  emit("apply-score", item, score, previous);
 }
 
 // The owner's heart is not label data, so a locked picture can still take one.
-function toggleFavourite() {
-  if (!image.value || isReadOnly.value || !props.favouritable) return;
-  image.value.favourite = !image.value.favourite;
-  emit("apply-favourite", image.value, image.value.favourite);
+function favouritePicture(item) {
+  if (!item || isReadOnly.value || !props.favouritable) return;
+  const favourite = !item.favourite;
+  writeRatings(new Map([[String(item.id), { favourite }]]));
+  emit("apply-favourite", item, favourite);
+}
+
+/**
+ * Put new ratings or hearts on every copy held here.
+ *
+ * @param {Map<string, {score?: number, favourite?: boolean}>} changes - by id.
+ */
+function writeRatings(changes) {
+  for (const key of changes.keys()) ratingReads.delete(key);
+  const shown = changes.get(String(image.value?.id));
+  if (shown) Object.assign(image.value, shown);
+  patchHeldCopies([...changes.keys()], (item) => ({
+    ...item,
+    ...changes.get(String(item.id)),
+  }));
+}
+
+/**
+ * Patch pictures' ratings and hearts in the snapshot frozen on open (or over the
+ * live list, while that is empty) and in the stack members read for the
+ * filmstrip: all of them in one pass, as an undo can name thousands. `patch`
+ * answers the same object to change nothing.
+ */
+function patchHeldCopies(ids, patch) {
+  const keys = new Set(ids.map(String));
+  const apply = (item) => (keys.has(String(item?.id)) ? patch(item) : item);
+  const changes = (list) =>
+    Array.isArray(list) && list.some((item) => apply(item) !== item);
+  if (changes(frozenAllImages.value)) {
+    frozenAllImages.value = frozenAllImages.value.map(apply);
+  } else if (open.value && !frozenAllImages.value?.length) {
+    const ratings = new Map(liveRatings.value);
+    for (const key of keys) {
+      const row = allImageById.value.get(key);
+      const next = row && patch(row);
+      if (next === row) continue;
+      ratings.set(key, { score: next.score, favourite: next.favourite });
+    }
+    liveRatings.value = ratings;
+  }
+  let membersChanged = false;
+  const nextMembers = new Map();
+  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
+    const changed = changes(entry?.images);
+    membersChanged ||= changed;
+    nextMembers.set(
+      stackId,
+      changed ? { ...entry, images: entry.images.map(apply) } : entry,
+    );
+  }
+  if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+}
+
+// Picture id → its newest rating read still out. A rating made here meanwhile
+// drops it, so a slow answer never puts the older value back.
+const ratingReads = new Map();
+// `GET /pictures` takes its ids in the query string.
+const RATING_READ_IDS = 500;
+
+/**
+ * Read the rating and heart of pictures somebody changed, and show them: the
+ * undo of a rating made here, or one made in another tab or window. The
+ * snapshot never hears of either (the grid's own refresh waits for close).
+ */
+async function refreshRatings(pictureIds) {
+  const ids = [...new Set((pictureIds ?? []).map(String))].filter((id) =>
+    filmstripRow(id),
+  );
+  for (let at = 0; at < ids.length; at += RATING_READ_IDS) {
+    const chunk = ids.slice(at, at + RATING_READ_IDS);
+    const read = Symbol("rating read");
+    for (const id of chunk) ratingReads.set(id, read);
+    let rows;
+    try {
+      rows = await listPicturesByIds(chunk, {
+        fields: "grid",
+        onlyDeleted: props.inScrapheap,
+      });
+    } catch (err) {
+      console.warn(
+        `Could not re-read the ratings of ${chunk.length} pictures; the lightbox keeps the old ones until it closes`,
+        err,
+      );
+      continue;
+    }
+    const changes = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const key = String(row?.id);
+      if (ratingReads.get(key) !== read) continue;
+      ratingReads.delete(key);
+      const held = filmstripRow(key);
+      const same =
+        (held?.score || 0) === (row.score || 0) &&
+        Boolean(held?.favourite) === Boolean(row.favourite);
+      if (!same) {
+        changes.set(key, { score: row.score, favourite: row.favourite });
+      }
+    }
+    if (changes.size) writeRatings(changes);
+  }
 }
 
 // A rating or heart changed here lives on `image.value`, a copy. Moving to
@@ -3400,28 +3560,11 @@ watch(
   ],
   ([id, score, favourite], [previousId] = []) => {
     if (id == null || String(id) !== String(previousId ?? "")) return;
-    const key = String(id);
-    const patch = (item) =>
-      String(item?.id) === key &&
-      (item.score !== score || item.favourite !== favourite)
+    patchHeldCopies([id], (item) =>
+      item.score !== score || item.favourite !== favourite
         ? { ...item, score, favourite }
-        : item;
-    const frozen = frozenAllImages.value;
-    if (Array.isArray(frozen) && frozen.some((item) => patch(item) !== item)) {
-      frozenAllImages.value = frozen.map(patch);
-    }
-    let membersChanged = false;
-    const nextMembers = new Map();
-    for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
-      const images = entry?.images;
-      if (Array.isArray(images) && images.some((m) => patch(m) !== m)) {
-        membersChanged = true;
-        nextMembers.set(stackId, { ...entry, images: images.map(patch) });
-      } else {
-        nextMembers.set(stackId, entry);
-      }
-    }
-    if (membersChanged) lightboxExpandedStackMembers.value = nextMembers;
+        : item,
+    );
   },
 );
 
@@ -3439,25 +3582,12 @@ watch(
  */
 function restoreRating(id, field, refused, previous) {
   const key = String(id);
-  const restore = (item) =>
-    String(item?.id) === key && item[field] === refused
-      ? { ...item, [field]: previous }
-      : item;
   if (String(image.value?.id) === key && image.value[field] === refused) {
     image.value[field] = previous;
   }
-  const frozen = frozenAllImages.value;
-  if (Array.isArray(frozen)) frozenAllImages.value = frozen.map(restore);
-  const nextMembers = new Map();
-  for (const [stackId, entry] of lightboxExpandedStackMembers.value) {
-    nextMembers.set(
-      stackId,
-      Array.isArray(entry?.images)
-        ? { ...entry, images: entry.images.map(restore) }
-        : entry,
-    );
-  }
-  lightboxExpandedStackMembers.value = nextMembers;
+  patchHeldCopies([id], (item) =>
+    item[field] === refused ? { ...item, [field]: previous } : item,
+  );
 }
 
 function showPrevImage() {
@@ -4887,6 +5017,9 @@ const filmstripCanvasData = computed(() => {
       })(),
       stackIconStyle: stackTint ? { color: stackTint } : {},
       stackTileStyle,
+      onStackMat: isStackExpanded && stackHue !== null,
+      rating: shownScore(item),
+      ratingLock: ratingBlock(item),
     };
   });
 
@@ -7528,6 +7661,15 @@ watch(stackUpdate, (payload) => {
   lastStackUpdateKey = key;
   if (!open.value) return;
   void placeStackChangeFromElsewhere(payload.pictureIds);
+});
+
+// Rated or hearted elsewhere, or undone: every picture the strip holds counts.
+let lastRatingUpdateKey = 0;
+watch(ratingUpdate, (payload) => {
+  const key = payload?.key || 0;
+  if (!key || key === lastRatingUpdateKey) return;
+  lastRatingUpdateKey = key;
+  if (open.value) void refreshRatings(payload.pictureIds);
 });
 
 // The live stream reopened without replaying what it missed, which can be any
