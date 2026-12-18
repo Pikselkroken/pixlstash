@@ -3108,7 +3108,8 @@ own row.
   `pixlstashDesktop.openComfyui`** (`desktop:openComfyui`), because the shell's
   `openExternalSafely` refuses `http:` and ComfyUI is plain `http:`: the channel
   is app-window-only and opens nothing but an `http(s)` URL whose query is a
-  workflow id, with `pixlstash_original=1` the one thing allowed beside it,
+  workflow id, with `pixlstash_original=1` or *Clone & edit*'s
+  `pixlstash_guide` (and its short `pixlstash_guide_why`) allowed beside it,
   or the Run popup's pair, `pixlstash_run` and `pixlstash_of` (below)
   (`electron/src/urlPolicy.ts::comfyuiOpenTarget`). **What opens holds
   ComfyUI-PixlStash nodes** in place of the stock savers and single LoRA

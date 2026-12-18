@@ -197,6 +197,15 @@ describe("OperationWorkflowsPanel, Convert", () => {
     });
   });
 
+  it("cuts a long reason to what the desktop app lets through", async () => {
+    api.inpaintCopyWorkflow.mockRejectedValue(refusal(422, "w".repeat(500)));
+    const wrapper = await page("inpaint");
+    await press(wrapper, "Lakeside refined");
+    await press(wrapper, "Lakeside refined");
+    const linkOf = openHeldInComfyui.mock.calls[0][2];
+    expect(linkOf({ workflow_id: "manual:x" }).pixlstash_guide_why).toBe("w".repeat(200));
+  });
+
   it("stays Clone & edit over a reload, until the workflow changes", async () => {
     api.inpaintCopyWorkflow.mockRejectedValue(refusal(422, "No."));
     const first = await page("inpaint");

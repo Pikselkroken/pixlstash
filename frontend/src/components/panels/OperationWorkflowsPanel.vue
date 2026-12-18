@@ -549,8 +549,9 @@ const CONVERTERS = {
   inpaint: inpaintCopyWorkflow,
   outpaint: outpaintCopyWorkflow,
 };
-/** As much of a reason as goes in the link to ComfyUI. */
-const MAX_WHY_LENGTH = 300;
+/** As much of a reason as goes in the link to ComfyUI. The desktop app refuses
+ * a longer one, or a link past 2048 characters (`electron/src/urlPolicy.ts`). */
+const MAX_WHY_LENGTH = 200;
 
 const aOrAn = (label) => `${/^[aeiou]/i.test(label) ? "an" : "a"} ${label}`;
 
