@@ -1203,6 +1203,74 @@ describe("SkinDetailSection: settings and body freckles", () => {
     expect(wrapper.get('[data-testid="skin-body-eye"]').attributes("aria-pressed")).toBe("true");
   });
 
+  describe("a result with two people on it", () => {
+    const DRAWN = { set_id: 1, strengths: { 7: 0.5, 8: 0.8 } };
+    const pause = async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      await settle();
+    };
+    beforeEach(() => {
+      picturesApi.listPictureFaces.mockResolvedValue([{ character_id: 3 }, { character_id: 4 }]);
+      skinApi.getSkinDetail.mockImplementation(async () => ({ limits: LIMITS, layers: LAYERS, sets: JSON.parse(JSON.stringify(SETS)) }));
+    });
+
+    // Looking at someone is not a change, and coming back shows the eyes as the result was drawn.
+    it("switching person and back redraws nothing and keeps the hidden layer hidden", async () => {
+      skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png", people: { 3: { ...DRAWN, hidden: ["8"] } } });
+      const wrapper = mountSection();
+      await settle();
+      wrapper.vm.onPersonPick(4);
+      await pause();
+      wrapper.vm.onPersonPick(3);
+      await pause();
+      expect(wrapper.get('[data-testid="skin-detail-eye-8"]').attributes("aria-pressed")).toBe("true");
+      expect(skinApi.redrawSkinDetail).not.toHaveBeenCalled();
+    });
+
+    it("a change still being drawn is kept by a change to the other person", async () => {
+      skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png", people: { 3: DRAWN } });
+      let release;
+      skinApi.redrawSkinDetail.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      const wrapper = mountSection();
+      await settle();
+      await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+      await pause();
+      wrapper.vm.onPersonPick(4);
+      await settle();
+      await wrapper.get('[data-testid="skin-detail-eye-8"]').trigger("click");
+      await pause();
+      release({ picture_id: 42, drawn: 0, skipped: 0 });
+      await settle();
+      expect(skinApi.redrawSkinDetail).toHaveBeenCalledTimes(2);
+      const [, people] = skinApi.redrawSkinDetail.mock.calls[1];
+      expect(people[3]).toEqual({ ...DRAWN, hidden: ["7"] });
+      expect(people[4].hidden).toEqual(["8"]);
+    });
+
+    it("a change made just before switching person is drawn, for the person it was made on", async () => {
+      skinApi.getSkinDetailOriginal.mockResolvedValue({ original_id: 41, format: "png", people: { 3: DRAWN } });
+      const wrapper = mountSection();
+      await settle();
+      await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+      wrapper.vm.onPersonPick(4);
+      await pause();
+      expect(skinApi.redrawSkinDetail.mock.calls).toEqual([[42, { 3: { ...DRAWN, hidden: ["7"] } }]]);
+    });
+
+    it("a change on an ordinary picture does not redraw the result opened next", async () => {
+      skinApi.getSkinDetailOriginal.mockImplementation(async (id) =>
+        id === 43 ? { original_id: 41, format: "png", people: { 3: { ...DRAWN, hidden: ["8"] } } } : { original_id: null, format: null },
+      );
+      const wrapper = mountSection();
+      await settle();
+      await wrapper.get('[data-testid="skin-detail-eye-7"]').trigger("click");
+      await wrapper.setProps({ picture: { id: 43, format: "png" } });
+      await pause();
+      expect(wrapper.get('[data-testid="skin-detail-eye-8"]').attributes("aria-pressed")).toBe("true");
+      expect(skinApi.redrawSkinDetail).not.toHaveBeenCalled();
+    });
+  });
+
   // On a result, Fill saves the area to the original, and the result is drawn again with it.
   it("on a result, Fill saves the area to the original and redraws the result with it", async () => {
     skinApi.getSkinDetailOriginal.mockResolvedValue({

@@ -7239,8 +7239,10 @@ onPictureSignal(pixelsUpdate, "named", (id) => {
   void refreshPicturePixels(id);
 });
 
-/** A redraw landed for the picture on screen: Then reads the spec it now holds, and the bitmap is read again. */
+/** A redraw landed: Then reads the spec it now holds, and the bitmap is read again. One that lands after a step to
+ * another picture is not that picture's. */
 function onSkinRedrawn({ pictureId, people }) {
+  if (String(image.value?.id) !== String(pictureId)) return;
   if (resultSkin.value) resultSkin.value = { ...resultSkin.value, people };
   void refreshPicturePixels(pictureId);
 }

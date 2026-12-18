@@ -674,6 +674,8 @@ async function loadPeople(again = false) {
     // The picture is being left: what was edited for it is saved first, and a redraw asked for it goes now.
     flushBodySave();
     flushRedraw();
+    // A change made on the last picture never redraws the one being opened.
+    redrawRequested = false;
   }
   const seq = (peopleSeq += 1);
   const shown = props.picture;
@@ -793,6 +795,8 @@ watch(personId, () => {
   hidden.value = [];
   editor.value = null;
   layerDraft.value = null;
+  // On a result each person's set, eyes and strengths are the ones it was drawn with, also when switched back to.
+  seedPending = isResult.value;
   syncBody();
 });
 
@@ -810,7 +814,10 @@ watch(selectedSetId, () => {
 // ---- set choice ------------------------------------------------------------
 
 function onPersonPick(value) {
-  noteUserChange();
+  // Looking at another person changes nothing on a result. A redraw still in its pause goes now, while the
+  // person it was made for is in view.
+  flushRedraw();
+  redrawRequested = false;
   personId.value = Number(value);
 }
 
@@ -904,9 +911,9 @@ function savePaint(pictureId, characterId, payload) {
   });
 }
 
-/** Saves one area for the picture and person it was made for. On a result it is kept with the result only. */
+/** Saves one area for the picture and person it was made for. The area lives on the original, so an area filled
+ * or edited on a result is saved there too; hiding or deleting it on a result changes the result only. */
 function saveBodyFor(target, characterId, next) {
-  // The area lives on the original, so a result's area is saved there too.
   if (!target?.id || characterId == null || bodyFor.value !== target.id) return;
   const layerId = next.layer_id ?? bodyLayer.value?.id ?? null;
   if (layerId == null || !next.selection) return;
@@ -1178,11 +1185,14 @@ function runScheduledRedraw() {
 
 /** Queues one redraw. A spec that arrives while one is in flight replaces any older waiting spec. */
 function queueRedraw(resultId, people) {
+  // The result's spec from now on, not from when the redraw lands: the next spec is built from it, and a change
+  // still being drawn must not be undone by a change to another person.
+  if (props.picture?.id === resultId) resultSpec.value = people;
   redrawLatest = { resultId, people };
   if (!redrawInFlight) void drainRedraws();
 }
 
-/** One redraw at a time, as the saves are: each answer becomes the result's spec, Then reads it. */
+/** One redraw at a time, as the saves are: the Lightbox is told of each one that lands, Then reads it. */
 async function drainRedraws() {
   redrawInFlight = true;
   try {
@@ -1191,7 +1201,6 @@ async function drainRedraws() {
       redrawLatest = null;
       try {
         await redrawSkinDetail(job.resultId, job.people);
-        if (props.picture?.id === job.resultId) resultSpec.value = job.people;
         emit("redrawn", { pictureId: job.resultId, people: job.people });
       } catch (e) {
         console.error(`Couldn't redraw skin detail on picture ${job.resultId}`, e);

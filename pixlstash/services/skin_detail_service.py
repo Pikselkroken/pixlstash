@@ -1013,7 +1013,8 @@ def people_text(value: Any) -> Optional[str]:
         return None
     try:
         people = json.loads(value) if isinstance(value, str) else value
-        text = json.dumps(people)
+        # Compact, as the client sends it: a spec the routes accepted at the limit must not outgrow it here.
+        text = json.dumps(people, separators=(",", ":"))
     except (ValueError, TypeError, RecursionError) as exc:
         logger.warning(
             "Skin detail: a run's people parameter is not JSON and is not kept: %s", exc
@@ -1112,7 +1113,7 @@ def redraw_result(
     Raises:
         LookupError: no such picture, or it is not a skin-detail result of a picture outside the Scrapheap.
         ValueError: a picture that cannot be drawn or written in place (a reference-folder file, another format),
-            or a spec draw_people refuses.
+            a spec draw_people refuses, or one too long to keep.
         HTTPException: 423 for a result frozen by a locked set.
     """
     from pixlstash.image_plugins.service import (
@@ -1139,6 +1140,11 @@ def redraw_result(
         raise ValueError(
             "This result is a file in a reference folder, so it cannot be redrawn in place. Apply as a new picture instead."
         )
+    kept = spec if people is None else people
+    spec_text = people_text(kept)
+    if kept and spec_text is None:
+        # Before anything is written: the result must not lose the spec it is redrawn from.
+        raise ValueError("The people setting is too long to keep with the result.")
     _pic, bgr = picture_bgr(server, oid)
     on_picture = picture_context(server, oid, bgr)["people"]
     out, drawn, messages, layer_ids = draw_people(bgr, on_picture, spec)
@@ -1208,7 +1214,6 @@ def redraw_result(
             square_crop_y=None,
             square_crop_side=None,
         )
-    spec_text = people_text(spec if people is None else people)
 
     def write(session: Session) -> Optional[str]:
         """Point the result at the new file; return the file it named until now, read here so that, of two
@@ -1332,6 +1337,14 @@ def then_on_outputs(
     if not same:
         return []
     people = people_text(spec)
+    if people is None:
+        # The plugin reads no spec as each person's first set, which is not what the source was drawn with.
+        logger.warning(
+            "Skin detail: the people spec of picture %s is empty or cannot be kept, so outputs %s stay without it",
+            source_id,
+            same,
+        )
+        return []
     try:
         _copy_source_faces(pinned_server, [source_id] * len(same), same, same)
         result = asyncio.run(

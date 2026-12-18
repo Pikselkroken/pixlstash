@@ -1580,6 +1580,22 @@ def test_a_redraw_whose_thumbnail_is_not_written_leaves_it_to_the_finder(
     )
 
 
+def test_a_redraw_whose_spec_cannot_be_kept_changes_nothing(env, body, monkeypatch):
+    # A strength no other test draws at, so the result is a new picture.
+    spec = _people(body, paint=False)
+    spec[str(env.Alder)]["strengths"] = {str(body.layer_id): 0.41}
+    [result] = _apply(env, env.picture, spec)["created_picture_ids"]
+    before = _file_path(env, result)
+    redraw = f"{API_PREFIX}/pictures/{result}/skin-detail/redraw"
+    with monkeypatch.context() as limit:
+        limit.setattr(S, "MAX_PEOPLE_TEXT", 10)
+        r = env.client.post(redraw, json={"people": _people(body)})
+    assert r.status_code == 422, r.text
+    assert _file_path(env, result) == before
+    original = env.client.get(f"{API_PREFIX}/pictures/{result}/skin-detail/original")
+    assert original.json()["people"] == spec
+
+
 def test_apply_as_a_new_picture_keeps_the_result_it_was_made_from(env, body):
     # A strength no other test draws at, so the result is a new picture and not one an earlier test made.
     spec = _people(body, paint=False)
@@ -1599,7 +1615,7 @@ def test_apply_as_a_new_picture_keeps_the_result_it_was_made_from(env, body):
     assert not _deleted(env, result) and not _deleted(env, copy)
 
 
-def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body):
+def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body, monkeypatch):
     """Detail face's Then: each output of the source's size gets the source's faces and a skin-detail result over
     it, kept live; an output of another size is left alone."""
     img = _pixels(env, env.picture)
@@ -1636,6 +1652,14 @@ def test_detail_face_outputs_get_the_skin_detail_drawn_again(env, body):
     assert original_id == same and people == spec
     assert env.Alder in faces and other_faces == []
     assert body.layer_id in _applied(env, result)
+
+    # A spec that cannot be kept draws nothing: the plugin would read none as each person's first set.
+    bare = add("skin_test/detailed_bare.png", cv2.GaussianBlur(img, (0, 0), 0.7))
+    with monkeypatch.context() as limit:
+        limit.setattr(S, "MAX_PEOPLE_TEXT", 10)
+        assert (
+            S.then_on_outputs(env.server, env.server, env.picture, [bare], spec) == []
+        )
 
 
 def test_body_freckles_are_the_owners_alone(env, body):
@@ -1678,10 +1702,9 @@ def test_body_freckles_are_the_owners_alone(env, body):
 
 def test_only_a_readable_people_object_is_kept_with_a_result():
     assert S.people_text(None) is None and S.people_text("") is None
-    assert S.people_text({"1": {"set_id": 2}}) == json.dumps({"1": {"set_id": 2}})
-    assert S.people_text(json.dumps({"1": {"set_id": 2}})) == json.dumps(
-        {"1": {"set_id": 2}}
-    )
+    # Compact, as the client sends it, so a spec at the limit does not outgrow it when kept.
+    assert S.people_text({"1": {"set_id": 2}}) == '{"1":{"set_id":2}}'
+    assert S.people_text('{"1":{"set_id":2}}') == '{"1":{"set_id":2}}'
     assert S.people_text("[1, 2]") is None
     assert S.people_text("{not json") is None
     assert S.people_text("[" * 1_000_000) is None
