@@ -15,13 +15,15 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import uvicorn
 
-from pixlstash.listeners import ListenersMixin
+from pixlstash import mcp_server
+from pixlstash.listeners import GRACEFUL_SHUTDOWN_TIMEOUT_S, ListenersMixin
 from pixlstash.server import Server
 from pixlstash.startup_checks import StartupCheckOutcome, StartupChecks
 
@@ -99,6 +101,9 @@ def test_external_http_listener_added_when_enabled():
     # Only the loopback runs the lifespan; the external listener must not.
     assert external.lifespan == "off"
     assert ("Remote", "http://0.0.0.0:9537") in banner
+    # Neither waits for open requests without limit when the server stops.
+    timeouts = [config.timeout_graceful_shutdown for config in configs]
+    assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S] * 2
 
 
 def test_external_https_listener_uses_ssl_paths(tmp_path):
@@ -320,6 +325,68 @@ def test_ctrl_c_shuts_down_without_a_traceback(monkeypatch):
     )
 
 
+def test_run_bounds_how_long_shutdown_waits_for_open_requests(monkeypatch):
+    """A stopping server cancels requests still open after a bound."""
+    monkeypatch.delenv("PIXLSTASH_INSTALL_TYPE", raising=False)
+    monkeypatch.delenv("PIXLSTASH_HOST", raising=False)
+    monkeypatch.delenv("PIXLSTASH_PORT", raising=False)
+    configs = []
+
+    class _Listener:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(uvicorn, "Server", _Listener)
+    monkeypatch.setattr(
+        uvicorn, "Config", lambda _app, **kwargs: configs.append(kwargs)
+    )
+    server = SimpleNamespace(
+        api=object(),
+        _server_config={},
+        vault=None,
+        _get_version=lambda: "0.0.0-test",
+        _print_banner=lambda *a, **k: None,
+        _close_hub=lambda: None,
+    )
+
+    Server.run(server)
+
+    timeouts = [config.get("timeout_graceful_shutdown") for config in configs]
+    assert timeouts == [GRACEFUL_SHUTDOWN_TIMEOUT_S]
+
+
+def test_the_desktop_backend_records_its_window_for_pixlstash_mcp(
+    monkeypatch, tmp_path
+):
+    """pixlstash-mcp finds the desktop window from the file written here.
+
+    The desktop app binds the configured port only for remote access, so the
+    window's loopback port is the one address an agent on this computer can
+    always reach. The file is written before the listeners start, beside the
+    server-config.json the desktop shim passes to pixlstash-mcp.
+    """
+    monkeypatch.setenv("PIXLSTASH_INSTALL_TYPE", "electron")
+    monkeypatch.setenv("PIXLSTASH_HOST", "127.0.0.1")
+    monkeypatch.setenv("PIXLSTASH_PORT", "62811")
+    config_path = tmp_path / "server-config.json"
+    served = []
+    server = SimpleNamespace(
+        _server_config={"port": 8000},
+        _server_config_path=str(config_path),
+        _get_version=lambda: "0.0.0-test",
+        _run_electron_listeners=lambda version, host, port: served.append(
+            mcp_server.desktop_window_url(str(config_path))
+        ),
+    )
+
+    Server.run(server)
+
+    assert served == ["http://127.0.0.1:62811"]
+
+
 _DESKTOP_LISTENER = """
 import uvicorn
 from types import SimpleNamespace
@@ -363,6 +430,46 @@ def test_the_desktop_backend_stops_when_the_shell_is_gone():
         backend.wait()
     assert "Uvicorn running on" in stderr
     assert backend.returncode == 0, stderr
+
+
+def test_the_desktop_backend_stops_when_the_shell_process_exits():
+    """On Windows the shell passes no pipe; the backend watches its process id."""
+    shell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    backend = subprocess.Popen(
+        [sys.executable, "-c", _DESKTOP_LISTENER],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PIXLSTASH_DESKTOP_SHELL_PID": str(shell.pid)},
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    output = []
+    serving = threading.Event()
+
+    def read_stderr():
+        for line in backend.stderr:
+            output.append(line)
+            if "Uvicorn running on" in line:
+                serving.set()
+
+    reader = threading.Thread(target=read_stderr, daemon=True)
+    reader.start()
+    try:
+        assert serving.wait(30), "".join(output)
+        # A wait that returned at once would stop the backend of every desktop
+        # start, and the stop below would still pass.
+        time.sleep(2)
+        assert backend.poll() is None, "".join(output)
+        assert "The desktop shell has gone" not in "".join(output)
+        shell.kill()
+        shell.wait()
+        backend.wait(timeout=15)
+        reader.join(5)
+    finally:
+        shell.kill()
+        shell.wait()
+        backend.kill()
+        backend.wait()
+    assert backend.returncode == 0, "".join(output)
 
 
 class _ListenerUntilTheWatchEnds:
@@ -443,3 +550,29 @@ def test_a_desktop_listener_that_cannot_bind_is_named_in_the_log(caplog):
     finally:
         blocker.close()
     assert "Desktop Window (test) failed" in caplog.text
+
+
+def test_a_process_started_after_the_backend_is_not_taken_for_the_shell(
+    monkeypatch, caplog
+):
+    """Windows reuses process ids: a later process with the shell's id means it went."""
+    later = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(later.pid))
+    try:
+        with caplog.at_level(logging.INFO, logger="pixlstash.listeners"):
+            _run_desktop_listeners(monkeypatch)
+    finally:
+        later.kill()
+        later.wait()
+    assert f"process id {later.pid} now belongs to a newer process" in caplog.text
+    assert "The desktop shell has gone" in caplog.text
+
+
+def test_a_shell_gone_before_the_backend_serves_stops_it(monkeypatch, caplog):
+    """The shell crashed while the backend was still starting."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    monkeypatch.setenv("PIXLSTASH_DESKTOP_SHELL_PID", str(gone.pid))
+    with caplog.at_level(logging.WARNING, logger="pixlstash.listeners"):
+        _run_desktop_listeners(monkeypatch)
+    assert "The desktop shell has gone" in caplog.text

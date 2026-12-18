@@ -1864,6 +1864,15 @@ CREATE TABLE IF NOT EXISTS user_display_preference (
 )
 """
 
+# The Random sort's seed (#3822); see ``services/display_preferences.py``. A row
+# means the grid is sorted by Random, in the order this seed gives.
+_V2_USER_RANDOM_SORT = """
+CREATE TABLE IF NOT EXISTS user_random_sort (
+    user_id  INTEGER PRIMARY KEY,
+    seed     INTEGER NOT NULL
+)
+"""
+
 # The runs that ended, for the Tasks tab's Finished group (#2050): one row per
 # run PixlStash queued (``run_id``, ``run-<hex>``), grouped into the batch one
 # ``POST /workflows/run`` made of one workflow (``batch_id``, its first run's
@@ -1988,6 +1997,7 @@ _V2_WORKFLOW_TABLES = (
     _V2_WORKFLOW_RUN_LOG,
     # Font size.
     _V2_USER_DISPLAY_PREFERENCE,
+    _V2_USER_RANDOM_SORT,
     *_V2_WORKFLOW_INDEXES,
 )
 
@@ -2502,6 +2512,14 @@ def _apply_v2(conn: sqlite3.Connection) -> None:
     if "all_libraries" not in token_columns:
         conn.execute(
             "ALTER TABLE usertoken ADD COLUMN all_libraries INTEGER NOT NULL DEFAULT 0"
+        )
+    # Whether a share link sends a picture without its metadata (#3143),
+    # guarded the same way. 0, every existing token, keeps sending what it
+    # always sent: the owner changes a link, a recipient never sees it change
+    # without that.
+    if "strip_metadata" not in token_columns:
+        conn.execute(
+            "ALTER TABLE usertoken ADD COLUMN strip_metadata INTEGER NOT NULL DEFAULT 0"
         )
     # Only the ComfyUI link sets ``bound_address``, and before #1811 it minted
     # a full-access key. Narrow those to the ComfyUI scope (``auth.COMFYUI_SCOPE``)
