@@ -15131,7 +15131,9 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   notebook's ideas 117 to 282). `POST /studio/scenes/{id}/figure-shoot`
   plans the scene in the request (`shoot.plan_scene`: the location's view
   picture, each cast member's box, reference pictures, outfit text and what
-  they are doing; 422 names what is missing), swaps the shelf loaders into the
+  they are doing, the outfit's and each prop's picture at the camera's angle
+  as the Studio's own shots pick it, and who holds each prop or its box;
+  422 names what is missing), swaps the shelf loaders into the
   two built-in workflows (*Qwen-Image 2.1 3D Figures Scene* and *Face Edit*,
   so the routes live in `routes/workflows.py` for that helper), and starts
   one background job (`shoot.start`, one at a time, kept in memory). The job:
@@ -15153,8 +15155,11 @@ resolved on each call so a library switch is seen. A scene PATCH's `camera` and
   figure kept in front where Depth Pro and the floor line can be trusted,
   unless it would hide the figure; the light sentence from the photo
   (`light`); the words by fixed code (`prompt`); the render
-  (`graphs.render_graph`: a head picture and a region per person for the
-  first 15 of 25 steps); Qwen-Image 2.1's face edit per person, no LoRA, the
+  (`graphs.render_graph`: a head picture per person, then the outfit and
+  prop pictures up to 10 pictures with the canvas, props dropped first and a
+  dropped one named in words only; for the first 15 of 25 steps a region per
+  person with their head, outfit and the props they hold, and one per prop
+  placed in a box); Qwen-Image 2.1's face edit per person, no LoRA, the
   face found by InsightFace in the top of the person's figure box rather than
   the research's YOLO box, pasted through a soft oval that stops at the brows
   when the outfit names headwear (`swap`); the location's own fine-texture

@@ -87,6 +87,105 @@ def test_the_render_graph_has_a_region_per_person_for_the_first_15_steps():
         )
 
 
+def test_outfit_and_prop_pictures_are_cited_in_the_order_the_render_feeds_them():
+    people = [
+        prompt.Person("Ann", "A red coat", outfit_pictured=True),
+        prompt.Person("Ben", "A grey suit"),
+    ]
+    things = [
+        prompt.Thing("An umbrella", "open", holder=0, pictured=True),
+        prompt.Thing("A green lamp.", pictured=True),
+        prompt.Thing("A rug"),
+    ]
+    words = prompt.texts("S.", people, "L.", things)
+    assert words["main"] == (
+        "S. Ann is the person in <Picture 2>. Ben is the person in <Picture 3>. "
+        "Ann wears a red coat (<Picture 4>). Ben wears a grey suit. "
+        "An umbrella (<Picture 5>), open, held by Ann. A green lamp (<Picture 6>). "
+        "A rug. L."
+    )
+    assert words["person0"] == (
+        "Ann is the person in <Picture 2>. Ann wears a red coat (<Picture 3>). "
+        "An umbrella (<Picture 4>), open, held by Ann. L."
+    )
+    assert (
+        words["person1"]
+        == "Ben is the person in <Picture 2>. Ben wears a grey suit. L."
+    )
+    assert words["prop1"] == "A green lamp (<Picture 2>). L."
+    assert "prop0" not in words  # held: said in Ann's region
+
+    g = graphs.render_graph(
+        graphs.template(graphs.RENDER),
+        canvas="c.png",
+        guide="g.png",
+        heads=["h0.png", "h1.png"],
+        words=words,
+        boxes=[[0.1, 0.2, 0.1, 0.5], [0.4, 0.1, 0.2, 0.9]],
+        size=(1920, 1088),
+        seed=7,
+        outfits=["o0.png", None],
+        props=[
+            graphs.Prop("u.png", holder=0),
+            graphs.Prop("l.png", box=[0.7, 0.5, 0.1, 0.2]),
+            graphs.Prop(None),
+        ],
+    )
+
+    def pictures(node):
+        found = g[node]["inputs"]
+        return [
+            found[f"images.image_{n}"]
+            for n in range(1, 11)
+            if f"images.image_{n}" in found
+        ]
+
+    canvas = ["canvas", 0]
+    assert pictures("q_enc") == [
+        canvas,
+        ["hs0", 0],
+        ["hs1", 0],
+        ["os0", 0],
+        ["ts0", 0],
+        ["ts1", 0],
+    ]
+    assert pictures("enc_p0") == [canvas, ["hs0", 0], ["os0", 0], ["ts0", 0]]
+    assert pictures("enc_p1") == [canvas, ["hs1", 0]]
+    assert (
+        g["ts1"]["inputs"]["image"] == ["t1", 0]
+        and g["t1"]["inputs"]["image"] == "l.png"
+    )
+    # The placed lamp has its own region, kept out of the background's.
+    assert pictures("enc_t1") == [canvas, ["ts1", 0]]
+    assert g["enc_t1"]["inputs"]["prompt"] == "A green lamp (<Picture 2>). L."
+    assert g["rm_t1"]["inputs"]["x"] == round(0.7 * 1920) - graphs.CLEAR
+    assert g["rm_bg"]["inputs"]["mask"] == ["ru_t1", 0]
+    assert "enc_t0" not in g and "enc_t2" not in g
+
+
+def test_outfit_and_prop_pictures_past_ten_drop_props_first():
+    cast = [
+        shoot.CastPlan(name, [], [0, 0, 1, 1], outfit_path=path)
+        for name, path in [("A", "a"), ("B", None), ("C", "c"), ("D", "d")]
+    ]
+    props = [
+        shoot.PropPlan(what, path)
+        for what, path in [("P", "p"), ("Q", "q"), ("R", "r")]
+    ]
+    plan = shoot.Plan(1, None, "", None, {}, cast, props)
+    # The canvas and four heads leave five: three outfits, then two props.
+    assert shoot.pictures_kept(plan) == (["a", None, "c", "d"], ["p", "q", None])
+
+
+def test_an_outfit_picture_whose_exif_does_not_parse_is_sent_shrunk(tmp_path):
+    """The library imports such a picture as stored. Wrong if reading it for
+    the render raises, or sends it bigger than a plain shot's reference."""
+    path = tmp_path / "damaged.png"
+    Image.new("RGB", (2048, 1024)).save(path, exif=b"XX*\x00\x08\x00\x00\x00")
+
+    assert shoot._reference_picture(path).size == (1448, 724)
+
+
 def test_the_face_edit_graph_fills_its_two_pictures_and_words_and_loads_no_lora():
     g = graphs.face_graph(
         graphs.template(graphs.FACE_EDIT), crop="a.png", ref="b.png", words="W", seed=3

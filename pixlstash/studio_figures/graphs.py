@@ -7,10 +7,12 @@ built-ins are:
 - *Qwen-Image 2.1 3D Figures Scene (PixlStash)*: the location as the canvas,
   the depth guide through the Qwen-Image 2.1 Fun ControlNet Union (strength
   0.8 for the first 80% of the steps), one head picture, 25 steps of euler.
-  :func:`render_graph` makes it one scene's: a head picture per person, and
-  for the first 15 of the 25 steps one region per person (their figure's box
-  plus 24 px, fading over 8 px) and the background region. Held for fewer
-  steps, people swap looks and clothes (idea 276).
+  :func:`render_graph` makes it one scene's: a head picture per person, the
+  outfits' and props' pictures, and for the first 15 of the 25 steps one
+  region per person (their figure's box plus 24 px, fading over 8 px) with
+  their head, outfit and the props they hold, one per prop placed in a box,
+  and the background region. Held for fewer steps, people swap looks and
+  clothes (idea 276).
 - *Qwen-Image 2.1 Face Edit (PixlStash)*: Qwen-Image 2.1's own face edit on a
   close crop of one head and the person's own head picture (ideas 192, 212
   and 270). No LoRA: it replaced the old head swap LoRA.
@@ -23,6 +25,8 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 BUILT_IN = (
@@ -34,6 +38,17 @@ FACE_EDIT = "Qwen-Image 2.1 Face Edit (PixlStash).json"
 # FEATHER px (idea 82's rule, as 109 and 151), for the first REGION_STEPS steps
 # (idea 276).
 CLEAR, FEATHER, REGION_STEPS = 24, 8, 15
+# Qwen-Image 2.1 reads at most 10 pictures in one prompt, the canvas included.
+MAX_PICTURES = 10
+
+
+@dataclass
+class Prop:
+    """One of the scene's props as the render takes it."""
+
+    picture: str | None  # its uploaded picture, if the render carries it
+    holder: int | None = None  # who holds it, by cast order
+    box: list[float] | None = None  # [x, y, w, h], fractions of the canvas
 
 
 def template(name: str) -> dict:
@@ -68,6 +83,8 @@ def render_graph(
     boxes: list[list[float]],
     size: tuple[int, int],
     seed: int,
+    outfits: Sequence[str | None] = (),
+    props: Sequence[Prop] = (),
 ) -> dict:
     """*base* (the render built-in, shelf loaders already swapped in) made
     into one scene's graph.
@@ -76,10 +93,14 @@ def render_graph(
         canvas: the uploaded location, at *size*.
         guide: the uploaded depth guide, at *size*.
         heads: each person's uploaded head picture, in cast order.
-        words: ``prompt.texts``: ``main``, ``background``, ``person<i>``.
+        words: ``prompt.texts``: ``main``, ``background``, ``person<i>``, and
+            ``prop<j>`` for each prop in a box that nobody holds.
         boxes: each person's figure box, ``[x, y, w, h]`` fractions of *size*.
         size: the canvas, ``(width, height)``.
         seed: the noise seed of both sampler passes.
+        outfits: each person's uploaded outfit picture or None, in cast order;
+            empty when nobody has one.
+        props: the scene's props, in the order ``prompt.texts`` numbers them.
     """
     if not heads or len(heads) != len(boxes):
         raise ValueError("The render needs one head picture and one box per person.")
@@ -91,12 +112,26 @@ def render_graph(
     late = g.pop("ks")
     g["canvas"]["inputs"]["image"] = canvas
     g["cn_image"]["inputs"]["image"] = guide
-    head_refs = []
-    for i, name in enumerate(heads):
-        g[f"h{i}"] = _load(name, f"Head of person {i + 1}")
-        g[f"hs{i}"] = copy.deepcopy(scale)
-        g[f"hs{i}"]["inputs"]["image"] = [f"h{i}", 0]
-        head_refs.append([f"hs{i}", 0])
+
+    def picture(kind: str, i: int, name: str | None, title: str) -> list | None:
+        """Load and scale an uploaded picture as the heads are; None for none."""
+        if name is None:
+            return None
+        g[f"{kind}{i}"] = _load(name, title)
+        g[f"{kind}s{i}"] = copy.deepcopy(scale)
+        g[f"{kind}s{i}"]["inputs"]["image"] = [f"{kind}{i}", 0]
+        return [f"{kind}s{i}", 0]
+
+    head_refs = [
+        picture("h", i, name, f"Head of person {i + 1}") for i, name in enumerate(heads)
+    ]
+    outfit_refs = [
+        picture("o", i, name, f"Outfit of person {i + 1}")
+        for i, name in enumerate(outfits or [None] * len(heads))
+    ]
+    prop_refs = [
+        picture("t", j, prop.picture, f"Prop {j + 1}") for j, prop in enumerate(props)
+    ]
 
     def enc(node_id: str, text: str, refs: list) -> None:
         inputs = {
@@ -108,20 +143,43 @@ def render_graph(
             inputs[f"images.image_{j}"] = ref
         g[node_id] = {"class_type": encode["class_type"], "inputs": inputs}
 
-    enc("q_enc", words["main"], head_refs)
+    enc(
+        "q_enc",
+        words["main"],
+        [r for r in (*head_refs, *outfit_refs, *prop_refs) if r is not None],
+    )
     enc("enc_bg", words["background"], [])
+    # (key, box, words, pictures after the canvas): each person, with their
+    # head, outfit and the props they hold, then each prop placed in a box.
+    regions = [
+        (
+            f"p{i}",
+            box,
+            words[f"person{i}"],
+            [
+                head_refs[i],
+                outfit_refs[i],
+                *(r for p, r in zip(props, prop_refs) if p.holder == i),
+            ],
+        )
+        for i, box in enumerate(boxes)
+    ] + [
+        (f"t{j}", prop.box, words[f"prop{j}"], [prop_refs[j]])
+        for j, prop in enumerate(props)
+        if prop.holder is None and prop.box
+    ]
     union, conds = None, []
-    for i, box in enumerate(boxes):
-        enc(f"enc_p{i}", words[f"person{i}"], [head_refs[i]])
+    for key, box, text, refs in regions:
+        enc(f"enc_{key}", text, [r for r in refs if r is not None])
         bx, by, bw, bh = box
         x0, y0 = max(round(bx * width) - CLEAR, 0), max(round(by * height) - CLEAR, 0)
         x1 = min(round((bx + bw) * width) + CLEAR, width)
         y1 = min(round((by + bh) * height) + CLEAR, height)
-        g[f"rmf_p{i}"] = {
+        g[f"rmf_{key}"] = {
             "class_type": "SolidMask",
             "inputs": {"value": 0.0, "width": width, "height": height},
         }
-        g[f"rmb_p{i}"] = {
+        g[f"rmb_{key}"] = {
             "class_type": "SolidMask",
             "inputs": {
                 "value": 1.0,
@@ -129,47 +187,47 @@ def render_graph(
                 "height": max(1, y1 - y0),
             },
         }
-        g[f"rms_p{i}"] = {
+        g[f"rms_{key}"] = {
             "class_type": "FeatherMask",
             "inputs": {
-                "mask": [f"rmb_p{i}", 0],
+                "mask": [f"rmb_{key}", 0],
                 **{s: FEATHER for s in ("left", "top", "right", "bottom")},
             },
         }
-        g[f"rm_p{i}"] = {
+        g[f"rm_{key}"] = {
             "class_type": "MaskComposite",
             "inputs": {
-                "destination": [f"rmf_p{i}", 0],
-                "source": [f"rms_p{i}", 0],
+                "destination": [f"rmf_{key}", 0],
+                "source": [f"rms_{key}", 0],
                 "x": x0,
                 "y": y0,
                 "operation": "add",
             },
         }
-        g[f"cm_p{i}"] = {
+        g[f"cm_{key}"] = {
             "class_type": "ConditioningSetMask",
             "inputs": {
-                "conditioning": [f"enc_p{i}", 0],
-                "mask": [f"rm_p{i}", 0],
+                "conditioning": [f"enc_{key}", 0],
+                "mask": [f"rm_{key}", 0],
                 "strength": 1.0,
                 "set_cond_area": "default",
             },
         }
         if union is None:
-            union = [f"rm_p{i}", 0]
+            union = [f"rm_{key}", 0]
         else:
-            g[f"ru_p{i}"] = {
+            g[f"ru_{key}"] = {
                 "class_type": "MaskComposite",
                 "inputs": {
                     "destination": union,
-                    "source": [f"rm_p{i}", 0],
+                    "source": [f"rm_{key}", 0],
                     "x": 0,
                     "y": 0,
                     "operation": "add",
                 },
             }
-            union = [f"ru_p{i}", 0]
-        conds.append([f"cm_p{i}", 0])
+            union = [f"ru_{key}", 0]
+        conds.append([f"cm_{key}", 0])
     g["rm_bg"] = {"class_type": "InvertMask", "inputs": {"mask": union}}
     g["cm_bg"] = {
         "class_type": "ConditioningSetMask",
