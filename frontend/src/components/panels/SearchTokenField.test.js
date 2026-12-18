@@ -363,6 +363,39 @@ describe("SearchTokenField", () => {
     expect(search.searchQuery).toBe("red hair");
   });
 
+  // Without this a keyboard user could highlight a recent search, under a key
+  // hint, and had no key that ran it.
+  it("an empty field runs a recent search picked with ↓ and Enter", async () => {
+    const search = useSearchStore();
+    search.addToSearchHistory("red hair");
+    search.addToSearchHistory("rain");
+    search.searchQuery = "umbrella";
+    await mountField();
+    // Nothing highlighted yet: Enter searches the empty words, as before.
+    expect(input().attributes("aria-activedescendant")).toBeUndefined();
+    expect(wrapper.find(".stf-row--active").exists()).toBe(false);
+
+    await press("ArrowDown");
+    await press("ArrowDown");
+    const active = wrapper.find(".stf-row--active");
+    expect(active.text()).toContain("red hair");
+    expect(active.find(".stf-row-keys").text()).not.toContain("Tab");
+    expect(input().attributes("aria-activedescendant")).toBe(
+      active.attributes("id"),
+    );
+    await press("Enter");
+    expect(search.searchQuery).toBe("red hair");
+  });
+
+  it("Enter in an empty field with no recent picked clears the words", async () => {
+    const search = useSearchStore();
+    search.addToSearchHistory("red hair");
+    search.searchQuery = "umbrella";
+    await mountField();
+    await press("Enter");
+    expect(search.searchQuery).toBe("");
+  });
+
   it("closes when focus leaves it, and Escape closes an empty field", async () => {
     await mountField();
     await input().trigger("focusout", { relatedTarget: document.body });

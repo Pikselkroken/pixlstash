@@ -2,11 +2,11 @@
   <!-- md, not sm: three verbs with their counts do not fit 420px. -->
   <AppDialog :open="showing" :title="`End “${target.tag}”`" @close="cancel">
     <p class="rs-end-msg">
-      You decided {{ target.changes }}
+      You decided {{ target.cards }}
       <template v-if="target.found">of {{ target.found }}</template>
-      card{{ (target.found || target.changes) === 1 ? "" : "s" }}.
-      <template v-if="target.found > target.changes">
-        The other {{ target.found - target.changes }} stay as they are.
+      card{{ (target.found || target.cards) === 1 ? "" : "s" }}.
+      <template v-if="target.found > target.cards">
+        The other {{ target.found - target.cards }} stay as they are.
       </template>
     </p>
 
@@ -53,8 +53,9 @@ const emit = defineEmits(["closed"]);
 const store = useReviewSessionsStore();
 
 // The review being asked about. It stays after the dialog closes, so the
-// leave transition still has its words to draw.
-const target = ref({ id: null, tag: "", changes: 0, found: 0 });
+// leave transition still has its words to draw. `cards` counts decided cards
+// (progress.done); `changes` counts tag changes, and a pair swap is two.
+const target = ref({ id: null, tag: "", cards: 0, changes: 0, found: 0 });
 const showing = ref(false);
 const cancelRef = ref(null);
 
@@ -75,7 +76,13 @@ async function open(id) {
     emit("closed");
     return;
   }
-  target.value = { id, tag: s?.tag ?? "", changes, found: s?.stats?.found ?? 0 };
+  target.value = {
+    id,
+    tag: s?.tag ?? "",
+    cards: s?.progress?.done ?? 0,
+    changes,
+    found: s?.stats?.found ?? 0,
+  };
   showing.value = true;
   await nextTick();
   cancelRef.value?.$el?.focus();

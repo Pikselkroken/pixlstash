@@ -728,6 +728,93 @@ def test_a_plugin_import_stores_the_full_hashes_it_knows():
             assert stored_full_sha(output_id) == expected
 
 
+def _plugin_edit(server, source, data: bytes) -> list[int]:
+    from pixlstash.image_plugins.service import import_derived_outputs
+
+    return import_derived_outputs(server, [source], [(data, ".png")], stack=False)[0]
+
+
+def _generation_edit(server, source, data: bytes) -> list[int]:
+    from pixlstash.services.comfyui_service import _import_comfyui_outputs
+
+    return _import_comfyui_outputs(
+        server,
+        [(data, ".png")],
+        output_dir=os.path.dirname(source.file_path),
+        reference_folder_id=source.reference_folder_id,
+        source_file_stem="photo",
+    )[0]
+
+
+@pytest.mark.parametrize("import_edit", [_plugin_edit, _generation_edit])
+def test_two_edits_of_one_picture_at_once_keep_both_files(monkeypatch, import_edit):
+    """An edit of a reference-folder picture is written beside it as
+    ``photo_edit<n>``. The second edit here picks its name in the moment
+    between the first finding ``photo_edit1`` free and writing it."""
+    from pixlstash.db_models import Picture, ReferenceFolder
+
+    first = _make_png_bytes((200, 0, 0))
+    second = _make_png_bytes((0, 0, 200))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+            folder_dir = os.path.join(temp_dir, "refs")
+            os.makedirs(folder_dir)
+            path = os.path.join(folder_dir, "photo.png")
+            with open(path, "wb") as f:
+                f.write(_make_png_bytes((90, 60, 30)))
+
+            def add_source(session: Session) -> int:
+                folder = ReferenceFolder(folder=folder_dir, label="refs")
+                session.add(folder)
+                session.commit()
+                pic = Picture(
+                    file_path=path,
+                    reference_folder_id=folder.id,
+                    pixel_sha=ImageUtils.calculate_hash_from_file_path(path),
+                    format="PNG",
+                    original_file_name="photo.png",
+                )
+                session.add(pic)
+                session.commit()
+                return pic.id
+
+            source_id = server.vault.db.run_task(add_source)
+            source = server.vault.db.run_task(
+                lambda session: session.get(Picture, source_id)
+            )
+
+            real_create = ImageUtils.create_picture_from_bytes
+            pending = [second]
+            second_ids = []
+
+            def second_edit_gets_in_first(*args, **kwargs):
+                if pending:
+                    second_ids.extend(import_edit(server, source, pending.pop()))
+                return real_create(*args, **kwargs)
+
+            monkeypatch.setattr(
+                ImageUtils,
+                "create_picture_from_bytes",
+                staticmethod(second_edit_gets_in_first),
+            )
+            first_ids = import_edit(server, source, first)
+
+            paths = server.vault.db.run_task(
+                lambda session: [
+                    session.get(Picture, pid).file_path
+                    for pid in (*first_ids, *second_ids)
+                ]
+            )
+            for stored, data in zip(paths, (first, second)):
+                with open(stored, "rb") as f:
+                    assert f.read() == data
+            assert [os.path.basename(p) for p in paths] == [
+                "photo_edit2.png",
+                "photo_edit1.png",
+            ]
+
+
 def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
     """With no captions in the request each picture's stored description is
     its caption, and a description that is only pending holds PixlStash's
@@ -793,6 +880,62 @@ def test_a_plugin_run_gives_a_picture_whose_description_is_pending_no_caption():
             )
 
     assert seen == [["", "a red square"], ["", "a blue square"]]
+
+
+def test_a_transparent_plugin_output_is_stored_as_a_png_with_its_alpha():
+    """A background-removal plugin returns RGBA. On a JPEG source the cut-out
+    is stored as a PNG with its alpha, and an opaque output stays a JPEG."""
+    from pixlstash.db_models import Picture
+    from pixlstash.image_plugins.base import ImagePlugin
+    from pixlstash.image_plugins.service import apply_plugin_to_pictures
+
+    class CutsOutTheFirst(ImagePlugin):
+        name = "test-cuts-out-the-first"
+        display_name = "test-cuts-out-the-first"
+
+        def parameter_schema(self):
+            return []
+
+        def run(self, images, parameters=None, progress_callback=None, **_):
+            cut_out = images[0].convert("RGBA")
+            cut_out.putalpha(Image.new("L", cut_out.size, 40))
+            return [cut_out, Image.new("RGB", images[1].size, (200, 10, 10))]
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        server_config_path = os.path.join(temp_dir, "server_config.json")
+        with Server(server_config_path=server_config_path) as server:
+
+            def add_jpeg_sources(session: Session) -> list[int]:
+                pics = []
+                for color in ((30, 90, 150), (150, 90, 30)):
+                    buf = BytesIO()
+                    Image.new("RGB", (24, 24), color).save(buf, format="JPEG")
+                    pics.append(
+                        ImageUtils.create_picture_from_bytes(
+                            image_root_path=server.vault.image_root,
+                            image_bytes=buf.getvalue(),
+                        )
+                    )
+                session.add_all(pics)
+                session.commit()
+                return [pic.id for pic in pics]
+
+            result = apply_plugin_to_pictures(
+                server,
+                CutsOutTheFirst(),
+                server.vault.db.run_task(add_jpeg_sources),
+                {},
+            )
+            cut_out, opaque = server.vault.db.run_task(
+                lambda session: [
+                    session.get(Picture, pid) for pid in result["output_picture_ids"]
+                ]
+            )
+
+            assert (cut_out.format, opaque.format) == ("PNG", "JPEG")
+            with Image.open(server.vault.library_picture_path(cut_out.file_path)) as im:
+                assert im.mode == "RGBA"
+                assert im.getpixel((5, 5))[3] == 40
 
 
 def test_encoded_plugin_output_is_returned_untouched():
@@ -874,7 +1017,7 @@ def test_extracted_frame_is_saved_as_a_jpeg_dated_like_the_video(monkeypatch):
             lambda _server, _ids: [(video, first_frame, "MP4", source)],
         )
 
-        def fake_import(_server, sources, entries, *, stack=True):
+        def fake_import(_server, sources, entries, *, stack=True, **_kwargs):
             captured["entries"] = entries
             captured["stack"] = stack
             return [8], [], [8]
@@ -1070,6 +1213,72 @@ class WellFormed(ImagePlugin):
         # The neighbour is still listed, which is the whole point: one bad
         # header costs its own plugin, not the endpoint.
         assert [schema["name"] for schema in manager.list_plugins()] == ["wellformed"]
+
+
+def test_a_user_plugin_calling_sys_exit_is_a_load_error_not_a_server_exit():
+    """A sys.exit() at import or in the schema costs only that one file."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        user_dir = os.path.join(temp_dir, "user")
+        on_import = _write(user_dir, "exits_on_import.py", "import sys\nsys.exit(3)\n")
+        in_schema = _write(
+            user_dir,
+            "exits_in_schema.py",
+            """
+import sys
+
+from pixlstash.image_plugins.base import ImagePlugin
+
+
+class Quitter(ImagePlugin):
+    name = "quitter"
+
+    def parameter_schema(self):
+        sys.exit(3)
+
+    def run(self, images, parameters=None, **kwargs):
+        return images
+""",
+        )
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        errors = {error["file"]: error["message"] for error in manager.list_errors()}
+        assert errors == {
+            on_import: "Failed to import plugin module: SystemExit: 3",
+            in_schema: "Failed to initialize plugin: SystemExit: 3",
+        }
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
+def test_a_plugin_whose_name_is_not_text_is_a_load_error_not_a_failed_reload():
+    """A trailing comma makes ``name`` a tuple; that costs only its own file."""
+    source = _CONCRETE_PLUGIN.format(cls="Trailing", name="trailing").replace(
+        '    name = "trailing"\n', '    name = "trailing",\n'
+    )
+    assert 'name = "trailing",' in source, "the trailing comma did not take"
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = _write(os.path.join(temp_dir, "user"), "trailing.py", source)
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        assert manager.list_errors() == [
+            {
+                "file": path,
+                "message": "Failed to initialize plugin: "
+                "'tuple' object has no attribute 'strip'",
+            }
+        ]
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
 
 
 def test_registry_ignores_a_plugin_class_the_file_only_imported():
@@ -1327,6 +1536,28 @@ def test_a_cancelled_plugin_run_still_ends_its_progress(monkeypatch):
     assert [
         data["ids"] for event, data in events if event == EventType.PICTURE_IMPORTED
     ] == [[7]]
+
+
+def test_a_plugin_that_calls_sys_exit_fails_its_run_not_the_server(monkeypatch):
+    """A SystemExit leaving the worker thread stops the event loop."""
+    from pixlstash.event_types import EventType
+
+    def apply(*_args, **_kwargs):
+        sys.exit(3)
+
+    monkeypatch.setattr(plugin_service, "get_image_plugin_manager", _FoundPluginManager)
+    monkeypatch.setattr(plugin_service, "apply_plugin_to_pictures", apply)
+    events = []
+    server = _leased_server(lambda event, data: events.append((event, data)))
+
+    with pytest.raises(RuntimeError, match="^SystemExit: 3$"):
+        asyncio.run(
+            plugin_service.run_plugin_on_pictures(server, "example-plugin", [1], {})
+        )
+
+    progress = [data for event, data in events if event == EventType.PLUGIN_PROGRESS]
+    assert [data["status"] for data in progress] == ["started", "failed"]
+    assert progress[-1]["message"] == "SystemExit: 3"
 
 
 def test_a_cancelled_plugin_run_keeps_its_library_until_the_worker_ends(
