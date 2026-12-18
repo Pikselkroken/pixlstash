@@ -2736,6 +2736,15 @@ describe("the thumbnail verb", () => {
     const input = wrapper.find('input[type="file"]');
     expect(input.attributes("accept")).toBe("image/png,image/jpeg,image/webp");
   });
+
+  it("keeps the hidden file input out of the Tab order and the reading", async () => {
+    // "Choose a file…" is the way in. The 1 px input itself was an unnamed Tab
+    // stop between the toolbar and the list.
+    const wrapper = await mountShelf([adapter({ id: 1 })]);
+    const input = wrapper.find('input[type="file"]');
+    expect(input.attributes("tabindex")).toBe("-1");
+    expect(input.attributes("aria-hidden")).toBe("true");
+  });
 });
 
 describe("the manual stack verb", () => {

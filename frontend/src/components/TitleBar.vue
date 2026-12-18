@@ -809,6 +809,21 @@ const close = () => desktop?.windowClose?.();
   cursor: default;
 }
 
+/* High Contrast drops the wash and the ring, leaving only the weight to tell
+   the current workspace. The system's selected pair, as Segmented does. */
+@media (forced-colors: active) {
+  .titlebar-ws--current {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+  /* The global focus outline is Highlight, drawn inside the box, so on this
+     fill it would vanish. HighlightText is the colour that reads on it. */
+  .titlebar-ws--current:focus-visible {
+    outline-color: HighlightText !important;
+  }
+}
+
 /* Visible and tabbable for its explanation, but offers no response. */
 .titlebar-ws--locked {
   opacity: var(--opacity-disabled);
