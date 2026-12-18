@@ -7642,6 +7642,10 @@ worth knowing:
   This response is what "Save image as" hands the user, and a saved copy of a
   rotated picture that had quietly lost its `workflow` / `prompt` would be a
   worse bug than the unturned view. The stored file is untouched regardless.
+  One chunk is not carried: a `zTXt` or `iTXt` chunk whose text is over
+  Pillow's 1 MiB `MAX_TEXT_CHUNK` once decompressed. Pillow refuses the whole
+  picture over it, so `image_utils` swaps in a PNG chunk reader for the whole
+  process that skips that chunk and logs it, and it never reaches `info`.
 - Anything already on the re-encode path — the HEIC→JPEG transcode, watermark
   compositing — is transposed too, JPEG included, because PIL drops the EXIF
   block on save and the tag would not survive to be applied.
