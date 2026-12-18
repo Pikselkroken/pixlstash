@@ -202,6 +202,51 @@ describe("a scene's saves", () => {
     expect(api.patchScene.mock.calls[1][1].setting.weather).toBe("snow");
   });
 
+  it("do not send a failed change again over a newer one already saved", async () => {
+    const scene = {
+      ...SCENE,
+      cast: [...SCENE.cast, { ...SCENE.cast[0], character_id: 6, box: [0.5, 0.2, 0.2, 0.7] }],
+      props: [{ set_id: 40, state: "", held_by: null, box: null }],
+    };
+    useStudioStore().overview.cast.push({ id: 6, name: "Jon", outfit_ids: [] });
+    api.getScene.mockResolvedValue(scene);
+    const answers = [];
+    api.patchScene.mockImplementation(
+      (id, body) =>
+        new Promise((resolve, reject) =>
+          answers.push({ resolve: () => resolve({ ...scene, ...body }), reject }),
+        ),
+    );
+    mounted = mount(StudioScene, {
+      props: { sceneId: 1 },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const heldBy = async (id) => {
+      await mounted.find('[data-testid="scene-mark-prop-0"]').trigger("pointerdown");
+      mounted.findComponent('[data-testid="scene-held-by"]').vm.$emit("update:modelValue", id);
+      await flushPromises();
+    };
+
+    // Mira takes the prop, a cast change goes out behind it, then Jon takes it.
+    await heldBy("5");
+    await mounted.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
+    mounted.findComponent('[data-testid="scene-wearing"]').vm.$emit("update:modelValue", "");
+    await flushPromises();
+    await heldBy("6");
+    answers[0].reject(new Error("Network Error"));
+    await flushPromises();
+    answers[1].resolve();
+    await flushPromises();
+    answers[2].resolve();
+    await flushPromises();
+    mounted.unmount();
+    mounted = null;
+    await flushPromises();
+
+    expect(api.patchScene.mock.calls.at(-1)[1].props[0].held_by).toBe(6);
+  });
+
   it("go out one at a time, so the server stores them in the order made", async () => {
     const answers = [];
     api.patchScene.mockImplementation(

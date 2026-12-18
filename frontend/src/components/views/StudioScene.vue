@@ -896,6 +896,8 @@ let alive = true;
 let pollTimer = null;
 let saveTimer = null;
 let pendingFields = new Set();
+// Each field's last save sent: a failed save is sent again only if no later one carries its field.
+const lastSent = new Map();
 // Settles once every save sent so far has answered; the next save waits for it.
 let saved = Promise.resolve();
 // The drag in progress lets go of the window when the lightbox closes under it.
@@ -982,6 +984,7 @@ async function save(fields) {
     }
   }
   if (!Object.keys(body).length) return saved;
+  for (const f of Object.keys(body)) lastSent.set(f, body);
   try {
     // One save at a time: two out together can reach the server out of
     // order, and the older one would then be the one stored.
@@ -992,7 +995,7 @@ async function save(fields) {
     saved = sent.then(
       () => {},
       () => {
-        for (const f of Object.keys(body)) pendingFields.add(f);
+        for (const f of Object.keys(body)) if (lastSent.get(f) === body) pendingFields.add(f);
       },
     );
     const answer = await sent;
