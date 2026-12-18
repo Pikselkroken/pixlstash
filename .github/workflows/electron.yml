@@ -215,6 +215,19 @@ jobs:
             --wheel "$WHEEL" \
             --os "$TARGET_OS" --arch "$TARGET_ARCH" --accel "$TARGET_ACCEL" \
             --output-dir electron/resources
+      # The app starts its backend as `python -m pixlstash.app` with this
+      # interpreter, so import that module with it before anything is packaged
+      # or attached. -I keeps the checkout's own pixlstash/ off sys.path, so the
+      # import is of the bundled copy.
+      - name: Import the app with the bundled interpreter
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          py=electron/resources/python/bin/python3
+          if [ "$TARGET_OS" = win ]; then py=electron/resources/python/python.exe; fi
+          "$py" -I -c "import pixlstash.app as app; print('imported', app.__file__)"
       # The LGPL ffmpeg from our mirror release (ffmpeg-mirror.yml), pinned by
       # SHA256 in packaging/ffmpeg/ffmpeg_pin.json. Fails while the pin is a
       # placeholder. electron-builder signs it on macOS like the bundled Python.

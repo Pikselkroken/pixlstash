@@ -17,6 +17,7 @@
  * `tabindex="-1"` on these surfaces is for. `focusableChildren` skips
  * `[tabindex="-1"]`, so it never steals a row's turn. */
 
+import { isEditableElement } from "./dom";
 import { isImeKey } from "./keyboard";
 
 const NAV_KEYS = ["ArrowDown", "ArrowUp", "Home", "End"];
@@ -31,6 +32,14 @@ export function onMenuKeydown(event) {
   // A menu's find field (the Studio scene's picker) sends its keys here too;
   // while an input method composes in it, they are the composition's.
   if (isImeKey(event)) return false;
+  // In a text field Home and End move the caret, as in the WAI-ARIA combobox
+  // pattern; ArrowDown/ArrowUp from it still move to the rows. A nested
+  // flyout's search box (Assign to person or set) lets them bubble here.
+  if (
+    (event.key === "Home" || event.key === "End") &&
+    isEditableElement(event.target)
+  )
+    return false;
   const menu = event.currentTarget;
   const rows = [...menu.querySelectorAll(".ctx-item")].filter(
     (el) =>
