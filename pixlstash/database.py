@@ -1152,7 +1152,6 @@ class VaultDatabase:
         # decoded (issue #585). Shared by task threads (marking) and finder
         # threads (suppression); reachable from both via their ``self._db``.
         self.unprocessable_images = UnprocessableImageRegistry()
-        self.unprocessable_images.use_moves(self._picture_moved_from)
         # When each picture's tags were last reset, so a tag task that read the
         # picture before a retag does not write over it (#1361).
         self.tag_resets = TagResetRegistry()
@@ -1378,11 +1377,14 @@ class VaultDatabase:
         """Submit a control task and wait for it to complete. See ``submit_control_task``."""
         return self.result_or_throw(self.submit_control_task(func, *args, **kwargs))
 
-    def _picture_moved_from(self, picture_id: int, file_path: str) -> bool:
+    def picture_moved_from(
+        self, image_root: str, picture_id: int, file_path: str
+    ) -> bool:
         """Whether PixlStash moved the picture from *file_path*, or is doing so.
 
         The files move before their rows are repointed, so for a moment only the
         journal, committed ahead of the first rename, says where one went.
+        *image_root* is the one the stages resolve their paths with.
         """
 
         def read(session: Session) -> bool:
@@ -1391,7 +1393,7 @@ class VaultDatabase:
             ).first()
             if stored is None:
                 return False
-            if ImageUtils.resolve_picture_path(self.image_root, stored) != file_path:
+            if ImageUtils.resolve_picture_path(image_root, stored) != file_path:
                 return True
             return (
                 session.exec(

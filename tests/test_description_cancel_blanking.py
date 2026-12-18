@@ -27,7 +27,6 @@ import types
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
-from pixlstash.database import VaultDatabase
 from pixlstash.db_models import Picture, make_description_sentinel
 from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.inference.workflows.description import DescriptionWorkflow
@@ -35,6 +34,7 @@ from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks.description_task import DescriptionTask
 from pixlstash.tasks.missing_description_finder import MissingDescriptionFinder
 from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
+from pixlstash.vault import Vault
 
 
 class _StubDB:
@@ -205,8 +205,9 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
     The move is seen once the row is repointed and also before, when only the
     journal (committed ahead of the rename) says so. A file that is gone, or is
     there and cannot be read, still blanks, or it would be retried for ever.
-    The real database, because it is what tells the task about a move."""
-    db = VaultDatabase(str(tmp_path / "vault.db"))
+    A real vault, because it is what tells the task about a move."""
+    vault = Vault(image_root=str(tmp_path), planner_finders=())
+    db = vault.db
     names = ["filed", "moving", "deleted", "unreadable"]
     (tmp_path / "Unassigned").mkdir()
     (tmp_path / "Somebody").mkdir()
@@ -259,7 +260,7 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
         # Skipped, not held: the next sweep reads them at the new path.
         assert not db.unprocessable_images.active_suppressed_ids()
     finally:
-        db.close()
+        vault.close()
 
 
 @pytest.mark.parametrize(
