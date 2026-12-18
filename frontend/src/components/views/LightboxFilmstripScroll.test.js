@@ -14,7 +14,7 @@ import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
 import Lightbox from "./Lightbox.vue";
-import { apiClient } from "../../utils/apiClient";
+import { apiClient, isReadOnly } from "../../utils/apiClient";
 import { applyStackBadgeTint, getStackColor } from "../../utils/utils.js";
 
 vi.mock("../../utils/apiClient", () => ({
@@ -324,6 +324,62 @@ describe("Lightbox stack chip", () => {
     expect(strip(wrapper).props("offsets")).toHaveLength(5);
     await arrow("ArrowLeft");
     expect(activeId(wrapper)).toBe(4);
+  });
+
+  it("steps by stack with Ctrl and through the stack with Shift (#3810)", async () => {
+    const key = async (k, mods) => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: k, ...mods }));
+      await flush();
+    };
+    const ctrl = { ctrlKey: true };
+    const shift = { shiftKey: true };
+    // Opened by the reader, so a plain → would walk its members.
+    const wrapper = await openLightboxOn(2, STACK, {
+      initialExpandedStackIds: [5],
+    });
+    // Shift cycles inside the stack, wrapping at the end.
+    await key("ArrowRight", shift);
+    expect(activeId(wrapper)).toBe(3);
+    await key("ArrowRight", shift);
+    await key("ArrowRight", shift);
+    expect(activeId(wrapper)).toBe(2);
+    await key("ArrowLeft", shift);
+    expect(activeId(wrapper)).toBe(4);
+    await key("ArrowLeft", shift);
+    expect(activeId(wrapper)).toBe(3);
+    // Ctrl leaves the stack from any member.
+    await key("ArrowRight", ctrl);
+    expect(activeId(wrapper)).toBe(9);
+    // And comes back in at the cover, not the last member.
+    await key("ArrowLeft", ctrl);
+    expect(activeId(wrapper)).toBe(2);
+    await key("ArrowLeft", ctrl);
+    expect(activeId(wrapper)).toBe(1);
+    // A picture outside a stack has no members to step through.
+    await key("ArrowRight", shift);
+    expect(activeId(wrapper)).toBe(1);
+    // ⌘ does the same as Ctrl, as in the grid.
+    await key("ArrowRight", { metaKey: true });
+    expect(activeId(wrapper)).toBe(2);
+  });
+
+  it("steps by stack with Ctrl in a read-only session too", async () => {
+    isReadOnly.value = true;
+    try {
+      const wrapper = await openLightboxOn(1, STACK);
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", ctrlKey: true }),
+      );
+      await flush();
+      expect(activeId(wrapper)).toBe(2);
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", metaKey: true }),
+      );
+      await flush();
+      expect(activeId(wrapper)).toBe(9);
+    } finally {
+      isReadOnly.value = false;
+    }
   });
 });
 
