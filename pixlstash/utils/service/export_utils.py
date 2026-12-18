@@ -12,7 +12,7 @@ import unicodedata
 import zipfile
 from io import BytesIO
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageSequence, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
@@ -89,6 +89,14 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # trains the transparent area as whatever colour sits under it (often black).
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
+
+# The formats Pillow writes every frame of. A reduced-size export re-encodes
+# an animated picture in one of these frame by frame; any other multi-frame
+# file (a phone's MPO JPEG, a multi-page TIFF) is written as its first frame.
+_ANIMATED_SAVE_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
+
+# The palette index an animated GIF export keeps for a transparent pixel.
+_GIF_CLEAR_INDEX = 255
 
 # The export's own query parameters, which the listing must not read as
 # filters. The export routes' pre-check excludes the same ones.
@@ -385,21 +393,111 @@ class ExportUtils:
     def _write_image_to_zip(
         img, arcname, zip_file, ext=None, scale=1.0, save_kwargs=None
     ):
-        """Resize and write an image to a zip file, preserving metadata if possible."""
+        """Resize and write an image to a zip file, preserving metadata if possible.
+
+        An animated GIF, WebP or PNG keeps every frame, with its frame
+        durations and loop count.
+        """
         from io import BytesIO
 
-        if scale < 1.0:
-            new_width = max(1, int(img.width * scale))
-            new_height = max(1, int(img.height * scale))
-            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         buffer = BytesIO()
         fmt = ext.lstrip(".").upper() if ext else (img.format or "PNG")
         if fmt == "JPG":
             fmt = "JPEG"
-        if save_kwargs is None:
-            save_kwargs = {}
+        save_kwargs = dict(save_kwargs or {})
+        if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
+            img.seek(0)
+            loop = img.info.get("loop")
+            # An APNG can open on a still shown only where animation is not
+            # played: its first frame, which has no place in the timing.
+            poster = fmt == "PNG" and bool(img.info.get("default_image"))
+            frames, durations = ExportUtils._resized_frames(img, scale)
+            save_kwargs.update(
+                save_all=True,
+                append_images=frames[1:],
+                duration=durations[1:] if poster else durations,
+            )
+            if fmt == "PNG":
+                # Each frame is already the whole picture, so it replaces the
+                # one before: blending it over that again, as the source's
+                # own blend and disposal would, changes a translucent frame.
+                save_kwargs.update(
+                    default_image=poster,
+                    blend=PngImagePlugin.Blend.OP_SOURCE,
+                    disposal=PngImagePlugin.Disposal.OP_NONE,
+                )
+            if loop is not None:
+                save_kwargs["loop"] = loop
+            if fmt == "GIF" and frames[0].mode == "RGBA":
+                # Each frame is the whole picture, so clear the last one
+                # before drawing it: a pixel that turns transparent must not
+                # keep showing the frame before. Clearing needs a transparent
+                # index from the first frame on, even an opaque first frame,
+                # and palette optimisation would drop it there as unused.
+                frames = [ExportUtils._gif_frame(frame) for frame in frames]
+                save_kwargs.update(
+                    append_images=frames[1:],
+                    disposal=2,
+                    transparency=_GIF_CLEAR_INDEX,
+                    optimize=False,
+                )
+            img = frames[0]
+        elif scale < 1.0:
+            new_width = max(1, int(img.width * scale))
+            new_height = max(1, int(img.height * scale))
+            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
+
+    @staticmethod
+    def _gif_frame(frame):
+        """An RGBA frame as a GIF palette frame with a transparent index.
+
+        GIF transparency is one bit: a pixel under half opacity becomes
+        `_GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's colours.
+        """
+        paletted = frame.convert("RGB").quantize(colors=_GIF_CLEAR_INDEX)
+        palette = paletted.getpalette() or []
+        paletted.putpalette(palette + [0] * (768 - len(palette)))
+        clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
+        paletted.paste(_GIF_CLEAR_INDEX, mask=clear)
+        paletted.info["transparency"] = _GIF_CLEAR_INDEX
+        return paletted
+
+    @staticmethod
+    def _resized_frames(img, scale):
+        """Every frame of animated *img*, scaled by *scale*, and its duration.
+
+        Pillow hands each frame over whole (earlier frames already drawn in),
+        so each is resized as a picture of its own. All frames share one mode,
+        RGBA when any of them has a transparent pixel and RGB otherwise, as
+        the PNG and WebP writers give every frame the first one's.
+
+        Args:
+            img: An open animated image.
+            scale: The export's resolution factor (1.0 keeps the size).
+
+        Returns:
+            ``(frames, durations)``: the frames in order, and each one's
+            display time in milliseconds (0 where the file gives none).
+        """
+        frames = []
+        durations = []
+        has_alpha = False
+        for frame in ImageSequence.Iterator(img):
+            rgba = frame.convert("RGBA")
+            # After the decode: the WebP reader sets a frame's duration then.
+            durations.append(frame.info.get("duration", 0))
+            if scale < 1.0:
+                rgba = rgba.resize(
+                    (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
+                    resample=Image.LANCZOS,
+                )
+            has_alpha = has_alpha or rgba.getchannel("A").getextrema()[0] < 255
+            frames.append(rgba)
+        if not has_alpha:
+            frames = [frame.convert("RGB") for frame in frames]
+        return frames, durations
 
     @staticmethod
     def _needs_trainer_conversion(full_path, ext) -> bool:

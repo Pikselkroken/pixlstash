@@ -9,11 +9,12 @@ import time
 import unicodedata
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageSequence, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.db_models import Face, Picture
@@ -532,6 +533,150 @@ def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
 
     with Image.open(BytesIO(members["image_00001_face_001.png"])) as crop:
         assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
+
+
+def _export_at_half_size(folder, name):
+    """Run one stored picture through the export at Half size; its zip bytes."""
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FULL,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 0.5,
+        "keep_generation_data": False,
+    }
+    server = SimpleNamespace(
+        vault=SimpleNamespace(library_picture_path=lambda stored: str(folder / stored))
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path=name)],
+        params,
+        {},
+        {},
+        {},
+    )
+    return members[f"image_00001{Path(name).suffix}"]
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
+def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, ext):
+    """A reduced-size export re-encodes an animated GIF, WebP or PNG frame by
+    frame, with each frame's duration and the loop count."""
+    colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    frames = [Image.new("RGB", (80, 40), colour) for colour in colours]
+    frames[0].save(
+        tmp_path / f"anim{ext}",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=3,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, f"anim{ext}"))) as out:
+        assert out.info.get("loop") == 3
+        seen = []
+        for frame in ImageSequence.Iterator(out):
+            red, green, blue = frame.convert("RGB").getpixel((20, 10))
+            seen.append(
+                (frame.size, frame.info.get("duration"), (red > 200, green > 200))
+            )
+    assert seen == [
+        ((40, 20), 100, (True, False)),
+        ((40, 20), 200, (False, True)),
+        ((40, 20), 300, (False, False)),
+    ]
+
+
+def _apng_frames(data):
+    """Each frame of an APNG as (duration, RGBA at a centre pixel)."""
+    with Image.open(BytesIO(data)) as png:
+        return [
+            (frame.info.get("duration"), frame.convert("RGBA").getpixel((10, 5)))
+            for frame in ImageSequence.Iterator(png)
+        ]
+
+
+def _translucent_over_blended_apng(path):
+    red = Image.new("RGBA", (40, 20), (255, 0, 0, 128))
+    blue = Image.new("RGBA", (40, 20), (0, 0, 255, 128))
+    red.save(
+        path,
+        save_all=True,
+        append_images=[blue],
+        duration=[100, 200],
+        blend=PngImagePlugin.Blend.OP_OVER,
+    )
+
+
+def _apng_with_a_poster(path):
+    poster = Image.new("RGB", (40, 20), (128, 128, 128))
+    red = Image.new("RGB", (40, 20), (255, 0, 0))
+    green = Image.new("RGB", (40, 20), (0, 255, 0))
+    poster.save(
+        path,
+        save_all=True,
+        append_images=[red, green],
+        duration=[100, 200],
+        default_image=True,
+    )
+
+
+@pytest.mark.parametrize("make", [_translucent_over_blended_apng, _apng_with_a_poster])
+def test_a_half_size_apng_plays_as_the_original_does(tmp_path, make):
+    """Frames come out of the reader whole, so each one replaces the last
+    rather than being blended over it again, and a poster still (shown only
+    where animation is not played) stays out of the frame timings."""
+    make(tmp_path / "anim.png")
+    expected = _apng_frames((tmp_path / "anim.png").read_bytes())
+
+    exported = _apng_frames(_export_at_half_size(tmp_path, "anim.png"))
+
+    assert [duration for duration, _ in exported] == [d for d, _ in expected]
+    for (_, got), (_, want) in zip(exported, expected, strict=True):
+        assert all(abs(a - b) <= 2 for a, b in zip(got, want, strict=True))
+
+
+def test_a_half_size_gif_keeps_transparency_that_starts_after_an_opaque_frame(
+    tmp_path,
+):
+    """A GIF whose first frame is opaque still clears to transparent in a
+    later frame: the export keeps a transparent palette index throughout."""
+    palette = [255, 0, 0, 0, 255, 0] + [0, 0, 0] * 254
+    red = Image.new("P", (40, 20), 0)
+    red.putpalette(palette)
+    half_green = Image.new("P", (40, 20), 255)
+    half_green.putpalette(palette)
+    half_green.paste(1, (0, 0, 20, 20))
+    red.save(
+        tmp_path / "anim.gif",
+        save_all=True,
+        append_images=[half_green],
+        duration=[100, 200],
+        disposal=2,
+        transparency=255,
+        optimize=False,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, "anim.gif"))) as out:
+        seen = [
+            (
+                frame.convert("RGBA").getpixel((2, 5)),
+                frame.convert("RGBA").getpixel((17, 5)),
+            )
+            for frame in ImageSequence.Iterator(out)
+        ]
+    assert [(left[3], right[3]) for left, right in seen] == [(255, 255), (255, 0)]
+    assert seen[0][0][:3] == (255, 0, 0)
+    assert seen[1][0][:3] == (0, 255, 0)
 
 
 def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
