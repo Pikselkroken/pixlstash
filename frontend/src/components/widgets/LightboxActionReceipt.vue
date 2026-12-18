@@ -163,7 +163,7 @@ defineExpose({
 <style scoped>
 /* The lightbox's transient-status lane: the --space-6 gutter between the
    fitted picture and the filmstrip (`.lightbox-canvas`'s padding), centred on
-   the stage. The toolbar, filmstrip and rail are outside the box it is placed
+   the stage, or right of the open zoom map on a narrow one (Lightbox.css). The toolbar, filmstrip and rail are outside the box it is placed
    against (#2163).
 
    It used to float 64px up, over the bottom of the picture, and so covered

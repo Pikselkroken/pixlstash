@@ -1180,7 +1180,8 @@
   );
 }
 
-/* The undo receipt is centred in the room beside the map, not over its foot. */
+/* The undo receipt clears the map's foot: 242px is the panel at its widest, so
+   beside a narrower one it stands a little right of centre. */
 .lightbox-canvas--map-beside ~ .lightbox-receipt-slot {
   left: 242px;
 }
