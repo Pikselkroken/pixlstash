@@ -1199,6 +1199,32 @@ class Quitter(ImagePlugin):
         assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
 
 
+def test_a_plugin_whose_name_is_not_text_is_a_load_error_not_a_failed_reload():
+    """A trailing comma makes ``name`` a tuple; that costs only its own file."""
+    source = _CONCRETE_PLUGIN.format(cls="Trailing", name="trailing").replace(
+        '    name = "trailing"\n', '    name = "trailing",\n'
+    )
+    assert 'name = "trailing",' in source, "the trailing comma did not take"
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = _write(os.path.join(temp_dir, "user"), "trailing.py", source)
+        _write(
+            os.path.join(temp_dir, "built-in"),
+            "neighbour.py",
+            _CONCRETE_PLUGIN.format(cls="Neighbour", name="neighbour"),
+        )
+        manager = _manager(temp_dir)
+        manager.reload()
+
+        assert manager.list_errors() == [
+            {
+                "file": path,
+                "message": "Failed to initialize plugin: "
+                "'tuple' object has no attribute 'strip'",
+            }
+        ]
+        assert [schema["name"] for schema in manager.list_plugins()] == ["neighbour"]
+
+
 def test_registry_ignores_a_plugin_class_the_file_only_imported():
     """A user file importing another plugin for reference must not ship it."""
     with tempfile.TemporaryDirectory() as temp_dir:
