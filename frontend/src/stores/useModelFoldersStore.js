@@ -311,8 +311,13 @@ export const useModelFoldersStore = defineStore("modelFolders", () => {
       announcing.delete(id);
       if (folder?.scan_status === "completed") {
         notices.push({
-          level: "success",
-          text: `Scanned ${basename(folder.path)}. ${countLabel(folder.file_count)} listed.`,
+          // A warning, not a success: the folder holds models it did not list.
+          level: folder.skipped_links ? "warning" : "success",
+          text:
+            `Scanned ${basename(folder.path)}. ${countLabel(folder.file_count)} listed.` +
+            (folder.skipped_links
+              ? ` Skipped ${countLabel(folder.skipped_links)} linked into a restricted system directory.`
+              : ""),
         });
       } else if (folder?.scan_status === "failed") {
         notices.push({
