@@ -6866,15 +6866,18 @@ def test_a_built_in_the_owner_edited_keeps_its_graph_through_the_rename(
         "Inpaint-MiniMax-H3-Image-nvfp4-TE.json",
         "Sheet-MiniMax-H3-Image-nvfp4-TE.json",
         "Sheet-MiniMax-H3-Image-Reference-nvfp4-TE.json",
+        "Upscale-2x-RealESRGAN.json",
+        "RealESRGAN Upscale 2x.json",
     ],
 )
 def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     workflow_env, tmp_path, monkeypatch, retired
 ):
     """A retired built-in the owner never edited is hidden when a release stops
-    shipping it: the Edit and the NVFP4 text-encoder twins. Wrong if a later
-    start hides it again over the owner's choice to show it, or if it is hidden
-    before the release retires it."""
+    shipping it: the Edit, the NVFP4 text-encoder twins and the RealESRGAN
+    upscale under both its names. Wrong if a later start hides it again over
+    the owner's choice to show it, or if it is hidden before the release
+    retires it."""
     hub, owner = workflow_env.server.hub, workflow_env.owner
     builtin = _builtin_folder(
         tmp_path,

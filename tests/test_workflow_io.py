@@ -119,7 +119,6 @@ def _t2i_graph() -> dict:
         ),
         ("Qwen-Image 2.1 Sheet.json", (("18",), (), ("9",), ())),
         ("Qwen-Image 2.1 Sheet from Reference.json", (("18",), ("1",), ("9",), ())),
-        ("RealESRGAN Upscale 2x.json", (("4",), ("3",), (), ())),
     ],
 )
 def test_built_in_api_workflows(name, expected):
@@ -791,7 +790,6 @@ def test_an_unlistable_folder_does_not_stop_start_up(tmp_path, caplog):
             [["1", "inputs", "image"]],
             [["9", "inputs", "prompt"]],
         ),
-        ("RealESRGAN Upscale 2x.json", [["3", "inputs", "image"]], []),
     ],
 )
 def test_built_ins_carry_no_token_and_are_filled_by_detection(name, image, caption):

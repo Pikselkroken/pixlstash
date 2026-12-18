@@ -435,7 +435,18 @@ def _video() -> dict:
 
 
 def _upscale() -> dict:
-    return _built_in("RealESRGAN Upscale 2x.json")
+    return {
+        "1": {
+            "class_type": "UpscaleModelLoader",
+            "inputs": {"model_name": "RealESRGAN_x2.pth"},
+        },
+        "2": {
+            "class_type": "ImageUpscaleWithModel",
+            "inputs": {"upscale_model": ["1", 0], "image": ["3", 0]},
+        },
+        "3": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+        "4": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+    }
 
 
 def _no_save() -> dict:
