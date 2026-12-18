@@ -259,6 +259,14 @@ def test_the_body_is_read_around_the_person_s_own_face_in_a_group_picture(
     assert colour["upper"] == ((0, 0, 255), "rule")
 
 
+def test_a_stored_face_box_outside_the_picture_reads_the_whole_picture():
+    """A face box drawn by hand on a picture stored on its side is checked
+    against its longer side, so it can lie past the picture as shown."""
+    im = Image.new("RGB", (100, 200))
+    assert F._own_area(im, [[150.0, 10.0, 160.0, 20.0]]).size == (100, 200)
+    assert F._own_area(im, [[10.0, 250.0, 20.0, 260.0]]).size == (100, 200)
+
+
 def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
     a = tmp_path / "a" / "ann_ref.png"
     b = tmp_path / "b" / "ann_ref.png"

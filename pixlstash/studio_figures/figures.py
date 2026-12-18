@@ -659,14 +659,20 @@ def _own_area(im: Image.Image, near: list[list[float]] | None) -> Image.Image:
     box = near[0]
     bw, bh = box[2] - box[0], box[3] - box[1]
     cx = (box[0] + box[2]) / 2
-    return im.crop(
-        (
-            max(0, round(cx - AREA_HALF_WIDTH * bw)),
-            max(0, round(box[1] - AREA_ABOVE * bh)),
-            min(im.width, round(cx + AREA_HALF_WIDTH * bw)),
+    left = max(0, round(cx - AREA_HALF_WIDTH * bw))
+    top = max(0, round(box[1] - AREA_ABOVE * bh))
+    right = min(im.width, round(cx + AREA_HALF_WIDTH * bw))
+    if left >= right or top >= im.height:
+        # A box drawn by hand on a picture stored on its side is checked against the longer side, so it can
+        # lie past the picture as shown.
+        logger.warning(
+            "Stored face box %s lies outside the %dx%d reference picture; reading the whole picture",
+            box,
+            im.width,
             im.height,
         )
-    )
+        return im
+    return im.crop((left, top, right, im.height))
 
 
 def _skeleton(path: Path, near: list[list[float]] | None) -> dict:
