@@ -94,6 +94,7 @@ import {
   toggleEntityProjectPatch,
   withEntityProjectIds,
 } from "../../utils/projectMembership.js";
+import { isEditableElement } from "../../utils/dom.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import {
   ancestorsOf,
@@ -2428,19 +2429,49 @@ function closeSidebarCtxMenu() {
   }
 }
 
-// The Menu key and Shift+F10 on a focused review row: its menu, anchored to
-// the row, with the first item focused (as the chip menus in RailTags do).
-function onReviewRowKey(review, event) {
+// The Menu key and Shift+F10 on a focused row or header: the menu its
+// right-click opens, anchored under it, with focus on its first live item (as
+// the chip menus in RailTags do). Taken on keydown at the sidebar's root and
+// sent to the row as a contextmenu, so every row's own handler serves both;
+// the native one left focus on the row, where the arrows moved the grid.
+function onSidebarMenuKey(event) {
   if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
-  event.preventDefault();
-  const rowEl = event.currentTarget;
-  const rect = rowEl.getBoundingClientRect();
-  openSidebarCtxMenu("review", review, {
+  const target = event.target;
+  if (event.defaultPrevented || !(target instanceof HTMLElement)) return;
+  // A text field keeps its own menu (cut, copy, paste).
+  if (isEditableElement(target)) return;
+  const rect = target.getBoundingClientRect();
+  const menuEvent = new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
     clientX: rect.left,
     clientY: rect.bottom,
-    currentTarget: rowEl,
   });
-  nextTick(() => sidebarCtxMenuEl.value?.querySelector(".ctx-item")?.focus());
+  // Every row's handler prevents the default, so an event nobody took means
+  // the element has no menu of its own.
+  if (target.dispatchEvent(menuEvent)) return;
+  event.preventDefault();
+  if (sidebarCtxVisible.value) nextTick(focusSidebarCtxMenu);
+}
+
+// The menu's first item the keyboard can use, or the menu itself when every
+// item is disabled (a share link's read-only menu), so focus leaves the row.
+function focusSidebarCtxMenu() {
+  const menu = sidebarCtxMenuEl.value;
+  if (!menu) return;
+  const first = [...menu.querySelectorAll(".ctx-item")].find(
+    (el) => !el.disabled && !el.classList.contains("ctx-item--disabled"),
+  );
+  (first ?? menu).focus();
+}
+
+// Inside the menu the arrows, Home and End move between its items. Every key
+// stops here, so the grid's window-level keys (the arrows, Enter, Space) never
+// act behind a menu that has the keyboard. Escape is taken earlier, in the
+// capture-phase onSidebarCtxKeydown.
+function onSidebarCtxMenuKeydown(event) {
+  onMenuKeydown(event);
+  event.stopPropagation();
 }
 
 // "Continue review" in the row menu: the same as clicking the row.
@@ -5035,6 +5066,7 @@ defineExpose({
       'sidebar--narrow': sidebarIsNarrow,
     }"
     :style="sidebarThumbStyle"
+    @keydown="onSidebarMenuKey"
   >
     <!-- Drag the right edge to resize the expanded sidebar (hidden when docked). -->
     <SidebarResizeHandle v-if="!sidebarStore.effectiveDocked" />
@@ -5578,7 +5610,6 @@ defineExpose({
                   @contextmenu.prevent="
                     openSidebarCtxMenu('review', review, $event)
                   "
-                  @keydown="onReviewRowKey(review, $event)"
                 >
                   <span class="sidebar-list-icon"
                     ><v-icon size="14">mdi-tag-outline</v-icon></span
@@ -6888,6 +6919,10 @@ defineExpose({
       ref="sidebarCtxMenuEl"
       class="ctx-menu sidebar-ctx-menu"
       :style="sidebarCtxMenuStyle"
+      role="menu"
+      aria-orientation="vertical"
+      tabindex="-1"
+      @keydown="onSidebarCtxMenuKeydown"
       @contextmenu.prevent
       @mousedown.stop
     >
