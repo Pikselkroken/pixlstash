@@ -206,6 +206,30 @@ def test_the_reverse_view_takes_the_location_s_reverse_and_the_outfits_backs():
     assert plain["prompt"].startswith("A wide shot")
 
 
+def test_a_reverse_view_the_location_has_no_picture_for_takes_the_fronts():
+    people, outfits, cast = _three_people()
+    umbrella = {31: Item("Red umbrella", "a red stick umbrella", [71, 72, 73, 74])}
+    # Juno: no pose, a LoRA rather than a reference, boxed; the umbrella unheld.
+    scene = _scene(
+        cast=cast[1:2],
+        props=[{"set_id": 31, "state": "open", "box": [0.6, 0.2, 0.2, 0.5]}],
+        camera={"shot": "wide", "view": 1},
+    )
+    one_view = Item(STREET.name, STREET.description, [10])
+    forms = ({}, {"grounded": True}, {"kind": "clip", "picture_tag": "<Picture {n}>"})
+    for location, place in ((one_view, [10]), (None, [])):
+        for form in forms:
+            shot = compose_shot(
+                scene,
+                location=location,
+                people=people,
+                outfits=outfits,
+                props=umbrella,
+                **form,
+            )
+            assert shot["references"] == [*place, 51, 71], (location, form)
+
+
 @pytest.mark.parametrize(
     ("hold", "plain_words", "laid_out_words", "grounded_words"),
     [

@@ -370,6 +370,15 @@ def _pick(ids: list[int], index: int) -> int | None:
     return ids[index] if index < len(ids) else ids[0]
 
 
+def _view(scene: Scene, location: Item | None) -> int:
+    """The location's view the camera takes: the scene's, when the location
+    has a picture for it, else the first. Outfits and props turn with it."""
+    view = max(0, int((scene.camera or {}).get("view") or 0))
+    if location is None or view >= len(location.picture_ids):
+        return 0
+    return view
+
+
 def _grounded_boxes(
     scene: Scene, people: dict[int, Person], props: dict[int, Item]
 ) -> bool:
@@ -514,7 +523,7 @@ def _reference_clip(
     """
     tag = PICTURE_TAGS[1]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -711,7 +720,7 @@ def _grounded_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
@@ -865,7 +874,7 @@ def _compose_shot(
     """
     tag = picture_tag if picture_tag in PICTURE_TAGS else PICTURE_TAGS[0]
     camera = scene.camera or {}
-    view = max(0, int(camera.get("view") or 0))
+    view = _view(scene, location)
     setting = scene.setting or {}
     references: list[int] = []
     loras: list[str] = []
