@@ -1960,6 +1960,7 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         if node_id.startswith("lora_") and w.get("lora_name")
     ]
     checkpoint = widgets.get("checkpoint", {}).get("ckpt_name")
+    seed = _int_or_none(recipe.seed)
     return {
         "available": False,
         # Not ``no_prompt_chunk``: there IS a recipe here, it is simply not a
@@ -1974,7 +1975,9 @@ def _a1111_recipe_payload(recipe: A1111Recipe) -> dict:
         # cannot raise; belt and braces so the two cannot drift apart, since
         # the version of this that trusted `str.isdigit()` was a 500 on a
         # crafted `parameters` chunk.
-        "seed": _int_or_none(recipe.seed),
+        "seed": seed,
+        # The Recipe tab reads the seed from here, as on the ComfyUI branches.
+        "seed_text": None if seed is None else str(seed),
         "models": [checkpoint] if checkpoint else [],
         "loras": [w["lora_name"] for _, w in loras],
         "settings": {k: _a1111_setting(v) for k, v in sampler.items() if v is not None},
