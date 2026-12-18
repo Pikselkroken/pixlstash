@@ -418,6 +418,19 @@ def test_a_zip_holding_a_symlink_is_refused(tmp_path, capsys):
     assert "symlink" in capsys.readouterr().err
 
 
+def test_a_zip_past_the_size_cap_is_refused(tmp_path, plugin_root, monkeypatch, capsys):
+    # Cap lowered so a small, otherwise valid plugin zip crosses it.
+    monkeypatch.setattr(plugin_install, "_ZIP_MAX_UNCOMPRESSED_BYTES", 4096)
+    too_large = tmp_path / "large.zip"
+    with zipfile.ZipFile(too_large, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("my_captioner/__init__.py", CAPTIONER)
+        bundle.writestr("my_captioner/README.md", "x" * 4096)
+
+    assert _install(too_large) == cli.EXIT_REFUSED
+    assert "capped" in capsys.readouterr().err
+    assert not (plugin_root / "tagger-plugins").exists()
+
+
 # ----------------------------------------------------------------------
 # The plugins repository
 # ----------------------------------------------------------------------

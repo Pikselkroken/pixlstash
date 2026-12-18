@@ -85,6 +85,13 @@ _REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
 PLUGINS_REPO = "Pikselkroken/PixlStash-plugins"
 DEFAULT_REF = "main"
 
+#: Cap on the total size a zip's entries declare, checked before anything is
+#: extracted: a zip is unpacked before the install plan is shown, so past this
+#: it is refused before the user has agreed to anything. zipfile stops reading
+#: a member at the size the central directory declares, so the files left on
+#: disk hold no more than the declared total.
+_ZIP_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+
 #: Hosts that mean "this came from the ordinary Python package index".  An
 #: artefact resolved from anywhere else is named in the dependency listing; see
 #: :attr:`DependencyChange.url`.
@@ -460,7 +467,15 @@ def _extract_zip(archive: Path, target: Path) -> Path:
     root = target.resolve()
     try:
         with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
+            members = bundle.infolist()
+            declared = sum(member.file_size for member in members)
+            if declared > _ZIP_MAX_UNCOMPRESSED_BYTES:
+                raise PluginError(
+                    f"{archive.name} unpacks to {declared:,} bytes; a plugin "
+                    f"zip is capped at {_ZIP_MAX_UNCOMPRESSED_BYTES:,} bytes. "
+                    "Refusing the whole archive."
+                )
+            for member in members:
                 destination = (root / member.filename).resolve()
                 if destination != root and not destination.is_relative_to(root):
                     raise PluginError(
