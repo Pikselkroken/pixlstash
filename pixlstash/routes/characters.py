@@ -946,10 +946,8 @@ def create_router(server) -> APIRouter:
                 picture_ids.append(pic_id)
             return picture_ids
 
-        picture_ids = server.vault.db.run_task(
-            fetch_reference_pictures,
-            id,
-            priority=DBPriority.IMMEDIATE,
+        picture_ids = server.vault.db.run_immediate_read_task(
+            fetch_reference_pictures, id
         )
         logger.info(
             "[reference_pictures] character_id=%s picture_ids=%s",

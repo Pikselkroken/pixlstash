@@ -15,7 +15,7 @@ import json
 import os
 import tempfile
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Character, Face, Picture
+from pixlstash.db_models import Character, Face, Picture, PictureStack, Project
 from pixlstash.db_models.tag import Tag
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
@@ -444,6 +444,106 @@ def test_text_search_and_tag_reads_answer_while_the_writer_is_held(
         release_writer.set()
         executor.shutdown(wait=True)
         writer_future.result(timeout=5)
+
+
+def test_stack_folder_project_and_person_reads_answer_while_the_writer_is_held(
+    shared_server,
+):
+    """The stack, reference folder, project, person and training reads skip the writer.
+
+    They queued on the single writer thread, so during an import each one
+    waited for the batch in flight before it answered (#3254).
+    """
+    client, server = shared_server
+
+    def _insert(session):
+        stack = PictureStack(name=None)
+        project = Project(name="held writer project")
+        character = Character(name="Held Writer Person")
+        session.add_all([stack, project, character])
+        session.flush()
+        cover, member = (
+            Picture(
+                file_path=f"held_writer_stack_{position}.jpg",
+                score=1,
+                imported_at=datetime.now(timezone.utc),
+                stack_id=stack.id,
+                stack_position=position,
+            )
+            for position in (0, 1)
+        )
+        session.add_all([cover, member])
+        session.flush()
+        session.add(
+            Face(
+                picture_id=int(cover.id),
+                face_index=0,
+                character_id=int(character.id),
+                bbox=[0, 0, 16, 16],
+                features=np.ones(8, dtype=np.float32).tobytes(),
+            )
+        )
+        session.commit()
+        return (
+            int(stack.id),
+            int(cover.id),
+            int(member.id),
+            int(project.id),
+            int(character.id),
+        )
+
+    stack_id, cover_id, member_id, project_id, character_id = server.vault.db.run_task(
+        _insert
+    )
+    reads = {
+        "stack": (f"/stacks/{stack_id}", None),
+        "stack pictures": (f"/stacks/{stack_id}/pictures", None),
+        "picture stack": (f"/pictures/{cover_id}/stack", None),
+        "reference folders": ("/reference-folders", None),
+        "project": (f"/projects/{project_id}", None),
+        "project sets": (f"/projects/{project_id}/picture_sets", None),
+        "attachments": (f"/projects/{project_id}/attachments", None),
+        "reference pictures": (f"/characters/{character_id}/reference_pictures", None),
+        "likeness": (
+            f"/pictures/{cover_id}/character_likeness",
+            {"reference_character_id": character_id, "character_id": "UNASSIGNED"},
+        ),
+        "training dataset": ("/training/dataset", {"character_id": character_id}),
+    }
+    release_writer = threading.Event()
+    writer_started = threading.Event()
+
+    def long_low_slice(_session):
+        writer_started.set()
+        assert release_writer.wait(timeout=30)
+
+    writer_future = server.vault.db.submit_task(long_low_slice, priority=DBPriority.LOW)
+    executor = ThreadPoolExecutor(max_workers=len(reads))
+    try:
+        # Generous: the shared server's own background work may be queued ahead.
+        assert writer_started.wait(timeout=20)
+        pending = {
+            name: executor.submit(client.get, path, params=params)
+            for name, (path, params) in reads.items()
+        }
+        _done, blocked = wait(pending.values(), timeout=5)
+        assert [name for name, f in pending.items() if f in blocked] == []
+        answers = {name: future.result() for name, future in pending.items()}
+        for name, answer in answers.items():
+            assert answer.status_code == 200, (name, answer.text)
+        assert answers["stack"].json()["picture_ids"] == [cover_id, member_id]
+        assert answers["picture stack"].json()["id"] == stack_id
+        assert answers["project"].json()["id"] == project_id
+        assert answers["reference pictures"].json() == {
+            "reference_picture_ids": [cover_id]
+        }
+        assert answers["likeness"].json()["eligible"] is False
+        assert answers["training dataset"].json()["character"]["id"] == character_id
+        assert writer_future.done() is False
+    finally:
+        release_writer.set()
+        executor.shutdown(wait=True)
+        writer_future.result(timeout=20)
 
 
 def test_stream_continues_when_hidden_tag_post_filter_shrinks_batches():

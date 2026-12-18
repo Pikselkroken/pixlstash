@@ -2525,7 +2525,7 @@ def get_operation(vault: "Vault", operation_id: int) -> Optional[dict]:
         operation = session.get(Operation, operation_id)
         return serialize(operation, include_state=True) if operation else None
 
-    return vault.db.run_task(_fetch)
+    return vault.db.run_immediate_read_task(_fetch)
 
 
 def _finish(

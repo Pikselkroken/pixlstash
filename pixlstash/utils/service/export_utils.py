@@ -800,7 +800,7 @@ class ExportUtils:
             ).all()
             return [int(r) if not isinstance(r, tuple) else int(r[0]) for r in rows]
 
-        return server.vault.db.run_task(_query, int(character_id))
+        return server.vault.db.run_immediate_read_task(_query, int(character_id))
 
     @staticmethod
     def _gather_export_pictures(server, request, task_id, background_data, params):
@@ -861,7 +861,7 @@ class ExportUtils:
                     select_fields=select_fields,
                 )
 
-            pics = server.vault.db.run_task(fetch_members, set_id)
+            pics = server.vault.db.run_immediate_read_task(fetch_members, set_id)
         elif background_data.get("character_id") is not None:
             character_id = background_data["character_id"]
             logger.debug("Exporting pictures for character %s", character_id)
@@ -869,7 +869,7 @@ class ExportUtils:
                 server, character_id, only_deleted
             )
             if char_pic_ids:
-                pics = server.vault.db.run_task(
+                pics = server.vault.db.run_immediate_read_task(
                     Picture.find,
                     id=char_pic_ids,
                     select_fields=select_fields,
@@ -1385,7 +1385,7 @@ class ExportUtils:
                 )
             return len(near), others
 
-        near, others = server.vault.db.run_task(near_and_others)
+        near, others = server.vault.db.run_immediate_read_task(near_and_others)
         return {
             "count": len(ids),
             "clips": len(rows) - len(pics),

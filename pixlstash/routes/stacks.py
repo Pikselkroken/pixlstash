@@ -659,7 +659,7 @@ def create_router(server) -> APIRouter:
                 .limit(1)
             ).first()
 
-        return server.vault.db.run_task(fetch_member) is not None
+        return server.vault.db.run_immediate_read_task(fetch_member) is not None
 
     def _stack_payload(stack, pictures, scope_allowed: set[int] | None) -> dict:
         """The stack row and its ordered member ids, as the reader may see them.
@@ -856,7 +856,7 @@ def create_router(server) -> APIRouter:
             pictures = _fetch_stack_pictures(session, stack_id)
             return stack, pictures
 
-        stack, pictures = server.vault.db.run_task(fetch_stack, stack_id)
+        stack, pictures = server.vault.db.run_immediate_read_task(fetch_stack, stack_id)
         if not stack:
             raise HTTPException(status_code=404, detail="Stack not found")
 
@@ -929,7 +929,7 @@ def create_router(server) -> APIRouter:
             )
             return select_fields, pictures
 
-        select_fields, pictures = server.vault.db.run_task(
+        select_fields, pictures = server.vault.db.run_immediate_read_task(
             fetch_stack_pictures,
             stack_id,
             fields,
@@ -989,7 +989,7 @@ def create_router(server) -> APIRouter:
         if scope_allowed is not None and picture_id not in scope_allowed:
             raise HTTPException(status_code=404, detail="Stack not found")
 
-        stack_id, stack, pictures = server.vault.db.run_task(
+        stack_id, stack, pictures = server.vault.db.run_immediate_read_task(
             fetch_stack_for_picture, picture_id
         )
         if not stack_id or not stack:
