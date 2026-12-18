@@ -6310,7 +6310,22 @@ function scheduleWsTagFullRefresh() {
 // that bumps after its own change (whose echo the realtime layer suppresses)
 // has no other way to get its read.
 let gridVersionTrailingTimer = null;
-watch(() => gridStore.gridVersion, refreshForGridVersion);
+// A realtime reload sets wsUpdateKey before it bumps gridVersion, and a reload
+// that finds the grid scrolled sets skipNextWsRefresh. A bump with no new key
+// is a caller's own refresh: when the window coalesces it with a skipped
+// realtime bump, the skip must not swallow it.
+let wsKeyAtLastBump = gridStore.wsUpdateKey;
+let explicitRefreshPending = false;
+watch(
+  () => gridStore.gridVersion,
+  () => {
+    if (gridStore.wsUpdateKey === wsKeyAtLastBump) {
+      explicitRefreshPending = true;
+    }
+    wsKeyAtLastBump = gridStore.wsUpdateKey;
+    refreshForGridVersion();
+  },
+);
 onUnmounted(() => {
   clearTimeout(gridVersionTrailingTimer);
   gridVersionTrailingTimer = null;
@@ -6333,9 +6348,11 @@ function refreshForGridVersion() {
   clearTimeout(gridVersionTrailingTimer);
   gridVersionTrailingTimer = null;
   lastGridVersionRefreshAt.value = now;
+  const explicit = explicitRefreshPending;
+  explicitRefreshPending = false;
   if (skipNextWsRefresh.value) {
     skipNextWsRefresh.value = false;
-    return;
+    if (!explicit) return;
   }
   if (lightboxOpen.value) {
     // Lightbox is open - quietly refresh in the background without clearing

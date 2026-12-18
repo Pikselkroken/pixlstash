@@ -1385,15 +1385,10 @@ async function projectSaved(newProjectId) {
 
 async function projectDeleted(deletedId) {
   closeProjectEditor();
-  // The server refreshed the smart sets the project scoped.
-  if (
-    pictureSets.value.some(
-      (s) =>
-        s.smart && getEntityProjectIds(s).includes(Number(deletedId)),
-    )
-  ) {
-    reloadGridForSmartMembers();
-  }
+  // The server refreshed the smart sets the project scoped. The set list can
+  // already have been read again without the project by the time the delete
+  // returns, so it cannot say which sets those were: read the grid always.
+  reloadGridForSmartMembers();
   if (Number(selectedProjectId.value) === Number(deletedId)) chooseScope("any");
   await fetchProjects();
   await fetchCharacters();

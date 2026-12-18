@@ -1,5 +1,6 @@
 // A gridVersion bump inside ImageGrid's 1200ms refresh window is held for the
-// window's end instead of being dropped.
+// window's end instead of being dropped, and a skipped realtime reload held
+// with it does not swallow it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -111,6 +112,46 @@ describe("grid version refresh throttle", () => {
     gridStore.refreshGridVersion();
     await settle(3000);
     expect(gridQueryCount()).toBeGreaterThan(afterFirst);
+    wrapper.unmount();
+  });
+
+  // A realtime reload that finds the grid scrolled is skipped. When the
+  // window holds it together with a caller's own bump, the caller still gets
+  // its read; a skipped realtime bump on its own still gives none.
+  it.each([
+    ["a held caller bump still reads", true],
+    ["a held scrolled realtime bump alone does not", false],
+  ])("%s", async (_label, withCallerBump) => {
+    const selectionStore = useSelectionStore();
+    selectionStore.selectedSet = null;
+    const wrapper = mount(ImageGrid, {
+      shallow: true,
+      global: {
+        config: {
+          compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
+        },
+      },
+      props: { backendUrl: "/api/v1" },
+    });
+    const gridStore = useGridStore();
+    await settle(3000);
+
+    gridStore.refreshGridVersion();
+    await settle(1000);
+    const afterFirst = gridQueryCount();
+
+    // What the realtime layer does, with the scroll check's verdict.
+    gridStore.wsUpdateKey = Date.now();
+    wrapper.vm.skipNextWsRefresh = true;
+    gridStore.refreshGridVersion();
+    await settle(50);
+    if (withCallerBump) gridStore.refreshGridVersion();
+    await settle(3000);
+    if (withCallerBump) {
+      expect(gridQueryCount()).toBeGreaterThan(afterFirst);
+    } else {
+      expect(gridQueryCount()).toBe(afterFirst);
+    }
     wrapper.unmount();
   });
 });

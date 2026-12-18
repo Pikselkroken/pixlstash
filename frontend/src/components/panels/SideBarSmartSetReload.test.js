@@ -134,9 +134,11 @@ describe("smart-set actions read the grid again (#2148)", () => {
     ).toBe(0);
   });
 
-  it("after deleting a project that scopes a smart set, not another project", async () => {
+  // The set list may already have been read again without the project when
+  // the delete returns, so the grid is read for any project.
+  it("after deleting a project, even one no listed smart set names", async () => {
     const wrapper = await mountSidebar();
-    expect(await gridReloads(() => wrapper.vm.projectDeleted(4))).toBe(0);
+    expect(await gridReloads(() => wrapper.vm.projectDeleted(4))).toBe(1);
     expect(await gridReloads(() => wrapper.vm.projectDeleted(3))).toBe(1);
   });
 });
