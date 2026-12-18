@@ -134,6 +134,11 @@ FACET_PROJECT_ID = "project_id"
 FACET_CHARACTERS = "characters"
 FACET_PENDING_CHARACTER_ID = "pending_character_id"
 FACET_STACK = "stack"
+# Key of a stored stack value: the stacks whose renumbered members the row left
+# out, which the restore rebuilds (:func:`_resequence_stacks`). A stack value
+# without it is written back as stored, as every older row is; older builds
+# read only ``id``, ``name`` and ``position`` and ignore it.
+STACK_RESEQUENCE = "resequence"
 FACET_DELETED = "deleted"
 # The EXIF orientation tag, 1-8 (§21.5). The only facet whose applier writes a
 # FILE, and it is reversible for the reason the rest are: the recorded value is
@@ -761,13 +766,17 @@ def _restore_rebuilds_stack(
     snapshots: pinned members at their recorded positions, the others in their
     order on the *from* side, then the live-before-deleted rule of
     ``normalize_stack_positions``. The result must equal every member's
-    position on the *to* side.
+    position on the *to* side. The stack also needs a kept entry that joins or
+    leaves it, because that entry carries the :data:`STACK_RESEQUENCE` marker
+    the restore acts on.
     """
     written = {
         picture_id
         for picture_id, facets in to_delta.items()
         if picture_id not in dropped and isinstance(facets.get(FACET_STACK), dict)
     }
+    if written.isdisjoint(from_members) and written.isdisjoint(to_members):
+        return False
     pinned = [
         (to_state[picture_id][FACET_STACK].get("position"), int(picture_id))
         for picture_id in to_members
@@ -799,9 +808,11 @@ def _slim_stack_renumbers(
     for each sibling. :func:`_resequence_stacks` rebuilds those shifts on a
     restore. An entry is dropped only when its sole change is the position
     within the same stack and replaying the slimmed state, in both directions,
-    reproduces every captured member's position exactly. A stack the restore
-    would not resequence, or whose order it would rebuild differently, keeps
-    its full entries.
+    reproduces every captured member's position exactly. Each kept stack value
+    that joins or leaves a slimmed stack names it under
+    :data:`STACK_RESEQUENCE`, so the restore rebuilds that stack and writes
+    every other stack back as stored. A stack whose order the restore would
+    rebuild differently keeps its full entries and gets no marker.
 
     Args:
         before: The before snapshot as passed to the recorder.
@@ -810,7 +821,8 @@ def _slim_stack_renumbers(
         after_delta: The diffed after state.
 
     Returns:
-        ``(before_delta, after_delta)`` without the rebuilt entries.
+        ``(before_delta, after_delta)`` without the rebuilt entries, with the
+        marker on the kept stack values.
     """
     renumbered: dict[int, set[str]] = {}
     for picture_id, old in before_delta.items():
@@ -834,6 +846,7 @@ def _slim_stack_renumbers(
     before_members = _members_by_stack(before)
     after_members = _members_by_stack(after)
     dropped: set[str] = set()
+    slimmed: set[int] = set()
     for stack_id, picture_ids in renumbered.items():
         members_after = after_members.get(stack_id, [])
         members_before = before_members.get(stack_id, [])
@@ -843,12 +856,42 @@ def _slim_stack_renumbers(
             picture_ids, before, after, after_delta, members_before, members_after
         ):
             dropped |= picture_ids
+            slimmed.add(stack_id)
     if not dropped:
         return before_delta, after_delta
     return (
-        {pid: facets for pid, facets in before_delta.items() if pid not in dropped},
-        {pid: facets for pid, facets in after_delta.items() if pid not in dropped},
+        _mark_resequenced(before_delta, after_delta, dropped, slimmed),
+        _mark_resequenced(after_delta, before_delta, dropped, slimmed),
     )
+
+
+def _mark_resequenced(
+    to_delta: dict[str, dict],
+    from_delta: dict[str, dict],
+    dropped: set[str],
+    slimmed: set[int],
+) -> dict[str, dict]:
+    """*to_delta* without *dropped*, each stack value naming the slimmed stacks it touches.
+
+    A picture touches a stack it is written into (*to_delta*) or moved off
+    (*from_delta*, the side the restore starts from). The values are copied, so
+    the snapshots the caller still holds are not changed.
+    """
+    kept: dict[str, dict] = {}
+    for picture_id, facets in to_delta.items():
+        if picture_id in dropped:
+            continue
+        stack = facets.get(FACET_STACK)
+        if isinstance(stack, dict):
+            origin = (from_delta.get(picture_id) or {}).get(FACET_STACK)
+            touched = {stack.get("id")}
+            if isinstance(origin, dict):
+                touched.add(origin.get("id"))
+            marked = sorted(slimmed.intersection(touched))
+            if marked:
+                facets = {**facets, FACET_STACK: {**stack, STACK_RESEQUENCE: marked}}
+        kept[picture_id] = facets
+    return kept
 
 
 def _latest_undoable(session: Session) -> Optional[Operation]:
@@ -1377,19 +1420,19 @@ def _resequence_stacks(
     stack_ids: set[int],
     pinned: dict[int, list[tuple[Optional[int], int]]],
 ) -> list[int]:
-    """Rebuild the positions of the stacks a restored state touched.
+    """Rebuild the positions of the stacks whose renumbers a state left out.
 
-    A stored state need not hold every member of a stack: siblings an operation
-    only renumbered are left out (:func:`_slim_stack_renumbers`). The members
-    the state wrote go back to their recorded positions, every other member
-    keeps its relative order around them, and ``normalize_stack_positions``
-    then applies the live-cover rule, as the forward write did. A stack whose
-    every member the state wrote is left as written, because a complete
-    recorded order is already exact.
+    The recorder leaves out siblings an operation only renumbered and names
+    their stack under :data:`STACK_RESEQUENCE` (:func:`_slim_stack_renumbers`).
+    The members the state wrote go back to their recorded positions, every
+    other member keeps its relative order around them, and
+    ``normalize_stack_positions`` then applies the live-cover rule, as the
+    forward write did. A stack no stored value names is never passed here: it
+    is written back exactly as stored, gaps and unset positions included.
 
     Args:
         session: Pre-opened DB session; the caller commits.
-        stack_ids: The stacks the state wrote into or moved pictures off.
+        stack_ids: The stacks the state's stack values name for a rebuild.
         pinned: Per stack, ``(position, picture_id)`` of the members written.
 
     Returns:
@@ -1418,8 +1461,6 @@ def _resequence_stacks(
             if picture_id in members
         }
         free = [picture_id for picture_id in members if picture_id not in written]
-        if not free:
-            continue
         previous = {pid: picture.stack_position for pid, picture in members.items()}
         order = _stack_order(free, [(pos, pid) for pid, pos in written.items()])
         for index, picture_id in enumerate(order):
@@ -2005,8 +2046,10 @@ def apply_state_in_session(
                         _apply_characters(session, picture_id, value)
                 elif facet == FACET_STACK:
                     if isinstance(value, dict):
-                        if picture.stack_id is not None:
-                            resequence_stack_ids.add(int(picture.stack_id))
+                        resequence_stack_ids.update(
+                            int(stack_id)
+                            for stack_id in value.get(STACK_RESEQUENCE) or ()
+                        )
                         _apply_stack(
                             session,
                             picture,
@@ -2014,7 +2057,6 @@ def apply_state_in_session(
                             vacated_stack_ids=vacated_stack_ids,
                         )
                         if picture.stack_id is not None:
-                            resequence_stack_ids.add(int(picture.stack_id))
                             pinned_stack_members.setdefault(
                                 int(picture.stack_id), []
                             ).append((picture.stack_position, picture_id))

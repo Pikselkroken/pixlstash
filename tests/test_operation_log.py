@@ -2128,6 +2128,76 @@ def test_a_stack_with_gaps_and_unset_positions_keeps_its_order_on_undo(client, s
     assert _members(server, stack_id) == after
 
 
+def _seed_positions(server, positions):
+    def _seed(session):
+        for pic in session.exec(select(Picture).where(Picture.id.in_(positions))).all():
+            pic.stack_position = positions[int(pic.id)]
+            session.add(pic)
+        session.commit()
+
+    server.vault.db.run_task(_seed)
+
+
+def test_a_full_row_leaves_an_unchanged_member_and_the_gaps_as_they_were(
+    client, server
+):
+    """A stack stored in full is written back exactly, not rebuilt.
+
+    Moving the last of ``[0, 3, 7, unset]`` to the Scrapheap renumbers the
+    middle two, which the restore cannot rebuild, so the row keeps them. The
+    first member is unchanged and not in the row; undo must not renumber it
+    and close the gaps.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    start = _members(server, stack_id)
+    a, b, c, d = sorted(start, key=lambda pid: start[pid][0])
+    _seed_positions(server, {a: 0, b: 3, c: 7, d: None})
+    before = _members(server, stack_id)
+
+    assert client.delete(f"{API}/pictures/{d}").status_code == 200
+    after = _members(server, stack_id)
+    assert after[a] == before[a]
+
+    operation = _operations(server, op_type="pictures.scrapheap.move")[0]
+    recorded_before, _ = _recorded(client, operation)
+    assert set(recorded_before) == {str(b), str(c), str(d)}
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
+def test_a_row_recorded_before_the_slimming_restores_gaps_exactly(
+    client, server, monkeypatch
+):
+    """An older build stored every renumber and nothing else; undo writes it back.
+
+    The recorder's slimming is switched off to write a row the way older builds
+    did, over a stack with gaps and a member the move did not shift.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    start = _members(server, stack_id)
+    a, b, c, d = sorted(start, key=lambda pid: start[pid][0])
+    _seed_positions(server, {a: 0, b: 3, c: 7, d: 9})
+    before = _members(server, stack_id)
+
+    monkeypatch.setattr(
+        operation_log_service,
+        "_slim_stack_renumbers",
+        lambda _before, _after, before_delta, after_delta: (before_delta, after_delta),
+    )
+    assert client.delete(f"{API}/pictures/{c}").status_code == 200
+    monkeypatch.undo()
+    after = _members(server, stack_id)
+    assert after[a] == before[a]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert _members(server, stack_id) == after
+
+
 def test_scrapheap_move_of_a_locked_picture_is_refused_and_records_nothing(
     client, server
 ):
