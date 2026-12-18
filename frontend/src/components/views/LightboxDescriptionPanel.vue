@@ -584,6 +584,19 @@ watch(
   },
 );
 
+// An edit belongs to the picture it began on. Stepping to another picture
+// (the wheel, the filmstrip) ends it, as the lightbox drops its other
+// per-picture state, so Save or Enter cannot write it onto the next one.
+// A refetch of the same picture keeps it.
+watch(
+  () => props.image?.id,
+  (id, previousId) => {
+    if (isEditingDescription.value && String(id) !== String(previousId)) {
+      cancelEditDescription();
+    }
+  },
+);
+
 const canCopyDescription = computed(() => {
   if (isSentinelDescription.value) return false;
   const source = isEditingDescription.value

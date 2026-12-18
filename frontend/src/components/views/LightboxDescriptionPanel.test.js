@@ -214,6 +214,56 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     outside.remove();
   });
 
+  it("moving to another picture ends the edit, so Save cannot write to it", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("text for picture 7");
+
+    await w.setProps({ image: { id: 8, description: "picture 8's own" } });
+    await w.vm.$nextTick();
+
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(w.find('button[aria-label="Save description"]').exists()).toBe(false);
+    expect(w.find("textarea").element.value).toBe("picture 8's own");
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+  });
+
+  it("moving to another picture ends the edit, so Enter cannot write to it", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("text for picture 7");
+
+    await w.setProps({ image: { id: 8, description: "picture 8's own" } });
+    await w.vm.$nextTick();
+    await w.find("textarea").trigger("keydown.enter");
+    await Promise.resolve();
+
+    expect(patchPicture).not.toHaveBeenCalled();
+    expect(w.find("textarea").element.value).toBe("picture 8's own");
+    w.unmount();
+  });
+
+  it("a fresh copy of the same picture keeps the edit", async () => {
+    // The lightbox replaces the picture object when it rereads it.
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    await w.setProps({ image: { ...IMAGE } });
+    await w.vm.$nextTick();
+
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(w.find("textarea").element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
   it("adopts an external description change while not editing", async () => {
     // This is the panel half of undo/redo reaching an open overlay: the
     // parent refetches metadata and the prop moves; the field must follow.
