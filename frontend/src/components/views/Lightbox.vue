@@ -6651,9 +6651,24 @@ async function fetchComfyWorkflow(imageId) {
   }
 }
 
-async function fetchLightboxMetadata(imageId) {
+/**
+ * Re-read the open picture's metadata and merge it into `image.value`.
+ *
+ * @param {number|string} imageId - the open picture.
+ * @param {Object} [options]
+ * @param {boolean} [options.serverRating=false] - take the rating and heart
+ *   from the server too. Only for an undo or redo: everywhere else the local
+ *   value is an edit the server may not have stored yet.
+ */
+async function fetchLightboxMetadata(imageId, { serverRating = false } = {}) {
   if (!imageId || !backendUrl.value) return;
   const requestId = (metadataRequestId += 1);
+  // A rating or heart given while the read is in flight is newer than the
+  // read, so the server value replaces only one that has not moved since.
+  const ratingBefore = {
+    score: image.value?.score,
+    favourite: image.value?.favourite,
+  };
   try {
     const data = await getPictureMetadata(imageId, {
       smartScore: true,
@@ -6710,6 +6725,12 @@ async function fetchLightboxMetadata(imageId) {
       // race - a fetch that left before a local save - is closed at the
       // source: handleDescriptionUpdate invalidates in-flight requests.
       merged.description = data.description ?? null;
+    }
+    if (serverRating) {
+      for (const field of ["score", "favourite"]) {
+        const unmoved = image.value[field] === ratingBefore[field];
+        if (data[field] !== undefined && unmoved) merged[field] = data[field];
+      }
     }
     const currentMeta = image.value?.metadata;
     const dataMeta = data.metadata ?? {};
@@ -7107,6 +7128,20 @@ function onPictureSignal(signal, gate, act) {
 onPictureSignal(tagUpdate, "named-or-all", fetchLightboxMetadata);
 
 onPictureSignal(descriptionUpdate, "named-or-all", fetchLightboxMetadata);
+
+// An undo or redo made in this window changed the open picture in place. Its
+// echo is suppressed as this window's own, and the ordinary merge keeps the
+// local rating and heart, which are the values the undo just replaced.
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const id = image.value?.id;
+    if (!open.value || id == null) return;
+    const ids = (change?.ids ?? []).map(String);
+    if (!ids.includes(String(id))) return;
+    void fetchLightboxMetadata(id, { serverRating: true });
+  },
+);
 
 // A smart_score recompute landed somewhere (after a tag edit or a penalised-tag
 // settings change). Re-fetch the open card's metadata so the panel shows the

@@ -318,6 +318,12 @@ export const useOperationStore = defineStore("operation", () => {
   // ── Ghost state ──────────────────────────────────────────────────────────
   /** `{ids}` of the pictures the latest undo/redo brought back, or null. */
   const lastRestore = ref(null);
+  /**
+   * `{ids}` of the pictures the latest undo/redo changed in place (a rating, a
+   * heart, ...), or null. Pictures it moved in or out of the Scrapheap are not
+   * in it: those have their own paths.
+   */
+  const lastHistoryChange = ref(null);
   /** Picture ids whose tiles are ghosted in place, awaiting their undo window. */
   const ghostPictureIds = ref([]);
   /** `none` | `pending` | `committed` - see the constants above. */
@@ -893,9 +899,21 @@ export const useOperationStore = defineStore("operation", () => {
   /**
    * An undo or redo of a change that is not a picture's (filing tags under a
    * group, #2469) announces no picture: re-read what it restored.
+   *
+   * One that changed pictures in place announces them, but to THIS tab the
+   * announcement is its own echo, which the grid suppresses because an
+   * optimistic edit has usually applied it already. An undo or redo has no
+   * optimistic edit, so name the pictures here for the views to re-read.
    * @param {Object} result - the undo/redo response.
    */
   function reloadRestoredDomains(result) {
+    const moved = new Set([
+      ...(result?.restored_picture_ids ?? []),
+      ...(result?.scrapheaped_picture_ids ?? []),
+    ]);
+    const changed = (result?.picture_ids ?? []).filter((id) => !moved.has(id));
+    // A new object per call, so a watcher sees the same ids twice.
+    if (changed.length) lastHistoryChange.value = { ids: changed };
     const ops = result?.operations ?? [];
     if (ops.some((op) => op?.target_type === TARGET_TAG_GROUP)) {
       const tagGroups = useTagGroupsStore();
@@ -1222,6 +1240,7 @@ export const useOperationStore = defineStore("operation", () => {
     receipt,
     ghostPictureIds,
     lastRestore,
+    lastHistoryChange,
     ghostState,
     collapsingPictureIds,
     // computed

@@ -3,6 +3,9 @@
 // realtime layer intentionally suppresses this tab's own echo. Without the
 // explicit post-history reconciliation in ImageGrid, the changed assignment
 // stays rendered until the user manually refreshes.
+//
+// The same suppression hits an undone rating or heart, which the last block
+// covers: the card has to re-read the picture the undo changed.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -352,6 +355,59 @@ describe("character assignment redo grid reconciliation", () => {
     expect(gridQueryCount()).toBe(0);
     expect(wrapper.vm.$.setupState.pendingLightboxGridRefresh).toBe(true);
     expect(wrapper.vm.allGridImages).toEqual([]);
+    wrapper.unmount();
+  });
+});
+
+describe("rating undo card refresh", () => {
+  const RATING = {
+    ...ASSIGNMENT,
+    id: 20,
+    op_type: "pictures.score",
+    summary: "Rated 1 picture(s)",
+  };
+
+  it("shows the rating from before the undo on the card", async () => {
+    let score = 3;
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/101/metadata")) {
+        return { data: { id: 101, score, favourite: false, tags: [] } };
+      }
+      return base(url);
+    });
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        score = null;
+        return {
+          data: {
+            operations: [{ ...RATING, status: "undone" }],
+            picture_ids: [101],
+            picture_count: 1,
+            scrapheaped_picture_ids: [],
+            restored_picture_ids: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const store = primeUndo(RATING);
+    // The rating is not a character change, so the character refetch above
+    // stays out of it: only the card refresh can repair the card.
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    wrapper.vm.$.setupState.allGridImages = [
+      { id: 101, name: "rated.jpg", width: 100, height: 100, score: 3 },
+    ];
+    apiGet.mockClear();
+
+    await store.undo();
+    await flushPromises();
+
+    expect(gridQueryCount()).toBe(0);
+    // The undo cleared the rating; the card reads an unrated picture as 0.
+    expect(wrapper.vm.allGridImages[0].score).toBe(0);
     wrapper.unmount();
   });
 });

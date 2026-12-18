@@ -7258,6 +7258,32 @@ operationStore.$onAction(({ name, args, after }) => {
   });
 });
 
+// The same suppressed echo leaves an undone or redone rating, heart or other
+// in-place change on the cards: nothing local applied it, so the cards keep the
+// value from before the undo. The store names the pictures the history action
+// changed in place; re-read those cards, as a change from another tab would be.
+// Above the realtime layer's per-card cap one refetch is cheaper, and under the
+// open lightbox the refresh waits for close, like the other grid changes.
+const MAX_HISTORY_CARD_REFRESHES = 50;
+
+watch(
+  () => operationStore.lastHistoryChange,
+  (change) => {
+    const ids = change?.ids ?? [];
+    if (!ids.length) return;
+    if (lightboxOpen.value) {
+      pendingLightboxGridRefresh.value = true;
+      return;
+    }
+    if (ids.length > MAX_HISTORY_CARD_REFRESHES) {
+      preserveScrollOnNextFetch.value = true;
+      void fetchAllGridImages({ force: true });
+      return;
+    }
+    for (const id of ids) void refreshGridImage(id, { force: true });
+  },
+);
+
 // ============================================================
 // STACK ORDERING + EXPAND / COLLAPSE + REORDER DRAG
 // (moved to useStackOrdering composable)

@@ -73,12 +73,12 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openLightbox() {
+async function openLightbox(allImages = [{ id: 7, format: "jpg", tags: [] }]) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
       initialImageId: 7,
-      allImages: [{ id: 7, format: "jpg", tags: [] }],
+      allImages,
       backendUrl: "http://test",
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
@@ -292,5 +292,38 @@ describe("Lightbox - the narration on this surface", () => {
     // The receipt is NOT dismissed on close: the same one, with its remaining
     // dwell, is handed back to the grid pill already mounted underneath.
     expect(store.receipt).not.toBeNull();
+  });
+});
+
+describe("Lightbox - after an undo made here", () => {
+  it("shows the rating and heart the undo put back", async () => {
+    // The undo's own echo is suppressed in this window, and the ordinary
+    // metadata merge keeps the local rating and heart: the very values the
+    // undo replaced.
+    const original = getMock.getMockImplementation();
+    let server = { score: 3, favourite: true };
+    getMock.mockImplementation(async (url) => {
+      if (String(url).includes("/pictures/7/metadata")) {
+        return { data: { id: 7, tags: [], ...server } };
+      }
+      return original(url);
+    });
+    try {
+      const store = useOperationStore();
+      const wrapper = await openLightbox([
+        { id: 7, format: "jpg", tags: [], score: 3, favourite: true },
+      ]);
+      expect(wrapper.vm.$.setupState.image.score).toBe(3);
+
+      server = { score: null, favourite: false };
+      store.lastHistoryChange = { ids: [7] };
+      await flush();
+      await flush();
+
+      expect(wrapper.vm.$.setupState.image.score).toBeNull();
+      expect(wrapper.vm.$.setupState.image.favourite).toBe(false);
+    } finally {
+      getMock.mockImplementation(original);
+    }
   });
 });
