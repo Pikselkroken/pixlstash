@@ -110,7 +110,9 @@
           :aria-controls="listVisible ? 'search-token-suggestions' : null"
           :aria-expanded="listVisible ? 'true' : 'false'"
           :aria-activedescendant="
-            listVisible && rows.length ? `search-token-option-${currentIndex}` : null
+            listVisible && rows.length && currentIndex >= 0
+              ? `search-token-option-${currentIndex}`
+              : null
           "
           @input="selectionSize = 0"
           @keydown="onKeydown"
@@ -186,7 +188,8 @@
                 row.where
               }}</span>
               <span v-if="index === currentIndex" class="stf-row-keys">
-                <kbd>Tab</kbd>
+                <KeyCap v-if="!query" k="Enter" />
+                <kbd v-else>Tab</kbd>
               </span>
             </div>
           </template>
@@ -609,9 +612,12 @@ const sections = computed(() => {
 const rows = computed(() =>
   sections.value.flatMap((section) => section.items.map((item) => item.row)),
 );
+// -1 is no row: an empty field highlights no recent search until ↓ or ↑ picks
+// one, so Enter there still searches the (empty) words.
 const currentIndex = computed(() =>
   Math.min(activeIndex.value, Math.max(rows.value.length - 1, 0)),
 );
+const firstRow = () => (query.value ? 0 : -1);
 
 // ── Changing filters ────────────────────────────────────────────────────────
 /** Put a tag in the Has or Lacks list, and take it out of the other one. */
@@ -696,7 +702,7 @@ function pickRow(row, opposite = false) {
   if (isRecent) return;
   searchStore.searchInput = "";
   selectionSize.value = 0;
-  activeIndex.value = 0;
+  activeIndex.value = firstRow();
 }
 
 async function copyToken(token) {
@@ -723,14 +729,18 @@ function onKeydown(event) {
   if (isImeKey(event)) return;
   const field = event.target;
   if (event.key === "Enter") {
-    // Enter searches the words, whichever row is highlighted.
+    // Enter searches the words, whichever filter row is highlighted. With the
+    // field empty it runs the recent search picked with ↓ or ↑, if any.
     event.preventDefault();
-    runTextSearch();
+    const recent = !query.value && rows.value[currentIndex.value];
+    if (recent) pickRow(recent);
+    else runTextSearch();
     return;
   }
   if (event.key === "Tab") {
     // With nothing to add, Tab moves focus as usual: never a keyboard trap.
-    // Recent searches (an empty field) are not filters: they take a click.
+    // Recent searches (an empty field) are not filters: Tab leaves, and a
+    // click or ↓ then Enter runs one.
     if (!listVisible.value || !query.value || !rows.value.length) return;
     event.preventDefault();
     pickRow(rows.value[currentIndex.value], event.shiftKey);
@@ -782,12 +792,13 @@ function onFocusOut(event) {
 }
 
 watch(queryKey, () => {
-  activeIndex.value = 0;
+  activeIndex.value = firstRow();
 });
 
 watch(open, (isOpen) => {
   emit("update:open", isOpen);
   if (!isOpen) return;
+  activeIndex.value = firstRow();
   loadCatalog();
   if (!isReadOnly.value) importFoldersStore.refresh();
 });
