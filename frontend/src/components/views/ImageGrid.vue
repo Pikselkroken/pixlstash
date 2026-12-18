@@ -7266,6 +7266,26 @@ operationStore.$onAction(({ name, args, after }) => {
 // open lightbox the refresh waits for close, like the other grid changes.
 const MAX_HISTORY_CARD_REFRESHES = 50;
 
+// A card re-read changes a card's value but not its place. When the undone or
+// redone rating or heart decides the grid's order or which pictures it holds,
+// the picture has to move, leave or come back, so the grid is read again.
+function historyChangeMovesCards(change) {
+  const fields = new Set(Object.values(change?.ratingFields ?? {}).flat());
+  if (
+    fields.has("score") &&
+    (isScoreSortActive() ||
+      isSmartScoreSortActive() ||
+      isCharacterLikenessSortActive() ||
+      filterStore.minScoreFilter != null ||
+      filterStore.maxScoreFilter != null ||
+      filterStore.unscoredOnlyFilter ||
+      filterStore.smartScoreBucketFilter != null)
+  ) {
+    return true;
+  }
+  return fields.has("favourite") && filterStore.favouriteOnlyFilter;
+}
+
 watch(
   () => operationStore.lastHistoryChange,
   (change) => {
@@ -7275,7 +7295,10 @@ watch(
       pendingLightboxGridRefresh.value = true;
       return;
     }
-    if (ids.length > MAX_HISTORY_CARD_REFRESHES) {
+    if (
+      ids.length > MAX_HISTORY_CARD_REFRESHES ||
+      historyChangeMovesCards(change)
+    ) {
       preserveScrollOnNextFetch.value = true;
       void fetchAllGridImages({ force: true });
       return;
@@ -7440,6 +7463,8 @@ const {
   handleGuestConsentAccepted,
   handleGuestConsentRejected,
   initGuestSession,
+  isScoreSortActive,
+  isCharacterLikenessSortActive,
   isSmartScoreSortActive,
   getGridSmartScoreValue,
   invalidateVisibleThumbnailRanges,

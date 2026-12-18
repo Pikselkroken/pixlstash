@@ -13,6 +13,8 @@ import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useOperationStore } from "../../stores/useOperationStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
+import { useSortStore } from "../../stores/useSortStore.js";
+import { useFilterStore } from "../../stores/useFilterStore.js";
 
 const apiGet = vi.fn();
 const apiPost = vi.fn();
@@ -408,6 +410,51 @@ describe("rating undo card refresh", () => {
     expect(gridQueryCount()).toBe(0);
     // The undo cleared the rating; the card reads an unrated picture as 0.
     expect(wrapper.vm.allGridImages[0].score).toBe(0);
+    wrapper.unmount();
+  });
+
+  // A card re-read changes the card's value but not its place. When the value
+  // decides the order or what the grid holds, the grid has to be read again.
+  it.each([
+    ["sorted by rating", "pictures.score", { sort: "SCORE" }],
+    ["showing favourites only", "pictures.favourite", { favouritesOnly: true }],
+  ])("re-reads the grid when %s", async (_label, opType, view) => {
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        return {
+          data: {
+            operations: [
+              {
+                ...RATING,
+                target_type: "picture",
+                op_type: opType,
+                status: "undone",
+              },
+            ],
+            picture_ids: [101],
+            picture_count: 1,
+            scrapheaped_picture_ids: [],
+            restored_picture_ids: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    if (view.sort) useSortStore().selectedSort = view.sort;
+    if (view.favouritesOnly) useFilterStore().favouriteOnlyFilter = true;
+    const store = primeUndo({
+      ...RATING,
+      target_type: "picture",
+      op_type: opType,
+    });
+    const wrapper = mountGrid("ALL");
+    await flushPromises();
+    apiGet.mockClear();
+
+    await store.undo();
+    await flushPromises();
+
+    expect(gridQueryCount()).toBeGreaterThan(0);
     wrapper.unmount();
   });
 });
