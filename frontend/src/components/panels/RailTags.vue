@@ -1670,15 +1670,15 @@ watch(
   { immediate: true },
 );
 
-// A tagger run or another window changed these pictures' tags. This window's
-// own edits re-read as they land, so only another origin's count here.
+// Something changed these pictures' tags: a tagger run, another window, or
+// this window outside the rail (an undo or redo, Ctrl+V on the grid).
+// This window's changes carry its own origin too, so the origin is no guide.
 let wsTimer = null;
 watch(
   () => wsStore.wsTagUpdate,
   (update) => {
-    if (!update?.external) return;
     const mine = new Set(pictureIds.value.map(String));
-    if (!(update.pictureIds || []).some((id) => mine.has(String(id)))) return;
+    if (!(update?.pictureIds || []).some((id) => mine.has(String(id)))) return;
     clearTimeout(wsTimer);
     wsTimer = setTimeout(() => void refreshSelectionTags(), SETTLE_MS);
   },
