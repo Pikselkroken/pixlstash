@@ -3,6 +3,7 @@ import os
 import re
 import sys
 import threading
+from collections.abc import Mapping
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from urllib.parse import unquote_plus
@@ -33,8 +34,10 @@ class _SuppressFilter(logging_.Filter):
         return not any(msg.startswith(p) for p in _UVICORN_NOISE_PREFIXES)
 
 
-# /share/<token>.<ext> carries the raw token as the file name.
-_SHARE_PATH = re.compile(r"(/share/)[^/?#\s\"]+")
+# /share/<token>.<ext> carries the raw token as the file name. Tokens are
+# secrets.token_urlsafe(32), 43 URL-safe characters; matching only that shape
+# keeps a folder named share in a file path, such as ~/.local/share.
+_SHARE_PATH = re.compile(r"(/share/)[A-Za-z0-9_-]{43}")
 _QUERY_PAIR = re.compile(r"([?&])([^=&#\s\"]+)=([^&#\s\"]*)")
 
 
@@ -49,22 +52,50 @@ def _redact(text: str) -> str:
     return _QUERY_PAIR.sub(_redact_query_token, _SHARE_PATH.sub(r"\1<redacted>", text))
 
 
+def _redact_value(value):
+    """*value*, or its text with tokens blanked if that text carries one."""
+    try:
+        text = str(value)
+    except Exception:
+        # A value that cannot be printed may be why its record did not
+        # format; the handler meets that error again and reports it.
+        text = ""
+    redacted = _redact(text)
+    return value if redacted == text else redacted
+
+
 class RedactTokenFilter(logging_.Filter):
-    """Blank share tokens in uvicorn's request log lines and tracebacks.
+    """Blank share tokens in log lines and tracebacks.
 
     Share tokens travel in the URL (``?token=``, because image URLs and
     WebSockets cannot set a header, and ``/share/<token>.<ext>`` links), and
     uvicorn's access and WebSocket lines print the full path with its query
-    string, so without this every share token lands in the log. A logged
-    exception's text can quote a URL too, so its traceback is redacted as well.
+    string, so without this every share token lands in the log. Any other
+    line, and a logged exception's text, can quote a URL too, so the root
+    handlers carry this filter as well, and tracebacks are redacted.
     """
 
     def filter(self, record: logging_.LogRecord) -> bool:
-        msg = record.getMessage()
-        redacted = _redact(msg)
-        if redacted != msg:
-            record.msg = redacted
-            record.args = ()
+        try:
+            msg = record.getMessage()
+        except Exception:
+            # Arguments that do not fit the format: the handler's emit meets
+            # the same error and reports it, as it does without this filter.
+            # Raising here would hand it to the code that logged instead. The
+            # report quotes record.msg and record.args, so their tokens are
+            # blanked; values without one are kept, so the error stays the same.
+            record.msg = _redact_value(record.msg)
+            if isinstance(record.args, Mapping):
+                record.args = {
+                    key: _redact_value(value) for key, value in record.args.items()
+                }
+            else:
+                record.args = tuple(_redact_value(arg) for arg in record.args)
+        else:
+            redacted = _redact(msg)
+            if redacted != msg:
+                record.msg = redacted
+                record.args = ()
         if record.exc_info:
             # Formatter.format writes a non-empty exc_text as it is instead of
             # formatting exc_info, so every handler writes this redacted copy.
@@ -135,6 +166,11 @@ def setup_logging(log_file=None, log_level=LOG_LEVEL):
                 )
             )
             handlers.append(file_handler)
+    # On the handlers rather than the root logger: a logger's filter does not
+    # see the records its children propagate to it.
+    redact = RedactTokenFilter()
+    for handler in handlers:
+        handler.addFilter(redact)
     root.handlers = handlers  # Replaces any default handlers
     root.setLevel(log_level)
     # Here rather than in Server.run: the vault's worker threads start in

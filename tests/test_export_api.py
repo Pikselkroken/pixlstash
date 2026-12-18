@@ -9,10 +9,12 @@ import time
 import unicodedata
 import zipfile
 from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageSequence, PngImagePlugin
 from PIL.PngImagePlugin import PngInfo
 
 from pixlstash.db_models import Face, Picture
@@ -24,6 +26,7 @@ from pixlstash.utils.image_processing.image_utils import (
 )
 from pixlstash.utils import watermark as watermark_utils
 from pixlstash.utils.service.export_utils import (
+    ExportUtils,
     safe_archive_stem,
     _unique_export_stem,
 )
@@ -488,6 +491,214 @@ def test_an_unmarked_cached_render_is_never_served_to_a_watermark_token(
         gc.collect()
 
 
+def test_a_face_export_cuts_a_photo_stored_on_its_side_as_shown(tmp_path):
+    """Face boxes are on the picture as shown, so a photo stored on its side
+    is turned upright before its faces are cut out of it."""
+    # As shown: a red top-left quarter on blue. Stored a quarter turn back,
+    # with EXIF 6 to turn it upright again.
+    shown = Image.new("RGB", (80, 80), "blue")
+    shown.paste("red", (0, 0, 40, 40))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    shown.transpose(Image.Transpose.ROTATE_90).save(tmp_path / "side.png", exif=exif)
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FACE,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 1.0,
+    }
+    face = SimpleNamespace(id=1, face_index=0, frame_index=0, bbox=[0, 0, 40, 40])
+    server = SimpleNamespace(
+        vault=SimpleNamespace(
+            library_picture_path=lambda stored: str(tmp_path / stored)
+        )
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path="side.png")],
+        params,
+        {7: [face]},
+        {},
+        {},
+    )
+
+    with Image.open(BytesIO(members["image_00001_face_001.png"])) as crop:
+        assert crop.convert("RGB").getpixel((20, 20)) == (255, 0, 0)
+
+
+def _export_at_half_size(folder, name):
+    """Run one stored picture through the export at Half size; its zip bytes."""
+    members = {}
+
+    class Sink:
+        def writestr(self, arcname, data):
+            members[arcname] = data
+
+    params = {
+        "export_type_d": Picture.ExportType.FULL,
+        "caption_mode_d": "none",
+        "include_character_name_enabled": False,
+        "scale_factor": 0.5,
+        "keep_generation_data": False,
+    }
+    server = SimpleNamespace(
+        vault=SimpleNamespace(library_picture_path=lambda stored: str(folder / stored))
+    )
+    ExportUtils._write_export_pictures(
+        Sink(),
+        server,
+        "t",
+        {"t": {"processed": 0}},
+        [SimpleNamespace(id=7, file_path=name)],
+        params,
+        {},
+        {},
+        {},
+    )
+    return members[f"image_00001{Path(name).suffix}"]
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp", ".png"])
+def test_a_half_size_export_keeps_every_frame_of_an_animated_picture(tmp_path, ext):
+    """A reduced-size export re-encodes an animated GIF, WebP or PNG frame by
+    frame, with each frame's duration and the loop count."""
+    colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+    frames = [Image.new("RGB", (80, 40), colour) for colour in colours]
+    frames[0].save(
+        tmp_path / f"anim{ext}",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 200, 300],
+        loop=3,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, f"anim{ext}"))) as out:
+        assert out.info.get("loop") == 3
+        seen = []
+        for frame in ImageSequence.Iterator(out):
+            red, green, blue = frame.convert("RGB").getpixel((20, 10))
+            seen.append(
+                (frame.size, frame.info.get("duration"), (red > 200, green > 200))
+            )
+    assert seen == [
+        ((40, 20), 100, (True, False)),
+        ((40, 20), 200, (False, True)),
+        ((40, 20), 300, (False, False)),
+    ]
+
+
+def _apng_frames(data):
+    """Each frame of an APNG as (duration, RGBA at a centre pixel)."""
+    with Image.open(BytesIO(data)) as png:
+        return [
+            (frame.info.get("duration"), frame.convert("RGBA").getpixel((10, 5)))
+            for frame in ImageSequence.Iterator(png)
+        ]
+
+
+def _translucent_over_blended_apng(path):
+    red = Image.new("RGBA", (40, 20), (255, 0, 0, 128))
+    blue = Image.new("RGBA", (40, 20), (0, 0, 255, 128))
+    red.save(
+        path,
+        save_all=True,
+        append_images=[blue],
+        duration=[100, 200],
+        blend=PngImagePlugin.Blend.OP_OVER,
+    )
+
+
+def _apng_with_a_poster(path):
+    poster = Image.new("RGB", (40, 20), (128, 128, 128))
+    red = Image.new("RGB", (40, 20), (255, 0, 0))
+    green = Image.new("RGB", (40, 20), (0, 255, 0))
+    poster.save(
+        path,
+        save_all=True,
+        append_images=[red, green],
+        duration=[100, 200],
+        default_image=True,
+    )
+
+
+@pytest.mark.parametrize("make", [_translucent_over_blended_apng, _apng_with_a_poster])
+def test_a_half_size_apng_plays_as_the_original_does(tmp_path, make):
+    """Frames come out of the reader whole, so each one replaces the last
+    rather than being blended over it again, and a poster still (shown only
+    where animation is not played) stays out of the frame timings."""
+    make(tmp_path / "anim.png")
+    expected = _apng_frames((tmp_path / "anim.png").read_bytes())
+
+    exported = _apng_frames(_export_at_half_size(tmp_path, "anim.png"))
+
+    assert [duration for duration, _ in exported] == [d for d, _ in expected]
+    for (_, got), (_, want) in zip(exported, expected, strict=True):
+        assert all(abs(a - b) <= 2 for a, b in zip(got, want, strict=True))
+
+
+def test_a_half_size_gif_keeps_transparency_that_starts_after_an_opaque_frame(
+    tmp_path,
+):
+    """A GIF whose first frame is opaque still clears to transparent in a
+    later frame: the export keeps a transparent palette index throughout."""
+    palette = [255, 0, 0, 0, 255, 0] + [0, 0, 0] * 254
+    red = Image.new("P", (40, 20), 0)
+    red.putpalette(palette)
+    half_green = Image.new("P", (40, 20), 255)
+    half_green.putpalette(palette)
+    half_green.paste(1, (0, 0, 20, 20))
+    red.save(
+        tmp_path / "anim.gif",
+        save_all=True,
+        append_images=[half_green],
+        duration=[100, 200],
+        disposal=2,
+        transparency=255,
+        optimize=False,
+    )
+
+    with Image.open(BytesIO(_export_at_half_size(tmp_path, "anim.gif"))) as out:
+        seen = [
+            (
+                frame.convert("RGBA").getpixel((2, 5)),
+                frame.convert("RGBA").getpixel((17, 5)),
+            )
+            for frame in ImageSequence.Iterator(out)
+        ]
+    assert [(left[3], right[3]) for left, right in seen] == [(255, 255), (255, 0)]
+    assert seen[0][0][:3] == (255, 0, 0)
+    assert seen[1][0][:3] == (0, 255, 0)
+
+
+def test_box_sidecars_measure_a_photo_stored_on_its_side_as_shown():
+    """Detection boxes are on the picture as shown, so the sidecars give the
+    shown size and normalise the boxes by it."""
+    # Stored 2000x1000 with EXIF 6: shown 1000 wide and 2000 tall.
+    pic = SimpleNamespace(width=2000, height=1000, orientation=6, format="JPEG")
+    dets = [SimpleNamespace(bbox=[0, 0, 250, 1000], label="dog", score=None)]
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        ExportUtils._write_detection_sidecar(zf, "coco", "coco.jpg", pic, dets, 1.0)
+        ExportUtils._write_ideogram_sidecar(zf, "ideogram", pic, dets, None)
+
+    with zipfile.ZipFile(buf) as zf:
+        coco = json.loads(zf.read("coco.json"))
+        ideogram = json.loads(zf.read("ideogram.json"))
+    elements = ideogram["compositional_deconstruction"]["elements"]
+    assert (coco["width"], coco["height"]) == (1000, 2000)
+    # [ymin, xmin, ymax, xmax] on a 0-1000 grid of the shown picture.
+    assert elements[0]["bbox"] == [0, 0, 500, 250]
+
+
 # ---------------------------------------------------------------------------
 # Zip member names must not escape the extraction directory (zip slip, CWE-22)
 # ---------------------------------------------------------------------------
@@ -646,6 +857,56 @@ def test_unique_export_stem_stays_linear_on_a_large_duplicate_run():
     # One key per name handed out, plus nothing else: no accumulating scan
     # state, which is what would make this quadratic.
     assert len(claimed) == 2000
+
+
+@pytest.mark.parametrize("letter", ["n", "é", "\U0001f600"])
+def test_unique_export_stem_keeps_a_suffixed_long_name_within_the_limit(letter):
+    """Two pictures with the same long original name must both export.
+
+    On Windows the export failed with "Invalid argument" at the second
+    picture: its ``_2`` name was 256 characters, one more than a folder entry
+    may hold. The cut counts UTF-8 bytes and must not split a character.
+    """
+    stem = "photo_" + letter * (250 - 6)
+    stem = stem.encode()[:250].decode("utf-8", "ignore")
+    claimed: dict = {}
+    handed_out = [_unique_export_stem(stem, claimed, ext=".png") for _ in range(12)]
+
+    assert handed_out[0] == stem
+    assert len(set(handed_out)) == 12, handed_out
+    for name in handed_out:
+        assert len(f"{name}.png".encode()) <= 255, name
+        assert name.startswith("photo_" + letter), name
+    assert handed_out[1].endswith("_2") and handed_out[11].endswith("_12")
+
+
+def test_unique_export_stem_stays_linear_when_long_names_share_a_cut(monkeypatch):
+    """Long names that differ only at the end, such as a prompt cut short and
+    a counter, are cut to the same head once they need a suffix. Wrong if
+    each one rescans the suffixes the others already took: a large export of
+    such names then slows down with the square of its size."""
+    calls = 0
+
+    def counting_normalize(form, value):
+        nonlocal calls
+        calls += 1
+        return unicodedata.normalize(form, value)
+
+    monkeypatch.setattr(
+        "pixlstash.utils.service.export_utils.unicodedata",
+        SimpleNamespace(normalize=counting_normalize),
+    )
+    stems = ["a" * 245 + f"{i:06d}" for i in range(300)]
+    claimed: dict = {}
+    handed_out = [
+        _unique_export_stem(stem, claimed, ext=".png") for stem in stems + stems
+    ]
+
+    assert handed_out[:300] == stems
+    assert len({name.casefold() for name in handed_out}) == 600
+    assert all(len(f"{name}.png".encode()) <= 255 for name in handed_out)
+    # A few name checks per picture, not one per suffix taken before it.
+    assert calls <= 8 * len(handed_out), calls
 
 
 def test_export_status_unknown_task_returns_404():
@@ -991,6 +1252,35 @@ def test_a_binned_stack_exports_each_binned_picture():
         gc.collect()
 
 
+def test_a_selection_named_in_the_body_exports_only_its_pictures():
+    """A selection's ids go in the body, so a large one makes no URL a proxy
+    refuses (#3496); the options stay in the query string."""
+    temp_dir, client, server = _setup()
+    try:
+        chosen = _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        resp = client.post(
+            "/pictures/export",
+            params={"caption_mode": "none", "use_original_file_names": "true"},
+            json={"picture_ids": [chosen]},
+        )
+        assert resp.status_code == 200, resp.text
+        task_id = resp.json()["task_id"]
+        _wait_for_export(client, task_id)
+        resp = client.get(f"{API_PREFIX}/pictures/export/download/{task_id}")
+        assert resp.status_code == 200
+        with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+            assert [os.path.splitext(n)[0] for n in zf.namelist()] == ["Bad1"]
+
+        # No ids would read as the whole library.
+        resp = client.post("/pictures/export", json={"picture_ids": []})
+        assert resp.status_code == 422, resp.text
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
 # ---------------------------------------------------------------------------
 # Export to folder (#291): writes straight onto the host disk instead of
 # packaging a ZIP to download, then opens the destination in the host file
@@ -1047,6 +1337,47 @@ def test_pictures_export_folder_writes_files_and_opens_it():
             f"{API_PREFIX}/pictures/export/status", params={"task_id": task_id}
         )
         assert resp.status_code == 404
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_selection_named_in_the_body_exports_to_a_folder():
+    from unittest import mock
+
+    temp_dir, client, server = _setup()
+    try:
+        chosen = _upload_picture(client, "Bad1.png")
+        _upload_picture(client, "Bad2.png")
+        destination = os.path.join(temp_dir.name, "destination")
+        os.makedirs(destination)
+        params = {
+            "destination": destination,
+            "caption_mode": "none",
+            "use_original_file_names": "true",
+        }
+
+        with mock.patch(
+            "pixlstash.utils.service.export_utils.open_in_file_manager",
+            return_value=True,
+        ):
+            resp = client.post(
+                "/pictures/export/folder/selection",
+                params=params,
+                json={"picture_ids": [chosen]},
+            )
+            assert resp.status_code == 200, resp.text
+            _wait_for_export(client, resp.json()["task_id"])
+
+        assert [os.path.splitext(n)[0] for n in os.listdir(destination)] == ["Bad1"]
+        # The folder export's checks on the destination still apply.
+        resp = client.post(
+            "/pictures/export/folder/selection",
+            params=params,
+            json={"picture_ids": [chosen]},
+        )
+        assert resp.status_code == 409, resp.text
     finally:
         server.close()
         temp_dir.cleanup()

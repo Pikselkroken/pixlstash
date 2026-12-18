@@ -528,6 +528,71 @@ describe("useDedupStore - paging", () => {
     store.setFocus(2);
     expect(listGroups).toHaveBeenCalledTimes(1);
   });
+
+  // A logout or a share link resets the store under a page read. When that
+  // read lands, the page the new session has on the wire keeps its slot and
+  // its spinner.
+  it("keeps the new session's page slot when an older page lands", async () => {
+    const firstPage = {
+      groups: [group("g1")],
+      total: 3,
+      next_cursor: "c1",
+      scan: {},
+    };
+    listGroups.mockResolvedValueOnce(firstPage);
+    const store = useDedupStore();
+    await store.loadFirstPage();
+    let answerOldPage;
+    listGroups.mockImplementationOnce(
+      () => new Promise((resolve) => (answerOldPage = resolve)),
+    );
+    const oldPage = store.loadMore();
+    store.reset();
+
+    listGroups.mockResolvedValueOnce(firstPage);
+    await store.loadFirstPage();
+    listGroups.mockImplementation(() => new Promise(() => {}));
+    store.loadMore();
+    answerOldPage({ groups: [group("g2")], total: 3, scan: {} });
+    await oldPage;
+    expect(store.loadingMore).toBe(true);
+    store.loadMore();
+    expect(listGroups).toHaveBeenCalledTimes(4);
+  });
+
+  // The same for the upward page an End jump pages in.
+  it("keeps the new session's upward page slot when an older one lands", async () => {
+    const serveByOffset = async ({ offset = 0, limit }) => ({
+      groups: Array.from({ length: limit }, (_, i) =>
+        group(`g${offset + i + 1}`),
+      ),
+      total: 200,
+      offset,
+      limit,
+    });
+    listGroups.mockImplementation(serveByOffset);
+    const store = useDedupStore();
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    await store.focusEnd();
+    let answerOldPage;
+    listGroups.mockImplementationOnce(
+      () => new Promise((resolve) => (answerOldPage = resolve)),
+    );
+    const oldPage = store.loadPrevious();
+    store.reset();
+
+    await store.loadPolicy();
+    await store.loadFirstPage();
+    await store.focusEnd();
+    listGroups.mockImplementation(() => new Promise(() => {}));
+    store.loadPrevious();
+    answerOldPage(await serveByOffset({ offset: 160, limit: 20 }));
+    await oldPage;
+    const calls = listGroups.mock.calls.length;
+    store.loadPrevious();
+    expect(listGroups).toHaveBeenCalledTimes(calls);
+  });
 });
 
 describe("useDedupStore - the focus", () => {
@@ -1833,6 +1898,58 @@ describe("useDedupStore - counts", () => {
     await store.stack(store.groups[0]);
     await Promise.resolve();
     expect(store.scopeCounts).toEqual({});
+  });
+
+  // The server counts each scope under the queue's tier gate and threshold,
+  // so a number read under the old gate is wrong once the gate moves.
+  it("drops the cached scope counts when the tier gate moves", async () => {
+    servePage([]);
+    getCounts.mockImplementation(async ({ policy, scopes }) => ({
+      unresolved_groups: 0,
+      scopes: scopes.map((s) => ({
+        key: scopeKey(s.scopeType, s.scopeId),
+        unresolved_groups: policy.nearEnabled ? 5 : 2,
+      })),
+    }));
+    const store = useDedupStore();
+    await store.fetchScopeCount("set", 12);
+    await store.setTierEnabled("near", true);
+    expect(await store.fetchScopeCount("set", 12)).toBe(5);
+  });
+
+  // Before the policy is read no threshold is sent and the server counts at
+  // its default, so the policy load filling in that default moves no count.
+  it("keeps the cached scope counts when the policy fills in its default threshold", async () => {
+    getCounts.mockResolvedValue({
+      unresolved_groups: 0,
+      scopes: [{ key: "set:12", unresolved_groups: 4 }],
+    });
+    const store = useDedupStore();
+    await store.fetchScopeCount("set", 12);
+    await store.loadPolicy();
+    expect(store.threshold).toBe(0.9);
+    expect(store.scopeCounts[scopeKey("set", 12)]).toBe(4);
+  });
+
+  // A read already on the wire when the cache is dropped counted the old
+  // state. It must not refill the cache, and a caller after the drop gets a
+  // read of its own rather than joining the old one.
+  it("keeps a read from before the drop out of the cache", async () => {
+    const answers = [];
+    getCounts.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    const store = useDedupStore();
+    const before = store.fetchScopeCount("set", 12);
+    store.invalidateScopeCounts();
+    store.fetchScopeCount("set", 12);
+    answers[0]({
+      unresolved_groups: 0,
+      scopes: [{ key: "set:12", unresolved_groups: 4 }],
+    });
+    expect(await before).toBe(null);
+    expect(store.scopeCounts[scopeKey("set", 12)]).toBeUndefined();
+    expect(getCounts).toHaveBeenCalledTimes(2);
   });
 });
 
