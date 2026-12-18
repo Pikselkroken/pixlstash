@@ -546,6 +546,19 @@ def test_a_grounded_request_with_nothing_boxed_is_the_ordinary_shot():
     assert compose_shot(scene, grounded=True, **args) == compose_shot(scene, **args)
 
 
+def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
+    people, outfits, cast = _three_people()
+    scene = _scene(
+        cast=cast, setting={"weather": "drizzle over Paris", "time": "LED-lit evening"}
+    )
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    still = compose_shot(scene, **args)["prompt"]
+    grounded = compose_shot(scene, grounded=True, **args)["prompt"]
+    assert "pe:1[" in grounded
+    for prompt in (still, grounded):
+        assert "Drizzle over Paris, LED-lit evening." in prompt
+
+
 def test_a_collage_has_a_figure_for_a_person_without_a_reference():
     """Mira brings refs but has none: she is a figure all the same, so every
     boxed person is in the collage."""

@@ -744,7 +744,8 @@ def _grounded_shot(
         if (setting.get(key) or "").strip()
     ]
     if conditions:
-        place = f"{place}{'. ' if place else ''}{', '.join(conditions).capitalize()}"
+        said = ", ".join(conditions)
+        place = f"{place}{'. ' if place else ''}{said[:1].upper()}{said[1:]}"
     happening = (setting.get("happening") or "").strip().rstrip(".")
     if happening:
         summary.append(f"{happening[:1].upper()}{happening[1:]}.")
@@ -941,7 +942,8 @@ def _compose_shot(
         if (setting.get(key) or "").strip()
     ]
     if conditions:
-        lines.append(f"{', '.join(conditions).capitalize()}.")
+        said = ", ".join(conditions)
+        lines.append(f"{said[:1].upper()}{said[1:]}.")
     if (setting.get("happening") or "").strip():
         lines.append(f"Around them: {setting['happening'].strip()}.")
     if (setting.get("light") or "").strip():
