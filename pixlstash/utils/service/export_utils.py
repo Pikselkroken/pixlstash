@@ -73,6 +73,10 @@ _WINDOWS_DEVICE_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The longest name one folder entry may have: 255 UTF-16 units on NTFS, 255
+# bytes on ext4. A name of at most 255 UTF-8 bytes fits both.
+_MAX_NAME_BYTES = 255
+
 # What ai-toolkit's data loader lists (``image_extensions`` in
 # ``toolkit/data_loader.py``). Anything else in a dataset folder is skipped
 # without a word, so a training dataset converts the rest to PNG (#2290).
@@ -135,7 +139,7 @@ def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -
     return candidate
 
 
-def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
+def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "") -> str:
     """Return a member-name stem no earlier member of this export has taken.
 
     Args:
@@ -143,6 +147,11 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
         claimed: Case-folded stem -> highest suffix tried for it. Updated in
             place, so one dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
+        ext: The longest extension the caller will add to the stem. A
+            suffixed stem is cut short so that stem and extension stay within
+            :data:`_MAX_NAME_BYTES`: a picture whose original name is already
+            near that limit would otherwise get a ``_2`` name the folder
+            cannot hold, and the export stops there.
 
     Returns:
         A stem that is free, ``stem`` itself the first time it is asked for.
@@ -175,7 +184,11 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
     candidate = stem
     while _key(candidate) in claimed:
         suffix += 1
-        candidate = f"{stem}{sep}{suffix}"
+        tail = f"{sep}{suffix}"
+        room = _MAX_NAME_BYTES - len(f"{tail}{ext}".encode())
+        # Cut on a byte count without splitting a multi-byte character.
+        head = stem.encode()[:room].decode("utf-8", "ignore")
+        candidate = f"{head}{tail}"
     claimed[key] = suffix
     claimed[_key(candidate)] = suffix
     return candidate
@@ -1077,7 +1090,12 @@ class ExportUtils:
                             is_extension=True,
                         )
                         file_ext = f".{file_ext.lstrip('.')}"
-                        name_stem = _unique_export_stem(orig_stem, used_names)
+                        # The .json sidecar shares the stem, so make room for it.
+                        name_stem = _unique_export_stem(
+                            orig_stem,
+                            used_names,
+                            ext=max(file_ext, ".json", key=len),
+                        )
                         arcname = f"{name_stem}{file_ext}"
                     else:
                         # Claimed from the same set as the original names: one
