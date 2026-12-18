@@ -47,7 +47,7 @@ from pixlstash.services.run_importer import (
     STATUS_IMPORTED,
     RunImporter,
 )
-from pixlstash.services.stack_detector import set_cover
+from pixlstash.services.stack_detector import repair_stacks, set_cover
 from pixlstash.utils import reference_folder_validator
 from pixlstash.utils.training_run_folder import read_output_root
 from pixlstash.vault import Vault
@@ -278,6 +278,65 @@ def test_re_importing_a_run_keeps_the_cover_its_owner_chose(shelf):
     assert after["Clementine_000000500.safetensors"]["stack_position"] == 0
     assert after["Clementine.safetensors"]["stack_position"] == 1
     assert after["Clementine_000000250.safetensors"]["stack_position"] == 2
+
+
+def test_a_run_whose_files_are_all_in_another_stack_leaves_no_empty_stack(shelf):
+    first = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], delete_source=False
+    )
+    # A second folder: the same bytes there are the upsert path, and every
+    # row keeps the stack it is in.
+    second = shelf["destination_dir"].parent / "loras-2"
+    second.mkdir()
+    with shelf["hub"].transaction() as conn:
+        second_id = int(
+            conn.execute(
+                "INSERT INTO model_folder (path, kind, movable, created_at) "
+                "VALUES (?, 'user', 'per_item', '2026-08-16T00:00:00+00:00')",
+                (str(second),),
+            ).lastrowid
+        )
+
+    again = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), second_id, delete_source=False
+    )
+
+    assert again.stack_id is None
+    assert [
+        row["id"] for row in shelf["hub"].fetchall("SELECT id FROM adapter_stack")
+    ] == [first.stack_id]
+
+
+def test_a_stack_emptied_mid_import_still_takes_the_runs_next_file(shelf, monkeypatch):
+    """The stack row is written before its first member, and the background
+    duplicate merge can take that member out again before the next file."""
+    import_one = RunImporter._import_one
+    merged = []
+
+    def merged_away_after_the_first(self, *args, **kwargs):
+        outcome = import_one(self, *args, **kwargs)
+        if not merged:
+            merged.append(outcome.model_id)
+            # What `CheckpointHashTask._merge` does to the stack of the row
+            # it merges away.
+            with shelf["hub"].transaction() as conn:
+                conn.execute(
+                    "UPDATE model SET stack_id = NULL, stack_position = NULL "
+                    "WHERE id = ?",
+                    (outcome.model_id,),
+                )
+                repair_stacks(conn, [kwargs["stack_id"]])
+        return outcome
+
+    monkeypatch.setattr(RunImporter, "_import_one", merged_away_after_the_first)
+    report = RunImporter(shelf["hub"]).import_run(
+        str(shelf["run_dir"]), shelf["destination_id"], steps=[None, 500]
+    )
+
+    assert [o.status for o in report.outcomes] == [STATUS_IMPORTED] * 2
+    assert report.stack_id is not None
+    second = models(shelf["hub"])["Clementine_000000500.safetensors"]
+    assert second["stack_id"] == report.stack_id
 
 
 def test_an_import_records_trained_provenance_and_the_config_base_model(shelf):
