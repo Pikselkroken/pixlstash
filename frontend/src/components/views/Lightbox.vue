@@ -2066,8 +2066,9 @@ watch(open, (isOpen) => {
 // no hysteresis (Escape/backdrop remain the exits; ZOOM_EXIT_RESISTANCE stays
 // Compare-only). Pan transport stays the translate+scale transform on
 // `.lightbox-media`, which the face-bbox overlays, draw-mode rectangle, and
-// video ride on.
-const zoom = useWheelZoom({ floorPolicy: "rest" });
+// video ride on. The stage never draws a picture above its own size, so
+// fitCeiling 1 makes a small picture's fit 100%, the size it is shown at.
+const zoom = useWheelZoom({ floorPolicy: "rest", fitCeiling: 1 });
 const zoomAnnouncement = zoom.announcement;
 const isPanning = ref(false);
 const lastPointer = ref({ x: 0, y: 0 });

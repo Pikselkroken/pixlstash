@@ -117,7 +117,8 @@ async function measure(wrapper, { canvas = CANVAS, natural = NATURAL } = {}) {
     height: canvas.h,
   });
   const img = wrapper.find(".lightbox-img");
-  const fit = Math.min(canvas.w / natural.w, canvas.h / natural.h);
+  // The stage CSS (max-width/max-height) never draws above the own size.
+  const fit = Math.min(1, canvas.w / natural.w, canvas.h / natural.h);
   for (const [prop, value] of [
     ["naturalWidth", natural.w],
     ["naturalHeight", natural.h],
@@ -523,6 +524,35 @@ describe("Lightbox zoom - pan", () => {
     await wrapper.vm.$nextTick();
     t = mediaTransform(wrapper);
     expect(t).toEqual({ x: 0, y: 0, scale: 1 });
+  });
+
+  it("a picture smaller than the stage reads 100% at fit and stays in view when dragged", async () => {
+    const wrapper = await openLightbox();
+    // 400x300 on the 800x600 stage: drawn at its own size, not stretched.
+    await measure(wrapper, { natural: { w: 400, h: 300 } });
+    expect(zoomLabel(wrapper)).toBe("100%");
+    expect(mediaTransform(wrapper)).toEqual({ x: 0, y: 0, scale: 1 });
+    // Six notches in: drawn at 400*s x 300*s, so the pan range is
+    // (400*s - 800)/2 by (300*s - 600)/2.
+    for (let i = 0; i < 6; i += 1) await wheelCanvas(wrapper, -100);
+    const s = Math.exp(1.2);
+    expect(zoomLabel(wrapper)).toBe(`${Math.round(s * 100)}%`);
+    expect(mediaTransform(wrapper).scale).toBeCloseTo(s, 3);
+    const media = wrapper.find(".lightbox-media");
+    media.element.setPointerCapture = () => {};
+    media.element.releasePointerCapture = () => {};
+    await firePointer(wrapper, media, "pointerdown", {
+      clientX: 400,
+      clientY: 300,
+    });
+    await firePointer(wrapper, media, "pointermove", {
+      clientX: 10000,
+      clientY: 10000,
+    });
+    await firePointer(wrapper, media, "pointerup", {});
+    const t = mediaTransform(wrapper);
+    expect(t.x).toBeCloseTo((400 * s - 800) / 2, 3); // 264
+    expect(t.y).toBeCloseTo((300 * s - 600) / 2, 3); // 198
   });
 
   it("does not pan at fit (drag stays drag-out)", async () => {
