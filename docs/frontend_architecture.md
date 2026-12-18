@@ -8413,7 +8413,9 @@ Three rules from the design are load-bearing and are easy to break by accident:
   again after a `picture_imported` burst while `DuplicateQueue` is mounted
   (`setQueueOnScreen`, `onPicturesImported`). A rescan that finishes while
   rows are held reloads the window around the focused group
-  (`reloadWindowAround`), so a triage in progress keeps its place.
+  (`reloadWindowAround` with `quiet`, which keeps the list on screen), so a
+  triage in progress keeps its group and its scroll place. Leaving the queue
+  drops a rescan an import queued behind a running scan.
 - **Never render the queue whole.** Groups are paged by confidence descending,
   the row list is windowed around the focus, and only the focused row and the
   one after it decode real thumbnails (the next group is prefetched into the

@@ -2909,6 +2909,38 @@ describe("useDedupStore - an import while the queue is open", () => {
     }
   });
 
+  it("drops the scan it queued behind a running one when the view leaves", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await openOnScreen([group("g1")]);
+      startScan.mockResolvedValueOnce(running);
+      getCounts.mockResolvedValue({
+        unresolved_groups: 1,
+        by_tier: {},
+        scopes: [],
+        scan: running,
+      });
+      await store.triggerScan();
+      startScan.mockClear();
+
+      store.onPicturesImported();
+      await vi.advanceTimersByTimeAsync(1600);
+      store.setQueueOnScreen(false);
+
+      getCounts.mockResolvedValue({
+        unresolved_groups: 1,
+        by_tier: {},
+        scopes: [],
+        scan: complete,
+      });
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(startScan).not.toHaveBeenCalled();
+    } finally {
+      useDedupStore().stopScanPoll();
+      vi.useRealTimers();
+    }
+  });
+
   // The rescan can finish in the middle of a triage. The reviewer stays on
   // their group, even when the new copy is listed above it.
   it("keeps the focused group when the rescan finishes", async () => {
@@ -2935,8 +2967,18 @@ describe("useDedupStore - an import while the queue is open", () => {
         scan: complete,
       });
       servePage([group("g0"), group("g1"), group("g2"), group("g3")]);
+      // The list stays on screen while it is re-read: `loading` would swap
+      // it for a status line, and the list that came back started at the top.
+      const serve = listGroups.getMockImplementation();
+      const loadingWhileRead = [];
+      listGroups.mockImplementation((...args) => {
+        loadingWhileRead.push(store.loading);
+        return serve(...args);
+      });
       await vi.advanceTimersByTimeAsync(2100);
 
+      expect(loadingWhileRead).not.toHaveLength(0);
+      expect(loadingWhileRead.every((on) => on === false)).toBe(true);
       expect(store.groups.map((g) => g.signature)).toEqual([
         "g0",
         "g1",

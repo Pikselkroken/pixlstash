@@ -1528,13 +1528,17 @@ export const useDedupStore = defineStore("dedup", () => {
    * @param {number} anchorIndex - absolute row currently at the viewport edge.
    * @param {Object} [options]
    * @param {string|null} [options.focusSignature] - focused group before reload.
+   * @param {boolean} [options.quiet] - keep the list on screen while the
+   *   window is re-read. `loading` swaps the list for a status line, and the
+   *   list that comes back starts at the top, so a reload nobody asked for
+   *   would lose the reviewer's scroll place.
    * @returns {Promise<void>}
    */
   async function reloadWindowAround(
     anchorIndex,
-    { focusSignature = null } = {},
+    { focusSignature = null, quiet = false } = {},
   ) {
-    loading.value = true;
+    if (!quiet) loading.value = true;
     error.value = null;
     windowEpoch += 1;
     const epoch = windowEpoch;
@@ -2311,12 +2315,18 @@ export const useDedupStore = defineStore("dedup", () => {
   // while someone is looking at it.
   let queueOnScreen = false;
   let importRescanTimer = null;
+  // The scan an import queued behind a running one, so leaving drops it.
+  let importDeferredScan = null;
 
   function cancelImportRescan() {
     if (importRescanTimer) {
       clearTimeout(importRescanTimer);
       importRescanTimer = null;
     }
+    if (importDeferredScan && deferredScanRequest === importDeferredScan) {
+      deferredScanRequest = null;
+    }
+    importDeferredScan = null;
   }
 
   onScopeDispose(cancelImportRescan);
@@ -2354,6 +2364,7 @@ export const useDedupStore = defineStore("dedup", () => {
       const request = currentScanRequest();
       if (isScanning.value) {
         deferScanUntilCurrentCompletes(request);
+        importDeferredScan = deferredScanRequest;
         startScanPoll();
         return;
       }
@@ -2373,6 +2384,7 @@ export const useDedupStore = defineStore("dedup", () => {
     if (!groups.value.length) return refillIfEmpty("resync");
     void reloadWindowAround(focusIndex.value, {
       focusSignature: focusedGroup.value?.signature ?? null,
+      quiet: true,
     });
     return { action: "reload", reason: "resync" };
   }
@@ -3024,6 +3036,7 @@ export const useDedupStore = defineStore("dedup", () => {
           // finish in the middle of a triage.
           await reloadWindowAround(focusIndex.value, {
             focusSignature: focusedGroup.value?.signature ?? null,
+            quiet: true,
           });
         }
         if (generation !== scanPollGeneration) return;
