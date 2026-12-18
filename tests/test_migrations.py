@@ -2916,3 +2916,64 @@ def test_0165_clears_every_stored_metadata_hash():
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
             stored = conn.execute("SELECT metadata_hash FROM picture").fetchall()
         assert stored == [(None,)]
+
+
+def test_0171_hands_back_a_filed_picture_whose_generation_columns_are_empty():
+    """An A1111 picture was filed on its recipe with no prompt, model or LoRA
+    stored. It is re-offered. One with any of the three stored, and one filed
+    on no recipe, keep both markers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "vault.db")
+        db_url = f"sqlite:///{db_path}"
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        scanned = dict(
+            workflow_hash_version="v2", comfyui_models="[]", comfyui_loras="[]"
+        )
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="a1111.png",
+                workflow_instance_hash="a" * 64,
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="prompted.png",
+                workflow_instance_hash="b" * 64,
+                comfyui_positive_prompt="a castle",
+                **scanned,
+            )
+            insert_minimal_row(
+                conn,
+                "picture",
+                file_path="lora-only.png",
+                workflow_instance_hash="c" * 64,
+                **{**scanned, "comfyui_loras": '["example-style.safetensors"]'},
+            )
+            insert_minimal_row(conn, "picture", file_path="photo.jpg", **scanned)
+            conn.execute(
+                "UPDATE alembic_version SET version_num = '0170_add_skin_detail_paint'"
+            )
+            conn.commit()
+
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
+        assert up.returncode == 0, up.stderr
+
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            rows = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT file_path, workflow_hash_version, comfyui_models "
+                    "FROM picture"
+                )
+            }
+        assert rows == {
+            "a1111.png": (None, None),
+            "prompted.png": ("v2", "[]"),
+            "lora-only.png": ("v2", "[]"),
+            "photo.jpg": ("v2", "[]"),
+        }

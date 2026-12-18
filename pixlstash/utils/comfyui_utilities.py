@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Any
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.services.a1111_recipe import readable_prompt, reduce_a1111
 from pixlstash.services.comfyui_recipe_service import (
     CONTROLNET_LOADER_DIGEST,
     PIXLSTASH_CONTROLNET_LOADER,
@@ -1738,4 +1739,51 @@ def extract_comfy_workflow_info(metadata: dict) -> dict | None:
         # panel rendering `seed` would print the wrong digits for about half of
         # real seeds. `generation.seed` is TEXT in the vault for this reason.
         "seed_text": None if gen_info["seed"] is None else str(gen_info["seed"]),
+    }
+
+
+def extract_generation_columns(metadata: dict) -> dict | None:
+    """The prompt, models and LoRAs a picture was made with, for its columns.
+
+    What the import path and ``ComfyUIExtractionTask`` store in
+    ``comfyui_positive_prompt``, ``comfyui_models`` and ``comfyui_loras``, which
+    the Info panel, the model and LoRA filters and the text embedding read. A
+    ComfyUI graph answers first (:func:`extract_comfy_workflow_info`). A file
+    with none answers from its A1111 or Forge generation text, through the same
+    reduction the hub files it with, so the checkpoint and LoRA names here are
+    the ones its recipe lists. Its prompt is stored without the commas a removed
+    LoRA tag leaves (:func:`readable_prompt`).
+
+    Args:
+        metadata: The embedded metadata dict from
+            ``ImageUtils.extract_embedded_metadata``.
+
+    Returns:
+        A dict with ``positive_prompt`` (str or None), ``models`` and ``loras``
+        (lists of file names), or ``None`` when the file has neither kind of
+        generation data.
+    """
+    info = extract_comfy_workflow_info(metadata)
+    if info is not None:
+        return {
+            "positive_prompt": info.get("positive_prompt") or None,
+            "models": info.get("models") or [],
+            "loras": info.get("loras") or [],
+        }
+    recipe = reduce_a1111(metadata)
+    if recipe is None:
+        return None
+    widgets = {
+        node_id: dict(node.instance_widgets) for node_id, node in recipe.nodes.items()
+    }
+    checkpoint = widgets.get("checkpoint", {}).get("ckpt_name")
+    return {
+        "positive_prompt": readable_prompt(widgets.get("positive", {}).get("text")),
+        "models": [checkpoint] if checkpoint else [],
+        # The reduction adds its LoRA nodes in name order.
+        "loras": [
+            w["lora_name"]
+            for node_id, w in widgets.items()
+            if node_id.startswith("lora_") and w.get("lora_name")
+        ],
     }

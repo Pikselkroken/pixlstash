@@ -29,7 +29,7 @@ except Exception:  # pragma: no cover - optional import
 from pixlstash.pixl_logging import get_logger
 from pixlstash.db_models.picture import Picture
 from pixlstash.services import model_mover
-from pixlstash.utils.comfyui_utilities import extract_comfy_workflow_info
+from pixlstash.utils.comfyui_utilities import extract_generation_columns
 from pixlstash.utils.image_processing.orientation import (
     ORIENTATION_TAG,
     exif_transposed,
@@ -1571,9 +1571,9 @@ class ImageUtils:
         if not created_at:
             created_at = datetime.now(timezone.utc)
 
-        # Extract ComfyUI generation metadata once at import time so that
-        # text-embedding generation can read it from the DB without re-opening
-        # the file on every embedding run.
+        # Extract the generation metadata (a ComfyUI graph, else A1111 text)
+        # once at import time so that text-embedding generation can read it
+        # from the DB without re-opening the file on every embedding run.
         comfyui_positive_prompt = None
         # Always set to at least "[]" for non-video pictures so that
         # comfyui_models IS NULL can serve as the "not yet checked" sentinel.
@@ -1584,7 +1584,7 @@ class ImageUtils:
             loras = []
             try:
                 embedded_metadata = ImageUtils.extract_embedded_metadata(full_path)
-                workflow_info = extract_comfy_workflow_info(embedded_metadata)
+                workflow_info = extract_generation_columns(embedded_metadata)
                 if workflow_info:
                     comfyui_positive_prompt = (
                         workflow_info.get("positive_prompt") or None
