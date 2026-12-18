@@ -202,6 +202,7 @@ from pixlstash.services.comfyui_service import (
 )
 from pixlstash.services import (
     comfyui_pack_service,
+    face_passes,
     run_log,
     vram_history,
     workflow_bindings,
@@ -1244,6 +1245,10 @@ MAX_PICTURE_ID = 2**63 - 1
 MAX_PROMPT_LENGTH = 20000
 # A skin-detail people spec carries Mark where selections, which hold up to 20,000 points.
 MAX_SKIN_DETAIL_SPEC = 1_000_000
+# A typed expression is a phrase, not a prompt.
+MAX_EXPRESSION_LENGTH = 500
+# Faces one run redraws: each is a whole pass over the picture.
+MAX_RUN_FACES = 20
 
 # How deep the runnable-source resolver looks for a picture or an instance to
 # run. The tiers want the card's BEST, and one candidate is not enough: the
@@ -2012,6 +2017,23 @@ class PromptAssistRequest(BaseModel):
     )
 
 
+class RunFace(BaseModel):
+    """One face of a run that redraws several (Detail faces).
+
+    What differs for this face, over the request it is in: ``values`` win over
+    the request's at the same address, ``add_loras`` come before the request's,
+    and ``prompt`` and ``expression`` stand in for the request's when given.
+    """
+
+    selection: Selection
+    add_loras: list[RunAddedLora] = Field(
+        default_factory=list, max_length=MAX_RUN_LORAS
+    )
+    values: list[RunValue] = Field(default_factory=list, max_length=MAX_DEFAULTS)
+    prompt: str | None = Field(None, max_length=MAX_PROMPT_LENGTH)
+    expression: str | None = Field(None, max_length=MAX_EXPRESSION_LENGTH)
+
+
 class RunRequest(BaseModel):
     """``POST /workflows/run`` and its dry run, which take the same body.
 
@@ -2164,6 +2186,15 @@ class RunRequest(BaseModel):
     # selection belongs to the picture it was drawn on. A workflow whose
     # loader's MASK nothing reads is refused with `mask_not_read`.
     selection: Selection | None = None
+    # What a face detailer draws the face with ("wide grin, eyes half closed"),
+    # in place of the description it writes from the face itself. Flagged
+    # `expression_not_applied` on a workflow that takes none.
+    expression: str | None = Field(None, max_length=MAX_EXPRESSION_LENGTH)
+    # Several faces of the one picture, redrawn in turn by this workflow in one
+    # prompt: each starts from the picture the one before it made, and one
+    # picture is saved (`services/face_passes.py`). Each carries its own
+    # selection, so the request has none.
+    faces: list[RunFace] = Field(default_factory=list, max_length=MAX_RUN_FACES)
     # How far the Extend tool extends the one picture: written into the
     # `ImagePadForOutpaint` its loader feeds. A workflow with none is refused
     # with `extend_not_read`. Never with a selection: a run inpaints or
@@ -2229,6 +2260,13 @@ class RunRequest(BaseModel):
             )
         if self.selection is not None and len(self.picture_ids) != 1:
             raise ValueError("A selection runs on exactly one picture.")
+        if self.faces and len(self.picture_ids) != 1:
+            raise ValueError("Faces are redrawn on exactly one picture.")
+        if self.faces and (self.selection is not None or self.extend is not None):
+            raise ValueError(
+                "Each face carries its own selection: send no selection or "
+                "extension beside faces."
+            )
         if self.extend is not None and len(self.picture_ids) != 1:
             raise ValueError("An extension runs on exactly one picture.")
         if self.extend is not None and self.selection is not None:
@@ -2792,6 +2830,8 @@ class RunPrompt(BaseModel):
     # was found, or it keeps its text in a field PixlStash does not write.
     positive_settable: bool = False
     negative_settable: bool = False
+    # True where the graph takes a typed expression (`RunRequest.expression`).
+    expression_settable: bool = False
     # The graph's own positive prompt, before this request's was written. Null
     # where it is not a literal or the graph's prompt nodes disagree.
     positive_text: str | None = None
@@ -3994,16 +4034,32 @@ def _masked(body: "RunRequest") -> tuple[int, str] | None:
     return body.picture_ids[0], digest[:16]
 
 
-def _extend_pads(graph: dict, feeds: list[Feed], picture_id: int) -> list[str]:
-    """Every ``ImagePadForOutpaint`` reading output 0 of a loader fed
-    *picture_id* directly. A pad behind a resize gets pixels at another scale,
-    so it does not count."""
-    loaders = {
+def _loaders_fed(graph: dict, feeds: list[Feed], picture_id: int) -> set[str]:
+    """The nodes of *graph* fed *picture_id*: by the selection, or pinned to it."""
+    return {
         str(workflow_bindings.target_node(graph, target.get("path")))
         for feed in feeds
         if feed.picture_id in (None, picture_id)
         for target in feed.targets
     }
+
+
+def _chained(plan: "Plan", graphs: list[dict]) -> tuple[dict, list[str]]:
+    """``face_passes.chain`` over *graphs*, one per face of *plan* in order."""
+    picture_id = plan.body.picture_ids[0]
+    return face_passes.chain(
+        [
+            (graph, _loaders_fed(graph, face.submittable[0][2], picture_id))
+            for graph, face in zip(graphs, [plan, *plan.more_faces])
+        ]
+    )
+
+
+def _extend_pads(graph: dict, feeds: list[Feed], picture_id: int) -> list[str]:
+    """Every ``ImagePadForOutpaint`` reading output 0 of a loader fed
+    *picture_id* directly. A pad behind a resize gets pixels at another scale,
+    so it does not count."""
+    loaders = _loaders_fed(graph, feeds, picture_id)
     return [
         node_id
         for node_id, node in graph.items()
@@ -4073,6 +4129,9 @@ class Plan:
     # ``(graph, source, card, swapped)`` per graph built, refused or not: what
     # Open in ComfyUI opens, since a refusal is often the thing to fix there.
     built: list[tuple] = dataclass_field(default_factory=list)
+    # The plans of the second face on, for a run of several (`_plan_faces`):
+    # this plan is the first one's, and its `groups` speak for them all.
+    more_faces: list["Plan"] = dataclass_field(default_factory=list)
 
 
 def _shelf_digest(hub, kind: str):
@@ -8071,6 +8130,85 @@ def create_router(server) -> APIRouter:
             )
         return [(key, ids, []) for key, ids in sorted(grouped.items())] + orphans
 
+    def _plan_faces(request: Request, body: RunRequest, cached: bool) -> Plan:
+        """:func:`_plan` for a run of several faces: one plan per face, each the
+        run that face alone would be, answered as one.
+
+        It runs only if every face does and the workflow can be chained
+        (``face_passes``). The one group speaks for all: every face's reasons
+        and reports, each said once.
+        """
+        faces: list[Plan] = []
+        for face in body.faces:
+            own = {(value.slot_label, value.input_name) for value in face.values}
+            last = face is body.faces[-1]
+            update = {
+                "faces": [],
+                "selection": face.selection,
+                "add_loras": [*face.add_loras, *body.add_loras],
+                "values": [
+                    value
+                    for value in body.values
+                    if (value.slot_label, value.input_name) not in own
+                ]
+                + face.values,
+                # Once, on the finished picture: the next face's mask is drawn
+                # at the original's size.
+                "upscale": body.upscale if last else None,
+            }
+            if face.prompt is not None:
+                update["prompt"] = face.prompt
+            if face.expression is not None:
+                update["expression"] = face.expression
+            faces.append(
+                _plan(
+                    request,
+                    body.model_copy(update=update),
+                    cached=cached,
+                    object_info_read=(faces[0].object_info, faces[0].object_info_error)
+                    if faces
+                    else None,
+                )
+            )
+        plan, plan.more_faces = faces[0], faces[1:]
+        group = plan.groups[0]
+        for report in (
+            "reasons",
+            "flags",
+            "substitutions",
+            "bypassed_loras",
+            "unplaced_loras",
+            "replaced_nodes",
+            "swapped_loaders",
+        ):
+            said: list[dict] = []
+            for face in faces:
+                for entry in getattr(face.groups[0], report):
+                    if entry not in said:
+                        said.append(entry)
+            setattr(group, report, said)
+        runs = all(face.submittable for face in faces)
+        if runs:
+            try:
+                _chained(plan, [face.submittable[0][0] for face in faces])
+            except face_passes.NotChainable as exc:
+                group.reasons.append(
+                    run_service.Reason(
+                        run_service.FACES_NOT_CHAINED, {"message": str(exc)}
+                    ).as_dict()
+                )
+                runs = False
+        if not runs:
+            # As a blocked batch in `_plan`: nothing runs, so nothing it would
+            # have done differently is true.
+            group.runs = 0
+            for entry in run_service.REPAIRS:
+                setattr(group, entry.report, [])
+            group.swapped_loaders = []
+            plan.submittable = []
+            plan.loader_swaps = []
+        return plan
+
     def _plan(
         request: Request,
         body: RunRequest,
@@ -8080,8 +8218,12 @@ def create_router(server) -> APIRouter:
         saving: Literal["over", "new"] | None = None,
         cached: bool = False,
         version: int | None = None,
+        object_info_read: tuple[dict | None, str | None] | None = None,
     ) -> Plan:
         """Resolve, judge and prepare every run this body asks for.
+
+        *object_info_read* is ComfyUI's answer where the caller has it: a run
+        of several faces plans each on the same one (``_plan_faces``).
 
         ``opening`` is Open in ComfyUI's plan: the owner's and the recipe's
         choices, none of Run's workarounds. The savers stay PixlStash ones,
@@ -8117,6 +8259,13 @@ def create_router(server) -> APIRouter:
         default recipe it had then, as a saved recipe's is built on its own
         (an opening of an earlier version, #1792).
         """
+        if body.faces:
+            if opening or saving or extract:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Open one face at a time: this run redraws several.",
+                )
+            return _plan_faces(request, body, cached)
         hub = _hub()
         opening = opening or saving is not None
         _require_one_source(body)
@@ -8190,6 +8339,8 @@ def create_router(server) -> APIRouter:
                 None,
                 "not asked: the workflow is extracted, not run",
             )
+        elif object_info_read is not None:
+            object_info, object_info_error = object_info_read
         elif cached:
             object_info, object_info_error = _read_object_info(comfyui_url, cached=True)
         else:
@@ -8419,6 +8570,7 @@ def create_router(server) -> APIRouter:
             group.prompt = RunPrompt(
                 positive_settable=placed["positive_settable"],
                 negative_settable=placed["negative_settable"],
+                expression_settable=face_passes.expression_input(graph) is not None,
                 positive_text=placed["positive_text"],
                 enhancer=placed["enhancer"],
                 blank_picture=placed["blank_picture"],
@@ -8450,6 +8602,10 @@ def create_router(server) -> APIRouter:
                 {"code": "prompt_not_applied", "side": side}
                 for side in placed["unplaced"]
             ]
+            if (body.expression or "").strip() and not run_service.set_expression(
+                graph, body.expression
+            ):
+                group.flags.append({"code": "expression_not_applied"})
             group.flags += _prompt_assist_flags(asked, offered, stamp, placed, body)
             if alone and recipe is not None:
                 # First, so every step below reads the graph without them.
@@ -9628,6 +9784,74 @@ def create_router(server) -> APIRouter:
                 ) from exc
             return _upload_image_to_comfyui(plan.comfyui_url, with_mask, upload_name)
 
+    def _upload_every(plans: list[Plan]) -> list[dict[int, str]]:
+        """Upload what each of *plans* feeds: ``{picture_id: name}`` per plan.
+
+        Each distinct upload once, so a reference every face of a run reads
+        goes up once and only the masked pictures differ.
+        """
+        names: dict[str, str] = {}
+        uploads: list[dict[int, str]] = []
+        for plan in plans:
+            masked = _masked(plan.body)
+            # The masked picture first: it is the one upload that can be refused
+            # (a file that is not a picture), and nothing should be up before it.
+            masked_picture_id = masked[0] if masked else None
+            uploaded: dict[int, str] = {}
+            for picture_id in sorted(
+                plan.files, key=lambda picture_id: picture_id != masked_picture_id
+            ):
+                name = plan.files[picture_id][1]
+                if name not in names:
+                    names[name] = _upload_planned(plan, picture_id)
+                uploaded[picture_id] = names[name]
+            uploads.append(uploaded)
+        return uploads
+
+    def _fill_feeds(
+        plan: Plan,
+        graph: dict,
+        feeds: list[Feed],
+        uploaded: dict[int, str],
+        selected: int | None,
+    ) -> None:
+        """Write each feed's picture into *graph*'s loaders, in place.
+
+        *selected* is this submission's picture of the group's selection.
+        """
+        masked = _masked(plan.body)
+        for feed in feeds:
+            picture_id = feed.picture_id if feed.picture_id is not None else selected
+            # The picture a selection is drawn on loads as an upload
+            # even where a PixlStash loader would fetch it by id.
+            by_id = feed.by_id and not (masked and picture_id == masked[0])
+            if feed.by_id and not by_id:
+                for target in feed.targets:
+                    loader = workflow_bindings.target_node(graph, target.get("path"))
+                    if loader in graph:
+                        # Same outputs in the same order: IMAGE, MASK.
+                        graph[loader] = {
+                            **graph[loader],
+                            "class_type": "LoadImage",
+                            "inputs": {"image": uploaded[picture_id]},
+                        }
+                continue
+            value = str(picture_id) if by_id else uploaded[picture_id]
+            for target in feed.targets:
+                workflow_bindings.fill(
+                    graph,
+                    {workflow_bindings.IMAGE: [target]},
+                    {workflow_bindings.IMAGE: value},
+                )
+                loader = workflow_bindings.target_node(graph, target.get("path"))
+                if by_id and loader in graph:
+                    # With the id and never apart from it: whose it
+                    # is, for whoever reads this graph back out of
+                    # the picture (`own_picture_ids`).
+                    graph[loader]["inputs"][PICTURE_LOADER_LIBRARY] = (
+                        _library_uuid() or ""
+                    )
+
     def _submit_every(
         request: Request,
         plan: Plan,
@@ -9662,16 +9886,8 @@ def create_router(server) -> APIRouter:
                     status_code=422,
                     detail="skin_detail must be a JSON object keyed by person id.",
                 )
-        masked = _masked(body)
-        # The masked picture first: it is the one upload that can be refused
-        # (a file that is not a picture), and nothing should be up before it.
-        masked_picture_id = masked[0] if masked else None
-        order = sorted(
-            plan.files, key=lambda picture_id: picture_id != masked_picture_id
-        )
-        uploaded = {
-            picture_id: _upload_planned(plan, picture_id) for picture_id in order
-        }
+        faces = [plan, *plan.more_faces]
+        uploads = _upload_every(faces)
         # How large each picture put in is: what a run's VRAM need is sized by.
         pixels_of = read_picture_pixels(
             server.vault,
@@ -9718,15 +9934,24 @@ def create_router(server) -> APIRouter:
                 group.workflow_id
                 if (group.workflow_id or "").startswith(MANUAL_PREFIX)
                 or group.workflow_id in saved_over
+                # A graph once per face reduces to a workflow nobody has.
+                or plan.more_faces
                 else None
             )
             run_workflow_version = group.workflow_version if run_workflow_id else None
             if body.character_ids is not None:
                 lora_character_ids = body.character_ids
             else:
-                lora_character_ids = _lora_people(graph, object_info) or (
-                    [body.character_id] if body.character_id is not None else []
-                )
+                lora_character_ids = list(
+                    dict.fromkeys(
+                        person
+                        for face in faces
+                        for person in _lora_people(
+                            face.submittable[0][0] if plan.more_faces else graph,
+                            object_info,
+                        )
+                    )
+                ) or ([body.character_id] if body.character_id is not None else [])
             # A selection feeding an input is the run's repeat axis: one pass
             # per picture, each its own source and, with `stack`, its own
             # stack. Otherwise one pass, and the group's first picture is the
@@ -9761,46 +9986,21 @@ def create_router(server) -> APIRouter:
                     else None
                 )
                 filled = deepcopy(graph)
+                _fill_feeds(plan, filled, feeds, uploads[0], selected)
+                face_nodes = None
+                if plan.more_faces:
+                    graphs = [filled]
+                    for face, names_of in zip(plan.more_faces, uploads[1:]):
+                        own_graph, _group, own_feeds = face.submittable[0]
+                        own_graph = deepcopy(own_graph)
+                        _fill_feeds(face, own_graph, own_feeds, names_of, selected)
+                        graphs.append(own_graph)
+                    filled, face_nodes = _chained(plan, graphs)
+                    output_node_ids = face_nodes[-1:]
+                    seed_targets = run_service.run_seed_targets(filled, object_info)
                 if stack_id:
                     _tag_for_stack(filled, stack_id, source_id)
                 _tag_for_workflow(filled, run_workflow_id)
-                for feed in feeds:
-                    picture_id = (
-                        feed.picture_id if feed.picture_id is not None else selected
-                    )
-                    # The picture a selection is drawn on loads as an upload
-                    # even where a PixlStash loader would fetch it by id.
-                    by_id = feed.by_id and not (masked and picture_id == masked[0])
-                    if feed.by_id and not by_id:
-                        for target in feed.targets:
-                            loader = workflow_bindings.target_node(
-                                filled, target.get("path")
-                            )
-                            if loader in filled:
-                                # Same outputs in the same order: IMAGE, MASK.
-                                filled[loader] = {
-                                    **filled[loader],
-                                    "class_type": "LoadImage",
-                                    "inputs": {"image": uploaded[picture_id]},
-                                }
-                        continue
-                    value = str(picture_id) if by_id else uploaded[picture_id]
-                    for target in feed.targets:
-                        workflow_bindings.fill(
-                            filled,
-                            {workflow_bindings.IMAGE: [target]},
-                            {workflow_bindings.IMAGE: value},
-                        )
-                        loader = workflow_bindings.target_node(
-                            filled, target.get("path")
-                        )
-                        if by_id and loader in filled:
-                            # With the id and never apart from it: whose it
-                            # is, for whoever reads this graph back out of
-                            # the picture (`own_picture_ids`).
-                            filled[loader]["inputs"][PICTURE_LOADER_LIBRARY] = (
-                                _library_uuid() or ""
-                            )
                 fed_pixels = [
                     pixels_of.get(
                         feed.picture_id if feed.picture_id is not None else selected
@@ -9827,6 +10027,7 @@ def create_router(server) -> APIRouter:
                         "lora_character_ids": lora_character_ids,
                         "label": label,
                         "vram_pixels": pixels,
+                        "face_nodes": face_nodes,
                     }
                     prompts.append(
                         _queue_run(
@@ -10065,6 +10266,7 @@ def create_router(server) -> APIRouter:
             workflow_id=poll_kwargs["workflow_id"],
             library_uuid=poll_kwargs["origin_library_uuid"],
             run_id=run_id,
+            faces=len(poll_kwargs.get("face_nodes") or []),
         )
         threading.Thread(
             target=_process_comfyui_outputs,

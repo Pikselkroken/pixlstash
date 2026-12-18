@@ -49,6 +49,7 @@ from pixlstash.services.comfyui_service import (
     pixlstash_node_refusals,
 )
 from pixlstash.services import node_packs
+from pixlstash.services.face_passes import expression_input
 from pixlstash.services.model_downloads import (
     digest_source,
     download_source,
@@ -125,6 +126,8 @@ LORA_NOT_SKIPPABLE = "lora_not_skippable"
 STAGE_NOT_SKIPPABLE = "stage_not_skippable"
 MASK_NOT_READ = "mask_not_read"
 EXTEND_NOT_READ = "extend_not_read"
+# Several faces on a workflow that cannot run once per face (`face_passes`).
+FACES_NOT_CHAINED = "faces_not_chained"
 MISSING_CHOICES = "missing_choices"
 # A node input ComfyUI requires a link on, with nothing connected: ComfyUI
 # refuses the whole prompt for it, naming a node number and nothing else.
@@ -579,6 +582,46 @@ def _cut_blank_picture(graph: dict, links: list[tuple[str, str]]) -> None:
     )
 
 
+def _drop_unread(graph: dict, node_id: str) -> None:
+    """Drop *node_id* if no node reads it, then whatever only it read."""
+    pending = [node_id]
+    while pending:
+        current = pending.pop()
+        node = graph.get(current)
+        if not isinstance(node, dict) or any(
+            is_link(value) and str(value[0]) == current
+            for other in graph.values()
+            if isinstance(other, dict)
+            for value in (other.get("inputs") or {}).values()
+        ):
+            continue
+        del graph[current]
+        pending.extend(
+            str(value[0])
+            for value in (node.get("inputs") or {}).values()
+            if is_link(value)
+        )
+
+
+def set_expression(graph: dict, expression: str) -> bool:
+    """Have a face detailer draw *expression*; False where it has no place.
+
+    It takes the place of the description a vision model writes from the face,
+    so that model's nodes, read by nothing now, leave the graph: left in, its
+    loader would be judged as a model the run needs.
+    """
+    target = expression_input(graph)
+    if target is None:
+        return False
+    node_id, name = target
+    inputs = graph[node_id]["inputs"]
+    was = inputs[name]
+    inputs[name] = " ".join(expression.split())
+    if is_link(was):
+        _drop_unread(graph, str(was[0]))
+    return True
+
+
 def _cut_prompt_enhancer(graph: dict, node_id: str, field: str) -> None:
     """Hand the words a prompt enhancer rewrites straight to *node_id*'s *field*.
 
@@ -605,23 +648,7 @@ def _cut_prompt_enhancer(graph: dict, node_id: str, field: str) -> None:
     graph[node_id]["inputs"][field] = deepcopy(words)
     # ponytail: a node still reading the enhancer (a PreviewAny showing its
     # rewrite) keeps it alive and loaded; drop such readers if a graph has one.
-    pending = [head]
-    while pending:
-        current = pending.pop()
-        node = graph.get(current)
-        if not isinstance(node, dict) or any(
-            is_link(value) and str(value[0]) == current
-            for other in graph.values()
-            if isinstance(other, dict)
-            for value in (other.get("inputs") or {}).values()
-        ):
-            continue
-        del graph[current]
-        pending.extend(
-            str(value[0])
-            for value in (node.get("inputs") or {}).values()
-            if is_link(value)
-        )
+    _drop_unread(graph, head)
     (logger.info if head not in graph else logger.warning)(
         "Prompt enhancer cut for this run: encoder %s's %s reads the words "
         "from node %s's %s directly; %s.",
