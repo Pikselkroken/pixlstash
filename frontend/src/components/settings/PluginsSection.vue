@@ -403,6 +403,13 @@ async function refreshJob() {
     console.warn("Could not read how the plugin install is going.", err);
     loadError.value =
       errorDetail(err) || "Could not read how the plugin install is going.";
+    // The install goes on in the server. Ask again, or the pane stays on
+    // "running" and keeps every Install button disabled until it is reopened.
+    clearTimeout(pollTimer);
+    pollTimer =
+      job.value.status === "running" && props.open
+        ? setTimeout(refreshJob, POLL_MS)
+        : null;
   }
 }
 

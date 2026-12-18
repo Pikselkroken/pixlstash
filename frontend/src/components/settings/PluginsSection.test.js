@@ -155,6 +155,37 @@ describe("PluginsSection", () => {
     );
   });
 
+  it("keeps polling after one status request fails", async () => {
+    vi.useFakeTimers();
+    installPlugin.mockResolvedValue({
+      status: "running",
+      name: "sepia",
+      step: "fetching",
+      pending_restart: [],
+    });
+    getPluginInstall
+      .mockResolvedValueOnce(idle())
+      .mockRejectedValueOnce(new Error("Network Error"))
+      .mockResolvedValueOnce({
+        status: "done",
+        name: "sepia",
+        plugin_installed: true,
+        changes: [],
+        pending_restart: [],
+      });
+    const wrapper = await mountPane();
+
+    await wrapper.find("[data-testid='plugin-install-sepia']").trigger("click");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushPromises();
+    expect(
+      wrapper.find("[data-testid='plugin-installed-sepia']").exists(),
+    ).toBe(true);
+  });
+
   it("shows pip's answer only when an installed package would change", async () => {
     installPlugin.mockResolvedValueOnce({
       status: "needs_confirmation",
