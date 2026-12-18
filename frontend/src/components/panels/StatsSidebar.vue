@@ -34,6 +34,7 @@ import { useEntityNamesStore } from "../../stores/useEntityNamesStore";
 import {
   colourFilterParams,
   dateFilterParams,
+  faceClusterFilterParams,
   useFilterStore,
 } from "../../stores/useFilterStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
@@ -521,6 +522,10 @@ function buildQueryParams() {
       params.append("only_deleted", "true");
     } else {
       params.append("character_id", selectionStore.selectedCharacter);
+      // The Likeness filter's cluster, as the grid sends it.
+      faceClusterFilterParams(filterStore).forEach(([name, value]) =>
+        params.append(name, value),
+      );
       if (projectStore.projectViewMode === "project") {
         params.append(
           "project_id",

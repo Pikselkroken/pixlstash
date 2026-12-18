@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from collections import defaultdict, deque
 from datetime import datetime
@@ -8,10 +10,7 @@ from fastapi import (
     Query,
     Request,
 )
-from sqlalchemy import (
-    bindparam,
-    text,
-)
+from sqlalchemy import text
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
 from typing import Literal, Optional
@@ -36,7 +35,7 @@ from pixlstash.services.comfyui_recipe_service import read_lora_chain_untyped
 from pixlstash.services.edit_copies import create_session, edit_copies_root
 from pixlstash.utils import open_with
 from pixlstash.utils.comfyui_utilities import find_comfy_api_prompt
-from pixlstash.utils.host_open import open_in_file_manager
+from pixlstash.utils.host_open import open_in_file_manager, show_in_file_manager
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.library_roots import refuse_path_inside_a_library
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -44,6 +43,7 @@ from pixlstash.utils.quality.smart_score_utils import SmartScoreUtils
 from pixlstash.utils.serialization_utils import safe_model_dict
 from pixlstash.utils.sql_chunking import chunked
 from pixlstash.services import plugin_service
+from pixlstash.services import skin_detail_service
 from pixlstash.services.model_shelf_service import recipe_asset_index
 from pixlstash.services.workflow_hash import normalized_filename
 from pixlstash.utils.service.picture_stats import (
@@ -62,10 +62,13 @@ from pixlstash.utils.service.filter_helpers import (
 )
 from pixlstash.utils.query.predicate_filter import (
     PredicateFilter,
+    inbox_character_id,
     is_truthy_flag,
+    json_id,
     numeric_id,
 )
 
+from ._crud import scrapheap_pictures
 from ._helpers import (
     _face_cluster_ids,
     _fetch_hidden_picture_ids,
@@ -304,7 +307,7 @@ def register_routes(router, server):
 
         try:
             picture_ids = [
-                int(pic_id) for pic_id in raw_picture_ids if pic_id is not None
+                json_id(pic_id) for pic_id in raw_picture_ids if pic_id is not None
             ]
         except (TypeError, ValueError):
             raise HTTPException(
@@ -315,6 +318,12 @@ def register_routes(router, server):
             raise HTTPException(
                 status_code=400, detail="picture_ids must contain integers"
             )
+
+        # Skin detail always draws on the original: a result picked here stands
+        # for the picture it was drawn from. Swapped before the scope guard, so
+        # the guard checks the picture that is read.
+        if name == skin_detail_service.PLUGIN_NAME:
+            picture_ids = skin_detail_service.originals_of(server, picture_ids)
 
         # Scope guard (BOLA): a write-capable resource-scoped token may only run
         # plugins on pictures within its granted resource. None == owner /
@@ -340,6 +349,23 @@ def register_routes(router, server):
         # the historical behaviour; when false, outputs skip the stack but still
         # inherit the source's set/project/face associations.
         stack = bool(payload.get("stack", True))
+        # Skin detail: False keeps the earlier results of the same original (Apply as a new picture).
+        replace = bool(payload.get("replace", True))
+        if name == skin_detail_service.PLUGIN_NAME:
+            people = parameters.get("people")
+            if not isinstance(people, str):
+                # The object form is measured as the text it is kept as.
+                try:
+                    people = json.dumps(people) if people is not None else ""
+                except (TypeError, ValueError, RecursionError) as exc:
+                    raise HTTPException(
+                        status_code=422, detail="The people setting is not valid JSON."
+                    ) from exc
+            if len(people) > skin_detail_service.MAX_PEOPLE_TEXT:
+                raise HTTPException(
+                    status_code=422,
+                    detail="The people setting is too long to draw.",
+                )
 
         raw_captions = payload.get("captions")
         captions: list[str] | None = None
@@ -352,7 +378,7 @@ def register_routes(router, server):
             captions = [str(c or "") for c in raw_captions]
 
         try:
-            return await plugin_service.run_plugin_on_pictures(
+            result = await plugin_service.run_plugin_on_pictures(
                 server,
                 name,
                 picture_ids,
@@ -365,6 +391,28 @@ def register_routes(router, server):
             raise HTTPException(status_code=404, detail=str(exc))
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=f"Plugin failed: {exc}")
+        if name == skin_detail_service.PLUGIN_NAME:
+            # One result per original: the new one replaces the earlier ones,
+            # which go to the Scrapheap (one undoable move).
+            replaced = skin_detail_service.take_over_renders(
+                server,
+                picture_ids,
+                result.get("output_picture_ids") or [],
+                result.get("created_picture_ids") or [],
+                allowed=scope_allowed,
+                people=skin_detail_service.people_text(parameters.get("people")),
+                replace=replace,
+            )
+            moved, kept = (
+                scrapheap_pictures(server, request, replaced) if replaced else ([], [])
+            )
+            if kept:
+                logger.info(
+                    "Skin detail: earlier results %s are in a locked set and stay",
+                    kept,
+                )
+            result["replaced_picture_ids"] = moved
+        return result
 
     @router.get(
         "/pictures/comfyui_models",
@@ -389,13 +437,11 @@ def register_routes(router, server):
                 "AND p.deleted = 0"
             )
             if allowed_ids is not None:
-                sql += " AND p.id IN :allowed_ids"
+                sql += " AND p.id IN (SELECT value FROM json_each(:allowed_ids))"
             sql += " ORDER BY j.value"
             stmt = text(sql)
             if allowed_ids is not None:
-                stmt = stmt.bindparams(
-                    bindparam("allowed_ids", value=allowed_ids, expanding=True)
-                )
+                stmt = stmt.bindparams(allowed_ids=json.dumps(allowed_ids))
             rows = session.execute(stmt).all()
             return [r[0] for r in rows if r and r[0]]
 
@@ -427,13 +473,11 @@ def register_routes(router, server):
                 "AND p.deleted = 0"
             )
             if allowed_ids is not None:
-                sql += " AND p.id IN :allowed_ids"
+                sql += " AND p.id IN (SELECT value FROM json_each(:allowed_ids))"
             sql += " ORDER BY j.value"
             stmt = text(sql)
             if allowed_ids is not None:
-                stmt = stmt.bindparams(
-                    bindparam("allowed_ids", value=allowed_ids, expanding=True)
-                )
+                stmt = stmt.bindparams(allowed_ids=json.dumps(allowed_ids))
             rows = session.execute(stmt).all()
             return [r[0] for r in rows if r and r[0]]
 
@@ -1079,7 +1123,10 @@ def register_routes(router, server):
         "/pictures/{id}/open-location",
         include_in_schema=False,
         summary="Open picture location",
-        description="Opens the containing folder of a picture in the OS file manager.",
+        description=(
+            "Opens the containing folder of a picture in the OS file manager, "
+            "the file selected on Windows and macOS."
+        ),
         response_model=OpenLocationResponse,
     )
     def open_picture_location(id: str):
@@ -1098,15 +1145,20 @@ def register_routes(router, server):
 
         # A library picture's path is relative to the library; a reference
         # picture's is already absolute.
-        folder = os.path.dirname(
-            ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
-        )
+        path = ImageUtils.resolve_picture_path(server.vault.image_root, file_path)
+        folder = os.path.dirname(path)
         if not os.path.isdir(folder):
             raise HTTPException(status_code=404, detail="Location not found on disk")
 
         # The shared opener reads xdg-open's exit status, so a host with no
-        # desktop is a refusal rather than an "ok" that opened nothing.
-        if not open_in_file_manager(folder):
+        # desktop is a refusal rather than an "ok" that opened nothing. A file
+        # gone from a folder still there opens the folder, as it always did.
+        opened = (
+            show_in_file_manager(path)
+            if os.path.isfile(path)
+            else open_in_file_manager(folder)
+        )
+        if not opened:
             raise HTTPException(status_code=500, detail="Failed to open location")
 
         return {"status": "ok"}
@@ -1291,10 +1343,9 @@ def register_routes(router, server):
         )
         if character_id_raw == "SCRAPHEAP":
             character_id_raw = None
-        # The Inbox is the unassigned view narrowed to its period, as the
-        # listing reads it (`select_pictures_for_listing`).
-        if request.query_params.get("inbox") is not None:
-            character_id_raw = "UNASSIGNED"
+        character_id_raw = inbox_character_id(
+            request.query_params.get("inbox"), character_id_raw
+        )
         set_mode = normalize_set_mode(set_mode_raw)
         set_filter_ids = collect_set_filter_ids(
             set_id_value=set_id_raw,
@@ -1320,6 +1371,19 @@ def register_routes(router, server):
         # that stats are restricted to the authorised resource only.
         scope_allowed = fetch_scope_allowed_picture_ids(server, request)
         scoped_picture_ids = list(scope_allowed) if scope_allowed is not None else None
+        face_cluster_ids = _face_cluster_ids(
+            server,
+            request,
+            character_id_raw,
+            request.query_params.get("face_cluster"),
+            request.query_params.get("face_cluster_threshold"),
+        )
+        if face_cluster_ids is not None:
+            # A reference change renumbers the clusters and clears no stats
+            # cache, so the key names the cluster's pictures, not its number:
+            # a digest of their ids, since a cluster can hold thousands.
+            ids_digest = hashlib.sha256(str(sorted(face_cluster_ids)).encode())
+            cache_key += f"|face_cluster:{ids_digest.hexdigest()}"
         assignment_scope = (
             fetch_assignment_scope(server, request, scope_allowed)
             if character_id_raw == "UNASSIGNED"
@@ -1358,6 +1422,7 @@ def register_routes(router, server):
             penalised_tag_set=penalised_tag_set,
             penalised_cooc_both=penalised_cooc_both,
             scoped_picture_ids=scoped_picture_ids,
+            face_cluster_ids=face_cluster_ids,
             assignment_scope=assignment_scope,
         )
         return get_cached_picture_stats(server.vault, params, cache_key)

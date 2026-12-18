@@ -206,6 +206,62 @@ describe("useGridKeyboardNav - keys pressed in a dialog or menu", () => {
 
     expect(deleteSelected).toHaveBeenCalledTimes(1);
   });
+
+  // Up and Down on a menu's trigger open the menu or step into it, and the
+  // arrows inside a menu move between its rows. A menu has no scrim, and its
+  // trigger sits outside the overlay, so neither guard above catches them.
+  it("leaves the arrows to a menu trigger and to a menu outside an overlay", () => {
+    const { handleKeyDown, deps, focusCursor } = makeNav({ cursorIdx: 1 });
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="sort" aria-haspopup="menu" aria-expanded="true">Sort</button>' +
+      '<button type="button" class="more" aria-haspopup="true" aria-expanded="false">More</button>' +
+      '<div class="ctx-menu" role="menu"><button type="button" class="row">Item</button></div>';
+    document.body.appendChild(page);
+    try {
+      for (const [selector, keys] of [
+        [".sort", ["ArrowDown", "ArrowUp"]],
+        [".more", ["ArrowDown", "ArrowUp"]],
+        [".row", ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]],
+      ]) {
+        for (const key of keys) {
+          const e = keyEvent({ key, target: page.querySelector(selector) });
+          handleKeyDown(e);
+          expect(e.preventDefault, `${key} on ${selector}`).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      page.remove();
+    }
+
+    expect(deps.cursorIdx.value).toBe(1);
+    expect(focusCursor).not.toHaveBeenCalled();
+  });
+
+  it("still moves the cursor from a plain button or from the page", () => {
+    const { handleKeyDown, deps } = makeNav({ cursorIdx: 0 });
+    const page = document.createElement("div");
+    page.innerHTML =
+      '<button type="button" class="plain">Filter</button>' +
+      '<button type="button" class="sort" aria-haspopup="menu">Sort</button>';
+    document.body.appendChild(page);
+    try {
+      handleKeyDown(
+        keyEvent({ key: "ArrowRight", target: page.querySelector(".plain") }),
+      );
+      expect(deps.cursorIdx.value).toBe(1);
+      // Left and Right are not a menu trigger's keys, so they stay the grid's.
+      handleKeyDown(
+        keyEvent({ key: "ArrowRight", target: page.querySelector(".sort") }),
+      );
+      expect(deps.cursorIdx.value).toBe(2);
+      handleKeyDown(keyEvent({ key: "ArrowLeft", target: document.body }));
+    } finally {
+      page.remove();
+    }
+
+    expect(deps.cursorIdx.value).toBe(1);
+  });
 });
 
 // ---- Justified-mode vertical navigation ------------------------------------
