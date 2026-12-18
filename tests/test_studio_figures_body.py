@@ -218,11 +218,11 @@ def test_the_gender_vote_is_the_person_s_own_face_in_a_group_picture(
         SimpleNamespace(bbox=np.array([800.0, 200.0, 860.0, 260.0]), sex="F", age=30),
     ]
     monkeypatch.setattr(F, "_face_app", lambda: SimpleNamespace(get=lambda im: faces))
-    boxes = {path: [768.0, 128.0, 896.0, 320.0]}
+    boxes = {path: [[768.0, 128.0, 896.0, 320.0]]}
     assert F._gender_votes([path], boxes) == [("f", 30)]
     assert F._gender_votes([path], {}) == [("m", 40)]
     # Their face was not detected (a box drawn by hand): no vote, not a neighbour's.
-    assert F._gender_votes([path], {path: [384.0, 384.0, 512.0, 512.0]}) == []
+    assert F._gender_votes([path], {path: [[384.0, 384.0, 512.0, 512.0]]}) == []
 
 
 def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
