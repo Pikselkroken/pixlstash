@@ -2336,8 +2336,7 @@ async function showEditResult(id, sourceId) {
   // Always: a row already in the snapshot may predate the stacking.
   void placeStackChangeFromElsewhere([idKey]);
   if (beforeSrc) {
-    compare.value = { resultId: idKey, beforeSrc, beforeId: String(sourceId) };
-    comparePosition.value = 50;
+    openCompare({ resultId: idKey, beforeSrc, beforeId: String(sourceId) });
   }
   emit("show-picture", id);
 }
@@ -6014,6 +6013,18 @@ function onCompareEnd(event) {
   releasePaintPointer(event);
 }
 
+// The one way into a comparison: cut down the middle, the inspector on Info.
+// A shut inspector stays shut. The Edit tab stays only while its next
+// instruction is being typed: hiding the box would turn the rest of the
+// sentence into lightbox shortcuts.
+function openCompare(next) {
+  compare.value = next;
+  comparePosition.value = 50;
+  if (editPanelRef.value?.isDrafting?.()) return;
+  if (document.activeElement?.closest?.(".edit-pane")) focusLightboxCanvas();
+  sidebarTab.value = "info";
+}
+
 // Back to the result alone; the keyboard goes back to the picture.
 function closeCompare() {
   compare.value = null;
@@ -6074,14 +6085,13 @@ async function startCompare(beforeId, afterId) {
     });
     return false;
   }
-  compare.value = {
+  openCompare({
     resultId: String(afterId),
     beforeId: String(beforeId),
     beforeSrc,
     beforeLabel: "A",
     afterLabel: "B",
-  };
-  comparePosition.value = 50;
+  });
   // From the filmstrip; the grid opens the lightbox on it itself.
   if (open.value && String(image.value?.id) !== String(afterId)) {
     setLightboxImageById(afterId);

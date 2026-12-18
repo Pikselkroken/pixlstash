@@ -148,7 +148,10 @@ const STUBS = {
       "applyToIds",
       "comfyuiConfigured",
     ],
-    methods: { submit: (...args) => editSubmit(...args) },
+    methods: {
+      submit: (...args) => editSubmit(...args),
+      isDrafting: () => editDrafting(),
+    },
     template: "<div class='edit-stub'></div>",
   },
 };
@@ -166,6 +169,7 @@ const activeTab = (wrapper) => labelOf(wrapper.find(".inspector-tab--active"));
 
 // The Edit tab's Run, as the lightbox's Ctrl+Enter reaches it.
 const editSubmit = vi.fn();
+const editDrafting = vi.fn(() => false);
 
 async function openOn(
   id,
@@ -679,6 +683,31 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.compare).toMatchObject({ resultId: "8" });
     expect(wrapper.vm.compare.beforeSrc).toContain("/7");
+  });
+
+  it("opens a run's comparison on Info, unless the next instruction is being typed", async () => {
+    gridRows = [{ id: 8, stack_id: "s1", tags: [], format: "png" }];
+    const showResult = async () => {
+      const wrapper = await openOn(
+        7,
+        [{ id: 7, stack_id: "s1", tags: [], format: "png" }],
+        configured,
+      );
+      await wrapper.findAll(".inspector-tab")[2].trigger("click");
+      expect(activeTab(wrapper)).toBe("Edit");
+      wrapper.vm.showRunResult(8, 7, "s1");
+      await flush();
+      await flush();
+      expect(wrapper.vm.compare).toMatchObject({ resultId: "8" });
+      return activeTab(wrapper);
+    };
+    expect(await showResult()).toBe("Info");
+    editDrafting.mockReturnValue(true);
+    try {
+      expect(await showResult()).toBe("Edit");
+    } finally {
+      editDrafting.mockReturnValue(false);
+    }
   });
 
   it("drags the compare cut anywhere on the picture, whatever tool is in hand", async () => {
@@ -1688,6 +1717,26 @@ describe("the lightbox Edit tab", () => {
     await flush();
     expect(wrapper.vm.compare).toMatchObject({ resultId: "5", beforeLabel: "A" });
     expect(wrapper.vm.compare.beforeSrc).toContain("/7");
+  });
+
+  it.each([
+    [1, "Recipe"],
+    [2, "Edit"],
+  ])("opens the grid's comparison on Info after tab %i, %s", async (index, label) => {
+    const wrapper = await openOn(
+      7,
+      [
+        { id: 7, tags: [], format: "png" },
+        { id: 5, tags: [], format: "png" },
+      ],
+      configured,
+    );
+    await wrapper.findAll(".inspector-tab")[index].trigger("click");
+    expect(activeTab(wrapper)).toBe(label);
+    await wrapper.setProps({ compareRequest: { beforeId: 5, afterId: 7 } });
+    await flush();
+    expect(wrapper.vm.compare).toMatchObject({ resultId: "7" });
+    expect(activeTab(wrapper)).toBe("Info");
   });
 
   it("keeps the chrome up when a control's own click re-renders the part clicked", async () => {
