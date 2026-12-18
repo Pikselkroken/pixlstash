@@ -3778,9 +3778,11 @@ back, and its upsert clears `dismissed`. A built-in deleted before this kept
 no row and is listed once more. **A built-in a release renames** is moved,
 not filed again: `BUILTIN_RENAMES` (old file name to new) re-keys its origin row
 (`_rename_builtin`), and renames the copy when its name still says the old stem.
-**A built-in a release retires** (`BUILTIN_RETIRED`) is hidden once, if the
-owner never edited it, and its row is re-keyed `retired:<name>` so a copy the
-owner shows again stays shown (`_retire_builtin`). Both run first in
+**A built-in a release retires** (`BUILTIN_RETIRED`) is hidden once, in every
+library, if the owner never edited it, and its row is re-keyed
+`retired-everywhere:<name>` so a copy the owner shows again stays shown
+(`_retire_builtin`). A row under the older `retired:<name>` was hidden only in
+the library open at start-up, so it is retired once more. Both run first in
 `list_builtin_workflows`, under `INBOX_LOCK`. **A release that changes a built-in's file updates
 the copy the owner never edited** (`refresh_builtin_workflow`, from the same
 start-up pass, for each live one): the origin row's `content_hash` is the file

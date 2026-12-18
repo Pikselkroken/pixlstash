@@ -6920,6 +6920,36 @@ def test_a_retired_built_in_the_owner_edited_is_left_on_the_page(
     assert manual_document(hub, wid)["6"]["inputs"]["prompt"] == "the owner's words"
 
 
+def test_a_built_in_retired_in_one_library_is_hidden_in_every_library(
+    workflow_env, tmp_path, monkeypatch
+):
+    """An earlier retire hid the copy only in the library open at start-up and
+    re-keyed its row ``retired:``. Wrong if another library still shows it
+    after the next start."""
+    hub, owner, vault = (
+        workflow_env.server.hub,
+        workflow_env.owner,
+        workflow_env.server.vault,
+    )
+    name = "MiniMax-H3-Image-Edit.json"
+    builtin = _builtin_folder(
+        tmp_path, monkeypatch, {name: "MiniMax H3 Image T2I (PixlStash).json"}
+    )
+    (wid,) = comfyui_module.list_builtin_workflows(hub)
+    workflow_group_writes.set_group_attributes(
+        hub, wid, hidden=True, library_uuid=vault.library_uuid
+    )
+    with hub.transaction() as conn:
+        workflow_origin.move(conn, "builtin", name, f"retired:{name}")
+
+    _fill_builtin_folder(builtin, {})
+    assert comfyui_module.list_builtin_workflows(hub) == []
+    assert _detail(owner, wid)["hidden"] is True
+    with monkeypatch.context() as other:
+        other.setattr(vault, "_library_uuid", _h("another-library"))
+        assert _detail(owner, wid)["hidden"] is True
+
+
 def test_a_built_in_whose_store_fails_on_the_hub_is_logged_and_the_rest_listed(
     workflow_env, tmp_path, monkeypatch, caplog
 ):
