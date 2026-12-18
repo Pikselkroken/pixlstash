@@ -537,11 +537,15 @@ export const useTasksStore = defineStore("tasks", () => {
           message:
             run.status === "running" ? "ComfyUI running…" : "Queued in ComfyUI",
         },
-        // A run PixlStash holds no lease for shows what ComfyUI holds while it
-        // is the one on the GPU, since the standing ComfyUI row steps aside.
+        // Only the run on the GPU shows a figure: what its lease holds, else
+        // what ComfyUI holds, since the standing ComfyUI row steps aside. A
+        // queued run holds nothing yet, and every granted ComfyUI lease reports
+        // all of ComfyUI's memory, so showing it here counted that memory once
+        // per queued run.
         figureMb:
-          leaseOfRun(run)?.held_mb ??
-          (run.status === "running" ? (comfyuiHost.value?.held_mb ?? null) : null),
+          run.status === "running"
+            ? (leaseOfRun(run)?.held_mb ?? comfyuiHost.value?.held_mb ?? null)
+            : null,
       })),
   );
 

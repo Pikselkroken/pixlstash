@@ -64,6 +64,16 @@ class LayoutMoveTask(BaseTask):
         self._notifier = notifier
 
     @staticmethod
+    def due_filter(now: float) -> tuple:
+        """The pictures whose layout check has come due by *now*, as WHERE
+        terms; the Tasks row counts the same ones."""
+        return (
+            Picture.layout_check_due_at.is_not(None),
+            Picture.layout_check_due_at <= now,
+            Picture.deleted.is_(False),
+        )
+
+    @staticmethod
     def find_due_pictures(
         session: Session,
         limit: int,
@@ -77,12 +87,7 @@ class LayoutMoveTask(BaseTask):
         owner has not just touched, which is what makes this cheap to ask on
         every planning cycle.
         """
-        stmt = (
-            select(Picture)
-            .where(Picture.layout_check_due_at.is_not(None))
-            .where(Picture.layout_check_due_at <= now)
-            .where(Picture.deleted.is_(False))
-        )
+        stmt = select(Picture).where(*LayoutMoveTask.due_filter(now))
         stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
         return list(
             session.exec(stmt.order_by(Picture.layout_check_due_at).limit(limit)).all()

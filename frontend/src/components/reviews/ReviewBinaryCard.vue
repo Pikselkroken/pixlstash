@@ -196,6 +196,7 @@
 import { withRef } from "../../utils/withRef.js";
 import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
 import { getThumbnails } from "../../api/pictures";
+import { appendShareToken } from "../../utils/apiClient";
 import { useReviewSessionsStore } from "../../stores/useReviewSessionsStore";
 import {
   useLockedSetsStore,
@@ -279,8 +280,9 @@ const taggerText = computed(() => {
 // Thumbnail URLs come from the batch thumbnail read, whose `?v=` cache-buster
 // changes when a thumbnail is made again or its picture turned, so the browser
 // fetches the new bitmap instead of showing its cached one. A thumbnail has no
-// src until the read lands; an id it has no URL for (a per-picture read error,
-// or the whole batch failing) keeps the plain one.
+// src until the first read lands; an id it has no URL for (a per-picture read
+// error, or the whole batch failing) keeps the plain one. A later read keeps
+// the last answer on screen until it lands, so a Y/N never blanks the card.
 const thumbs = ref(null);
 let thumbsRead = 0;
 watch(
@@ -290,7 +292,6 @@ watch(
     ),
   async (key) => {
     const read = ++thumbsRead;
-    thumbs.value = null;
     const ids = key.split(",").map(Number);
     const answer = await getThumbnails(ids).catch((e) => {
       console.warn("Couldn't read the review thumbnails", ids, e);
@@ -307,7 +308,7 @@ const fellBack = reactive(new Set());
 
 function imgSrc(id, ext) {
   if (!backendUrl || id == null) return "";
-  if (ext) return `${backendUrl}/pictures/${id}.${ext}`;
+  if (ext) return appendShareToken(`${backendUrl}/pictures/${id}.${ext}`);
   return thumbSrc(id);
 }
 
@@ -315,7 +316,7 @@ function thumbSrc(id) {
   if (!backendUrl || !thumbs.value) return "";
   const url =
     thumbs.value[String(id)]?.thumbnail ?? `/pictures/thumbnails/${id}.webp`;
-  return `${backendUrl}${url}`;
+  return appendShareToken(`${backendUrl}${url}`);
 }
 
 function openZoom(id, ext, box = null) {
