@@ -813,7 +813,7 @@ stacker's `lora_name_1` and `lora_name_2` are two slots), `values:
 `destination: {set_id?, project_id?, character_id?}`, `character_id`,
 `character_ids`, `inputs:
 [{slot_label, input_name, picture_id}]`, `replay`, `stack`, `selection`,
-`extend` and `allow_unchecked`.
+`extend`, `expression`, `faces` and `allow_unchecked`.
 
 **`selection` is where on the picture the run changes** (the lightbox Edit
 tab's Paint tools): `{version: 1, steps: [...], refine: {grow, feather,
@@ -832,6 +832,26 @@ is not a run: it is the built-in `crop` image plugin (`POST
 /pictures/plugins/crop`, `parameters: {left, top, width, height}` as fractions),
 so a crop and an inpaint are each one small JSON request and can be saved and
 repeated as they are.
+
+**`faces` redraws several faces of the one picture in turn** (Detail faces):
+`[{selection, add_loras?, values?, prompt?, expression?}]`, up to 20, in run
+order. Each face is the request with its own fields over it: its `values` win
+at the same address, its `add_loras` come before the request's, and its
+`prompt` and `expression` stand in for the request's. Never with a request
+`selection` or `extend` (422). It is **one prompt, one run and one picture**
+(`services/face_passes.py`): the answer has one group speaking for every face
+and one prompt per `count`, and nothing runs unless every face can. A workflow
+that does not save exactly one picture is refused with `faces_not_chained`. An
+`upscale` is applied once, to the finished picture. While it runs, the label
+`GET /workers/progress` serves counts the face ("Detail faces · face 2 of 3").
+Where a face fails, the run ends `failed`, its `message` names the face, and
+its `picture_ids` hold the picture with the faces before it, if any. Open in
+ComfyUI takes no `faces` (400).
+
+**`expression` is what a face detailer draws the face with**, in place of the
+description it writes from the face. A group's `prompt.expression_settable`
+says the graph takes one (`pixlstash_expression_input`); on one that does not,
+it is flagged `expression_not_applied` and the run goes ahead.
 
 **`extend` is how far the run extends the picture** (the Edit tab's Extend
 tool): `{left, top, right, bottom, feather}`, pixels of the upright picture,
@@ -1001,6 +1021,8 @@ Seven rules the client must not re-derive:
    `mask_not_read: {message}` (a `selection` on a card that reads no mask),
    `extend_not_read: {message}` (an `extend` on a card with no pad on the
    picture's loader),
+   `faces_not_chained: {message}` (`faces` on a card that does not save exactly
+   one picture made from the one it is given),
    `missing_choices: {choices: [{node_id, class_type, field, value, options,
    replacement}]}` - a `sampler_name` or `scheduler` this ComfyUI does not
    list, `replacement` being `euler` / `simple` when listed, else the first
@@ -1080,8 +1102,10 @@ Seven rules the client must not re-derive:
    not even off the shelf through a ComfyUI-PixlStash loader; the loader
    keeps its file), and `prompt_not_applied` with its `side` (a
    `prompt` or `negative` the request sent that the graph has no place for;
-   said, never dropped). Each resolved group also carries `prompt:
-   {positive_settable, negative_settable, positive_text}`: whether a prompt
+   said, never dropped); `expression_not_applied` is the same for an
+   `expression`. Each resolved group also carries `prompt:
+   {positive_settable, negative_settable, expression_settable,
+   positive_text}`: whether a prompt
    has anywhere to go, and the graph's own positive prompt before the
    request's was written. The Run popup offers no prompt box where
    `positive_settable` is false, and opens an otherwise empty box on

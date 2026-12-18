@@ -136,6 +136,48 @@ export function blendedSelection(selection, px) {
   return px > 0 ? { ...selection, refine: { grow: px, feather: px } } : selection;
 }
 
+// The server's cap on the faces of one run (`MAX_RUN_FACES` in
+// pixlstash/routes/workflows.py).
+export const MAX_FACES = 20;
+
+/** *faces* left to right: the order they are numbered and redrawn in. */
+export function leftToRight(faces) {
+  const middle = (face) => (face.bbox[0] + face.bbox[2]) / 2;
+  return [...(faces || [])].sort(
+    (a, b) => middle(a) - middle(b) || a.face_id - b.face_id,
+  );
+}
+
+/**
+ * The part of a *width* x *height* picture that shows *box* (fractions) with
+ * *margin* px around it, *aspect* wide: `[x, y, w, h]` in fractions of the
+ * picture. Kept on the picture where it fits.
+ */
+export function closeUp(box, width, height, aspect, margin) {
+  const w = box[2] * width + 2 * margin;
+  const h = box[3] * height + 2 * margin;
+  const tall = Math.max(h, w / aspect);
+  const wide = tall * aspect;
+  const keep = (middle, size, whole) =>
+    size > whole ? (whole - size) / 2 : Math.min(Math.max(middle - size / 2, 0), whole - size);
+  return [
+    keep((box[0] + box[2] / 2) * width, wide, width) / width,
+    keep((box[1] + box[3] / 2) * height, tall, height) / height,
+    wide / width,
+    tall / height,
+  ];
+}
+
+/** *box*, both in fractions of the picture, in fractions of *frame*. */
+export function withinFrame(box, frame) {
+  return [
+    (box[0] - frame[0]) / frame[2],
+    (box[1] - frame[1]) / frame[3],
+    box[2] / frame[2],
+    box[3] / frame[3],
+  ];
+}
+
 /** The run's `selection`: the face's box as fractions of the picture. */
 export function faceSelection(face, width, height) {
   const [x1, y1, x2, y2] = face.bbox;

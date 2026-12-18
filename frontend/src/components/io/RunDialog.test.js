@@ -7379,4 +7379,224 @@ describe("Detail face", () => {
       1,
     );
   });
+
+  describe("several faces", () => {
+    const rect = (box) => ({
+      version: 1,
+      steps: [{ tool: "rect", mode: "new", box }],
+    });
+    // The Pilot twice, with somebody else between them.
+    const faces = [
+      { faceId: 1, personId: 3, name: "Pilot", selection: rect([0.1, 0.2, 0.2, 0.2]) },
+      { faceId: 2, personId: 4, name: "Courier", selection: rect([0.4, 0.2, 0.1, 0.1]) },
+      { faceId: 3, personId: 3, name: "Pilot", selection: rect([0.7, 0.2, 0.1, 0.2]) },
+    ];
+    const threeFaces = {
+      ...fromFace,
+      selection: faces[0].selection,
+      lora: { entityType: "character", entityId: 3, name: "Pilot" },
+      faceDetail: {
+        name: "Pilot",
+        pictureUrl: "/api/v1/pictures/42.png",
+        width: 1000,
+        height: 1000,
+        faces,
+      },
+    };
+    const PILOT = { ...PERSON_LORA, trigger_words: ["thepilot"] };
+    const COURIER = {
+      ...PERSON_LORA,
+      sha256: "c".repeat(64),
+      filename: "courier.safetensors",
+      trigger_words: ["thecourier"],
+    };
+
+    async function mountFaces(source = threeFaces) {
+      const wrapper = mount(RunDialog, {
+        props: { source, context: {} },
+        global: {
+          ...globalOpts.global,
+          stubs: { ...globalOpts.global.stubs, "v-menu": menuStub },
+        },
+      });
+      await flushPromises();
+      return wrapper;
+    }
+    const tabs = (wrapper) => wrapper.findAll(".rund-tab");
+    const ranWith = () => runWorkflowCard.mock.calls.at(-1)[0];
+    const denoiseOf = (face) => sentValue(face, "denoise").value;
+
+    beforeEach(() => {
+      listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
+        fileKind === "adapter" ? { 3: [PILOT], 4: [COURIER] }[characterId] || [] : [],
+      );
+      preflightWorkflowRun.mockResolvedValue({
+        ok: true,
+        runs: 1,
+        groups: [
+          {
+            workflow_id: KEY,
+            reasons: [],
+            picture_inputs: [],
+            prompt: {
+              positive_settable: true,
+              expression_settable: true,
+              positive_text: "Close-up photograph of the face of a person",
+            },
+          },
+        ],
+      });
+    });
+
+    it("gives each face a tab, and sends each its own settings", async () => {
+      const wrapper = await mountFaces();
+      const dialog = wrapper.findComponent({ name: "AppDialog" });
+      expect([dialog.attributes("size"), dialog.attributes("title")]).toEqual([
+        "lg",
+        "Detail 3 faces",
+      ]);
+      expect(tabs(wrapper).map((tab) => tab.text().replace(/\s+/g, " "))).toEqual([
+        "1Pilotexpression kept",
+        "2Courierexpression kept",
+        "3Pilotexpression kept",
+      ]);
+      // The second face alone: its redraw, its expression, its Edge blend.
+      await tabs(wrapper)[1].trigger("click");
+      expect(wrapper.find('[data-testid="rund-face-person"]').text()).toContain("Courier");
+      await wrapper.find('[data-testid="rund-redraw"] input').setValue("0.35");
+      await wrapper.find('[data-testid="rund-blend"] input').setValue("0.2");
+      wrapper.vm.faceOwn[1].expression = " wide grin ";
+      await flushPromises();
+      expect(tabs(wrapper)[1].text()).toContain("wide grin");
+      await wrapper.vm.submit();
+      const body = ranWith();
+      expect(body.selection).toBeUndefined();
+      expect(body.add_loras).toBeUndefined();
+      expect(body.label).toBe("Detail faces");
+      expect(body.faces).toHaveLength(3);
+      expect(body.faces.map((face) => face.add_loras[0].sha256)).toEqual([
+        PILOT.sha256,
+        COURIER.sha256,
+        PILOT.sha256,
+      ]);
+      const own = redraw.value;
+      expect(body.faces.map(denoiseOf)).toEqual([own, 0.35, own]);
+      expect(body.faces.map((face) => face.expression)).toEqual([
+        undefined,
+        "wide grin",
+        undefined,
+      ]);
+      // 20 px is a fifth of the Courier's 100 px; the others keep a tenth.
+      expect(body.faces.map((face) => face.selection.refine.grow)).toEqual([20, 20, 10]);
+      expect(body.faces.map((face) => face.selection.steps[0].box)).toEqual(
+        faces.map((face) => face.selection.steps[0].box),
+      );
+      // Filed beside the original, and of everybody in it.
+      expect(body.destination).toEqual({
+        set_id: null,
+        project_id: null,
+        character_id: null,
+      });
+      expect(body.character_ids).toEqual([3, 4]);
+    });
+
+    it("changes one face without the others, the first face included", async () => {
+      const wrapper = await mountFaces();
+      await wrapper.find('[data-testid="rund-redraw"] input').setValue("0.9");
+      await wrapper.vm.submit();
+      const own = redraw.value;
+      expect(ranWith().faces.map(denoiseOf)).toEqual([0.9, own, own]);
+    });
+
+    it("puts each person's own trigger word in their face's prompt", async () => {
+      const wrapper = await mountFaces();
+      await wrapper.vm.submit();
+      const said = "Close-up photograph of the face of a person";
+      expect(ranWith().faces.map((face) => face.prompt)).toEqual([
+        `thepilot, ${said}`,
+        `thecourier, ${said}`,
+        `thepilot, ${said}`,
+      ]);
+      // The shared box is nobody's: no word in it, and none asked for.
+      expect(wrapper.vm.prompt).toBe(said);
+      expect(wrapper.find('[data-testid="rund-trigger"]').exists()).toBe(false);
+    });
+
+    it("starts a second face of somebody with the first one's LoRA, then leaves it", async () => {
+      const wrapper = await mountFaces();
+      const note = () => wrapper.find('[data-testid="rund-same-person"]');
+      expect(note().text()).toBe(
+        "Face 3 is Pilot too, so it starts with this LoRA and strength.",
+      );
+      wrapper.vm.openLoraRow.strength = 0.8;
+      await tabs(wrapper)[2].trigger("click");
+      expect(wrapper.vm.openLoraRow.strength).toBe(0.8);
+      wrapper.vm.openLoraRow.strength = 0.5;
+      await tabs(wrapper)[0].trigger("click");
+      expect(wrapper.vm.openLoraRow.strength).toBe(0.8);
+      expect(note().exists()).toBe(false);
+      await wrapper.vm.submit();
+      expect(ranWith().faces.map((face) => face.add_loras[0].strength_model)).toEqual([
+        0.8, 1, 0.5,
+      ]);
+    });
+
+    it("moves between the tabs with the arrow keys", async () => {
+      const wrapper = await mountFaces();
+      const strip = wrapper.find(".rund-tabs");
+      const selected = () =>
+        tabs(wrapper).findIndex((tab) => tab.attributes("aria-selected") === "true");
+      await strip.trigger("keydown", { key: "ArrowLeft" });
+      expect(selected()).toBe(2);
+      await strip.trigger("keydown", { key: "ArrowRight" });
+      expect(selected()).toBe(0);
+      expect(tabs(wrapper).map((tab) => tab.attributes("tabindex"))).toEqual(["0", "-1", "-1"]);
+    });
+
+    it("offers only a detailer every person's LoRA fits, or says there is none", async () => {
+      const model = (family) => [{ kind: "unet", name: "m", base_model_family: family }];
+      const ZIMAGE = `manual:${"1".repeat(32)}`;
+      const KREA = `manual:${"2".repeat(32)}`;
+      listWorkflowCards.mockResolvedValue({
+        cards: [
+          { id: ZIMAGE, name: "Z", type: "detailer", built_in: true, models: model("zimage") },
+          { id: KREA, name: "K", type: "detailer", built_in: true, models: model("krea2") },
+        ],
+      });
+      const lora = (sha, family) => ({ sha256: sha.repeat(64), filename: sha, base_model_family: family });
+      const shelf = {
+        3: [lora("1", "zimage"), lora("2", "krea2")],
+        4: [lora("3", "krea2")],
+      };
+      listAdapters.mockImplementation(async ({ fileKind, characterId } = {}) =>
+        fileKind === "adapter" ? shelf[characterId] || [] : [],
+      );
+      const { workflowId: _named, ...opened } = threeFaces;
+      let wrapper = await mountFaces(opened);
+      expect(wrapper.vm.workflowOptions.map((o) => o.value)).toEqual([KREA]);
+      // And the Pilot's LoRA is the one for it, on both their faces.
+      await wrapper.vm.submit();
+      expect(ranWith().faces.map((face) => face.add_loras[0].sha256[0])).toEqual(["2", "3", "2"]);
+      wrapper.unmount();
+
+      shelf[3] = [lora("1", "zimage")];
+      wrapper = await mountFaces(opened);
+      expect(wrapper.vm.workflowOptions).toEqual([]);
+      expect(wrapper.vm.runBlocker).toMatch(/No face detailer fits every picked person/);
+    });
+
+    it("sends one face as it always has, with its expression", async () => {
+      const one = { ...threeFaces, faceDetail: { ...threeFaces.faceDetail, faces: faces.slice(0, 1) } };
+      const wrapper = await mountFaces(one);
+      expect(tabs(wrapper)).toHaveLength(0);
+      expect(wrapper.findComponent({ name: "AppDialog" }).attributes("size")).toBe("md");
+      wrapper.vm.faceOwn[0].expression = "a frown";
+      await wrapper.vm.submit();
+      const body = ranWith();
+      expect(body.faces).toBeUndefined();
+      expect(body.selection.steps).toEqual(faces[0].selection.steps);
+      expect(body.add_loras).toHaveLength(1);
+      expect(body.expression).toBe("a frown");
+    });
+  });
 });

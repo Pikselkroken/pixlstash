@@ -16049,6 +16049,7 @@ def test_the_prompt_lands_in_the_graph_and_not_in_the_stored_document(runnable):
     assert group["prompt"] == {
         "positive_settable": True,
         "negative_settable": False,
+        "expression_settable": False,
         "positive_text": "the saved prompt",
         "enhancer": False,
         "enhancer_on": False,

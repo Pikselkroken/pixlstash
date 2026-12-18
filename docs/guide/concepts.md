@@ -137,7 +137,7 @@ that owns it, and opens that concept's matching task.
 | A Models workspace with sets and folders | Models › Model shelf | 2.0 |
 | The Lightbox on a second display | Browse & inspect › Lightbox on a second display | next |
 | Set tabs on your pictures | Sets & projects › Set tabs | next |
-| Detail face: redraw a face sharper | Edit a picture › Detail face | next |
+| Detail faces: redraw faces sharper | Edit a picture › Detail faces | next |
 | Skin detail that stays in place on every picture | Edit a picture › Skin detail | next |
 | Choose the workflows each edit menu offers | Workflows › Choose what each menu offers | next |
 | Filter by date | Filters & smart sets › Filter by date | next |
@@ -529,7 +529,7 @@ Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving
 
 - **Goal:** Edit · **Workspace:** Media (lightbox)
 - **Needs:** picture
-- **Startup:** yes (slide 4, Extend) · **New:** yes (Extend; Detail face; Skin detail)
+- **Startup:** yes (slide 4, Extend) · **New:** yes (Extend; Detail faces; Skin detail)
 - **Search terms:** edit, editing, editor, crop, cropping, trim, rotate, straighten, flip, inpaint, inpainting, fix, repair, retouch, touch up, remove object, erase, replace, fill, generative fill, mask, masking, brush, outpaint, outpainting, extend, expand, uncrop, zoom out, widen, bigger canvas, upscale, upscaling, enlarge, upsize, super resolution, enhance, increase resolution, filters, adjust, brightness, contrast, blur, sharpen, greyscale, grayscale, sepia, invert, effects, segment, segmentation, detect objects, object detection, open with, external editor, Photoshop, GIMP, Krita, detail face, face detailer, fix face, sharpen face, redraw face, skin, skin detail, freckles, moles, blemishes, camera filter, film grain, lens flare, chromatic aberration, saturation match, tone down colour
 - **Illustration:** the lightbox *Edit* tab with the *Mark where* tools and a selection on the picture.
 
@@ -540,7 +540,7 @@ Crop, inpaint, extend, upscale, redraw a face or add skin detail without leaving
 | Extend (outpaint) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow (Qwen-Image 2.1 Outpaint and FLUX.1 Fill Outpaint are built in) | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue` | picture, outpaint workflow | a landscape's edges dragged outwards, the new border dashed (**unstable**) |
 | Make an Outpaint workflow | Workflows › right-click a workflow › *Convert to Outpainting workflow* | `frontend/src/components/panels/WorkflowSelectionBar.vue` | own workflow | the menu item on a workflow card (**unstable**) |
 | Upscale | lightbox › *Edit* › *Quick changes* › *Upscale…* | `frontend/src/components/views/Lightbox.vue` | picture | the upscale choice with the size before and after |
-| Detail face | lightbox › *Edit* › *Quick changes* › *Detail face*, click a face › *Detail face…* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/io/RunDialog.vue` | face | the Detail face button in the Edit tab |
+| Detail faces | lightbox › *Edit* › *Quick changes* › *Detail faces*, click a face (Ctrl adds one, Shift picks up to it) › *Detail face…* | `frontend/src/components/views/Lightbox.vue`, `frontend/src/components/io/RunDialog.vue` | face | the Detail faces button in the Edit tab |
 | Skin detail | lightbox › *Edit* › *Skin detail* › a set or *New set…*, then *Add layer* (moles, freckles or blemishes; each layer has a visibility slider, an eye and *Edit*) | `frontend/src/components/skinDetail/SkinDetailSection.vue`, `frontend/src/components/skinDetail/SkinDetailLayerEditor.vue` | person with pictures | the Skin detail section in the Edit tab: a set with its freckle and blemish layers |
 | Filters | lightbox › *Edit* › *Quick changes* › *Filters…* (Camera Filter, Saturation Match and more) | `frontend/src/components/views/Lightbox.vue` | picture | a filter with its parameters and the result |
 | Segment | right-click › *Analyse* › *Segment* | `frontend/src/components/widgets/ImageGridContextMenu.vue` | picture | a picture with its detected objects boxed |

@@ -1,6 +1,8 @@
 <template>
   <label class="app-textarea">
-    <FieldLabel v-if="label">{{ label }}</FieldLabel>
+    <FieldLabel v-if="label" :class="{ 'visually-hidden': hideLabel }">{{
+      label
+    }}</FieldLabel>
     <span class="app-textarea__box" :class="{ 'app-textarea__box--marked': marking }">
       <!-- A textarea cannot style its own text, so the marks are drawn on a
            copy of it underneath: same box, same font, same wrapping. -->
@@ -37,6 +39,8 @@ import FieldLabel from "./FieldLabel.vue";
 const props = defineProps({
   modelValue: { type: String, default: "" },
   label: { type: String, default: "" },
+  /** Keep the label as the field's name without drawing it, as AppSelect does. */
+  hideLabel: { type: Boolean, default: false },
   placeholder: { type: String, default: "" },
   rows: { type: [Number, String], default: 3 },
   disabled: { type: Boolean, default: false },
