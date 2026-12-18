@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models.picture import Picture
 from pixlstash.task_runner import TaskCancelledError
-from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.service.scope_table import without_ids
 
 from .base_task_finder import BaseDeferringFinder, SimpleMissingFinder
 from .prompt_match_task import PromptMatchTask
@@ -45,10 +45,7 @@ class MissingPromptMatchFinder(SimpleMissingFinder, BaseDeferringFinder):
         # A held picture (an unplugged drive) must not fill the window ahead
         # of ones that can be scored now.
         suppressed_ids = self._db.unprocessable_images.active_suppressed_ids()
-        if suppressed_ids:
-            query = query.where(
-                Picture.id.notin_(scope_id_subquery(session, suppressed_ids))
-            )
+        query = without_ids(query, session, suppressed_ids, Picture.id)
         pictures = session.exec(query).all()
         return [pic for pic in pictures if pic.id not in self._deferred]
 

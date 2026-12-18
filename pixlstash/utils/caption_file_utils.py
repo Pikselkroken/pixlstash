@@ -14,9 +14,11 @@ suffix configured, known conventions are probed and each candidate file is
 classified by its name (and, for an ambiguous bare ``.txt``, by its content).
 """
 
+import codecs
 import os
 import re
 import tempfile
+import threading
 from collections import Counter
 from collections.abc import Collection
 
@@ -24,7 +26,12 @@ from pixlstash.pixl_logging import get_logger
 from pixlstash.services.tag_group_defaults import normalise_tag
 from pixlstash.utils.image_processing.video_utils import VIDEO_EXTENSIONS
 from pixlstash.utils.media_files import SUPPORTED_IMAGE_EXTS, is_hidden_entry
-from pixlstash.utils.path_utils import require_regular_file, resolve_path_within
+from pixlstash.utils.path_utils import (
+    is_within,
+    open_within,
+    real_path,
+    resolve_path_within,
+)
 from pixlstash.utils.reference_folder_validator import validate_reference_folder_path
 
 logger = get_logger(__name__)
@@ -151,19 +158,31 @@ def sidecar_path(image_path: str, suffix: str) -> str:
     return os.path.splitext(image_path)[0] + suffix
 
 
-def classify_sidecar(path: str, folder: str) -> str | None:
+def classify_sidecar(path: str, folder: str, *, resolved: bool = False) -> str | None:
     """The kind `sniff_caption` reads out of *path*, or ``None`` for a non-caption."""
-    sniffed = sniff_caption(path, folder)
+    sniffed = sniff_caption(path, folder, resolved=resolved)
     return sniffed and sniffed[0]
 
 
-# The refusal last logged for each caption path. A scan asks about the same
-# file on every pass, so a refusal is logged once, and again after the path has
-# read in bounds.
+# Why each caption path was last refused. A scan asks about the same file on
+# every pass, so a refusal is logged once, and again after the path has read in
+# bounds or is refused for another reason. The reason leaves out the folder, so
+# two callers spelling the same folder differently do not log it again. A path
+# deleted while refused is never read again to drop its entry, so the map is
+# cleared when it grows past the cap; that costs one more log line per path.
+_REFUSED_CAPTIONS_CAP = 10_000
 _refused_captions: dict[str, str] = {}
+_refused_captions_lock = threading.Lock()
 
 
-def _out_of_bounds(path: str, folder: str) -> bool:
+def _bound(folder: str, resolved: bool) -> str:
+    """The folder a caption read is bounded by: *folder* as given when the
+    caller resolved it already, so a folder swapped for a link since then does
+    not move the bound to where the link leads."""
+    return folder if resolved else real_path(folder)
+
+
+def _out_of_bounds(path: str, folder: str, *, resolved: bool = False) -> bool:
     """Whether *path*, through any link on it, resolves outside *folder* or into
     a restricted system directory (`validate_reference_folder_path`) that
     *folder* is not itself in; logged the first time it is refused.
@@ -174,23 +193,36 @@ def _out_of_bounds(path: str, folder: str) -> bool:
     read rooted at ``/``). A folder inside one, such as a library configured
     under ``/run/media``, is bounded by itself alone, or none of its captions
     would be read.
+
+    *resolved*: *folder* is already resolved and is not resolved again.
     """
     try:
-        resolved = resolve_path_within(folder, path)
+        if resolved:
+            target = real_path(path)
+            if not is_within(target, folder):
+                raise ValueError(f"{path} is not within {folder}")
+        else:
+            target = resolve_path_within(folder, path)
     except ValueError:
+        reason = "outside"
         refusal = f"it leads outside the folder {folder}"
     else:
-        refusal = (
+        reason = refusal = (
             None
             if validate_reference_folder_path(folder)
-            else validate_reference_folder_path(resolved)
+            else validate_reference_folder_path(target)
         )
-    if not refusal:
-        _refused_captions.pop(path, None)
-    elif _refused_captions.get(path) != refusal:
-        _refused_captions[path] = refusal
-        logger.warning("Not reading caption file %s: %s", path, refusal)
-    return bool(refusal)
+    with _refused_captions_lock:
+        if not refusal:
+            _refused_captions.pop(path, None)
+            return False
+        if _refused_captions.get(path) == reason:
+            return True
+        if len(_refused_captions) >= _REFUSED_CAPTIONS_CAP:
+            _refused_captions.clear()
+        _refused_captions[path] = reason
+    logger.warning("Not reading caption file %s: %s", path, refusal)
+    return True
 
 
 #: How much of a caption file the sniff reads. A caption is a line or a
@@ -199,7 +231,9 @@ _SNIFF_BYTES = 4096
 _EXCERPT_CHARS = 100
 
 
-def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
+def sniff_caption(
+    path: str, folder: str, *, resolved: bool = False
+) -> tuple[str, str] | None:
     """Classify one caption file and say what it starts with.
 
     The one place a kind is decided from a file: the folder read's caption
@@ -217,20 +251,17 @@ def sniff_caption(path: str, folder: str) -> tuple[str, str] | None:
     being read, or into a restricted system directory *folder* is not in.
     """
     name = os.path.basename(path)
-    if _out_of_bounds(path, folder):
+    if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
-        require_regular_file(path)
-        with open(path, "rb") as fh:
+        with open_within(path, _bound(folder, resolved)) as fh:
             head = fh.read(_SNIFF_BYTES)
     except OSError as exc:
         logger.warning("Could not read caption file %s: %s", path, exc)
         return None
     if b"\x00" in head:
         return None
-    # utf-8-sig: a BOM would otherwise survive .strip() and become part of
-    # the first tag.
-    text = head.decode("utf-8-sig", errors="replace").strip()
+    text = _decode_caption(head, path, final=len(head) < _SNIFF_BYTES).strip()
     if text[:1] in ("{", "[", "<"):
         return None
     excerpt = " ".join(text.split())[:_EXCERPT_CHARS]
@@ -254,7 +285,12 @@ def known_sidecar_paths(image_path: str, sidecar_type: str) -> list[str]:
 
 
 def resolve_typed_sidecar(
-    image_path: str, sidecar_type: str, configured_suffix: str | None, folder: str
+    image_path: str,
+    sidecar_type: str,
+    configured_suffix: str | None,
+    folder: str,
+    *,
+    resolved: bool = False,
 ) -> str | None:
     """Return the existing sidecar path of *sidecar_type* for *image_path*.
 
@@ -283,7 +319,7 @@ def resolve_typed_sidecar(
             continue
         # Unambiguous suffixes classify by name; the trailing ".txt" needs the
         # content check so it is only claimed by the matching type.
-        if classify_sidecar(candidate, folder) == sidecar_type:
+        if classify_sidecar(candidate, folder, resolved=resolved) == sidecar_type:
             return candidate
     return None
 
@@ -403,22 +439,49 @@ def writeback_path(
         return None
 
 
-def read_caption_text(path: str, folder: str) -> str | None:
+def read_caption_text(path: str, folder: str, *, resolved: bool = False) -> str | None:
     """The raw text of a caption file, or ``None`` when it could not be read.
 
     An empty file reads as ``""``, so callers can tell the owner clearing a
     caption from a read that failed. ``None`` without reading it when *path*
     leads outside *folder*, the folder being read, or into a restricted system
-    directory *folder* is not in.
+    directory *folder* is not in. *resolved*: *folder* is already resolved.
     """
-    if _out_of_bounds(path, folder):
+    if _out_of_bounds(path, folder, resolved=resolved):
         return None
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
-            return fh.read()
+        # Checked on the handle as well, so a link swapped in since the check
+        # above is not read through.
+        with open_within(path, _bound(folder, resolved)) as handle:
+            raw = handle.read()
     except OSError as exc:
         logger.warning("Could not read sidecar %s: %s", path, exc)
         return None
+    return _decode_caption(raw, path)
+
+
+def _decode_caption(raw: bytes, path: str, *, final: bool = True) -> str:
+    """The text of caption file *path* from its bytes *raw*.
+
+    UTF-8 when *raw* is valid UTF-8; else Windows-1252; else Latin-1, which
+    decodes any byte. A UTF-8 BOM is dropped whichever is used (it would
+    otherwise become part of the first tag). Never a replacement character:
+    the text is written back over the file, and one in place of a byte
+    would lose that character. Line endings read as ``\\n``, as a text-mode
+    read gives them. *final* ``False`` is for the head of a longer file: a
+    character the cut splits is left out instead of making the head read as
+    Windows-1252.
+    """
+    try:
+        text = codecs.getincrementaldecoder("utf-8-sig")().decode(raw, final)
+    except UnicodeDecodeError:
+        body = raw.removeprefix(codecs.BOM_UTF8)
+        try:
+            text, encoding = body.decode("cp1252"), "Windows-1252"
+        except UnicodeDecodeError:
+            text, encoding = body.decode("latin-1"), "Latin-1"
+        logger.debug("Caption file %s is not UTF-8; read it as %s", path, encoding)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def parse_caption_tags(raw_text: str) -> list[str]:
@@ -454,7 +517,11 @@ def read_description_sidecar(path: str, folder: str) -> str | None:
 
 
 def _first_existing_sidecar(
-    image_path: str, sidecar_type: str, suffixes: list[str] | None, folder: str
+    image_path: str,
+    sidecar_type: str,
+    suffixes: list[str] | None,
+    folder: str,
+    resolved: bool,
 ) -> str | None:
     """The sidecar of *sidecar_type* beside *image_path*, by the owner's rule.
 
@@ -463,7 +530,9 @@ def _first_existing_sidecar(
     nothing of that kind.
     """
     if suffixes is None:
-        return resolve_typed_sidecar(image_path, sidecar_type, None, folder)
+        return resolve_typed_sidecar(
+            image_path, sidecar_type, None, folder, resolved=resolved
+        )
     for suffix in suffixes:
         try:
             candidate = sidecar_path(image_path, suffix)
@@ -481,6 +550,8 @@ def attach_sidecars(
     folder: str,
     tags_suffixes: list[str] | None = None,
     description_suffixes: list[str] | None = None,
+    *,
+    resolved: bool = False,
 ) -> list[str]:
     """Record the sidecars beside *file_path* on an unsaved picture.
 
@@ -496,7 +567,8 @@ def attach_sidecars(
     they are stashed on ``pic._sidecar_tags`` for the inserter to persist.
 
     *folder* is the folder being read: a sidecar that leads outside it is not
-    read (`read_caption_text`).
+    read (`read_caption_text`). *resolved*: *folder* is already resolved, as
+    a watch folder's is by its scan, and is not resolved again.
 
     *tags_suffixes* / *description_suffixes*: ``None`` probes the known
     conventions; a list is the suffixes the owner confirmed for that kind, in
@@ -504,20 +576,20 @@ def attach_sidecars(
     """
     tags: list[str] = []
     tags_path = _first_existing_sidecar(
-        file_path, SIDECAR_TYPE_TAGS, tags_suffixes, folder
+        file_path, SIDECAR_TYPE_TAGS, tags_suffixes, folder, resolved
     )
     if tags_path:
-        text = read_caption_text(tags_path, folder)
+        text = read_caption_text(tags_path, folder, resolved=resolved)
         if text is not None:
             pic.tags_file = tags_path
             pic.tags_file_mtime = get_sidecar_mtime(tags_path)
             tags = parse_caption_tags(text)
 
     description_path = _first_existing_sidecar(
-        file_path, SIDECAR_TYPE_DESCRIPTION, description_suffixes, folder
+        file_path, SIDECAR_TYPE_DESCRIPTION, description_suffixes, folder, resolved
     )
     if description_path:
-        raw = read_caption_text(description_path, folder)
+        raw = read_caption_text(description_path, folder, resolved=resolved)
         if raw is not None:
             pic.description_file = description_path
             pic.description_file_mtime = get_sidecar_mtime(description_path)
@@ -529,22 +601,42 @@ def attach_sidecars(
     return tags
 
 
-def write_sidecar(path: str, content: str) -> float | None:
+def write_sidecar(path: str, content: str, folder: str) -> float | None:
     """Write *content* to *path* atomically (temp file + rename).
 
     Returns the modification time of the written file as a Unix timestamp, or
     ``None`` on failure.  Callers should persist this so the next folder scan
     does not re-import their own write-back as an external change.
 
-    Writing is skipped when the file already holds exactly *content*, so a
-    no-op write-back (e.g. tags changed but the description did not) leaves the
-    file's mtime untouched.
+    Writing is skipped when the file's text, decoded as `read_caption_text`
+    decodes it, is already *content*, so a no-op write-back (e.g. tags changed
+    but the description did not) leaves the file and its mtime untouched.
+
+    A file that is not UTF-8 is not replaced by *content* holding U+FFFD:
+    that is the mark an earlier read left for a character it could not
+    decode, and writing it would lose the character the file still holds.
+    Returns ``None`` then, as for a failed write.
+
+    *folder* is the folder the caption is in, as for `read_caption_text`: the
+    compare read does not follow a link out of it, and a file it does not read
+    is written over.
     """
     try:
-        require_regular_file(path)
-        with open(path, "r", encoding="utf-8") as fh:
-            if fh.read() == content:
-                return get_sidecar_mtime(path)
+        with open_within(path, real_path(folder)) as fh:
+            raw = fh.read()
+        if _decode_caption(raw, path) == content:
+            return get_sidecar_mtime(path)
+        if "\ufffd" in content:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                logger.warning(
+                    "Not writing caption file %s: it is not UTF-8, and the "
+                    "new text holds U+FFFD where an earlier read could not "
+                    "decode a character, so writing would lose it.",
+                    path,
+                )
+                return None
     except OSError as exc:
         # Missing, unreadable or not a regular file - fall through and (re)write
         # it. Logged at DEBUG so it satisfies the no-silent-failure policy

@@ -19,6 +19,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy.engine import URL
 
+from pixlstash import schema_compat
 from pixlstash.database import create_configured_engine
 from pixlstash.db_models.snapshot import Snapshot
 from pixlstash.pixl_logging import get_logger
@@ -135,6 +136,38 @@ def _alembic_head_revisions() -> frozenset[str]:
     return frozenset(ScriptDirectory.from_config(_alembic_config()).get_heads())
 
 
+@lru_cache(maxsize=1)
+def _alembic_known_revisions() -> frozenset[str]:
+    """Return every revision of the migration graph. Cached like the heads."""
+    script = ScriptDirectory.from_config(_alembic_config())
+    return frozenset(rev.revision for rev in script.walk_revisions())
+
+
+def _snapshot_is_newer_but_readable(db_path: str) -> bool:
+    """Whether the snapshot at *db_path* was made by a newer build that this
+    one can still read, because it knows the floor that build left behind.
+
+    Such a file must not be upgraded: Alembic cannot start from a revision it
+    has never seen, and this build has nothing to add to it.
+    """
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            known = _alembic_known_revisions()
+            return bool(schema_compat.unknown_revisions(conn, known)) and not (
+                schema_compat.blocking_revisions(conn, known)
+            )
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning(
+            "RestoreService: could not read the schema floor of snapshot %s: %s",
+            db_path,
+            exc,
+        )
+        return False
+
+
 def _snapshot_schema_revision(db_path: str) -> Optional[str]:
     """Return the Alembic revision stamped in the SQLite file at *db_path*.
 
@@ -205,6 +238,8 @@ def _snapshot_schema_is_current(db_path: str) -> bool:
         )
         return False
     if revision in heads:
+        return True
+    if _snapshot_is_newer_but_readable(db_path):
         return True
     logger.info(
         "RestoreService: snapshot %s is at schema revision %s, head is %s; "
@@ -278,9 +313,16 @@ class SchemaUpgradeMixin:
             return None
 
         try:
-            config = _alembic_config(sqlite_url(tmp_snapshot))
-            with _ALEMBIC_UPGRADE_LOCK:
-                command.upgrade(config, "head")
+            if _snapshot_is_newer_but_readable(tmp_snapshot):
+                logger.info(
+                    "RestoreService: snapshot at %s is newer than this build "
+                    "but readable by it; used without upgrading.",
+                    tmp_snapshot,
+                )
+            else:
+                config = _alembic_config(sqlite_url(tmp_snapshot))
+                with _ALEMBIC_UPGRADE_LOCK:
+                    command.upgrade(config, "head")
             # The upgraded scratch is the only file eligible for a live swap.
             # Scrub portable identity, checkpoint/delete its journals, VACUUM,
             # and verify it before any restore/preview path can consume it.

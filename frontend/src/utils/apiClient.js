@@ -7,6 +7,15 @@ const isAuthenticated = ref(false);
 // Share token state (set when app is loaded with ?token= query param)
 let _shareToken = null;
 const sessionContext = ref(null);
+
+// The updates socket's epoch as this session's first check read it, before
+// any of the tab's first reads. The first socket compares its `connected`
+// frame with it: a library switch in between reloads the tab.
+let _bootEpoch = null;
+
+function bootEpoch() {
+  return _bootEpoch;
+}
 const isReadOnly = computed(() => sessionContext.value?.scope === 'READ');
 
 // Per-tab client id, mirrored from useWsStore into module scope so the request
@@ -72,6 +81,7 @@ function notifySessionReset(reason) {
     }
   }
   _shareToken = null;
+  _bootEpoch = null;
   sessionContext.value = null;
 }
 
@@ -321,6 +331,7 @@ async function login(username, password) {
     // the teardown left behind (see `useWsStore`'s pill ids). Pinned by
     // `apiClientSessionResetOrder.test.js`.
     notifySessionReset('login');
+    await readBootEpoch();
     isAuthenticated.value = true;  // Update authentication state
     if (typeof window !== 'undefined' && 'credentials' in navigator &&
         'PasswordCredential' in window && username && password) {
@@ -355,10 +366,30 @@ async function logout() {
   isAuthenticated.value = false;  // Update authentication state}
 }
 
+// A fresh login reads the epoch the reset cleared, before App.vue mounts and
+// starts its first reads.
+async function readBootEpoch() {
+  try {
+    const response = await apiClient.get('/check-session');
+    if (typeof response?.data?.epoch === 'string') {
+      _bootEpoch = response.data.epoch;
+    }
+  } catch (error) {
+    console.warn(
+        'Could not read the server epoch after login; a library switch ' +
+            'before live updates connect will not reload this tab:',
+        error);
+  }
+}
+
 // Check session function
 async function checkSession() {
   try {
     const response = await apiClient.get('/check-session');
+    // The first one only: a later check runs after the socket has opened.
+    if (_bootEpoch === null && typeof response.data?.epoch === 'string') {
+      _bootEpoch = response.data.epoch;
+    }
     isAuthenticated.value = true;  // Update authentication state
     return {status: 'ok', data: response.data};
   } catch (error) {
@@ -401,6 +432,7 @@ export {
   apiClient,
   activateShareToken,
   appendShareToken,
+  bootEpoch,
   checkLoginStatus,
   checkSession,
   isAuthenticated,
