@@ -1944,7 +1944,7 @@ combined, 0 pixels different.
   drawing number it was saved with**; the applier reads them from there, so a saved layer keeps its pixels
   when the defaults change (the tests change five stored numbers and see the picture change; `check_layer` refuses a rule not shaped like this version's). `freckles`: a float16 CIELAB
   freckle map (`lab` 1024² and `ext` grown to the hairline, 1664², one `.npz` checked by sha256) plus
-  seeded program freckles for the `amount` (0-80, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96, sized for 80 (the top was 40, too few for Full-on); a layer saved before the measured entry sizes it for 4.0, `LEGACY_AMOUNT_TOP`) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
+  seeded program freckles for the `amount` (0-80, adding a second pass above 1.10 and, by the centre rule, a second pool above 1.96, sized for 80 (the top was 40, too few for Full); a layer saved before the measured entry sizes it for 4.0, `LEGACY_AMOUNT_TOP`) and `nose` (0-2) dials, `size` (-0.60 to 1, default 0.40, negative values shrink all program freckles; a layer with `sizes_mm` ignores it), the 0-1 `uneven` (clumps them, shrinks their minimum gap to none at 1, ragged outlines, spread darkness), `colour` (0-2.5: warmer, more saturated freckles and map), `edges` (0-1, default 0.5: smooth and soft-edged through today's look to frayed and crisp, `layers.edge_look` between `EDGE_ENDS`) and `paler` (0-1, default 0: a program freckle's depth times its size over the layer's middle size to the power -paler, `layers.paler_depth`; real freckles measured darker when larger, so 0) dials. A layer saved without `edges` or `paler` draws them at 0.5 and 0. A layer saved without those three (and without the rule's `dials` entry) draws them at 0, exactly as before (`FRECKLE_LEGACY`); patching one pins today's `dials`, `centre` and `hairline` numbers into it (`pin_freckle_rule`; a preview of changed dials pins them the same way, so it shows what the save draws). `moles`: up to 3 moles, each
   face-map (u, v) and size in mm. `blemishes`: up to 40 records (faded / red / healed, each with a seed).
   `size_scale` multiplies the diameter after seeded variation, from 1 (also for older layers) to 1.75.
   `build.place_blemishes` places them on `skin_map.skin_mask()`, which trims the 8 mm band along the face
@@ -1982,8 +1982,8 @@ combined, 0 pixels different.
   round it (L* under `NOSTRIL_FADE` dark..light of a grey closing wider than a nostril). A broad shadow or a crease,
   only a little darker, keeps the layer, and where no opening shows nothing is spared. Measured again with only the openings masked it holds 0.41 of a face's mean density; the nose
   dial's share is `layers.UNDERSIDE_SHARE` (0.32 of the outer cheek), a code value saved layers take too.
-  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full-on), are drawn from a photo of intense freckles.
-  Full-on was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
+  Three presets, `layers.FRECKLE_PRESETS` (Subtle, Medium, Full), are drawn from a photo of intense freckles.
+  Full was fitted to it at Amount 25 (Nelder-Mead on Clementine at the photo's px/mm) with a detector that sees
   a freckle's colour as well as its darkening: the study's detector saw darkening only and missed the faint orange
   freckles, so presets fitted to its numbers came out dark and colourless. The fit matched sizes, strength and how
   much strength varies; the sizes and darkness were then set by eye. Medium is the same look at Amount 12; Subtle
@@ -2023,9 +2023,9 @@ combined, 0 pixels different.
   are no longer in `NOT_SKIN_CLASSES`. Over each brow (its mesh outline widened by `pad` x the face's width) a
   pixel keeps the layer's change by its L* against the skin's round the brow (a grey closing over `span` x the
   face's width): a hair, much darker, keeps the picture (widened by a px, as hairs are 1-3 px wide), and the skin
-  between the hairs takes the freckles. On 11283 at Full-on the skin between the hairs darkens 2.6 L* (0 before),
+  between the hairs takes the freckles. On 11283 at Full the skin between the hairs darkens 2.6 L* (0 before),
   the hairs 0.
-- **Below Full-on, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
+- **Below Full, freckles appear in a plain random order** (`layers._reveal_order`). The pool is scattered by the
   measured density; a weighted reveal order counted it again, so below the pool's end sparse parts got about the
   density squared (the nose wings 0.13 of the face's mean at Medium against the measured 0.41, the lower nose bare).
   A layer saved before the measured entry keeps the weighted order its centre rule was tuned with. The underside
@@ -2043,7 +2043,7 @@ combined, 0 pixels different.
   A pixel is subsampled only within half a pixel's diagonal of the outline: the rest are whole or empty, so the
   coverage is the same as testing every subsample. Fray and mottle are cut from cached periodic noise tiles, one
   per radius step of 2^(1/4) (`_noise_tile`), at an offset from each freckle's seed. Each freckle's look is one row
-  of draws (`freckle_looks`), so a longer list keeps a shorter one's looks. A Full-on redraw of a 1792 x 2688
+  of draws (`freckle_looks`), so a longer list keeps a shorter one's looks. A Full redraw of a 1792 x 2688
   picture went from about 7 s to 2 s.
 - **A freckle's colour levels off as it darkens** (`layers.COLOUR_KNEE_L`, code, so saved layers change too).
   `colour.apply_drop(knee=...)` moves a* and b* by the tint per unit of knee x (1 - exp(dL* / knee)) instead of

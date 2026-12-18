@@ -3,6 +3,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 
 vi.mock("vuetify/components", () => ({
   VIcon: { name: "v-icon", template: "<i><slot /></i>" },
+  VTooltip: { name: "v-tooltip", template: "<span><slot /></span>" },
 }));
 vi.mock("../../api/skinDetail.js", () => ({ faceMapForPicture: vi.fn() }));
 
@@ -216,16 +217,19 @@ describe("SkinDetailLayerEditor", () => {
     };
     const layer = { id: 9, kind: "freckles", set_ids: [1], ...presets.medium };
     const wrapper = mount(SkinDetailLayerEditor, { props: { layer, kind: "freckles", characterId: 3, limits } });
-    const on = () => wrapper.find('[data-testid="skin-layer-presets"] [aria-checked="true"]').text();
-    expect(on()).toBe("Medium");
-    const labels = wrapper.findAll('[data-testid="skin-layer-presets"] [role="radio"]').map((b) => b.text());
-    expect(labels).toEqual(["Subtle", "Medium", "Full-on", "Custom"]);
+    const on = () => wrapper.find('[data-testid="skin-layer-presets"] [aria-checked="true"]').attributes("data-testid");
+    expect(on()).toBe("skin-layer-preset-medium");
+    const labels = wrapper.findAll('[data-testid="skin-layer-presets"] .seg__label').map((b) => b.text());
+    expect(labels).toEqual(["Subtle", "Medium", "Full"]);
+    // Custom is an icon, so the words fit the side panel; its name is its accessible name.
+    const custom = wrapper.get('[data-testid="skin-layer-preset-custom"]');
+    expect([custom.attributes("aria-label"), custom.find("i").text()]).toEqual(["Custom", "mdi-tune-variant"]);
     await wrapper.get('[data-testid="skin-layer-preset-full"]').trigger("click");
-    expect(on()).toBe("Full-on");
+    expect(on()).toBe("skin-layer-preset-full");
     const draft = wrapper.emitted("draft").at(-1)[0];
     expect([draft.amount, draft.sizes_mm, draft.darkness, draft.colours]).toEqual([35, [0.2, 2], [0.1, 0.4], [0.8, 2.5]]);
     await wrapper.get('[data-testid="skin-layer-amount"]').setValue(30);
-    expect(on()).toBe("Custom");
+    expect(on()).toBe("skin-layer-preset-custom");
   });
 
   it("links the freckle research PDF as How? in the footer, with no Cancel or Save", async () => {

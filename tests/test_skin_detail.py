@@ -1141,7 +1141,7 @@ def test_a_layer_saved_before_the_measured_entry_keeps_drawing_and_takes_it_when
 
 
 def _bunching(rule, seeds=(1, 2, 3)):
-    """Full-on's program freckles over seeds: the dense parts' density over the sparse parts' as a share of the
+    """Full's program freckles over seeds: the dense parts' density over the sparse parts' as a share of the
     measured density's, and the cheeks' Clark-Evans ratio (1 random, below 1 bunched)."""
     parts, area = SM.part_masks(), SM.area()
     yy, xx = np.mgrid[0 : G.MAP, 0 : G.MAP]
@@ -1184,7 +1184,7 @@ def _bunching(rule, seeds=(1, 2, 3)):
 def test_freckles_bunch_without_moving_the_measured_density():
     """Real heavily freckled faces bunch (Clark-Evans 0.64-0.67). The old 2.5 mm gap spaced freckles more evenly
     than random and, by refusing the crowded parts, cut the dense parts' share of the measured density (to under
-    0.6 at the Amount slider's old top of 40; at Full-on's 80 to 0.67, Clark-Evans 1.11); the bunch entry has no
+    0.6 at the Amount slider's old top of 40; at Full's 80 to 0.67, Clark-Evans 1.11); the bunch entry has no
     gap and a clumping field that averages 1 over a few mm."""
     rule = default_rule("freckles")
     share, ce = _bunching(rule)
@@ -1215,7 +1215,7 @@ def test_the_haze_only_darkens_grows_with_the_amount_and_reaches_as_far_as_the_m
     np.testing.assert_allclose(half_grain, grain / 2, rtol=1e-5, atol=1e-6)
     # The skin texture it once added read as a grey grain over the freckles: it is gone, saved layers' too.
     assert not grain.any()
-    # It grows with the amount only up to HAZE_FULL_AMOUNT: Full-on's Amount 80 doubled it into a grey film.
+    # It grows with the amount only up to HAZE_FULL_AMOUNT: Full's Amount 80 doubled it into a grey film.
     top, _ = L.haze_drop(7, 80.0, rule)
     np.testing.assert_array_equal(top, drop)
     # It stopped at the mesh's skin, halfway up the forehead, while the map's freckles went on to the hairline:

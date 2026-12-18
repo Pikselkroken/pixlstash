@@ -13,7 +13,10 @@
       type="button"
       role="radio"
       class="seg__opt"
-      :class="{ 'seg__opt--on': o.id === modelValue }"
+      :class="{
+        'seg__opt--on': o.id === modelValue,
+        'seg__opt--icon': isIcon(o),
+      }"
       :aria-checked="o.id === modelValue ? 'true' : 'false'"
       :tabindex="o.id === tabStop ? 0 : -1"
       :disabled="o.disabled"
@@ -22,7 +25,7 @@
       @click="select(o)"
     >
       <Tooltip
-        v-if="variant === 'icon'"
+        v-if="isIcon(o)"
         :text="o.label"
         activator="parent"
         :describe="false"
@@ -44,12 +47,12 @@
         </slot>
       </span>
       <v-icon
-        v-else-if="(variant === 'icon-label' || variant === 'icon') && o.icon"
+        v-else-if="(variant === 'icon-label' || isIcon(o)) && o.icon"
         size="16"
         class="seg__icon"
         >{{ iconName(o.icon) }}</v-icon
       >
-      <span v-if="variant !== 'icon' && variant !== 'media'" class="seg__label">{{
+      <span v-if="!isIcon(o) && variant !== 'media'" class="seg__label">{{
         o.label
       }}</span>
     </button>
@@ -77,7 +80,9 @@ import Tooltip from "./Tooltip.vue";
 import { arrowStep, tabStopId } from "../../utils/radioGroup.js";
 
 const props = defineProps({
-  // [{ id, label, icon?, disabled?, testid?, tip? }]
+  // [{ id, label, icon?, iconOnly?, disabled?, testid?, tip? }]
+  // `iconOnly` draws one option of a label track as in the `icon` variant,
+  // where its word would not fit beside the others.
   options: { type: Array, required: true },
   modelValue: { type: [String, Number, Boolean, null], default: null },
   // label | icon-label | icon | stacked | media. `icon` shows the label as
@@ -86,7 +91,8 @@ const props = defineProps({
   // it "<ariaLabel>: <label>" in its tooltip (with `tip` under it) and to a
   // screen reader.
   variant: { type: String, default: "label" },
-  // Segments share the track's width equally.
+  // Segments fill the track, in equal shares. Beside an `iconOnly` option each
+  // word takes its own width plus an equal share of what is left.
   full: { type: Boolean, default: false },
   ariaLabel: { type: String, default: "" },
   // both | horizontal. Horizontal leaves Up/Down to the container.
@@ -100,9 +106,14 @@ const emit = defineEmits(["update:modelValue", "pick"]);
 
 const tabStop = computed(() => tabStopId(props.options, props.modelValue));
 
+/** Drawn as its icon alone, the label in the tooltip. */
+function isIcon(option) {
+  return props.variant === "icon" || Boolean(option.iconOnly);
+}
+
 /** The radio's own name where no word is drawn, else the visible label's. */
 function optionName(option) {
-  if (props.variant === "icon") return option.label;
+  if (isIcon(option)) return option.label;
   if (props.variant !== "media") return undefined;
   return props.ariaLabel ? `${props.ariaLabel}: ${option.label}` : option.label;
 }
@@ -217,9 +228,19 @@ function onKeydown(event) {
   }
 }
 
-.seg--icon .seg__opt {
+.seg .seg__opt--icon {
   min-width: var(--control-h-bar);
   padding: 0;
+}
+
+/* One icon among words keeps its own width. Each word takes its
+   own width plus a share of what is left: in equal segments the longest word
+   is cut while the others have room to spare. */
+.seg--full:not(.seg--icon):has(.seg__opt--icon) .seg__opt {
+  flex: 1 1 auto;
+}
+.seg--full:not(.seg--icon) .seg__opt.seg__opt--icon {
+  flex: none;
 }
 
 .seg--stacked .seg__opt {

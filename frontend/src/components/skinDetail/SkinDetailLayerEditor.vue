@@ -108,7 +108,7 @@
          takes its own size, darkness and colour between the two ends). Each row: its name and value on one
          line, the slider the panel's full width below; all drawn alike. -->
     <template v-if="kind === 'freckles'">
-      <!-- The three looks measured on real faces (Subtle, Medium, Full-on) set every slider below; moving any
+      <!-- The three looks measured on real faces (Subtle, Medium, Full) set every slider below; moving any
            slider makes it Custom. -->
       <Segmented
         v-if="presetOptions"
@@ -470,7 +470,7 @@ watch(
 );
 
 // The freckle presets the server gives (each a set of slider values), then Custom: whatever matches none.
-const PRESET_LABELS = { subtle: "Subtle", medium: "Medium", full: "Full-on" };
+const PRESET_LABELS = { subtle: "Subtle", medium: "Medium", full: "Full" };
 // The research the freckles are drawn from, on the website: opens outside the app.
 const FRECKLE_RESEARCH_PDF = "https://pixlstash.dev/freckle-distributions.pdf";
 const presetOptions = computed(() => {
@@ -478,7 +478,8 @@ const presetOptions = computed(() => {
   if (!presets || !Object.keys(presets).length) return null;
   return [
     ...Object.keys(presets).map((id) => ({ id, label: PRESET_LABELS[id] ?? id, testid: `skin-layer-preset-${id}` })),
-    { id: "custom", label: "Custom", testid: "skin-layer-preset-custom" },
+    // An icon: four words do not fit the side panel's width.
+    { id: "custom", label: "Custom", icon: "tune-variant", iconOnly: true, testid: "skin-layer-preset-custom" },
   ];
 });
 const same = (a, b) =>
