@@ -418,6 +418,48 @@ def test_an_animated_gif_preloads_three_frames_and_a_still_gif_one(tmp_path):
         assert [entry[0] for entry in task._preloaded_images] == [1, 1, 1, 2]
 
 
+def test_a_photo_stored_on_its_side_is_embedded_and_hashed_upright(tmp_path):
+    """Orientation 6 means "turn 90 degrees clockwise to show" (EXIF 2.3),
+    which is Pillow's ROTATE_270. The oracle turns the decoded pixels by hand.
+    """
+    from pixlstash.utils.likeness.likeness_parameter_utils import (
+        LikenessParameterUtils,
+    )
+
+    rng = np.random.default_rng(3589)
+    stored = PILImage.fromarray(rng.integers(0, 256, (20, 40, 3), dtype=np.uint8))
+    exif = PILImage.Exif()
+    exif[0x0112] = 6
+    stored.save(tmp_path / "side.jpg", exif=exif, quality=95)
+    upright = (
+        PILImage.open(tmp_path / "side.jpg")
+        .convert("RGB")
+        .transpose(PILImage.Transpose.ROTATE_270)
+    )
+    upright_hash = ImageEmbeddingTask._compute_dhash(upright)
+    assert upright_hash != ImageEmbeddingTask._compute_dhash(
+        upright.transpose(PILImage.Transpose.ROTATE_90)
+    ), "the sideways frame must hash differently, or this test proves nothing"
+
+    with Vault(image_root=str(tmp_path)) as vault:
+        task = ImageEmbeddingTask(
+            database=vault.db,
+            clip_workflow=_RecordingWorkflow(),
+            batch=[(1, "side.jpg")],
+        )
+        task._preload_images_task()
+        ((_pid, _name, held, dhash, _tensor),) = task._preloaded_images
+
+    assert held.size == (20, 40)
+    assert dhash == upright_hash
+    assert (
+        LikenessParameterUtils.compute_phash_from_file_static(
+            str(tmp_path / "side.jpg"), "side.jpg"
+        )
+        == upright_hash
+    )
+
+
 def test_the_worker_uses_the_preloaded_tensors_and_hashes(tmp_path, monkeypatch):
     from PIL import Image as PILImage
 
