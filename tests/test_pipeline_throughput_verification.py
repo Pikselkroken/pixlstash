@@ -440,15 +440,18 @@ def _pending_work(vault) -> dict:
     }
 
 
-def test_the_idle_sweep_releases_the_models_only_when_progress_is_polled(env):
-    """With ``keep_models_in_memory=False`` the tag finder no longer tears the
-    tagger down on drain; the ONLY release path is ``Vault.get_worker_progress``
-    (the ``/workers/progress`` poll). After a pass the tagger is still resident
-    until something polls, and one poll past ``AGGRESSIVE_UNLOAD_INTERVAL``
-    frees the tagger, CLIP and InsightFace together."""
+def test_the_idle_sweep_releases_the_models_not_the_drain(env):
+    """With ``keep_models_in_memory=False`` the tag finder does not tear the
+    tagger down on drain; the idle sweep releases it, run by the vault's idle
+    timer and by the ``/workers/progress`` poll. After a pass the tagger is
+    still resident until a sweep, and one sweep past
+    ``AGGRESSIVE_UNLOAD_INTERVAL`` frees the tagger, CLIP and InsightFace
+    together. The test runs its sweeps through the poll."""
     vault = env["vault"]
     vault.set_keep_models_in_memory(False)
     try:
+        # Holds off every sweep, the idle timer's too, until the test runs one.
+        vault._last_aggressive_unload_at = time.time() + 3600
         ids = _import(
             env,
             [("keep-a.png", _png((40, 60, 80))), ("keep-b.png", _png((200, 30, 30)))],
