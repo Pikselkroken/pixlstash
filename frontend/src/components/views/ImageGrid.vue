@@ -7303,7 +7303,12 @@ watch(
       void fetchAllGridImages({ force: true });
       return;
     }
-    for (const id of ids) void refreshGridImage(id, { force: true });
+    for (const id of ids) {
+      void refreshGridImage(id, {
+        force: true,
+        serverRating: change.ratingFields?.[String(id)] ?? [],
+      });
+    }
   },
 );
 
@@ -7590,6 +7595,18 @@ function invalidateThumbnailIndex(index) {
 let cardRefreshSeq = 0;
 const latestCardRefresh = new Map();
 
+/**
+ * Re-read one card from the server and merge it into the grid.
+ *
+ * @param {number|string} imageId - the picture to re-read.
+ * @param {Object} [options]
+ * @param {boolean} [options.force] - bypass the picture-info cache.
+ * @param {boolean} [options.smartScore] - ask for the smart score too.
+ * @param {string[]} [options.serverRating] - when given, the only rating
+ *   fields (`score`, `favourite`) to take from the server: the ones an undo or
+ *   redo set. The card keeps its own value for the others, because a star or
+ *   heart given just before the read may not be saved yet.
+ */
 async function refreshGridImage(imageId, options = {}) {
   if (!imageId) return;
   const dId = getPictureId(imageId);
@@ -7619,6 +7636,13 @@ async function refreshGridImage(imageId, options = {}) {
     for (const key of Object.keys(latestInfo)) {
       if (key in current && current[key] !== before[key]) {
         merged[key] = current[key];
+      }
+    }
+    if (Array.isArray(options.serverRating)) {
+      for (const key of ["score", "favourite"]) {
+        if (key in current && !options.serverRating.includes(key)) {
+          merged[key] = current[key];
+        }
       }
     }
     const nextImages = allGridImages.value.slice();

@@ -365,6 +365,7 @@ describe("rating undo card refresh", () => {
   const RATING = {
     ...ASSIGNMENT,
     id: 20,
+    target_type: "picture",
     op_type: "pictures.score",
     summary: "Rated 1 picture(s)",
   };
@@ -413,6 +414,59 @@ describe("rating undo card refresh", () => {
     wrapper.unmount();
   });
 
+  // A heart given just before the undo may still be saving, so the server
+  // still holds the old one. The undo set only the rating, so the card and the
+  // fetched row keep the heart and take only the rating from the server.
+  it("keeps a heart that is still saving when an undo re-reads the card", async () => {
+    let score = 3;
+    const base = apiGet.getMockImplementation();
+    apiGet.mockImplementation(async (url) => {
+      const value = String(url ?? "");
+      if (value.includes("/pictures/101/metadata")) {
+        return { data: { id: 101, score, favourite: false, tags: [] } };
+      }
+      return base(url);
+    });
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/operations/undo")) {
+        score = null;
+        return {
+          data: {
+            operations: [{ ...RATING, status: "undone" }],
+            picture_ids: [101],
+            picture_count: 1,
+            scrapheaped_picture_ids: [],
+            restored_picture_ids: [],
+          },
+        };
+      }
+      return { data: {} };
+    });
+    const store = primeUndo(RATING);
+    const wrapper = mountGrid(42);
+    await flushPromises();
+    const card = {
+      id: 101,
+      name: "rated.jpg",
+      width: 100,
+      height: 100,
+      score: 3,
+      favourite: true,
+    };
+    wrapper.vm.$.setupState.allGridImages = [{ ...card }];
+    wrapper.vm.$.setupState.lastFetchedGridImages = [{ ...card }];
+
+    await store.undo();
+    await flushPromises();
+
+    expect(wrapper.vm.allGridImages[0].score).toBe(0);
+    expect(wrapper.vm.allGridImages[0].favourite).toBe(true);
+    expect(wrapper.vm.$.setupState.lastFetchedGridImages[0].favourite).toBe(
+      true,
+    );
+    wrapper.unmount();
+  });
+
   // A card re-read changes the card's value but not its place. When the value
   // decides the order or what the grid holds, the grid has to be read again.
   it.each([
@@ -426,7 +480,6 @@ describe("rating undo card refresh", () => {
             operations: [
               {
                 ...RATING,
-                target_type: "picture",
                 op_type: opType,
                 status: "undone",
               },
@@ -442,11 +495,7 @@ describe("rating undo card refresh", () => {
     });
     if (view.sort) useSortStore().selectedSort = view.sort;
     if (view.favouritesOnly) useFilterStore().favouriteOnlyFilter = true;
-    const store = primeUndo({
-      ...RATING,
-      target_type: "picture",
-      op_type: opType,
-    });
+    const store = primeUndo({ ...RATING, op_type: opType });
     const wrapper = mountGrid("ALL");
     await flushPromises();
     apiGet.mockClear();
