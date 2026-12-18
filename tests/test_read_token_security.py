@@ -13,6 +13,9 @@ Coverage
 7. Global rate limiter blocks the unauthenticated login path after _LIMIT hits.
 8. All picture data uploaded before token issuance survives every attack attempt
    intact (scores, filenames).
+9. A request body over the server-wide limit is refused with 413 before the
+   route reads it all, on the login page and the read-safe POSTs alike; the
+   import and search uploads that bound their own bodies are left to them.
 
 Environment sharing
 -------------------
@@ -74,9 +77,12 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlmodel import Session, delete, select, update
+from starlette.datastructures import URL
+from starlette.requests import HTTPConnection
 
 import pixlstash.authz.membership as membership_module
 import pixlstash.routes.pictures._character_likeness as likeness_module
+import pixlstash.routes._helpers as helpers_module
 import pixlstash.routes.picture_sets as picture_sets_module
 import pixlstash.routes.pictures._listing as listing_module
 import pixlstash.utils.rate_limiter as rl_module
@@ -108,6 +114,7 @@ from tests.utils import (
     bearer_client,
     let_next_insert_reuse_id,
     mint_read_token,
+    sqlite_variable_limit,
     upload_pictures_and_wait,
 )
 from tests.workflow_graphs import make_graph
@@ -1044,6 +1051,22 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
             f"READ token should not PATCH user config, got {r.status_code}: {r.text}"
         )
 
+    def test_can_export_a_selection_but_not_to_a_host_folder(self, library_env):
+        """POST /pictures/export carries the ids the GET export takes in its
+        query, so a READ token may start it; the folder form writes to the
+        host and stays closed."""
+        folder = f"{API}/pictures/export/folder/selection"
+        assert_real_route(library_env.server.api, "POST", folder)
+        reader = bearer_client(library_env.server, library_env.read_token)
+        body = {"picture_ids": library_env.picture_ids}
+
+        r = reader.post(f"{API}/pictures/export", json=body)
+        assert r.status_code == 200, r.text
+
+        r = reader.post(folder, params={"destination": "/nonexistent"}, json=body)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "Token is read-only"
+
     def test_cannot_restore_deleted_pictures(self, library_env):
         r = TestClient(library_env.server.api).post(
             f"{API}/pictures/scrapheap/restore",
@@ -1053,6 +1076,42 @@ class TestReadTokenBlocksWrites(_SharedPictureLibrary):
         assert r.status_code == 403, (
             f"READ token should not restore pictures, got {r.status_code}: {r.text}"
         )
+
+    def test_a_post_is_judged_by_the_path_the_router_matches(self, library_env):
+        """A shortened ``request.url.path`` must not make a POST read-safe."""
+        client = TestClient(library_env.server.api)
+        headers = {"Authorization": f"Bearer {library_env.read_token}"}
+        body = {"picture_ids": library_env.picture_ids}
+        with patch.object(
+            HTTPConnection, "url", property(_url_as_starlette_1_8_built_it)
+        ):
+            allowed = client.post(
+                f"{API}/pictures/thumbnails", json=body, headers=headers
+            )
+            refused = client.post(
+                f"{API}/pictures/thumbnails%3F", json=body, headers=headers
+            )
+        assert allowed.status_code == 200, allowed.text
+        assert refused.status_code == 403, (
+            "a POST whose routed path is not read-safe passed the READ check, "
+            f"got {refused.status_code}: {refused.text}"
+        )
+        assert refused.json()["detail"] == "Token is read-only"
+
+
+def _url_as_starlette_1_8_built_it(connection) -> URL:
+    """``request.url`` as Starlette 1.6.0 to 1.8.x built it.
+
+    Those releases joined the decoded path to the query string and split the
+    result, so a decoded ``?`` or ``#`` ended ``request.url.path`` early while
+    ``scope["path"]``, the path the router matches, stayed whole. The pinned
+    release escapes both characters, so this stands in for the older ones.
+    """
+    url = f"http://testserver{connection.scope['path']}"
+    query = connection.scope.get("query_string", b"")
+    if query:
+        url += "?" + query.decode()
+    return URL(url)
 
 
 # ---------------------------------------------------------------------------
@@ -1077,6 +1136,17 @@ class TestReadTokenBlocksOwnerData(_SharedPictureLibrary):
             f"READ token should not read user config (contains secrets), "
             f"got {r.status_code}: {r.text}"
         )
+
+    def test_a_blocked_get_is_judged_by_the_path_the_router_matches(self, library_env):
+        """The router runs a literal route for its path plus one trailing newline."""
+        r = TestClient(library_env.server.api).get(
+            f"{API}/filesystem/browse%0A",
+            headers={"Authorization": f"Bearer {library_env.read_token}"},
+        )
+        assert r.status_code == 403, r.text
+        # The gate refuses this path as well, with its own detail, so the
+        # detail is what shows the READ belt refused it.
+        assert r.json()["detail"] == "Token is read-only"
 
     def test_cannot_list_tokens(self, library_env):
         """READ token must not enumerate the owner's other token metadata."""
@@ -1193,6 +1263,9 @@ class TestResourceScopedReadTokenIsolation:
             "set A token",
             resource_type="picture_set",
             resource_id=e.set_a,
+            # Scope, not metadata, is under test: the workflow route answers
+            # a link that removes generation data with 403 (#3143).
+            strip_metadata=False,
         )
 
         r = e.owner_client.get(f"{API}/pictures")
@@ -1699,6 +1772,95 @@ class TestResourceScopedReadTokenIsolation:
         assert _exported(env.owner_client) == {
             "characters": [48, 64],
             "picture_sets": [48, 64],
+        }
+
+    def test_the_tag_filter_applies_no_hidden_tags_under_a_token(self, env):
+        """``apply_tag_filter`` under a token answers as it does without.
+
+        The owner hides a tag that pic_a carries. GET /users/me/config keeps
+        that list from every token, so a filtered view that dropped pic_a
+        would tell the token which tags the owner hides. The owner's own
+        filtered views still drop it.
+        """
+        hidden = "owner-hidden"
+
+        def _seed(session: Session):
+            person = Character(name="Person")
+            session.add(person)
+            session.flush()
+            session.add(Tag(picture_id=env.pic_a, tag=hidden))
+            for pid in (env.pic_a, env.pic_b):
+                session.add(Face(picture_id=pid, character_id=person.id))
+                session.add(
+                    PictureProjectMember(picture_id=pid, project_id=env.project)
+                )
+            session.commit()
+            return int(person.id)
+
+        person_id = env.server.vault.db.run_task(_seed)
+        tokens = {
+            "set": env.token_a,
+            "person": mint_read_token(
+                env.owner_client,
+                "person token",
+                resource_type="character",
+                resource_id=person_id,
+            ),
+            "project": mint_read_token(
+                env.owner_client,
+                "project token",
+                resource_type="project",
+                resource_id=env.project,
+            ),
+        }
+        views = {
+            "list": ("set", "/pictures"),
+            "set view": ("set", f"/picture_sets/{env.set_a}"),
+            "person summary": ("person", f"/characters/{person_id}/summary"),
+            "project summary": ("project", f"/projects/{env.project}/summary"),
+        }
+
+        def answer(client, path, params):
+            r = client.get(f"{API}{path}", params=params)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            if "image_count" in body:
+                return body["image_count"]
+            rows = body["pictures"] if isinstance(body, dict) else body
+            return {row["id"] for row in rows}
+
+        def both(client, path):
+            return (
+                answer(client, path, {}),
+                answer(client, path, {"apply_tag_filter": "true"}),
+            )
+
+        config = f"{API}/users/me/config"
+        r = env.owner_client.patch(config, json={"hidden_tags": [hidden]})
+        assert r.status_code == 200, r.text
+        try:
+            owner = {
+                view: both(env.owner_client, path) for view, (_, path) in views.items()
+            }
+            visitor = {
+                view: both(bearer_client(env.server, tokens[who]), path)
+                for view, (who, path) in views.items()
+            }
+        finally:
+            env.owner_client.patch(config, json={"hidden_tags": []})
+
+        a, b = env.pic_a, env.pic_b
+        assert owner == {
+            "list": ({a, b}, {b}),
+            "set view": ({a}, set()),
+            "person summary": (2, 1),
+            "project summary": (2, 1),
+        }
+        assert visitor == {
+            "list": ({a}, {a}),
+            "set view": ({a}, {a}),
+            "person summary": (2, 2),
+            "project summary": (2, 2),
         }
 
     def test_project_token_reads_no_character_picture_outside_its_project(self, env):
@@ -2241,6 +2403,31 @@ class TestResourceScopedReadTokenIsolation:
     # ever receive data for ids inside its grant; posting an out-of-scope id
     # (pic_b) must never leak it back.  Regression guard for the BOLA fix.
 
+    def test_an_export_named_in_the_body_cannot_include_out_of_scope_pictures(
+        self, env
+    ):
+        """The owner's export of both pictures takes both; the set-A token's
+        takes only pic_a."""
+        body = {"picture_ids": [env.pic_a, env.pic_b]}
+        for client, total in (
+            (env.owner_client, 2),
+            (bearer_client(env.server, env.token_a), 1),
+        ):
+            r = client.post(f"{API}/pictures/export", json=body)
+            assert r.status_code == 200, r.text
+            task_id = r.json()["task_id"]
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                sr = client.get(
+                    f"{API}/pictures/export/status", params={"task_id": task_id}
+                )
+                assert sr.status_code == 200, sr.text
+                if sr.json()["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert sr.json()["status"] == "completed", sr.json()
+            assert sr.json()["total"] == total, sr.json()
+
     def test_bulk_fetch_tags_cannot_leak_out_of_scope_pictures(self, env):
         r = TestClient(env.server.api).post(
             f"{API}/pictures/tags/bulk_fetch",
@@ -2334,6 +2521,55 @@ class TestResourceScopedReadTokenIsolation:
         assert env.pic_b not in leaked, (
             "character membership leaked out-of-scope picture B (assigned)"
         )
+
+    def test_membership_menus_read_a_selection_past_the_sqlite_variable_limit(
+        self, env
+    ):
+        """The project and person menus read the membership of a selection of
+        more pictures than SQLite binds in one statement."""
+
+        def _seed(session: Session) -> int:
+            person = Character(name="Menu person")
+            session.add(person)
+            session.flush()
+            session.add(
+                Face(
+                    picture_id=env.pic_b,
+                    frame_index=0,
+                    face_index=7,
+                    character_id=person.id,
+                    bbox=[0, 0, 4, 4],
+                )
+            )
+            session.add(
+                PictureProjectMember(project_id=env.project, picture_id=env.pic_b)
+            )
+            session.commit()
+            return int(person.id)
+
+        person_id = env.server.vault.db.run_task(_seed)
+        top = max(env.pic_a, env.pic_b)
+        selection = [env.pic_a, env.pic_b, *range(top + 1, top + 999)]
+        owner = TestClient(
+            env.server.api,
+            raise_server_exceptions=False,
+            cookies=env.owner_client.cookies,
+        )
+        with sqlite_variable_limit(env.server):
+            projects, people = [
+                owner.post(f"{API}/{kind}/membership", json={"picture_ids": selection})
+                for kind in ("projects", "characters")
+            ]
+
+        assert [projects.status_code, people.status_code] == [200, 200], [
+            projects.text,
+            people.text,
+        ]
+        assert projects.json() == {
+            "project_assignments": {str(env.project): [env.pic_b]},
+            "unassigned_picture_ids": sorted(set(selection) - {env.pic_b}),
+        }
+        assert people.json()["character_assignments"] == {str(person_id): [env.pic_b]}
 
     def test_unassigned_listing_cannot_leak_out_of_scope_pictures(self, env):
         """character_id=UNASSIGNED must honour token scope. Regression for the
@@ -3183,10 +3419,17 @@ class TestResourceScopedReadTokenIsolation:
         and GPU-free; the out-of-scope (negative) path is rejected by
         ``enforce_picture_scope`` before any ML/DB work runs.
         """
-        # A reference character is required by the endpoint's query.
+        # A reference character is required by the endpoint's query. Its face
+        # on pic_a puts it inside the set-A token's character scope.
         r = env.owner_client.post(f"{API}/characters", json={"name": "Ref"})
         assert r.status_code == 200, r.text
         ref_char_id = r.json()["character"]["id"]
+
+        def _seed(session: Session):
+            session.add(Face(picture_id=env.pic_a, character_id=ref_char_id))
+            session.commit()
+
+        env.server.vault.db.run_task(_seed)
 
         client = TestClient(env.server.api)
         hdr = {"Authorization": f"Bearer {env.token_a}"}
@@ -3236,6 +3479,167 @@ class TestResourceScopedReadTokenIsolation:
         assert body["picture_id"] == env.pic_a
         assert "ready" in body, (
             f"character_likeness response missing 'ready' flag: {body}"
+        )
+
+    def test_scoped_token_cannot_score_against_a_person_outside_its_scope(self, env):
+        """GET /pictures/{id}/character_likeness refuses a reference person
+        the token cannot see, on every ``character_id`` branch, and still
+        scores against one it can.
+
+        A set token's people are those with a face in the set: ``Ref`` has a
+        face on pic_a (set A), ``Other`` only on pic_b (set B). A person id
+        that does not exist is refused like ``Other``, so the 403 does not say
+        whether an id exists.
+        """
+
+        def _seed(session: Session):
+            ref = Character(name="Ref")
+            other = Character(name="Other")
+            session.add_all([ref, other])
+            session.flush()
+            face = Face(picture_id=env.pic_a, character_id=ref.id)
+            session.add(face)
+            session.add(Face(picture_id=env.pic_b, character_id=other.id))
+            session.commit()
+            return int(ref.id), int(other.id), int(face.id)
+
+        ref_id, other_id, face_id = env.server.vault.db.run_task(_seed)
+        path = f"{API}/pictures/{env.pic_a}/character_likeness"
+        assert_real_route(
+            env.server.api,
+            "GET",
+            path,
+            template=f"{API}/pictures/{{id}}/character_likeness",
+        )
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {env.token_a}"}
+
+        def score(http, person_id, character_id=None, **kwargs):
+            params = {"reference_character_id": str(person_id)}
+            if character_id is not None:
+                params["character_id"] = character_id
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    lambda session, character_id, max_refs=10: [],
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    lambda reference_faces, candidate_faces: {face_id: 0.75},
+                ),
+            ):
+                return http.get(path, params=params, **kwargs)
+
+        missing_id = other_id + 1000
+        for character_id in (None, "ALL", "UNASSIGNED", str(ref_id)):
+            for person_id in (other_id, missing_id):
+                r = score(client, person_id, character_id, headers=hdr)
+                assert r.status_code == 403, (
+                    f"set-A token scored pic_a against person {person_id} "
+                    f"(character_id={character_id}): {r.status_code} {r.text}"
+                )
+
+        # The owner may score against Other, so the refusal is the token's.
+        r = score(env.owner_client, other_id)
+        assert r.status_code == 200, r.text
+        assert r.json()["character_likeness"] == 0.75, r.json()
+
+        r = score(client, ref_id, headers=hdr)
+        assert r.status_code == 200, (
+            f"set-A token wrongly refused a person in its scope: {r.text}"
+        )
+        assert r.json()["character_likeness"] == 0.75, r.json()
+
+    def test_character_likeness_filter_counts_only_a_tokens_people_and_sets(self, env):
+        """The ``character_id`` filter of GET /pictures/{id}/character_likeness
+        tells a project token nothing about people and sets outside its
+        project. ``pic_a`` is in the project, in set A and has a face named
+        Other; neither is in the project. Naming Other is refused (it would
+        say whether ``pic_a`` has a face named Other), and UNASSIGNED does not
+        count set A or Other, so Other's face is scored as unassigned. Once
+        both join the project the token may name Other and they count, as they
+        always do for the owner."""
+
+        def _seed(session: Session):
+            ref = Character(name="Ref")
+            other = Character(name="Other")
+            session.add_all([ref, other])
+            session.flush()
+            face = Face(picture_id=env.pic_a, character_id=other.id)
+            session.add(face)
+            session.add(
+                PictureProjectMember(picture_id=env.pic_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=ref.id, project_id=env.project)
+            )
+            session.commit()
+            return int(ref.id), int(other.id), int(face.id)
+
+        ref_id, other_id, face_id = env.server.vault.db.run_task(_seed)
+        project_token = mint_read_token(
+            env.owner_client,
+            "project token",
+            resource_type="project",
+            resource_id=env.project,
+        )
+        path = f"{API}/pictures/{env.pic_a}/character_likeness"
+        client = TestClient(env.server.api)
+        hdr = {"Authorization": f"Bearer {project_token}"}
+
+        def score(http, character_id, **kwargs):
+            params = {
+                "reference_character_id": str(ref_id),
+                "character_id": character_id,
+            }
+            with (
+                patch.object(
+                    likeness_module,
+                    "select_reference_faces_for_character",
+                    lambda session, character_id, max_refs=10: [],
+                ),
+                patch.object(
+                    likeness_module,
+                    "compute_character_likeness_for_faces",
+                    lambda reference_faces, candidate_faces: {face_id: 0.75},
+                ),
+            ):
+                r = http.get(path, params=params, **kwargs)
+            return r.status_code, r.json()
+
+        status, body = score(client, str(other_id), headers=hdr)
+        assert status == 403, f"project token named Other: {status} {body}"
+        status, body = score(client, "UNASSIGNED", headers=hdr)
+        unassigned = (status, body.get("eligible"), body.get("character_likeness"))
+        assert unassigned == (200, True, 0.75), (
+            "project token: set A or Other filed pic_a, or Other's face "
+            f"was left out: {status} {body}"
+        )
+        for keyword in ("ALL", ""):
+            status, body = score(client, keyword, headers=hdr)
+            assert status == 200, f"{keyword!r}: {status} {body}"
+        assert score(env.owner_client, str(other_id))[1]["eligible"] is True
+        assert score(env.owner_client, "UNASSIGNED")[1]["eligible"] is False
+
+        def _link_to_project(session):
+            session.add(
+                PictureSetProjectMember(set_id=env.set_a, project_id=env.project)
+            )
+            session.add(
+                CharacterProjectMember(character_id=other_id, project_id=env.project)
+            )
+            session.commit()
+
+        env.server.vault.db.run_task(_link_to_project)
+        status, body = score(client, str(other_id), headers=hdr)
+        assert (status, body.get("character_likeness")) == (200, 0.75), (
+            f"project token refused a person in its project: {status} {body}"
+        )
+        status, body = score(client, "UNASSIGNED", headers=hdr)
+        assert (status, body.get("eligible")) == (200, False), (
+            f"project token: its own set and person do not file pic_a: {body}"
         )
 
     def test_scoped_token_cannot_read_stack_outside_scope(self, env):
@@ -4442,6 +4846,72 @@ class TestResourceScopedReadTokenIsolation:
         assert {"tag-a-only", "tag-b-only"} <= owner_tags, (
             f"Owner did not see full tag vocab: {owner_tags}"
         )
+
+    def test_filter_menus_of_a_scope_past_the_sqlite_variable_limit(self, env):
+        """A set link holding more pictures than SQLite binds in one statement
+        lists its own checkpoints, LoRAs and tags, and still not set B's."""
+        self._seed_comfyui_vocab(env.server, env.pic_a, env.pic_b)
+        for pic_id, tag in ((env.pic_a, "tag-a-only"), (env.pic_b, "tag-b-only")):
+            r = env.owner_client.post(
+                f"{API}/pictures/{pic_id}/tags", json={"tag": tag}
+            )
+            assert r.status_code == 200, r.text
+
+        def _fill_set_a(session: Session):
+            pics = [
+                Picture(file_path=f"/home/me/pictures/many-{n}.png")
+                for n in range(1000)
+            ]
+            session.add_all(pics)
+            session.flush()
+            session.add_all(
+                PictureSetMember(set_id=env.set_a, picture_id=pic.id) for pic in pics
+            )
+            session.commit()
+
+        def _remove_filler(session: Session):
+            filler = select(Picture.id).where(
+                Picture.file_path.like("/home/me/pictures/many-%")
+            )
+            session.exec(
+                delete(PictureSetMember).where(PictureSetMember.picture_id.in_(filler))
+            )
+            session.exec(delete(Picture).where(Picture.id.in_(filler)))
+            session.commit()
+
+        link = TestClient(env.server.api, raise_server_exceptions=False)
+        link.headers["Authorization"] = f"Bearer {env.token_a}"
+        paths = ("/pictures/comfyui_models", "/pictures/comfyui_loras", "/tags")
+        env.server.vault.db.run_task(_fill_set_a)
+        try:
+            with sqlite_variable_limit(env.server):
+                answers = {
+                    name: [client.get(f"{API}{path}") for path in paths]
+                    for name, client in (("link", link), ("owner", env.owner_client))
+                }
+        finally:
+            env.server.vault.db.run_task(_remove_filler)
+
+        statuses = {name: [r.status_code for r in rs] for name, rs in answers.items()}
+        assert statuses == {"link": [200, 200, 200], "owner": [200, 200, 200]}, {
+            name: [r.text for r in rs] for name, rs in answers.items()
+        }
+        menus = {
+            name: (
+                sorted(option["value"] for option in models.json()),
+                sorted(option["value"] for option in loras.json()),
+                {row["tag"]: row["count"] for row in tags.json()},
+            )
+            for name, (models, loras, tags) in answers.items()
+        }
+        assert menus == {
+            "link": (["model-a-only"], ["lora-a-only"], {"tag-a-only": 1}),
+            "owner": (
+                ["model-a-only", "model-b-only"],
+                ["lora-a-only", "lora-b-only"],
+                {"tag-a-only": 1, "tag-b-only": 1},
+            ),
+        }
 
     def test_scoped_token_cannot_read_other_picture_comfyui_workflow(self, env):
         """GET /comfyui/pictures/{id}/workflow must enforce scope (R1).
@@ -5872,3 +6342,197 @@ class TestDataIntegrityUnderAttack(_SharedPictureLibrary):
         _assert_pictures_intact(
             library_env.owner_client, library_env.picture_ids, library_env.scores
         )
+
+
+# ---------------------------------------------------------------------------
+# 9. Request bodies over the server-wide limit
+# ---------------------------------------------------------------------------
+
+# Small enough that a test body passes it with a few kilobytes, so the shared
+# server is never asked to read 128 MiB.
+_TEST_BODY_LIMIT = 4096
+
+
+def _chunks(body: bytes, size: int = 1024):
+    """Yield *body* in pieces so the client sends it with no Content-Length."""
+    for start in range(0, len(body), size):
+        yield body[start : start + size]
+
+
+def _multipart_file(size: int) -> dict:
+    return {"file": ("big.png", b"\0" * size, "image/png")}
+
+
+class TestRequestBodyLimit(_SharedPictureLibrary):
+    """A body over ``REQUEST_BODY_MAX_BYTES`` gets 413 whoever sends it.
+
+    ``/login`` needs no credential and a share link's READ token may POST the
+    read-safe paths, so the limit holds for both.
+    The limit is lowered for each test; the routes left to their own caps are
+    shown reading a body past it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _small_limit(self, monkeypatch):
+        monkeypatch.setattr(helpers_module, "REQUEST_BODY_MAX_BYTES", _TEST_BODY_LIMIT)
+
+    def test_login_refuses_a_body_over_the_limit(self, library_env):
+        client = TestClient(library_env.server.api)
+        body = {"username": "owner", "password": "x" * (_TEST_BODY_LIMIT + 1)}
+
+        r = client.post(f"{API}/login", json=body)
+        assert r.status_code == 413, r.text
+
+        # No Content-Length: the bytes are counted as they arrive.
+        r = client.post(
+            f"{API}/login",
+            content=_chunks(json.dumps(body).encode()),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+
+        r = client.post(
+            f"{API}/login",
+            json={"username": "owner", "password": "example-owner-password"},
+        )
+        assert r.status_code == 200, r.text
+
+    def test_a_read_token_post_over_the_limit_is_refused(self, library_env):
+        client = bearer_client(library_env.server, library_env.read_token)
+        path = f"{API}/pictures/tags/summary"
+        padded = library_env.picture_ids * _TEST_BODY_LIMIT
+        assert len(json.dumps({"picture_ids": padded})) > _TEST_BODY_LIMIT
+
+        r = client.post(path, json={"picture_ids": padded})
+        assert r.status_code == 413, r.text
+
+        r = client.post(path, json={"picture_ids": library_env.picture_ids})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == len(library_env.picture_ids)
+
+    def test_routes_with_their_own_caps_read_past_the_limit(self, library_env):
+        """FastAPI parses a form or file body in full before it validates the
+        fields or runs the handler, so each answer here comes after the whole
+        body was read."""
+        owner = library_env.owner_client
+        api = library_env.server.api
+        big = _multipart_file(_TEST_BODY_LIMIT * 4)
+
+        path = f"{API}/pictures/import"
+        assert_real_route(api, "POST", path, template=path)
+        r = owner.post(path, files=big, data={"project_id": "not-a-number"})
+        assert r.status_code == 422, r.text
+
+        path = f"{API}/pictures/import/staging/test-missing/files"
+        assert_real_route(
+            api,
+            "POST",
+            path,
+            template=f"{API}/pictures/import/staging/{{staging_id}}/files",
+        )
+        r = owner.post(path, files=big)
+        assert r.status_code == 404, r.text
+
+        path = f"{API}/pictures/face-search"
+        assert_real_route(api, "POST", path, template=path)
+        r = bearer_client(library_env.server, library_env.read_token).post(
+            path,
+            params={"source_character_id": 0},
+            files={"files": big["file"]},
+        )
+        assert r.status_code == 422, r.text
+
+    def test_a_route_beside_the_exempt_ones_is_still_limited(self, library_env):
+        path = f"{API}/pictures/import/staging"
+        assert_real_route(library_env.server.api, "POST", path, template=path)
+        # A project id no int parses, so without the limit this is a 422 and
+        # opens no session.
+        r = library_env.owner_client.post(
+            path, json={"project_id": "x" * (_TEST_BODY_LIMIT + 1)}
+        )
+        assert r.status_code == 413, r.text
+
+    def test_a_declared_body_over_the_limit_stops_before_the_route(self, library_env):
+        """The picture PATCH applies its query string whatever its body holds."""
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": library_env.scores[str(pid)] % 5 + 1},
+            json={"padding": "x" * _TEST_BODY_LIMIT},
+        )
+        assert r.status_code == 413, r.text
+        _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)
+
+    def test_a_chunked_body_over_the_limit_leaves_the_picture_unchanged(
+        self, library_env
+    ):
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        body = json.dumps({"padding": "x" * _TEST_BODY_LIMIT}).encode()
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": library_env.scores[str(pid)] % 5 + 1},
+            content=_chunks(body),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+        _assert_pictures_intact(owner, library_env.picture_ids, library_env.scores)
+
+    def test_a_picture_patch_whose_body_is_not_json_applies_its_query(
+        self, library_env
+    ):
+        owner = library_env.owner_client
+        pid = library_env.picture_ids[0]
+        original = library_env.scores[str(pid)]
+        r = owner.patch(
+            f"{API}/pictures/{pid}",
+            params={"score": original % 5 + 1},
+            content=b"{not json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 200, r.text
+        patched = {**library_env.scores, str(pid): original % 5 + 1}
+        _assert_pictures_intact(owner, library_env.picture_ids, patched)
+        r = owner.patch(f"{API}/pictures/{pid}", params={"score": original})
+        assert r.status_code == 200, r.text
+
+    def test_project_attachments_are_limited_by_their_own_setting(
+        self, library_env, monkeypatch
+    ):
+        attachment_bytes = 4 * _TEST_BODY_LIMIT
+        monkeypatch.setitem(
+            library_env.server._server_config,
+            "max_attachment_size_mb",
+            attachment_bytes / (1024 * 1024),
+        )
+        path = f"{API}/projects/999999/attachments"
+        assert_real_route(
+            library_env.server.api,
+            "POST",
+            path,
+            template=f"{API}/projects/{{project_id}}/attachments",
+        )
+        owner = library_env.owner_client
+
+        # Over the server-wide limit, under the setting: the route reads the
+        # file, checks its size and answers for the missing project.
+        r = owner.post(path, files=_multipart_file(2 * _TEST_BODY_LIMIT))
+        assert r.status_code == 404, r.text
+
+        r = owner.post(
+            path,
+            files=_multipart_file(
+                attachment_bytes + helpers_module._MULTIPART_OVERHEAD_BYTES
+            ),
+        )
+        assert r.status_code == 413, r.text
+        assert r.text == "Content Too Large"
+
+        # Only a project id the route accepts gets the setting's allowance.
+        r = owner.post(
+            f"{API}/projects/abc/attachments",
+            files=_multipart_file(2 * _TEST_BODY_LIMIT),
+        )
+        assert r.status_code == 413, r.text
+        assert r.text == "Content Too Large"

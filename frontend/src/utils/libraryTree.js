@@ -38,6 +38,18 @@ export function findMatch(name, query) {
   };
 }
 
+/**
+ * The folder filter a plain Folders-tree row opens (#3830): its path with the
+ * suffix the server reads as "this folder and every folder below it", so the
+ * grid holds the pictures the row counts.
+ *
+ * @param {string} path - a row's `path`, relative to the library root.
+ * @returns {string}
+ */
+export function folderSubtreePrefix(path) {
+  return `${path}/**`;
+}
+
 // Siblings in the Folders tree: projects, people, sets, the owner's own
 // folders, then Global and Unassigned last, as the layout writes them.
 const KIND_ORDER = { project: 0, character: 1, set: 2, folder: 3, global: 4, unassigned: 5 };
