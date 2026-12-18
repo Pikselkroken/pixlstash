@@ -96,7 +96,12 @@ describe("useFacePick", () => {
       fromEditTab: true,
       lora: { entityType: "character", entityId: 6, name: "The Baker" },
       // The whole picture, for the popup to draw the face's box on.
-      faceDetail: { name: "The Baker", pictureUrl: "/api/v1/pictures/42.png" },
+      faceDetail: {
+        name: "The Baker",
+        pictureUrl: "/api/v1/pictures/42.png",
+        width: boxes.width,
+        height: boxes.height,
+      },
     });
     expect(source.selection.steps[0].box).toEqual([0.6, 0.2, 0.1, 0.2]);
     expect(pick.state.active).toBe(false);
