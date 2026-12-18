@@ -490,7 +490,7 @@
     </div>
 
     <div
-      v-else-if="store.error && !store.hasGroups"
+      v-else-if="store.listUnconfirmed && !store.hasGroups"
       class="dq-state"
       role="alert"
     >
@@ -1959,11 +1959,7 @@ async function onClearDecision(group) {
     return;
   }
   if (cleared < signatures.length) {
-    // A 400 detail names the decision by its internal signature, which is for
-    // the server log. The list was re-read above, so it already shows the rest.
-    const because = isStaleGroupRefusal(store.error)
-      ? ""
-      : serverReason(store.error);
+    const because = serverReason(store.error);
     noticeStore.error(
       `Cleared ${cleared} of ${signatures.length} decisions; the rest kept theirs.${because}`,
     );
@@ -2008,7 +2004,7 @@ function reportVerdictFailure(what, err, group = null) {
     );
     return;
   }
-  if (isStaleGroupRefusal(err)) {
+  if (isStaleGroupRefusal(err) && !store.listUnconfirmed) {
     // The store has re-read the list, so the row this verdict was given on is
     // gone or redrawn. The server's detail names the group by its signature,
     // which is for the server log, so it is not quoted here.

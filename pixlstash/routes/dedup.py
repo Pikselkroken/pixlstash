@@ -2392,7 +2392,7 @@ def create_router(server) -> APIRouter:
                 **context,
             )
         except DedupVerdictError as exc:
-            logger.info("[dedup] reopen rejected: %s", exc)
+            logger.info("[dedup] reopen of %s rejected: %s", payload.signature, exc)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post(

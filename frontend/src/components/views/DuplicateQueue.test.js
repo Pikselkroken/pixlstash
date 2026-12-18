@@ -2802,7 +2802,28 @@ describe("DuplicateQueue: a verdict on a row the server no longer holds", () => 
     wrapper.unmount();
   });
 
-  it("leaves the signature out of a bulk clear that stopped part way", async () => {
+  it("shows the empty queue when the re-read finds no groups left", async () => {
+    const { wrapper } = await mountQueue([group("g1")]);
+    keepGroupSeparate.mockRejectedValue(stale);
+    listGroups.mockResolvedValue({
+      groups: [],
+      total: 0,
+      offset: 0,
+      limit: 20,
+      scan: { status: "complete", scanned_pictures: 1, total_pictures: 1 },
+    });
+
+    wrapper.findComponent({ name: "DedupGroupRow" }).vm.$emit("keep-separate");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    // The list was read cleanly, so the refusal is not a failed load.
+    expect(wrapper.find(".qdone").exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("Could not confirm the duplicate queue");
+    wrapper.unmount();
+  });
+
+  it("keeps a clear's recovery steps when part of a bulk clear is refused", async () => {
     const { wrapper, store } = await mountQueue([group("g1")]);
     listGroups.mockResolvedValue({
       groups: [
@@ -2819,12 +2840,14 @@ describe("DuplicateQueue: a verdict on a row the server no longer holds", () => 
     const rows = wrapper.findAll(".grow");
     await rows[0].trigger("click", { ctrlKey: true });
     await rows[1].trigger("click", { ctrlKey: true });
+    const steps =
+      "Unstack the pictures from the Stacks view, then clear the decision again.";
     reopenGroup
       .mockResolvedValueOnce({ batch_id: "cli-test-1" })
       .mockRejectedValueOnce({
         response: {
           status: 400,
-          data: { detail: `No verdict recorded for signature '${SIGNATURE}'` },
+          data: { detail: `cannot locate the stack operation. ${steps}` },
         },
       });
 
@@ -2835,9 +2858,8 @@ describe("DuplicateQueue: a verdict on a row the server no longer holds", () => 
     await flushPromises();
 
     expect(errorSpy).toHaveBeenCalledWith(
-      "Cleared 1 of 2 decisions; the rest kept theirs.",
+      `Cleared 1 of 2 decisions; the rest kept theirs. cannot locate the stack operation. ${steps}`,
     );
-    expect(noticeTexts().join(" ")).not.toContain(SIGNATURE);
     wrapper.unmount();
   });
 });

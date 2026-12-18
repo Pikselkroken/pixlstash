@@ -47,7 +47,14 @@
 // user's `1`-`9` and `X` choices.
 
 import { defineStore } from "pinia";
-import { ref, computed, onScopeDispose, watch } from "vue";
+import {
+  ref,
+  shallowRef,
+  computed,
+  onScopeDispose,
+  toRaw,
+  watch,
+} from "vue";
 import {
   getPolicy,
   listGroups,
@@ -461,6 +468,14 @@ export const useDedupStore = defineStore("dedup", () => {
   let prevInFlight = null;
   const loadingMore = ref(false);
   const error = ref(null);
+  // The verdict error the list was re-read after. It explains why a verdict
+  // failed but says nothing against the list, which was just read cleanly.
+  const rereadAfterError = shallowRef(null);
+  /** Whether the current error leaves the list itself unconfirmed. */
+  const listUnconfirmed = computed(
+    () =>
+      Boolean(error.value) && toRaw(error.value) !== rereadAfterError.value,
+  );
   const busy = ref(false);
   /** `{ done, total }` while the bulk auto-stack runs, else null. */
   const autoStackProgress = ref(null);
@@ -2429,7 +2444,7 @@ export const useDedupStore = defineStore("dedup", () => {
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
-          stale: isStaleGroupRefusal(err),
+          stale: isStaleGroupRefusal(err) && !listUnconfirmed.value,
           completed: progress.done,
           requested: targets.length,
         };
@@ -2582,7 +2597,7 @@ export const useDedupStore = defineStore("dedup", () => {
         return {
           failed: true,
           uncertain: isAmbiguousMutationError(err),
-          stale: isStaleGroupRefusal(err),
+          stale: isStaleGroupRefusal(err) && !listUnconfirmed.value,
           completed: progress.done,
           requested: targets.length,
         };
@@ -2699,8 +2714,10 @@ export const useDedupStore = defineStore("dedup", () => {
     // row no longer matches the server. Re-read before a retry so the user
     // never submits the same verdict against a stale row.
     await loadFirstPage();
+    const reread = !error.value;
     await refreshCounts();
     error.value = mutationError;
+    rereadAfterError.value = reread ? toRaw(mutationError) : null;
   }
 
   /**
@@ -3688,6 +3705,7 @@ export const useDedupStore = defineStore("dedup", () => {
     loading,
     loadingMore,
     error,
+    listUnconfirmed,
     busy,
     stackedCount,
     separatedCount,

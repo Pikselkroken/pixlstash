@@ -1384,10 +1384,12 @@ def reopen_verdict_in_session(
     row = session.exec(
         select(DedupVerdict).where(DedupVerdict.signature == signature)
     ).first()
+    # These two details reach the person as a notice, so they name no
+    # signature; the route's log line carries it.
     if row is None:
-        raise DedupVerdictError(f"No verdict recorded for signature {signature!r}")
+        raise DedupVerdictError("No decision is recorded for this group")
     if row.reopened_at is not None:
-        raise DedupVerdictError(f"Verdict for {signature!r} is already reopened")
+        raise DedupVerdictError("This decision was already cleared")
     if batch_id and batch_id == row.batch_id:
         raise DedupVerdictError(
             f"batch_id {batch_id!r} is the verdict's own batch: grafting the "
