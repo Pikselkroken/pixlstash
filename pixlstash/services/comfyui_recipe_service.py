@@ -316,9 +316,17 @@ def fetch_object_info(base_url: str) -> dict:
 
 def _get_object_info_text(base_url: str) -> str:
     """The body of one ``GET /object_info``, unparsed."""
+    # Here, not at the top: comfyui_service imports this module.
+    from pixlstash.services.comfyui_service import NO_PROXY
+
     url = f"{base_url}/object_info"
     try:
-        response = requests.get(url, timeout=OBJECT_INFO_TIMEOUT_S)
+        response = requests.get(
+            url,
+            timeout=OBJECT_INFO_TIMEOUT_S,
+            allow_redirects=False,
+            proxies=NO_PROXY,
+        )
     except requests.ReadTimeout as exc:
         # Connected but no answer: ComfyUI is running and stuck or swamped,
         # which "could not reach" would send the owner looking for a server

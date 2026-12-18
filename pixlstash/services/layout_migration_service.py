@@ -173,8 +173,8 @@ def plan_migration(
         if not _same_volume(move, devices):
             # A mount point or a bind mount inside the library. This is not a
             # slow move, it is not a move at all: ``publish_no_clobber`` claims
-            # the destination with ``os.link`` and falls back to ``os.replace``,
-            # and both raise EXDEV across a device. Refusing it in the plan is
+            # the destination with ``os.link`` and falls back to ``os.replace``
+            # (on Windows, ``os.rename``), and each raises EXDEV across a device. Refusing it in the plan is
             # what puts it in ``skipped`` and in the preview's count, instead of
             # letting ``apply_moves`` discover it per file and log it.
             skipped.append((last_id, "destination_other_volume"))
@@ -207,7 +207,8 @@ def _same_volume(move: PlannedMove, devices: dict) -> bool:
     A mount point or a bind mount inside the library puts the destination on
     another filesystem, and there is no slow path to fall back on:
     ``publish_no_clobber`` claims the name with ``os.link`` and then with
-    ``os.replace``, and both raise ``EXDEV`` across a device. So this is not
+    ``os.replace`` (on Windows, ``os.rename``), and each raises ``EXDEV`` across
+    a device. So this is not
     "detect the copy and warn about its cost" - it is detect the move that
     cannot happen, and say so before the run rather than one log line per file
     during it. Copying across the boundary would be a new capability with its
@@ -474,6 +475,7 @@ def run_migration_pass(
     """
     from pixlstash.services.operation_log_service import (
         capture_state_in_session,
+        enforce_batch_is_latest,
         record_operation_in_session,
     )
 
@@ -495,6 +497,9 @@ def run_migration_pass(
                 after_id,
                 examined,
             )
+            # Refused here, before any rename, rather than when the pass
+            # records and every file it moved has to be put back.
+            enforce_batch_is_latest(session, operation_context.get("batch_id"))
             # Committed before a single file moves, so a crash during the
             # renames leaves a record the purge sweep can repair from.
             journal_moves(session, plan)

@@ -6,7 +6,21 @@
     <!-- No ComfyUI: nothing to run, but the picture can still be turned,
          cropped and filtered. -->
     <div v-if="!comfyuiConfigured" class="edit-scroll">
-      <slot name="quick-changes" />
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+      <slot v-if="shownWhat === 'change'" name="quick-changes" />
+      <slot v-if="shownWhat === 'skin'" name="skin" />
     </div>
     <div v-else-if="loading" class="edit-note">Reading your workflows…</div>
     <div v-else-if="loadError" class="edit-note">{{ loadError }}</div>
@@ -39,7 +53,23 @@
       >
         Open Workflows
       </AppButton>
-      <slot name="quick-changes" />
+      <div class="edit-scroll">
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+        <slot v-if="shownWhat === 'change'" name="quick-changes" />
+        <slot v-if="shownWhat === 'skin'" name="skin" />
+      </div>
     </div>
 
     <template v-else>
@@ -58,6 +88,11 @@
              changes. -->
         <template v-if="paint">
           <PaintToolbox :paint="paint" />
+          <!-- Where the What works: the selection, or the whole picture. -->
+          <p class="edit-note" data-testid="edit-scope">
+            <span class="edit-scope-label">Scope</span>
+            <span data-testid="edit-scope-value">{{ scopeText }}</span>
+          </p>
           <div
             v-if="hasSelection || hasExtension || extending"
             class="section-label section-label--on-dark edit-sec"
@@ -190,6 +225,23 @@
           </template>
         </template>
 
+        <!-- What the scope gets: Change is the workflow and the prompt (Detail face among its quick changes);
+             Skin is the person's skin detail. -->
+          <template v-if="paint">
+            <div class="section-label section-label--on-dark edit-sec">
+              <span>What</span>
+            </div>
+            <Segmented
+              :model-value="shownWhat"
+              full
+              aria-label="What"
+              data-testid="edit-what"
+              :options="whatOptions"
+              @update:model-value="(value) => emit('update:what', value)"
+            />
+          </template>
+
+        <template v-if="shownWhat === 'change'">
         <template v-if="applyToIds.length > 1">
           <div class="section-label section-label--on-dark edit-sec">
             <span>Apply to</span>
@@ -422,7 +474,7 @@
               >You can keep browsing.
               {{
                 run.stack
-                  ? "The result joins the original's stack when it lands."
+                  ? "The result becomes the cover of the original's stack when it lands."
                   : "The result is saved to your library when it lands."
               }}
             </p>
@@ -443,32 +495,16 @@
               </div>
               <div class="edit-note">
                 {{ run.workflowName }}
-                <template v-if="run.stack">· added to the end of the stack</template>
+                <template v-if="run.stack && run.resultId"
+                  >· now the cover of its stack</template
+                >
               </div>
               <template v-if="run.stack && run.resultId">
                 <div class="edit-last-actions">
                   <button type="button" class="edit-link" @click="showResult">
                     Show it
                   </button>
-                  <span v-if="run.isCover" class="edit-note"
-                    >It is the cover now.</span
-                  >
-                  <button
-                    v-else-if="run.resultStackId"
-                    type="button"
-                    class="edit-link"
-                    :disabled="run.makingCover"
-                    @click="makeResultCover"
-                  >
-                    Make cover
-                  </button>
                 </div>
-                <p v-if="run.coverError" class="edit-note" role="alert">
-                  {{ run.coverError }}
-                </p>
-                <p v-else-if="!run.isCover" class="edit-note">
-                  Or heart it. Hearting a picture makes it the cover.
-                </p>
               </template>
               <p v-else-if="run.stack && run.lookedInVain" class="edit-note">
                 It has not reached the stack yet. It will be there once it is
@@ -480,10 +516,13 @@
             </div>
           </div>
         </template>
+        </template>
+
+        <slot v-if="shownWhat === 'skin'" name="skin" />
       </div>
 
       <div class="edit-foot">
-        <p v-if="submitError" class="edit-note" role="alert">
+        <p v-if="submitError && shownWhat === 'change'" class="edit-note" role="alert">
           {{ submitError }}
         </p>
         <!-- Crop finishes on its own button over the picture; a primary Run
@@ -501,6 +540,7 @@
           Drag an edge out to say where.
         </p>
         <AppButton
+          v-if="shownWhat === 'change'"
           on-dark
           variant="primary"
           size="sm"
@@ -519,7 +559,7 @@
         </AppButton>
         <!-- Run's Ctrl+Enter is handled by the lightbox, so it works wherever
              focus is while this tab is on screen. -->
-        <div class="edit-foot-row">
+        <div v-if="shownWhat === 'change'" class="edit-foot-row">
           <label class="edit-check">
             <input v-model="stack" type="checkbox" />
             Stack with the original
@@ -607,7 +647,6 @@ import {
   runWorkflowCard,
 } from "../../api/workflows";
 import { pictureThumbnailUrl } from "../../api/pictures";
-import { setStackMemberPosition } from "../../api/stacks";
 import { useLibrariesStore } from "../../stores/useLibrariesStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -645,6 +684,8 @@ const props = defineProps({
   paint: { type: Object, default: null },
   /** Detail face's pick mode is on: Run edit waits, as it does for Crop. */
   facePicking: { type: Boolean, default: false },
+  /** What the scope gets: "change" (the workflow and prompt) or "skin". */
+  what: { type: String, default: "change" },
   /** Every picture the grid's *Edit…* named, when it named several. */
   applyToIds: { type: Array, default: () => [] },
   /**
@@ -654,12 +695,7 @@ const props = defineProps({
   comfyuiConfigured: { type: Boolean, default: true },
 });
 
-const emit = defineEmits([
-  "show-picture",
-  "more-options",
-  "running",
-  "stack-changed",
-]);
+const emit = defineEmits(["show-picture", "more-options", "running", "update:what"]);
 const router = useRouter();
 const operations = useWorkflowOperationsStore();
 /**
@@ -875,6 +911,25 @@ const miniPictureStyle = computed(() => {
 // *Apply to*: this picture, or every one the grid's *Edit…* named. A hand
 // selection belongs to its picture, so it holds the choice on this one.
 const applyTo = ref("all");
+const whatOptions = [
+  { id: "change", label: "Change" },
+  { id: "skin", label: "Skin" },
+];
+const shownWhat = computed(() => (props.what === "skin" ? "skin" : "change"));
+/** The Scope line: the selection's areas, or the whole picture. */
+const scopeText = computed(() => {
+  if (hasSelection.value) {
+    // A subtract or an intersect refines an area; it does not make one.
+    const areas = props.paint.steps.value.filter(
+      (step) =>
+        step.tool !== "invert" &&
+        step.mode !== "subtract" &&
+        step.mode !== "intersect",
+    ).length;
+    return `Selection · ${areas} ${areas === 1 ? "area" : "areas"}`;
+  }
+  return "Whole picture";
+});
 const applyToOptions = computed(() => [
   { id: "this", label: "This picture" },
   {
@@ -1373,7 +1428,6 @@ async function resolveResult(current, attempt = 1) {
   try {
     const result = await findResult(current);
     current.resultId = result?.id ?? null;
-    current.resultStackId = result?.stack_id ?? null;
   } catch (err) {
     console.warn(
       `Could not look up the result of the edit on picture ${current.sourceId}:`,
@@ -1439,33 +1493,6 @@ function showResult() {
   const current = run.value;
   if (current?.resultId) {
     emit("show-picture", current.resultId, current.sourceId);
-  }
-}
-
-/**
- * The result card's *Make cover*: the run's output joins at the end of the
- * stack (#3318), and this is the one-click way to lead with it instead.
- */
-async function makeResultCover() {
-  const current = run.value;
-  if (!current?.resultId || !current.resultStackId || current.makingCover) return;
-  run.value = { ...current, makingCover: true, coverError: "" };
-  try {
-    await setStackMemberPosition(current.resultStackId, current.resultId, 0);
-    if (run.value?.resultId !== current.resultId) return;
-    run.value = { ...run.value, makingCover: false, isCover: true };
-    emit("stack-changed", current.resultId, current.resultStackId);
-  } catch (err) {
-    console.error(
-      `Could not make picture ${current.resultId} the cover of stack ${current.resultStackId}:`,
-      err,
-    );
-    if (run.value?.resultId !== current.resultId) return;
-    run.value = {
-      ...run.value,
-      makingCover: false,
-      coverError: `Couldn't make it the cover. ${errorMessage(err, "Please try again.")}`,
-    };
   }
 }
 

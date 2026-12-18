@@ -162,6 +162,10 @@ def run(self, images, parameters=None, progress_callback=None,
   it as "the text for this image".
 - Return a **different size** freely; nothing downstream assumes the output matches the
   input.
+- Return an image **with alpha** (`RGBA`, `LA`, or `P` with transparency) and it is
+  saved as a PNG that keeps the alpha. Anything else is flattened to RGB in the source's
+  format. Thumbnails ignore the alpha, so put a plain colour under the fully transparent
+  pixels if the grid should not show the old background there.
 
 Report progress and failures through the two helpers rather than by hand, so the payload
 shape stays consistent — they become `PLUGIN_PROGRESS` WebSocket events that drive the
@@ -221,7 +225,8 @@ picture's own id in `output_picture_ids` and lists it in `duplicate_picture_ids`
 that finds nothing to change makes no copy. Per output imported:
 
 - **Format follows the source** — a JPEG in, a JPEG out — unless you returned
-  `(bytes, ".ext")`, which is taken as-is.
+  `(bytes, ".ext")`, which is taken as-is, or an image with alpha, which is saved as a
+  PNG (§4).
 - **Placed in the source's stack** by default; the caller can pass `stack=false` to skip
   the stack placement while keeping every association below.
 - **Set and project memberships are copied** from the source.
