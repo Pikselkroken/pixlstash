@@ -15,6 +15,7 @@ import {
 } from "../../api/folderStructure";
 import { errorDetail } from "../../utils/apiError";
 import { FACET_KINDS, kindStyle } from "../../utils/folderMappingKinds";
+import { plural } from "../../utils/lockedDelete";
 import AppButton from "../widgets/AppButton.vue";
 import AppSelect from "../widgets/AppSelect.vue";
 
@@ -425,8 +426,14 @@ onUnmounted(() => {
           <span class="preview-step__fact-mark preview-step__fact-mark--yes"
             >✓</span
           >
-          {{ pictureCount.toLocaleString() }} picture(s) are indexed where they
-          already are
+          {{ pictureCount.toLocaleString() }}
+          {{
+            plural(
+              pictureCount,
+              "picture is indexed where it already is",
+              "pictures are indexed where they already are",
+            )
+          }}
         </div>
         <div class="preview-step__fact">
           <span class="preview-step__fact-mark preview-step__fact-mark--yes"

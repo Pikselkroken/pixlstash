@@ -445,12 +445,12 @@ const config = computed(() => {
   }
   return {
     icon: "mdi-account-plus",
-    ariaLabel: "Set character",
-    searchPlaceholder: "Search characters...",
-    searchLabel: "Search characters",
-    listLabel: "Characters",
-    loadingText: "Loading characters...",
-    emptyText: "No characters found",
+    ariaLabel: "Set person",
+    searchPlaceholder: "Search people...",
+    searchLabel: "Search people",
+    listLabel: "People",
+    loadingText: "Loading people...",
+    emptyText: "No people found",
   };
 });
 
@@ -1327,7 +1327,7 @@ async function toggleSet(item) {
           removePictureFromSet(item.id, id),
         ),
       );
-      statusMessage.value = `Removed from ${item.name}`;
+      settleStatus();
       emit("added", {
         setId: item.id,
         pictureIds: idsToRemove,
@@ -1342,7 +1342,7 @@ async function toggleSet(item) {
         scheduleStatusClear();
         return;
       }
-      statusMessage.value = `Added to ${item.name}`;
+      settleStatus();
       emit("added", { setId: item.id, pictureIds: idsToAdd, action: "added" });
       lastUsedItem.value = { id: item.id, name: item.name };
       applyOptimisticMembership(item.key, "added", idsToAdd);
@@ -1381,13 +1381,7 @@ function toggleProject(item) {
     expandStacks: props.expandStacks,
   });
   applyOptimisticProjectUpdate(item, action, ids);
-  statusMessage.value =
-    action === "removed"
-      ? `Removed from ${item.name}`
-      : item.id == null
-        ? "Set to unassigned"
-        : `Added to ${item.name}`;
-  scheduleStatusClear(1600);
+  settleStatus();
 }
 
 /**
@@ -1455,7 +1449,7 @@ async function toggleCharacter(item) {
     statusMessage.value = "Removing...";
     try {
       await removeCharacterFaces(item.id, ids);
-      statusMessage.value = `Removed from ${item.name}`;
+      settleStatus();
       emit("removed", { characterId: item.id, pictureIds: ids });
       applyOptimisticMembership(item.key, "removed", ids);
     } catch (e) {
@@ -1470,7 +1464,7 @@ async function toggleCharacter(item) {
     statusMessage.value = "Assigning...";
     try {
       await addCharacterFaces(item.id, idsToAdd);
-      statusMessage.value = `Assigned to ${item.name}`;
+      settleStatus();
       emit("added", { characterId: item.id, pictureIds: ids });
       // Only pictures that actually have faces - a faceless picture cannot be
       // a character member, so the optimistic update must not invent one.
@@ -1484,6 +1478,18 @@ async function toggleCharacter(item) {
     }
   }
   scheduleStatusClear();
+}
+
+/**
+ * End a write that worked without a line of its own.
+ *
+ * The server records the write, and the action receipt narrates it with Undo.
+ * An "Added to …" line here as well was a second notice for one action.
+ */
+function settleStatus() {
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = null;
+  statusMessage.value = "";
 }
 
 function scheduleStatusClear(delay = 2000) {
@@ -1508,7 +1514,7 @@ async function addToLastSet() {
       scheduleStatusClear();
       return { success: true, setName: item.name };
     }
-    statusMessage.value = `Added to ${item.name}`;
+    settleStatus();
     applyOptimisticMembership(String(item.id), "added", ids);
     emit("added", { setId: item.id, pictureIds: ids, action: "added" });
     scheduleStatusClear();

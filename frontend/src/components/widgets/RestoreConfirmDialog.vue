@@ -105,7 +105,7 @@ function summaryLabel(key) {
     missing_files: "Missing files",
     picture_sets_to_revert: "Sets to revert",
     projects_to_revert: "Projects to revert",
-    characters_to_revert: "Characters to revert",
+    characters_to_revert: "People to revert",
   };
   return labels[key] ?? key;
 }
@@ -282,7 +282,7 @@ function declineRestoreDependencies() {
 
 function humanKind(kind, count) {
   const map = {
-    characters: count > 1 ? "characters" : "character",
+    characters: count > 1 ? "people" : "person",
     picture_sets: count > 1 ? "picture sets" : "picture set",
     projects: count > 1 ? "projects" : "project",
   };

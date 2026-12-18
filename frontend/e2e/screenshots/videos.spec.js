@@ -212,7 +212,7 @@ test.describe('Getting started videos', () => {
         await glideClick(page, card, { modifiers: n ? ['ControlOrMeta'] : [] })
       }
       await glideClick(page, grid.selectionMenuButton)
-      const setPerson = grid.selectionMenuPanel.getByRole('button', { name: 'Set character' })
+      const setPerson = grid.selectionMenuPanel.getByRole('button', { name: 'Set person' })
       await glideClick(page, setPerson, { fromSide: true })
       await glideIntoSubmenu(page, setPerson, page.locator('.ate-menu.open').getByRole('option', { name: PERSON }))
       await page.waitForTimeout(700)

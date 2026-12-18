@@ -169,7 +169,10 @@ test.describe('bulk actions on a selection (#2324)', () => {
     await page.locator('.selection-ctx-bar .pill-ate .ate-btn').click()
     const menu = page.locator('.ate-menu.open')
     await menu.getByRole('option', { name: target.name }).click()
-    await expect(menu.locator('.ate-status')).toHaveText(`Added to ${target.name}`)
+    // One notice for one action: the receipt says it, the menu row ticks.
+    await expect(page.locator('.receipt')).toContainText('Added 3 pictures to a set')
+    await expect(menu.getByRole('option', { name: target.name })).toHaveAttribute('aria-selected', 'true')
+    await expect(menu.locator('.ate-status')).toHaveCount(0)
 
     await expect.poll(() => setMembers(apiContext, target.id)).toEqual(sorted(pics.ids))
     await expect(sidebar.count(row(sidebar, 'set', target.name))).toHaveText('3')
@@ -213,7 +216,7 @@ test.describe('bulk actions on a selection (#2324)', () => {
     await expect(sidebar.count(personRow)).toHaveText('0')
 
     await grid.openSelectionMenu()
-    await grid.selectionMenuPanel.getByRole('button', { name: 'Set character' }).click()
+    await grid.selectionMenuPanel.getByRole('button', { name: 'Set person' }).click()
     const option = page.locator('.ate-menu.open').getByRole('option', { name: person.name })
     await option.click()
     await expect.poll(() => personPictures(apiContext, person.id)).toEqual(sorted(pics.ids))
