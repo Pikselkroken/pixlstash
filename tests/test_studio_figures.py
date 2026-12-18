@@ -295,6 +295,8 @@ def test_an_acronym_keeps_its_capitals_in_the_words():
     assert prompt.clause("Ann", "PVC/leather jacket") == "Ann wears PVC/leather jacket."
     assert prompt.clause("Ann", "N95-grade mask") == "Ann wears N95-grade mask."
     assert prompt.clause("Ann", "Late-90s flannel") == "Ann wears late-90s flannel."
+    assert prompt.clause("Ann", "Mid-30s, grey suit") == "Ann wears mid-30s, grey suit."
+    assert prompt.clause("Ann", "B-52 bomber jacket") == "Ann wears B-52 bomber jacket."
     assert prompt.scene_words(["Ann"], "", [""], {"time": "LED-lit evening"}) == (
         "Ann. LED-lit evening."
     )
