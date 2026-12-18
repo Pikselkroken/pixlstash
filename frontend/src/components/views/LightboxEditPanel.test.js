@@ -1276,17 +1276,30 @@ describe("the Edit tab with Extend", () => {
     // aria-disabled, so a keyboard reader can reach Run and hear why.
     expect(run().attributes("aria-disabled")).toBe("true");
     expect(run().attributes("disabled")).toBeUndefined();
-    const why = run().attributes("aria-describedby");
-    expect(wrapper.find(`#${why}`).text()).toBe("Drag an edge out to say where.");
-    expect(wrapper.text()).toContain("Drag an edge of the picture out, or type a side.");
+    // The Extend note says why; the foot does not say it again.
+    const why = () => wrapper.findAll(`#${run().attributes("aria-describedby")}`);
+    expect(why()).toHaveLength(1);
+    expect(why()[0].text()).toContain("Drag an edge of the picture out, or type a side.");
+    expect(wrapper.find(".edit-foot .edit-note").exists()).toBe(false);
     // Ctrl+Enter reaches `submit` past the button: held there too.
     await wrapper.vm.submit();
     expect(runWorkflowCard).not.toHaveBeenCalled();
     extendBy(paint, 128);
     await flush();
     expect(run().attributes("aria-disabled")).toBeUndefined();
-    expect(wrapper.text()).not.toContain("Drag an edge out to say where.");
+    expect(run().attributes("aria-describedby")).toBeUndefined();
     expect(wrapper.text()).toContain("Becomes 2128 × 1000.");
+    // The card chosen by hand with Extend not in hand: no edge to drag yet.
+    extendBy(paint, 0);
+    paint.extending.value = false;
+    await flush();
+    const widen = wrapper
+      .findAll("[role=menuitemradio]")
+      .find((row) => row.text().includes("Widen"));
+    await widen.trigger("click");
+    expect(run().attributes("aria-disabled")).toBe("true");
+    expect(why()).toHaveLength(1);
+    expect(why()[0].text()).toContain("Outpaint workflows need Extend.");
   });
 
   it("sends the extension with the run, and the next one starts on that card", async () => {
