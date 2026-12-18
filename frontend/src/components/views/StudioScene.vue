@@ -896,6 +896,8 @@ let alive = true;
 let pollTimer = null;
 let saveTimer = null;
 let pendingFields = new Set();
+// Settles once every save sent so far has answered.
+let saved = Promise.resolve();
 // The drag in progress lets go of the window when the lightbox closes under it.
 let stopDrag = null;
 
@@ -958,13 +960,14 @@ function schedulePoll() {
   }
 }
 
-/** Write the fields changed; the answer is the scene, the draft stays. */
+/** Write the fields changed; the answer is the scene, the draft stays.
+ * Returns `saved`, so a shot asked for after it reads the scene as saved. */
 async function save(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   const sending = [...pendingFields];
   pendingFields = new Set();
-  if (!draft.value || !sending.length) return;
+  if (!draft.value || !sending.length) return saved;
   const body = {};
   for (const f of sending) {
     if (f === "name") {
@@ -978,9 +981,11 @@ async function save(fields) {
       body[f] = draft.value[f];
     }
   }
-  if (!Object.keys(body).length) return;
+  if (!Object.keys(body).length) return saved;
   try {
-    const answer = await patchScene(props.sceneId, body);
+    const sent = patchScene(props.sceneId, body);
+    saved = Promise.allSettled([saved, sent]);
+    const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
     // A cast change can put a prop down: take the props back.
@@ -992,6 +997,7 @@ async function save(fields) {
       key: "studio-scene-save",
     });
   }
+  return saved;
 }
 
 function saveSoon(fields) {
