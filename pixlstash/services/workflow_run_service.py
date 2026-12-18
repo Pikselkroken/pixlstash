@@ -49,7 +49,7 @@ from pixlstash.services.comfyui_service import (
     pixlstash_node_refusals,
 )
 from pixlstash.services import node_packs
-from pixlstash.services.face_passes import expression_input
+from pixlstash.services.face_passes import EXPRESSION_INPUT_KEY, expression_input
 from pixlstash.services.model_downloads import (
     digest_source,
     download_source,
@@ -179,6 +179,8 @@ SEED_NODE_CLASSES = frozenset(
 # the typed words: `{"node": "<id>", "input": "<input>"}`. Every other wired
 # text has its link replaced by the run's prompt.
 PROMPT_INPUT_KEY = "pixlstash_prompt_input"
+# The top-level keys saying where a document takes typed words.
+INPUT_HINTS = (PROMPT_INPUT_KEY, EXPRESSION_INPUT_KEY)
 
 # Text nodes that only hand their own string on, by class_type, to the input
 # holding that string. Same allow-list terms as the seed nodes: WAS's
@@ -748,6 +750,9 @@ class Source:
     # import dialog stored says which picture inputs a run may fill: `[]` is a
     # file that opted out of every one. `None` is a file without the key.
     bindings: Optional[list] = None
+    # A document's own :data:`INPUT_HINTS`, which the sanitised graph has lost
+    # too: where a shipped graph that builds its prompt takes typed words.
+    hints: dict = field(default_factory=dict)
     # The version of a manual workflow's document this graph is
     # (`hub/workflow_versions.py`), recorded on the pictures its run makes.
     # None for every other source.
@@ -827,6 +832,10 @@ def resolve_references(
     return graph, len(forgotten), had_null_seed
 
 
+def _input_hints(document: dict) -> dict:
+    return {key: document[key] for key in INPUT_HINTS if key in document}
+
+
 def resolve_source(
     card,
     *,
@@ -876,6 +885,7 @@ def resolve_source(
             sanitize_prompt_graph(edited),
             FROM_EDIT,
             bindings=bindings if isinstance(bindings, list) else None,
+            hints=_input_hints(edited_document),
         ), None
     ui_only = False
     if file_document:
@@ -886,6 +896,7 @@ def resolve_source(
                 sanitize_prompt_graph(graph),
                 FROM_FILE,
                 bindings=bindings if isinstance(bindings, list) else None,
+                hints=_input_hints(file_document),
             ), None
         ui_only = True
         logger.info(

@@ -3955,7 +3955,9 @@ off the crop, and `prompt_text_target` writes a typed prompt into `string_a`
 rather than cutting the joined text. `pixlstash_expression_input` names the
 input a typed expression goes in (`{node, input}`): `set_expression` writes the
 words there and drops the describer and whatever only it read, so its vision
-model is neither loaded nor judged missing. Its mask is the run's `selection`:
+model is neither loaded nor judged missing. `resolve_source` sanitises every
+`pixlstash_` key out of the graph, so it hands both of these on as
+`Source.hints`, and `_plan` puts them back while the words are placed. Its mask is the run's `selection`:
 the Edit tab's Detail faces tool sends a face's box from
 `POST /pictures/{id}/faces/detail-boxes` (a POST because it can queue GPU
 work and write), which answers each stored face's box widened without
@@ -11986,6 +11988,9 @@ uploads each face's masked picture, fills each graph, and `chain` joins them:
 - Only the last pass keeps its `SaveImage`. The others end in a `PreviewImage`,
   a temp file nothing collects, unless a later face fails: then the newest one
   is imported in the run's place.
+- A pass takes only the nodes its saved picture is made from, so no other
+  output is written once per face.
+- `count` times the faces is held to `MAX_RUNS_PER_REQUEST`.
 - A graph without exactly one `SaveImage`, or whose saved picture does not come
   from the one it is fed, is refused (`faces_not_chained`).
 - The pictures are filed on the workflow that ran, automatic ones included: the

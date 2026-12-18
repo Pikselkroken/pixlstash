@@ -8138,6 +8138,15 @@ def create_router(server) -> APIRouter:
         (``face_passes``). The one group speaks for all: every face's reasons
         and reports, each said once.
         """
+        if body.count * len(body.faces) > MAX_RUNS_PER_REQUEST:
+            # Each face is a whole pass, which is what the cap on runs bounds.
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{body.count} pictures of {len(body.faces)} faces is more than "
+                    f"one request starts; at most {MAX_RUNS_PER_REQUEST} faces in all."
+                ),
+            )
         faces: list[Plan] = []
         for face in body.faces:
             own = {(value.slot_label, value.input_name) for value in face.values}
@@ -8557,6 +8566,8 @@ def create_router(server) -> APIRouter:
                 if asked and asked.on and offered
                 else None
             )
+            # Only while the words are placed: everything after reads nodes.
+            graph.update(source.hints)
             placed = run_service.apply_prompts(
                 graph,
                 body.prompt,
@@ -8606,6 +8617,8 @@ def create_router(server) -> APIRouter:
                 graph, body.expression
             ):
                 group.flags.append({"code": "expression_not_applied"})
+            for hint in source.hints:
+                graph.pop(hint, None)
             group.flags += _prompt_assist_flags(asked, offered, stamp, placed, body)
             if alone and recipe is not None:
                 # First, so every step below reads the graph without them.
@@ -9975,7 +9988,13 @@ def create_router(server) -> APIRouter:
                 # One picture's recipe: the seed to keep is that picture's. The
                 # graph that runs is the workflow's, whose own seed is a saved
                 # document's (none) or its best picture's.
-                _keep_seeds_of(graph, seed_targets, group.picture_ids[0], object_info)
+                for kept in [graph, *(f.submittable[0][0] for f in plan.more_faces)]:
+                    _keep_seeds_of(
+                        kept,
+                        run_service.run_seed_targets(kept, object_info),
+                        group.picture_ids[0],
+                        object_info,
+                    )
             for selected in passes or [None]:
                 # Hoisted out of the loop below: it is a WRITE task, idempotent,
                 # and `count` runs of one pass all land in the one stack.

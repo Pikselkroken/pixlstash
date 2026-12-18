@@ -7541,6 +7541,29 @@ describe("Detail face", () => {
       ]);
     });
 
+    it("runs on Enter once something is set, but not from a field or a button", async () => {
+      const wrapper = await mountFaces();
+      const enter = async (target, more = {}) => {
+        wrapper.vm.onEnter({
+          target,
+          defaultPrevented: false,
+          preventDefault: vi.fn(),
+          ...more,
+        });
+        await flushPromises();
+        return runWorkflowCard.mock.calls.length;
+      };
+      const plain = document.createElement("div");
+      // Nothing set yet: the dialog's own Enter answers, not this one.
+      expect(await enter(plain)).toBe(0);
+      wrapper.vm.faceOwn[0].expression = "a frown";
+      await flushPromises();
+      expect(await enter(document.createElement("textarea"))).toBe(0);
+      expect(await enter(document.createElement("button"))).toBe(0);
+      expect(await enter(plain, { shiftKey: true })).toBe(0);
+      expect(await enter(plain)).toBe(1);
+    });
+
     it("moves between the tabs with the arrow keys", async () => {
       const wrapper = await mountFaces();
       const strip = wrapper.find(".rund-tabs");

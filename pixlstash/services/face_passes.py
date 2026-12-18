@@ -72,17 +72,15 @@ def chain(passes: list[tuple[dict, set[str]]]) -> tuple[dict, list[str]]:
     the picture with that face's mask. The answered nodes are where each pass's
     picture is: a ``PreviewImage`` for every one but the last, whose own
     ``SaveImage`` stays. A node the passes share word for word (the model
-    loaders) is one node in the result.
+    loaders) is one node in the result. Only what a pass's saved picture is made
+    from is taken: any other output (a preview, a second writer) would be
+    written once per face.
 
     Raises:
         NotChainable: a graph does not save exactly one picture, does not read
             the picture it is fed, or loops.
     """
-    joined = {
-        key: value
-        for key, value in passes[0][0].items()
-        if str(key).startswith("pixlstash_")
-    }
+    joined: dict = {}
     known: dict[str, str] = {}
     ends: list[str] = []
     picture: list | None = None
@@ -129,10 +127,6 @@ def chain(passes: list[tuple[dict, set[str]]]) -> tuple[dict, list[str]]:
             joined[placed[node_id]] = {**node, "inputs": inputs}
             return placed[node_id]
 
-        for node_id, node in graph.items():
-            if node_id != saver and not str(node_id).startswith("pixlstash_"):
-                if isinstance(node, dict):
-                    place(node_id)
         result = link(graph[saver]["inputs"]["images"])
         if not reads_picture:
             raise NotChainable(
