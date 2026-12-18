@@ -204,6 +204,23 @@ def require_regular_file(path: str) -> None:
         raise shutil.SpecialFileError(f"{path} is not a regular file")
 
 
+# The reparse tag of a Windows junction. ``stat`` names it only on Windows.
+JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def is_junction(path: str) -> bool:
+    """Whether *path* is a Windows junction, which ``os.path.islink`` does not see.
+
+    What ``os.path.isjunction`` does on 3.12, spelled out so 3.11 gets it too.
+    Only the junction tag counts, not every reparse point: a cloud placeholder
+    directory is one too.
+
+    Raises:
+        OSError: *path* cannot be read.
+    """
+    return getattr(os.lstat(path), "st_reparse_tag", 0) == JUNCTION_TAG
+
+
 # Windows has no O_NONBLOCK, and opening a named pipe there does not wait.
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 

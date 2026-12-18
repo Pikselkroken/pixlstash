@@ -62,6 +62,7 @@ from pixlstash.services.model_mover import (
     copy_and_digest,
     discard_partial_tree,
     file_digest,
+    refuse_junctions,
     require_as_planned,
     require_space,
     resolve_subfolder,
@@ -493,6 +494,7 @@ def _copy(
         copy_and_digest(source, destination, on_bytes=on_bytes)
         return destination
 
+    refuse_junctions(plan.source_path)
     # Made before the handlers below can discard it: a tree that appeared at
     # this name since the plan is somebody else's, and the mkdir refuses it.
     os.mkdir(partial)

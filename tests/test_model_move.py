@@ -29,6 +29,8 @@ import hashlib
 import logging
 import os
 import sqlite3
+import stat
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +51,7 @@ from pixlstash.services.model_mover import (
     ModelMover,
     MoveRefused,
 )
+from pixlstash.utils.path_utils import JUNCTION_TAG
 from tests.utils import named_pipe
 
 
@@ -872,6 +875,49 @@ def test_a_model_with_no_samples_directory_moves_as_before(two_folders):
 # ===========================================================================
 # Refused before the first byte
 # ===========================================================================
+
+
+def _pretend_junction(monkeypatch, directory):
+    """Make *directory* read as a Windows junction: on Python 3.11 the only
+    sign is the reparse tag ``lstat`` reports, so ``lstat`` reports it."""
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if os.fspath(path) == str(directory):
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR,
+                st_size=0,
+                st_mtime_ns=0,
+                st_reparse_tag=JUNCTION_TAG,
+            )
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+def test_a_junction_in_the_samples_keeps_them_behind_on_a_copy(
+    two_folders, cross_device, monkeypatch
+):
+    """``copytree`` copies a junction as a folder holding what it points at, so
+    the previews stay behind and the detail names the junction. The model
+    still moves."""
+    junction = _with_samples(two_folders, "a.jpg") / "elsewhere"
+    junction.mkdir()
+    (junction / "theirs.txt").write_bytes(b"not ours")
+    _pretend_junction(monkeypatch, junction)
+
+    mover = ModelMover(two_folders["hub"])
+    report = mover.execute(
+        mover.plan(
+            [(two_folders["source_id"], "alice.safetensors")],
+            two_folders["destination_id"],
+        )
+    )
+
+    assert [outcome.status for outcome in report.outcomes] == [STATUS_MOVED]
+    assert str(junction) in (report.outcomes[0].detail or "")
+    assert os.listdir(two_folders["destination_dir"]) == ["alice.safetensors"]
+    assert (junction / "theirs.txt").read_bytes() == b"not ours"
 
 
 def test_space_is_checked_before_anything_is_written(
@@ -2399,6 +2445,35 @@ def test_a_destination_folder_reached_through_a_link_still_moves_across_drives(
 
     assert outcome.status == STATUS_MOVED, outcome.detail
     _assert_moved_to(dir_tree, real, linked_id, "sdxl")
+
+
+def test_a_junction_in_a_directory_fails_its_cross_drive_move(
+    dir_tree, dir_cross_device, monkeypatch
+):
+    """A copy would turn the junction into a folder holding what it points at,
+    so the move fails naming it, before anything is copied."""
+    junction = dir_tree["source_dir"] / "sdxl" / "alice_samples" / "elsewhere"
+    junction.mkdir()
+    _pretend_junction(monkeypatch, junction)
+    before = locations(dir_tree["hub"])
+
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_FAILED
+    assert str(junction) in outcome.detail
+    assert not list(dir_tree["destination_dir"].iterdir())
+    assert locations(dir_tree["hub"]).keys() == before.keys()
+
+
+def test_a_junction_in_a_directory_still_moves_by_rename(dir_tree, monkeypatch):
+    """A rename keeps the junction a junction, so only a copy refuses it."""
+    junction = dir_tree["source_dir"] / "sdxl" / "alice_samples" / "elsewhere"
+    junction.mkdir()
+    _pretend_junction(monkeypatch, junction)
+
+    _plan, outcome = _move_sdxl(dir_tree)
+
+    assert outcome.status == STATUS_MOVED, outcome.detail
 
 
 def test_renaming_a_directory_is_a_move_into_its_own_parent(dir_tree):
