@@ -256,6 +256,27 @@ describe("the Random sort (#3822)", () => {
   });
 });
 
+describe("a ghost window seen from the Scrapheap view", () => {
+  // A redo of a move to the Scrapheap ghosts the pictures it moved, wherever
+  // the user is. In the Scrapheap view those pictures have just arrived, so
+  // closing the window must not take their tiles away. Reported bug: after
+  // Ctrl+Y there, the two pictures vanished from the Scrapheap a few seconds
+  // later although they were in it.
+  it("keeps the tiles when the window closes", async () => {
+    useSelectionStore().selectedCharacter = "SCRAPHEAP";
+    await prepareGrid();
+    const operationStore = useOperationStore();
+    expect(operationStore.markGhosted([1, 2])).toBe(true);
+    // A newer ghost set closes the older window, which hands [1, 2] over.
+    expect(operationStore.markGhosted([3])).toBe(true);
+    await flushPromises();
+
+    expect(operationStore.collapsingPictureIds).toEqual([]);
+    const shown = wrapper.vm.allGridImages.map((picture) => picture.id);
+    expect(shown.slice(0, 3)).toEqual([1, 2, 3]);
+  });
+});
+
 describe("rapid lightbox deletes", () => {
   it("previews distinct gestures immediately and commits them in order", async () => {
     await prepareGrid();

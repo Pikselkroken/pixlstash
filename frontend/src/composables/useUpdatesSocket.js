@@ -320,6 +320,7 @@ export function useUpdatesSocket({
     isLightboxOpen: () => gridContainer.value?.isLightboxOpen?.() ?? false,
     markLightboxDeferredRefresh: () =>
       gridContainer.value?.markLightboxDeferredRefresh?.(),
+    isScrapheapView: () => gridContainer.value?.isScrapheapView?.() ?? false,
   };
 
   function fullGridReload() {

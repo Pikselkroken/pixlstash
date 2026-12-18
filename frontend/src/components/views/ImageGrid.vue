@@ -9412,6 +9412,8 @@ defineExpose({
   isImagesLoading: () => imagesLoading.value,
   isSearchResultsActive: () => searchResultsActive.value,
   isLightboxOpen: () => lightboxOpen.value,
+  // The realtime sync reads `removed` and `restored` the other way round here.
+  isScrapheapView: () => isScrapheapView.value,
   // The title bar's Detach Lightbox and Attach (#3331).
   detachLightbox: () => detachedLightbox.detach(),
   attachLightboxToMain: () => detachedLightbox.attachToMain(),
@@ -9562,13 +9564,18 @@ watch(allGridImages, () => {
   if (anyGone) operationStore.dropGhosts();
 });
 
-// The store hands back the ids whose window has closed.
+// The store hands back the ids whose window has closed. In the Scrapheap view
+// those pictures have arrived rather than left (see `ghostedIdSet`), so the
+// window closes without taking their tiles away. A redo of a move ghosts its
+// pictures from wherever the user stands, this view included.
 watch(
   () => operationStore.collapsingPictureIds,
   (ids) => {
     if (!ids || !ids.length) return;
     const doomed = operationStore.takeCollapsingGhosts();
-    if (doomed.length) void collapseGhostedImages(doomed);
+    if (doomed.length && !isScrapheapView.value) {
+      void collapseGhostedImages(doomed);
+    }
   },
 );
 
