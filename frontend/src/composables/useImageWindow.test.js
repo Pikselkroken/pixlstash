@@ -146,7 +146,10 @@ describe("useImageWindow", () => {
 
     // After a step, again, as the browser may have dropped the pixels: but
     // only once the picture stepped to is up.
-    imageWindow.plan("next", both);
+    imageWindow.plan("now", [...both, ...want("c")]);
+    imageWindow.start();
+    imageWindow.plan("next", [...both, ...want("c")]);
+    await finish("c");
     expect(imageOf("a").decode).toHaveBeenCalledTimes(1);
     imageWindow.start();
     expect(imageOf("a").decode).toHaveBeenCalledTimes(2);
@@ -168,11 +171,12 @@ describe("useImageWindow", () => {
     imageWindow.start();
     imageOf("a").onerror();
     expect(started()).toEqual(["a", "b", "c"]);
+    imageOf("b").onload();
+    imageOf("c").onload();
     // The same picture is open: a load that just failed is left alone.
     imageWindow.plan("now", want("a", "b", "c"));
     imageWindow.start();
     expect(started()).toEqual(["a", "b", "c"]);
-    imageOf("b").onload();
     imageWindow.plan("next", want("a", "b", "c"));
     imageWindow.start();
     expect(started()).toEqual(["a", "b", "c", "a"]);

@@ -88,7 +88,9 @@ test.describe('image lightbox', () => {
     await lightbox.openFromGrid(cover)
     await showsWithoutAsking(members[1], () => page.keyboard.press('Shift+ArrowRight'))
 
+    // Reloaded, so nothing is left in the browser from the first open.
     await lightbox.close()
+    await page.reload()
     loaded.clear()
     await lightbox.openFromGrid(cover)
     /** The ids of the thumbs wholly in view, left to right. */

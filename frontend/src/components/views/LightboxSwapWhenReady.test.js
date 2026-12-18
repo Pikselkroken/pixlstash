@@ -446,6 +446,31 @@ describe("loading the neighbours ahead (#3879)", () => {
     expect(probes.filter((p) => idOf(p.url) === 36)).toHaveLength(1);
   });
 
+  it("keeps a pointed thumb the window would not hold, until a step", async () => {
+    // In view, but further behind than two thirds of the strip.
+    const wrapper = await openWithStrip(20, rows(1, 40), 10, 19);
+    expect(await drain()).not.toContain(11);
+    strip(wrapper).vm.$emit("point", { id: 11 });
+    await flush();
+    expect(await drain()).toEqual([11]);
+    strip(wrapper).vm.$emit("point", null);
+    await flush();
+    strip(wrapper).vm.$emit("point", { id: 11 });
+    await flush();
+    expect(await drain()).toEqual([]);
+  });
+
+  it("gathers round a thumb clicked in a scrolled strip at once", async () => {
+    const wrapper = await openWithStrip(5, rows(1, 60), 2, 6);
+    await drain();
+    await showStrip(wrapper, 30, 34);
+    await drain();
+    strip(wrapper).vm.$emit("select", 32);
+    await land(wrapper, 33);
+    // 31 to 35 were held while in view; now the strip round 33 as well.
+    expect(sorted(await drain())).toEqual([29, 30, 36, 37, 38]);
+  });
+
   it("does not load every thumb a scroll slides under the pointer", async () => {
     const wrapper = await openWithStrip(20, rows(1, 80), 17, 21);
     await drain();
