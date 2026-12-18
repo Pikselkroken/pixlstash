@@ -21,7 +21,7 @@ function stacksUrl(path = "") {
  * Read one stack.
  * @param {number|string} id
  * @returns {Promise<Object>} the response body, whose `picture_ids` are the
- *   stack's members.
+ *   stack's live members in order (not its Scrapheap ones).
  */
 export async function getStack(id) {
   return unwrap(apiClient.get(stacksUrl(`/${id}`)));

@@ -181,6 +181,14 @@
   color: color-mix(in srgb, var(--active-text) 65%, transparent);
 }
 
+/* High Contrast drops the wash; the rail carries the selection alone. The
+   resting rail is Canvas (SideBar.global.css). */
+@media (forced-colors: active) {
+  .sidebar-list-item.active {
+    border-left-color: Highlight;
+  }
+}
+
 .sidebar-list-item:hover {
   background: var(--hover-wash);
   color: rgb(var(--v-theme-sidebar-text));

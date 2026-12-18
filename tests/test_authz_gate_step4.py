@@ -27,7 +27,6 @@ Two layers:
   the ``SCOPED_LIST`` scope-aware pass-through (stream vs list, /stacks/{id}/pictures).
 """
 
-import contextlib
 import gc
 import json
 import os
@@ -35,12 +34,16 @@ import tempfile
 import types
 
 import pytest
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from sqlmodel import select
 from starlette.testclient import TestClient
 
 from pixlstash.authz.gate import AUTHZ_GATE_ENFORCING, AuthzGate
-from pixlstash.authz.policy import AccessPolicy, RoutePolicy
+from pixlstash.authz.policy import (
+    AccessPolicy,
+    RoutePolicy,
+    validate_policy_declarations,
+)
 from pixlstash.db_models import Character, Face, Picture
 from pixlstash.server import Server
 from pixlstash.tasks.task_type import TaskType
@@ -49,7 +52,7 @@ from tests.authz_guard import (  # noqa: F401
     no_spa_fallback,
     resolves_to_real_route,
 )
-from tests.utils import ensure_share_target, upload_pictures_and_wait
+from tests.utils import authz_enforcing, ensure_share_target, upload_pictures_and_wait
 
 API = "/api/v1"
 
@@ -424,6 +427,72 @@ def test_non_integer_scoped_id_fails_closed():
     assert client.get("/api/v1/step4-decoy/proj/UNASSIGNED/summary").status_code == 200
 
 
+# --- character_query_params: a named character id must be in scope -----------
+
+
+def test_character_query_params_checks_every_named_character():
+    """A resource-scoped token may name only a character it can see; a
+    non-numeric value is refused like an out-of-scope one, and every repeated
+    value is checked. A ``character`` token sees its own character, with no
+    database read."""
+    registry = {
+        ("GET", "/api/v1/step4-decoy/score"): RoutePolicy(
+            AccessPolicy.ANY_TOKEN,
+            character_query_params=("reference_character_id",),
+        ),
+    }
+    gate = AuthzGate(registry=registry, enforcing=True, auth=None, server=None)
+    client = TestClient(_decoy_app(gate, [("GET", "/score")]))
+    url = "/api/v1/step4-decoy/score"
+    char_7 = {"X-Test-Scope-Type": "character", "X-Test-Scope-Id": "7"}
+
+    r = client.get(url, params={"reference_character_id": "7"}, headers=char_7)
+    assert r.status_code == 200, r.text
+    for named in ("8", "abc", ["7", "8"]):
+        r = client.get(url, params={"reference_character_id": named}, headers=char_7)
+        assert r.status_code == 403, f"{named!r}: {r.status_code} {r.text}"
+    # Owner (no scope header) is not checked.
+    r = client.get(url, params={"reference_character_id": "8"})
+    assert r.status_code == 200, r.text
+
+
+def test_character_query_params_declaration_is_checked_at_boot():
+    """The gate checks only the names declared, so a bare string (read one
+    letter at a time) or a name the route does not read leaves the person
+    unchecked; either fails boot."""
+    bare = validate_policy_declarations(
+        {
+            ("GET", "/x"): RoutePolicy(
+                AccessPolicy.ANY_TOKEN, character_query_params="reference_character_id"
+            )
+        }
+    )
+    assert any("not a string" in problem for problem in bare), bare
+
+    def boot(names):
+        registry = {
+            ("GET", "/api/v1/step4-decoy/score"): RoutePolicy(
+                AccessPolicy.ANY_TOKEN, character_query_params=names
+            ),
+        }
+        gate = AuthzGate(registry=registry, enforcing=False, auth=None, server=None)
+        router = APIRouter()
+
+        @router.get("/score")
+        async def _score(reference_character_id: int = Query(...)):
+            return {"ok": True}
+
+        app = FastAPI()
+        app.include_router(
+            router, prefix="/api/v1/step4-decoy", dependencies=[Depends(gate)]
+        )
+        gate.enforce_startup(app)
+
+    boot(("reference_character_id",))
+    with pytest.raises(RuntimeError, match="'reference_charcter_id' is not a query"):
+        boot(("reference_charcter_id",))
+
+
 def test_anti_vacuity_guard_recognises_the_spa_catch_all():
     """Pin the guard that keeps this file honest (``tests/authz_guard.py``).
 
@@ -471,16 +540,6 @@ def _good_picture_files():
             with open(path, "rb") as fh:
                 results.append((name, fh.read(), ct))
     return results
-
-
-@contextlib.contextmanager
-def _enforcing(server):
-    prev = server.authz._enforcing
-    server.authz._enforcing = True
-    try:
-        yield
-    finally:
-        server.authz._enforcing = prev
 
 
 def _bearer(token: str) -> dict:
@@ -617,7 +676,7 @@ def test_integration_picture_scoped_via_set_token(env):
     """GET /pictures/{id}/metadata is PICTURE_SCOPED. A set-scoped token reaches its
     member picture (A) but is 403'd on a non-member (B) - real membership query."""
     anon, tok = env["anon"], env["tokens"]["set"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(f"{API}/pictures/{env['pic_a']}/metadata", headers=_bearer(tok))
         assert r.status_code == 200, f"in-scope A should pass: {r.status_code} {r.text}"
         r = anon.get(f"{API}/pictures/{env['pic_b']}/metadata", headers=_bearer(tok))
@@ -639,7 +698,7 @@ def test_integration_picture_layout_read_is_picture_scoped(env):
     "this library has no layout" for a picture the token legitimately reaches
     is the whole in-scope behaviour."""
     anon, tok = env["anon"], env["tokens"]["set"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(f"{API}/pictures/{env['pic_a']}/layout", headers=_bearer(tok))
         assert r.status_code == 200, f"in-scope A should pass: {r.status_code} {r.text}"
         assert r.json()["suggested_folder"] is None, r.text
@@ -660,7 +719,7 @@ def test_integration_move_to_match_refuses_a_mixed_batch_whole(env):
     the positive control: it reaches the handler and reports zero moved, because
     this library has no layout and therefore nothing to match."""
     anon, tok = env["anon"], env["tokens"]["set"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.post(
             f"{API}/pictures/layout/move-to-match",
             json={"picture_ids": [env["pic_a"], env["pic_b"]]},
@@ -680,7 +739,7 @@ def test_integration_picture_scoped_via_project_token(env):
     """Sibling vector: a project-scoped token reaches its member picture (A) and is
     403'd on a non-member (B)."""
     anon, tok = env["anon"], env["tokens"]["proj"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(f"{API}/pictures/{env['pic_a']}/metadata", headers=_bearer(tok))
         assert r.status_code == 200, r.text
         r = anon.get(f"{API}/pictures/{env['pic_b']}/metadata", headers=_bearer(tok))
@@ -691,7 +750,7 @@ def test_integration_set_scoped_route_both_directions(env):
     """GET /picture_sets/{id} is SET_SCOPED. The token for set S reaches S; a token
     for a different set is 403'd on S."""
     anon = env["anon"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(
             f"{API}/picture_sets/{env['set_id']}", headers=_bearer(env["tokens"]["set"])
         )
@@ -707,7 +766,7 @@ def test_integration_character_scoped_route_both_directions(env):
     """GET /characters/{id} is CHARACTER_SCOPED. The token for character C reaches
     C; a token for a different character is 403'd on C."""
     anon = env["anon"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(
             f"{API}/characters/{env['char_id']}",
             headers=_bearer(env["tokens"]["char"]),
@@ -725,7 +784,7 @@ def test_integration_project_summary_unassigned_regression(env):
     own project's summary, but the aggregate ``UNASSIGNED`` id is denied - the
     historical aggregate-leak class, now failed closed at the gate."""
     anon, tok = env["anon"], env["tokens"]["proj"]
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(f"{API}/projects/{env['proj_id']}/summary", headers=_bearer(tok))
         assert r.status_code == 200, f"own project summary should pass: {r.text}"
         r = anon.get(f"{API}/projects/UNASSIGNED/summary", headers=_bearer(tok))
@@ -758,7 +817,7 @@ def test_integration_scoped_list_pass_through_not_overblocked(env, stacked_env):
     )
     for path in paths:
         assert_real_route(env["server"].api, "GET", path.split("?")[0])
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         for path in paths:
             r = anon.get(path, headers=_bearer(tok))
             assert r.status_code == 200, (
@@ -785,7 +844,7 @@ def test_integration_similarity_source_is_scope_checked(env):
     likeness_path = f"{API}/pictures/likeness-search"
     for path in (face_path, likeness_path):
         assert_real_route(env["server"].api, "POST", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         scoped = _bearer(tok)
 
         r_b = anon.post(
@@ -884,7 +943,7 @@ def test_integration_cross_object_fields_are_null_for_scoped_tokens(env):
     assert_real_route(
         server.api, "GET", f"{API}/characters/{char_id}/thumbnail_picture_id"
     )
-    with _enforcing(server):
+    with authz_enforcing(server):
         # Owner reads the real ids.
         assert owner.get(f"{API}/pictures/{pic_a}/source_picture_id").json() == {
             "source_picture_id": pic_b
@@ -985,7 +1044,7 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
         row = next(r for r in response.json() if r["id"] == set_id)
         return row["reference_character"]
 
-    with _enforcing(server):
+    with authz_enforcing(server):
         metadata = f"{API}/pictures/{pic_a}/metadata"
         assert picked(owner.get(metadata), pic_keys) == {
             "source_picture_id": pic_b,
@@ -1084,7 +1143,7 @@ def test_integration_cross_object_ids_follow_the_named_objects_scope(env, monkey
 
     seeded = server.vault.db.run_task(fetch_seeded)
     assert len(seeded) == 2
-    with _enforcing(server):
+    with authz_enforcing(server):
         faces = f"{API}/pictures/{pic_a}/faces"
         assert face_names(owner.get(faces)) == [(char_id, "-"), (char_d, "-")]
         assert face_names(anon.get(faces, headers=proj_tok)) == [
@@ -1156,7 +1215,7 @@ def test_integration_stack_pictures_does_not_leak_out_of_scope_members(
     anon, tok = env["anon"], stacked_env["pic_token"]
     path = f"{API}/stacks/{stacked_env['stack_id']}/pictures"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         # One member in scope: the stack is not disclosed.
         r = anon.get(path, headers=_bearer(tok))
         assert r.status_code == 404, (
@@ -1196,7 +1255,7 @@ def test_integration_picture_stack_does_not_leak_out_of_scope_membership(
     in_scope = f"{API}/pictures/{env['pic_a']}/stack"
     out_of_scope = f"{API}/pictures/{env['pic_b']}/stack"
     assert_real_route(env["server"].api, "GET", in_scope)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         # One member in scope: the picture reads as unstacked.
         r = anon.get(in_scope, headers=_bearer(tok))
         assert r.status_code == 200, f"in-scope picture's stack must resolve: {r.text}"
@@ -1231,7 +1290,7 @@ def test_integration_stack_detail_does_not_leak_out_of_scope_members(env, stacke
     anon = env["anon"]
     path = f"{API}/stacks/{stacked_env['stack_id']}"
     assert_real_route(env["server"].api, "GET", path)
-    with _enforcing(env["server"]):
+    with authz_enforcing(env["server"]):
         r = anon.get(path, headers=_bearer(stacked_env["pic_token"]))
         assert r.status_code == 404, (
             f"a token granting one stack member must not see the stack; "

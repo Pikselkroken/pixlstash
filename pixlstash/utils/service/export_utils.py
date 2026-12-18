@@ -12,13 +12,14 @@ import unicodedata
 import zipfile
 from io import BytesIO
 
-from PIL import Image, PngImagePlugin
+from PIL import Image, ImageSequence, PngImagePlugin
 
 from pixlstash.db_models.face import Face
 from pixlstash.db_models.picture import Picture, PictureSet
 from pixlstash.db_models.picture_set import PictureSetMember
 from pixlstash.db_models.tag import description_caption_content
 from pixlstash.services.share_service import get_user_watermark_bytes
+from pixlstash.services.workflow_composition import shown_size
 from pixlstash.utils.host_open import open_in_file_manager
 from pixlstash.utils.image_processing.generation_data import strip_generation_data
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -72,6 +73,13 @@ _WINDOWS_DEVICE_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The longest name one folder entry may have: 255 UTF-16 units on NTFS, 255
+# bytes on ext4. A name of at most 255 UTF-8 bytes fits both.
+_MAX_NAME_BYTES = 255
+# A suffixed name keeps room for this many digits: more pictures than one
+# export can hold.
+_MAX_SUFFIX_DIGITS = 10
+
 # What ai-toolkit's data loader lists (``image_extensions`` in
 # ``toolkit/data_loader.py``). Anything else in a dataset folder is skipped
 # without a word, so a training dataset converts the rest to PNG (#2290).
@@ -81,6 +89,32 @@ TRAINER_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 # trains the transparent area as whatever colour sits under it (often black).
 # A training dataset flattens alpha onto this neutral grey instead.
 TRAINER_ALPHA_BACKGROUND = (128, 128, 128)
+
+# The formats Pillow writes every frame of. A reduced-size export re-encodes
+# an animated picture in one of these frame by frame; any other multi-frame
+# file (a phone's MPO JPEG, a multi-page TIFF) is written as its first frame.
+_ANIMATED_SAVE_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
+
+# The palette index an animated GIF export keeps for a transparent pixel.
+_GIF_CLEAR_INDEX = 255
+
+# The export's own query parameters, which the listing must not read as
+# filters. The export routes' pre-check excludes the same ones.
+EXPORT_OPTION_PARAMS = frozenset(
+    {
+        "query",
+        "threshold",
+        "caption_mode",
+        "include_character_name",
+        "export_type",
+        "resolution",
+        "use_original_file_names",
+        "destination",
+        "tag_format",
+        "bbox_mode",
+        "include_stack_members",
+    }
+)
 
 
 def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -> str:
@@ -116,14 +150,20 @@ def safe_archive_stem(name: str, fallback: str, *, is_extension: bool = False) -
     return candidate
 
 
-def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
+def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "") -> str:
     """Return a member-name stem no earlier member of this export has taken.
 
     Args:
         stem: The candidate stem, already through :func:`safe_archive_stem`.
-        claimed: Case-folded stem -> highest suffix tried for it. Updated in
-            place, so one dict per export run is the whole bookkeeping.
+        claimed: Case-folded stem -> highest suffix tried for it, and one such
+            count per cut head that long stems share. Updated in place, so one
+            dict per export run is the whole bookkeeping.
         sep: What goes between the stem and the suffix (``photo_2``).
+        ext: The longest extension the caller will add to the stem. A
+            suffixed stem is cut short so that stem and extension stay within
+            :data:`_MAX_NAME_BYTES`: a picture whose original name is already
+            near that limit would otherwise get a ``_2`` name the folder
+            cannot hold, and the export stops there.
 
     Returns:
         A stem that is free, ``stem`` itself the first time it is asked for.
@@ -152,12 +192,21 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_") -> str:
         return unicodedata.normalize("NFC", value).casefold()
 
     key = _key(stem)
-    suffix = claimed.get(key, 1)
+    # Leave room for the longest suffix an export can reach, so the cut does
+    # not move as the suffix grows. Cut on a byte count without splitting a
+    # multi-byte character.
+    room = _MAX_NAME_BYTES - len(f"{sep}{'9' * _MAX_SUFFIX_DIGITS}{ext}".encode())
+    head = stem.encode()[:room].decode("utf-8", "ignore")
+    # Stems that differ only past the cut get the same suffixed names, so they
+    # share one counter. It is kept under a key no stem can spell, because
+    # safe_archive_stem removes control characters.
+    counter = key if head == stem else f"\0{_key(head)}"
+    suffix = claimed.get(counter, 1)
     candidate = stem
     while _key(candidate) in claimed:
         suffix += 1
-        candidate = f"{stem}{sep}{suffix}"
-    claimed[key] = suffix
+        candidate = f"{head}{sep}{suffix}"
+    claimed[counter] = suffix
     claimed[_key(candidate)] = suffix
     return candidate
 
@@ -344,21 +393,111 @@ class ExportUtils:
     def _write_image_to_zip(
         img, arcname, zip_file, ext=None, scale=1.0, save_kwargs=None
     ):
-        """Resize and write an image to a zip file, preserving metadata if possible."""
+        """Resize and write an image to a zip file, preserving metadata if possible.
+
+        An animated GIF, WebP or PNG keeps every frame, with its frame
+        durations and loop count.
+        """
         from io import BytesIO
 
-        if scale < 1.0:
-            new_width = max(1, int(img.width * scale))
-            new_height = max(1, int(img.height * scale))
-            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         buffer = BytesIO()
         fmt = ext.lstrip(".").upper() if ext else (img.format or "PNG")
         if fmt == "JPG":
             fmt = "JPEG"
-        if save_kwargs is None:
-            save_kwargs = {}
+        save_kwargs = dict(save_kwargs or {})
+        if getattr(img, "is_animated", False) and fmt in _ANIMATED_SAVE_FORMATS:
+            img.seek(0)
+            loop = img.info.get("loop")
+            # An APNG can open on a still shown only where animation is not
+            # played: its first frame, which has no place in the timing.
+            poster = fmt == "PNG" and bool(img.info.get("default_image"))
+            frames, durations = ExportUtils._resized_frames(img, scale)
+            save_kwargs.update(
+                save_all=True,
+                append_images=frames[1:],
+                duration=durations[1:] if poster else durations,
+            )
+            if fmt == "PNG":
+                # Each frame is already the whole picture, so it replaces the
+                # one before: blending it over that again, as the source's
+                # own blend and disposal would, changes a translucent frame.
+                save_kwargs.update(
+                    default_image=poster,
+                    blend=PngImagePlugin.Blend.OP_SOURCE,
+                    disposal=PngImagePlugin.Disposal.OP_NONE,
+                )
+            if loop is not None:
+                save_kwargs["loop"] = loop
+            if fmt == "GIF" and frames[0].mode == "RGBA":
+                # Each frame is the whole picture, so clear the last one
+                # before drawing it: a pixel that turns transparent must not
+                # keep showing the frame before. Clearing needs a transparent
+                # index from the first frame on, even an opaque first frame,
+                # and palette optimisation would drop it there as unused.
+                frames = [ExportUtils._gif_frame(frame) for frame in frames]
+                save_kwargs.update(
+                    append_images=frames[1:],
+                    disposal=2,
+                    transparency=_GIF_CLEAR_INDEX,
+                    optimize=False,
+                )
+            img = frames[0]
+        elif scale < 1.0:
+            new_width = max(1, int(img.width * scale))
+            new_height = max(1, int(img.height * scale))
+            img = img.resize((new_width, new_height), resample=Image.LANCZOS)
         img.save(buffer, format=fmt, **save_kwargs)
         zip_file.writestr(arcname, buffer.getvalue())
+
+    @staticmethod
+    def _gif_frame(frame):
+        """An RGBA frame as a GIF palette frame with a transparent index.
+
+        GIF transparency is one bit: a pixel under half opacity becomes
+        `_GIF_CLEAR_INDEX`, and the other 255 indices hold the frame's colours.
+        """
+        paletted = frame.convert("RGB").quantize(colors=_GIF_CLEAR_INDEX)
+        palette = paletted.getpalette() or []
+        paletted.putpalette(palette + [0] * (768 - len(palette)))
+        clear = frame.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
+        paletted.paste(_GIF_CLEAR_INDEX, mask=clear)
+        paletted.info["transparency"] = _GIF_CLEAR_INDEX
+        return paletted
+
+    @staticmethod
+    def _resized_frames(img, scale):
+        """Every frame of animated *img*, scaled by *scale*, and its duration.
+
+        Pillow hands each frame over whole (earlier frames already drawn in),
+        so each is resized as a picture of its own. All frames share one mode,
+        RGBA when any of them has a transparent pixel and RGB otherwise, as
+        the PNG and WebP writers give every frame the first one's.
+
+        Args:
+            img: An open animated image.
+            scale: The export's resolution factor (1.0 keeps the size).
+
+        Returns:
+            ``(frames, durations)``: the frames in order, and each one's
+            display time in milliseconds (0 where the file gives none).
+        """
+        frames = []
+        durations = []
+        has_alpha = False
+        for frame in ImageSequence.Iterator(img):
+            rgba = frame.convert("RGBA")
+            # After the decode: the WebP reader sets a frame's duration then.
+            durations.append(frame.info.get("duration", 0))
+            if scale < 1.0:
+                rgba = rgba.resize(
+                    (max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))),
+                    resample=Image.LANCZOS,
+                )
+            has_alpha = has_alpha or rgba.getchannel("A").getextrema()[0] < 255
+            frames.append(rgba)
+        if not has_alpha:
+            frames = [frame.convert("RGB") for frame in frames]
+        return frames, durations
 
     @staticmethod
     def _needs_trainer_conversion(full_path, ext) -> bool:
@@ -456,10 +595,15 @@ class ExportUtils:
         Boxes are pixel ``xyxy``; when the export is downscaled the box
         coordinates and reported dimensions are scaled to match the exported
         image. Florence detections carry no confidence, so ``score`` defaults
-        to ``0.0``.
+        to ``0.0``. The dimensions are the picture's as shown, as the boxes
+        are.
         """
-        width = getattr(pic, "width", None)
-        height = getattr(pic, "height", None)
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (None, None)
         objects = []
         for det in detections:
             bbox = det.bbox
@@ -505,8 +649,14 @@ class ExportUtils:
 
         See docs/integration_architecture.md §11.1 for the contract.
         """
-        width = getattr(pic, "width", None) or 0
-        height = getattr(pic, "height", None) or 0
+        # The boxes are on the picture as shown, so they are normalised by
+        # its shown size.
+        width, height = shown_size(
+            getattr(pic, "width", None),
+            getattr(pic, "height", None),
+            getattr(pic, "orientation", None),
+            getattr(pic, "format", None),
+        ) or (0, 0)
 
         def _norm(value, size):
             return max(0, min(1000, int(round(value / size * 1000))))
@@ -878,19 +1028,7 @@ class ExportUtils:
                 only_deleted=only_deleted,
                 metadata_fields=select_fields,
                 return_ids_only=True,
-                exclude_query_params={
-                    "query",
-                    "threshold",
-                    "caption_mode",
-                    "include_character_name",
-                    "export_type",
-                    "resolution",
-                    "use_original_file_names",
-                    "destination",
-                    "tag_format",
-                    "bbox_mode",
-                    "include_stack_members",
-                },
+                exclude_query_params=EXPORT_OPTION_PARAMS,
             )
             if ordered_ids:
                 pics = server.vault.db.run_task(
@@ -1059,7 +1197,12 @@ class ExportUtils:
                             is_extension=True,
                         )
                         file_ext = f".{file_ext.lstrip('.')}"
-                        name_stem = _unique_export_stem(orig_stem, used_names)
+                        # The .json sidecar shares the stem, so make room for it.
+                        name_stem = _unique_export_stem(
+                            orig_stem,
+                            used_names,
+                            ext=max(file_ext, ".json", key=len),
+                        )
                         arcname = f"{name_stem}{file_ext}"
                     else:
                         # Claimed from the same set as the original names: one
@@ -1188,6 +1331,8 @@ class ExportUtils:
                         continue
                     try:
                         with Image.open(full_path) as img:
+                            # Face boxes are on the picture as shown.
+                            img = exif_transposed(img)
                             base_name = f"image_{idx:05d}"
                             export_faces = export_type_d == Picture.ExportType.FACE
 
@@ -1572,6 +1717,9 @@ class ExportUtils:
         try:
             params = ExportUtils._parse_export_params(request, background_data)
             token_scope = getattr(request.state, "token_scope", None)
+            # A share link that removes metadata (#3143) cannot ask to keep it.
+            if token_scope is not None and token_scope.strip_metadata:
+                params["keep_generation_data"] = False
             if token_scope is not None and token_scope.watermark:
                 watermark_bytes = get_user_watermark_bytes(
                     server.hub_engine, request.state.auth_user_id

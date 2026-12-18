@@ -10,6 +10,7 @@ import os
 import unicodedata
 
 import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from pixlstash.db_models import (
@@ -34,6 +35,7 @@ from pixlstash.services import move_reconciliation_service as reconciliation
 from pixlstash.db_models.operation import Operation
 from pixlstash.services.operation_log_service import (
     FACET_LOCATION,
+    FACET_SCORE,
     apply_state_in_session,
     capture_state_in_session,
     record_operation_in_session,
@@ -60,6 +62,7 @@ from pixlstash.utils.library_layout import (
     relocate,
     render,
 )
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 
 # The library the cases below are judged against: two projects, two people, one
 # set. Names, not rows - the model never sees the database.
@@ -2713,7 +2716,7 @@ def test_a_destination_on_another_volume_is_refused_rather_than_attempted(
 ):
     """A mount point inside the library is not a slow move, it is no move:
     ``publish_no_clobber`` claims the name with ``os.link`` and then
-    ``os.replace``, and both raise EXDEV. So it has to leave the plan, or the
+    ``os.replace`` (on Windows, ``os.rename``), and each raises EXDEV. So it has to leave the plan, or the
     file silently stays put while the pass reports a clean finish.
 
     Forced through ``same_device``, which exists as its own function for exactly
@@ -3023,7 +3026,7 @@ def test_a_move_that_keeps_the_file_name_keeps_the_sidecar_name(library):
 
 
 class _StubVault:
-    """Just enough vault for ``run_migration_pass``: a root and a writer.
+    """Just enough vault for ``run_migration_pass``: a root, a writer and holds.
 
     ``run_task`` runs the closure on this session rather than queueing it,
     which is the only reason this file can exercise the pass at all without a
@@ -3035,6 +3038,7 @@ class _StubVault:
     def __init__(self, session, image_root):
         self.image_root = image_root
         self.db = self
+        self.unprocessable_images = UnprocessableImageRegistry()
         self._session = session
 
     def run_task(self, fn, *args, priority=None):
@@ -3109,6 +3113,80 @@ def test_every_pass_of_one_migration_is_one_undo(library):
         picture = session.get(Picture, picture_id)
         assert picture.file_path == f"{planted.index(picture_id) + 1:04d}.png"
         assert os.path.isfile(os.path.join(root, picture.file_path))
+
+
+def _log_change(session, picture_id, score, **operation_context):
+    """Record one undoable change to *picture_id*'s score in the History."""
+    record_operation_in_session(
+        session,
+        op_type="test.change",
+        before={str(picture_id): {FACET_SCORE: score - 1}},
+        after={str(picture_id): {FACET_SCORE: score}},
+        **operation_context,
+    )
+
+
+def test_a_pass_refused_for_its_batch_renames_nothing(library, monkeypatch):
+    """A later pass of a migration another change has landed on is refused
+    before its renames, not after them with every file put back."""
+    session, root = library["session"], library["root"]
+    _settled(library)
+    vault = _StubVault(session, root)
+    first = _plant(library, "0001.png")
+    batch_id = migration.new_batch_id()
+    migration.run_migration_pass(
+        vault, after_id=0, limit=2, batch_id=batch_id, source="ui"
+    )
+    _log_change(session, library["picture_id"], 1)
+    _plant(library, "0002.png")
+    real_move = migration.move_planned_files
+    renamed = []
+
+    def _move(plan, **kwargs):
+        renamed.extend(plan)
+        return real_move(plan, **kwargs)
+
+    monkeypatch.setattr(migration, "move_planned_files", _move)
+
+    with pytest.raises(HTTPException) as refused:
+        migration.run_migration_pass(
+            vault, after_id=first, limit=2, batch_id=batch_id, source="ui"
+        )
+    assert refused.value.status_code == 409
+    assert renamed == []
+    assert os.path.isfile(os.path.join(root, "0002.png"))
+
+
+def test_move_to_match_refused_for_its_batch_renames_nothing(library, monkeypatch):
+    session, root = library["session"], library["root"]
+    session.add(
+        PictureProjectMember(
+            picture_id=library["picture_id"], project_id=library["other_project_id"]
+        )
+    )
+    session.get(Picture, library["picture_id"]).project_id = library["other_project_id"]
+    session.commit()
+    batch_id = "cli-match-buried1"
+    _log_change(session, library["picture_id"], 1, batch_id=batch_id)
+    _log_change(session, library["picture_id"], 2)
+    real_apply = engine.apply_moves
+    renamed = []
+
+    def _apply(session, plan, **kwargs):
+        renamed.extend(plan)
+        return real_apply(session, plan, **kwargs)
+
+    monkeypatch.setattr(engine, "apply_moves", _apply)
+
+    with pytest.raises(HTTPException) as refused:
+        engine.move_to_match(
+            _StubVault(session, root), [library["picture_id"]], batch_id=batch_id
+        )
+    assert refused.value.status_code == 409
+    assert renamed == []
+    assert os.path.isfile(
+        os.path.join(root, "2024 Shoots", "Mira", "2026-08", "0412.png")
+    )
 
 
 def test_a_planned_file_that_could_not_be_moved_is_reported_not_dropped(
@@ -3450,3 +3528,29 @@ def test_the_folders_tree_nests_by_the_librarys_own_layout(library):
     # A Global inside a project is no person within it, not "in no project".
     inner = by_path["2024 Shoots/Global"]
     assert (inner["kind"], inner["project_id"]) == ("folder", library["project_id"])
+
+
+def test_a_folders_pictures_are_the_ones_its_count_counts(library):
+    """Create set and Create person from a Folders row (#3831) take every
+    picture filed in that folder and below it, as its count does, and nothing
+    from a sibling whose name merely starts the same."""
+    session = library["session"]
+    inside = _file(session, "Alex/a.png").id
+    below = _file(session, "Alex/Extra/b.png").id
+    _file(session, "Alexa/c.png")
+    _file(session, "Alex/gone.png", deleted=True)
+
+    counts = {
+        folder["path"]: folder["count"]
+        for folder in engine.library_folder_tree(session, library["root"])
+    }
+    assert engine.library_folder_picture_ids(session, library["root"], "Alex") == [
+        inside,
+        below,
+    ]
+    assert counts["Alex"] == 2
+    assert engine.library_folder_picture_ids(
+        session, library["root"], "Alex/Extra"
+    ) == [below]
+    assert engine.library_folder_picture_ids(session, library["root"], "Ale") == []
+    assert engine.library_folder_picture_ids(session, library["root"], "") == []

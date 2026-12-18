@@ -19,7 +19,6 @@ import hashlib
 import io
 import json
 import os
-import struct
 import shutil
 import sqlite3
 import sys
@@ -28,6 +27,7 @@ import threading
 import time
 import types
 import zipfile
+from pathlib import Path
 
 import psutil
 import pytest
@@ -45,6 +45,7 @@ from pixlstash.services import comfyui_service
 from pixlstash.services.training_service import TrainingService
 from pixlstash.training_plugins.ai_toolkit.adapter import AiToolkitPlugin
 from pixlstash.utils.service.export_utils import ExportUtils
+from tests.utils import ReadRecorder, write_safetensors
 
 
 # ---------------------------------------------------------------------------
@@ -1054,32 +1055,6 @@ def test_live_view_rows_from_disk_keep_the_documented_shape():
         _teardown(temp_dir, server)
 
 
-class _ReadRecorder:
-    """A ComfyUI probe that notes the threads reading it, the arbiter's own
-    poll aside."""
-
-    def __init__(self):
-        self.readers = []
-
-    def _read(self, answer):
-        name = threading.current_thread().name
-        if name != "vram-arbiter":
-            self.readers.append(name)
-        return answer
-
-    def device(self):
-        return self._read(None)
-
-    def usage_mb(self):
-        return self._read(None)
-
-    def busy(self):
-        return self._read(False)
-
-    def idle(self):
-        return self._read(True)
-
-
 def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
     temp_dir, owner, server, read_token = _setup()
     try:
@@ -1096,7 +1071,7 @@ def test_a_run_that_ended_without_a_finish_time_has_no_growing_last_phase():
         )
         # The lease is all the view and the list need. A ComfyUI read is up to
         # a 5 s timeout each when ComfyUI hangs, and held them for it.
-        comfy = _ReadRecorder()
+        comfy = ReadRecorder()
         registered = arbiter().probe(Tenant.COMFYUI)
         arbiter().register_probe(Tenant.COMFYUI, comfy)
         try:
@@ -1658,6 +1633,7 @@ def test_list_presets_offers_only_what_the_saved_checkout_can_run(tmp_path):
         assert others == {
             "chroma1-base": False,
             "flux2-klein-9b-base": False,
+            "ideogram-4-6": False,
             "krea2-raw": False,
             "minimax-h3-image": False,
             "minimax-h3-image-model": False,
@@ -2024,6 +2000,7 @@ def test_resolve_previews_the_run_and_every_recipes_fit():
                 for pid, label in (
                     ("chroma1-base", "Chroma1 Base"),
                     ("flux2-klein-9b-base", "FLUX.2 Klein 9B Base"),
+                    ("ideogram-4-6", "Ideogram 4.6"),
                     ("krea2-raw", "Krea 2 Raw"),
                     ("minimax-h3-image", "MiniMax H3 · from stills"),
                     ("minimax-h3-image-model", "MiniMax H3 Image"),
@@ -3476,11 +3453,7 @@ def test_delete_job_removes_its_dataset_and_work_dir_never_the_shelf_run():
 
 def _whole_checkpoint(path, step):
     """A tensorless safetensors that records its step, as ai-toolkit's do."""
-    header = json.dumps(
-        {"__metadata__": {"training_info": json.dumps({"step": step})}}
-    ).encode()
-    with open(path, "wb") as fh:
-        fh.write(struct.pack("<Q", len(header)) + header)
+    write_safetensors(Path(path), {}, {"training_info": json.dumps({"step": step})})
 
 
 def test_a_stopped_run_is_offered_its_kept_steps_and_trained_longer():

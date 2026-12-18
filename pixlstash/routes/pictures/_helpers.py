@@ -95,7 +95,12 @@ def _face_cluster_ids(
 
 
 def _get_hidden_tags_from_request(server, request: Request) -> list[str]:
-    if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
+    # Only the owner may read the hidden tags (GET /users/me/config), so a
+    # scoped token, a share link included, must not learn them by filtering.
+    if not (
+        is_truthy_flag(request.query_params.get("apply_tag_filter"))
+        and server.auth.is_unscoped_owner_request(request)
+    ):
         return []
     try:
         user = server.auth.get_user_for_request(request)
