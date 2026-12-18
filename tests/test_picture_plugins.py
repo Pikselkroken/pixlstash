@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import numpy as np
 import pytest
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from sqlmodel import Session, select
 
 from pixlstash.db_models import make_description_sentinel
 from pixlstash.db_models.picture_set import PictureSet, PictureSetMember
+from pixlstash.utils.image_processing import image_utils as image_utils_module
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.server import Server
 from pixlstash.services import plugin_service
@@ -1046,6 +1048,69 @@ def test_video_still_without_a_date_invents_none():
     with Image.open(BytesIO(data)) as out:
         assert out.format == "JPEG"
         assert not out.getexif()
+
+
+def _jpeg_with_exif_date(date_text: str) -> bytes:
+    exif = Image.Exif()
+    exif.get_ifd(0x8769)[0x9003] = date_text  # DateTimeOriginal, no offset tag
+    buf = BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, format="JPEG", exif=exif)
+    return buf.getvalue()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX)")
+def test_exif_date_without_offset_uses_the_offset_in_force_on_that_date(
+    monkeypatch,
+):
+    # A camera that writes no offset tag records local wall time. The offset to
+    # apply is the one in force on the photo's date, not today's: a summer
+    # photo read in winter (or the reverse) must not move by an hour.
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        summer = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("2024:06:01 10:00:00")
+        )
+        winter = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("2024:01:15 10:00:00")
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert summer == datetime(2024, 6, 1, 15, 0, tzinfo=timezone.utc)
+    assert winter == datetime(2024, 1, 15, 16, 0, tzinfo=timezone.utc)
+
+
+class _WindowsDatetime(datetime):
+    """A datetime that, like Windows, cannot convert local times before 1970."""
+
+    def astimezone(self, tz=None):
+        if self.tzinfo is None and self.year < 1970:
+            raise OSError(22, "Invalid argument")
+        return super().astimezone(tz)
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX)")
+def test_exif_date_before_1970_keeps_its_date_where_the_system_cannot_convert_it(
+    monkeypatch,
+):
+    # Scanned photos often carry dates before 1970. On Windows, converting such
+    # a local time raises OSError, and the photo must still get its EXIF date.
+    monkeypatch.setattr(image_utils_module, "datetime", _WindowsDatetime)
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        summer = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("1965:07:01 12:00:00")
+        )
+        leap_day = ImageUtils.extract_created_at_from_metadata(
+            _jpeg_with_exif_date("1964:02:29 12:00:00")
+        )
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert summer == datetime(1965, 7, 1, 17, 0, tzinfo=timezone.utc)
+    assert leap_day == datetime(1964, 2, 29, 18, 0, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
