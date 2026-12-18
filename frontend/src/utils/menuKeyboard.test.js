@@ -1,5 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { onMenuKeydown } from "./menuKeyboard.js";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { defineComponent, nextTick, ref } from "vue";
+import { mount } from "@vue/test-utils";
+import { createVuetify } from "vuetify";
+import * as vuetifyComponents from "vuetify/components";
+import * as vuetifyDirectives from "vuetify/directives";
+import { VMENU_DEFAULTS, onMenuKeydown } from "./menuKeyboard.js";
 
 function buildMenu(html) {
   document.body.innerHTML = `<div class="ctx-menu">${html}</div>`;
@@ -133,5 +138,84 @@ describe("onMenuKeydown", () => {
     const menu = buildMenu(`<button class="ctx-item" id="a" disabled>A</button>`);
     expect(press(menu, "ArrowDown").defaultPrevented).toBe(false);
     expect(document.activeElement.id).not.toBe("a");
+  });
+});
+
+// The real `VMenu`, because the bug is in its keydown: with
+// `close-on-content-click` off it cancels Enter on a focused button, so the
+// browser never clicks it, and on the last control it closes the menu. jsdom
+// does not turn an uncancelled Enter into a click, so "the browser will press
+// it" is read as `defaultPrevented` staying false.
+describe("Enter in a v-menu", () => {
+  let wrapper = null;
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+  });
+
+  // The export panel's shape: buttons only, the last one opening a dialog.
+  function mountMenu(content) {
+    const vuetify = createVuetify({
+      defaults: { VMenu: VMENU_DEFAULTS },
+      components: vuetifyComponents,
+      directives: vuetifyDirectives,
+    });
+    const open = ref(true);
+    const Host = defineComponent({
+      setup: () => ({ open }),
+      template: `
+        <v-menu v-model="open" :close-on-content-click="false">
+          <template #activator="{ props }">
+            <button v-bind="props" type="button" id="opener">Export</button>
+          </template>
+          <div class="panel">${content}</div>
+        </v-menu>`,
+    });
+    wrapper = mount(Host, { attachTo: document.body, global: { plugins: [vuetify] } });
+    return open;
+  }
+
+  async function press(id, key) {
+    const el = document.getElementById(id);
+    el.focus();
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(event);
+    await nextTick();
+    return event;
+  }
+
+  const BUTTONS = `
+    <button type="button" id="export">Export</button>
+    <button type="button" id="to-folder">Export to Folder…</button>`;
+
+  it("leaves Enter to a focused button, the last one included", async () => {
+    const open = mountMenu(BUTTONS);
+    await nextTick();
+    for (const id of ["export", "to-folder"]) {
+      const event = await press(id, "Enter");
+      expect(event.defaultPrevented, id).toBe(false);
+      expect(open.value, id).toBe(true);
+    }
+  });
+
+  // What Vuetify's keys are for stays with it: Enter in a text field moves on
+  // (jsdom has no layout, so Vuetify finds no next field and closes the menu),
+  // and Tab still leaves the menu from its last control.
+  it("keeps Vuetify's Enter in a text field", async () => {
+    mountMenu(`<input id="name" />${BUTTONS}`);
+    await nextTick();
+    expect((await press("name", "Enter")).defaultPrevented).toBe(true);
+  });
+
+  it("keeps Vuetify's Tab on a button", async () => {
+    const open = mountMenu(BUTTONS);
+    await nextTick();
+    await press("to-folder", "Tab");
+    expect(open.value).toBe(false);
   });
 });
