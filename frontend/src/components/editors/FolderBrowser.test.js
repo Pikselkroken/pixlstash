@@ -369,6 +369,27 @@ describe("FolderBrowser keyboard reach", () => {
     expect(document.activeElement).toBe(wrapper.find(".browse-entries").element);
   });
 
+  it("does not take focus back from a control chosen while the folder loads", async () => {
+    await openAttached();
+    const sub = row("/home/u/Downloads/sub");
+    sub.element.focus();
+
+    let finish;
+    browseFilesystem.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await sub.trigger("click");
+    const select = selectButton(wrapper);
+    select.element.focus();
+    finish(SUB);
+    await settle();
+
+    expect(wrapper.find(".browse-entry--up").exists()).toBe(true);
+    expect(document.activeElement).toBe(select.element);
+  });
+
   it("leaves focus alone when the list did not have it", async () => {
     await openAttached();
     const select = selectButton(wrapper);

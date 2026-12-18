@@ -1342,8 +1342,8 @@ The shape is the same in both, and is a **CSS reflow of unchanged source order**
 #### `ProjectEditor.vue` (177 lines)
 Create/rename/delete a project. Props: `open`, `project`. Emits: `close`, `saved`, `deleted`.
 
-#### `FolderBrowser.vue` (652 lines)
-Server-side directory browser dialog. Props: `open`, `initialPath`. Emits: `select`, `close`. Fetches `GET /filesystem/browse`, and `GET /filesystem/places` for its left rail of drives and Home, Pictures and Downloads, so any drive is one click away (#3665). The up row follows the listing's `parent`, which is null at a drive's top or a configured root. The rows are buttons, like the rail's, so Tab reaches them and Enter or Space opens one; a row that cannot be picked keeps its focus and says why (`aria-disabled`). Opening a row from the keyboard puts focus on the new listing's first row, and going up puts it on the folder just left. Focus on open stays on the dialog, so plain Enter still selects the folder shown.
+#### `FolderBrowser.vue` (657 lines)
+Server-side directory browser dialog. Props: `open`, `initialPath`. Emits: `select`, `close`. Fetches `GET /filesystem/browse`, and `GET /filesystem/places` for its left rail of drives and Home, Pictures and Downloads, so any drive is one click away (#3665). The up row follows the listing's `parent`, which is null at a drive's top or a configured root. The rows are buttons, like the rail's, so Tab reaches them and Enter or Space opens one; a row that cannot be picked keeps its focus and says why (`aria-disabled`). Opening a row from the keyboard puts focus on the new listing's first row, and going up puts it on the folder just left, unless the user moved to another control while it loaded. Focus on open stays on the dialog, so plain Enter still selects the folder shown.
 
 ---
 

@@ -344,6 +344,11 @@ async function browseDir(path, { focusPath = "" } = {}) {
 function focusListingRow(path) {
   const listing = entriesRef.value;
   if (!listing) return;
+  // Only put back the focus the listing lost. If the user moved to another
+  // control while the folder loaded, they chose it: taking it back would make
+  // their next Enter open a folder instead.
+  const active = document.activeElement;
+  if (active && active !== document.body && !listing.contains(active)) return;
   const rows = [...listing.querySelectorAll(".browse-entry")];
   const wanted = trimSeparators(path);
   const row =
