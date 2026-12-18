@@ -19,6 +19,7 @@ import { mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useDedupStore } from "../../stores/useDedupStore.js";
+import { useSortStore } from "../../stores/useSortStore.js";
 import { ref } from "vue";
 
 const { dedupStoreMock } = vi.hoisted(() => ({
@@ -395,6 +396,47 @@ describe("the set suggestion search", () => {
           u.includes("character_id=43")
         );
       }),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("shows no dates in the range pill and tells the toolbar the grid is in likeness order", async () => {
+    mockSetSearch([suggestions]);
+    // Rows with dates, so the Date Created sort has something to show.
+    apiGet.mockImplementation((url) => {
+      if (String(url ?? "").includes("/pictures?id=")) {
+        return Promise.resolve({
+          data: [
+            {
+              id: 101,
+              format: "JPG",
+              width: 100,
+              height: 100,
+              created_at: "2021-03-04T10:00:00Z",
+            },
+            {
+              id: 102,
+              format: "JPG",
+              width: 100,
+              height: 100,
+              created_at: "2024-08-09T10:00:00Z",
+            },
+          ],
+        });
+      }
+      return Promise.resolve({ data: { pictures: [], count: 0, total: 0 } });
+    });
+    useSortStore().selectedSort = "DATE";
+    const wrapper = mountGrid();
+    await wrapper.vm.$nextTick();
+    await armSetSuggestion(wrapper);
+
+    // Not vacuous: the suggestion is on screen.
+    expect(wrapper.vm.setSuggestAddIds).toEqual([101]);
+    // The grid is in likeness order, so a creation date says nothing about it.
+    expect(wrapper.vm.visibleRangeLabel).toBeNull();
+    expect(
+      wrapper.findComponent({ name: "Toolbar" }).props("likenessSearchActive"),
     ).toBe(true);
     wrapper.unmount();
   });
