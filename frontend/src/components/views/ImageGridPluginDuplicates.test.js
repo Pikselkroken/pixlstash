@@ -69,6 +69,7 @@ let pluginResponses = {};
 
 const showRunResult = vi.fn();
 const showPicture = vi.fn();
+const removePictures = vi.fn();
 
 function mountGrid() {
   const wrapper = mount(ImageGrid, {
@@ -76,7 +77,10 @@ function mountGrid() {
     global: {
       // The lightbox, as far as a finished filter run reaches into it.
       stubs: {
-        Lightbox: { template: "<div />", methods: { showRunResult, showPicture } },
+        Lightbox: {
+          template: "<div />",
+          methods: { showRunResult, showPicture, removePictures },
+        },
       },
       config: {
         compilerOptions: { isCustomElement: (tag) => tag.startsWith("v-") },
@@ -132,6 +136,7 @@ beforeEach(() => {
   pluginResponses = {};
   showRunResult.mockReset();
   showPicture.mockReset();
+  removePictures.mockReset();
 });
 
 describe("ImageGrid - plugin run whose output already exists", () => {
@@ -260,6 +265,22 @@ describe("ImageGrid - plugin run whose output already exists", () => {
 // A plugin reads each picture's stored description as its caption. Grid rows
 // carry none, so a caption sent from the grid could only be blank.
 describe("ImageGrid - a plugin run's captions", () => {
+  // A copy beside a result: `replace: false` reaches the server, and a run that names nothing sends no key.
+  it("sends replace: false only when the run asks for a copy beside the result", async () => {
+    const wrapper = mountGrid();
+    await runPlugin(wrapper, "skin_detail", [41], { shownId: 42, replace: false });
+    const [, copy] = apiPost.mock.calls.find(([url]) => String(url).endsWith("/pictures/plugins/skin_detail"));
+    expect(copy.replace).toBe(false);
+    wrapper.unmount();
+
+    apiPost.mockClear();
+    const plain = mountGrid();
+    await runPlugin(plain, "blur", [42]);
+    const [, body] = apiPost.mock.calls.find(([url]) => String(url).endsWith("/pictures/plugins/blur"));
+    expect(body).not.toHaveProperty("replace");
+    plain.unmount();
+  });
+
   it("leaves them to the server", async () => {
     const wrapper = mountGrid();
     await runPlugin(wrapper, "blur", [42, 43]);
@@ -312,6 +333,56 @@ describe("ImageGrid - a filter run from the lightbox", () => {
     // Through the lightbox, which reads the new picture in: it is in none of
     // its lists yet, so a bare `lightboxImageId` move would show nothing new.
     expect(showPicture).toHaveBeenCalledWith("9");
+    wrapper.unmount();
+  });
+});
+
+// Skin detail sends the results it replaced to the Scrapheap. The lightbox
+// still held them as stack members, so its stack arrows stayed hidden.
+describe("ImageGrid - a Skin detail run that replaced an earlier result", () => {
+  it("drops the replaced result from the lightbox once the new one shows", async () => {
+    const order = [];
+    let shown;
+    showRunResult.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          shown = () => {
+            order.push("shown");
+            resolve();
+          };
+        }),
+    );
+    removePictures.mockImplementation(() => order.push("removed"));
+    pluginResponses.skin_detail = {
+      status: "success",
+      created_picture_ids: [9],
+      replaced_picture_ids: [8],
+    };
+    const wrapper = mountGrid();
+    wrapper.vm.lightboxOpen = true;
+    await runPlugin(wrapper, "skin_detail", [42], {
+      compare: true,
+      shownId: 8,
+    });
+
+    expect(showRunResult).toHaveBeenCalledWith("9", 8, null);
+    // Dropping the picture on screen first would step away from it, and the
+    // lightbox would then refuse to move to the result.
+    expect(removePictures).not.toHaveBeenCalled();
+    shown();
+    for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(removePictures).toHaveBeenCalledWith([8]);
+    expect(order).toEqual(["shown", "removed"]);
+    wrapper.unmount();
+  });
+
+  it("leaves the lightbox alone when nothing was replaced", async () => {
+    pluginResponses.blur = { status: "success", created_picture_ids: [9] };
+    const wrapper = mountGrid();
+    wrapper.vm.lightboxOpen = true;
+    await runPlugin(wrapper, "blur", [42], { compare: true });
+
+    expect(removePictures).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 });

@@ -89,6 +89,7 @@ import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
@@ -175,6 +176,7 @@ function stubResyncReads() {
   return {
     operations: vi.spyOn(useOperationStore(), "refresh").mockResolvedValue(),
     inbox: vi.spyOn(useInboxStore(), "refreshSoon").mockReturnValue(),
+    reviews: vi.spyOn(useReviewSessionsStore(), "refreshSoon").mockReturnValue(),
     importFolders: vi
       .spyOn(useImportFoldersStore(), "refreshSoon")
       .mockReturnValue(),
@@ -232,6 +234,7 @@ function connect({
   gridContainer = ref(null),
   refreshSidebar = vi.fn(),
   refreshSidebarDebounced = vi.fn(),
+  onCharactersChanged,
 } = {}) {
   host = mount({
     setup() {
@@ -240,6 +243,7 @@ function connect({
         refreshSidebar,
         refreshSidebarDebounced,
         refreshSidebarPicturesDebounced: vi.fn(),
+        onCharactersChanged,
         openModel,
       }).connectUpdatesSocket();
       return () => null;
@@ -330,6 +334,30 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
   });
 });
 
+describe("useUpdatesSocket: an open review's staleness follows imports", () => {
+  it("re-reads the open reviews on an import, and not on an edit", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
+    connect();
+    receive({ type: "pictures_changed", change_kind: "updated", picture_ids: [7] });
+    receive({ type: "tags_changed", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).toHaveBeenCalledOnce();
+  });
+
+  it("stays out of a read-only session", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
+    isReadOnly.value = true;
+    connect();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+  });
+});
+
 // Each sidebar refresh is a full pass of its counts, and the server sends a
 // face auto-assignment as two `characters_changed` frames back to back.
 describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
@@ -341,6 +369,18 @@ describe("useUpdatesSocket: a person change refreshes the sidebar", () => {
     receive({ type: "characters_changed" });
     expect(refreshSidebar).not.toHaveBeenCalled();
     expect(refreshSidebarDebounced).toHaveBeenCalledTimes(2);
+  });
+
+  // A sheet's panels join their person after the Studio's own re-read, once
+  // face extraction has read them: only this event says so.
+  it("and tells the Studio, but not on a picture or tag change", () => {
+    const onCharactersChanged = vi.fn();
+    connect({ onCharactersChanged });
+    receive({ type: "pictures_changed", change_kind: "updated", picture_ids: [7] });
+    receive({ type: "tags_changed", picture_ids: [7] });
+    expect(onCharactersChanged).not.toHaveBeenCalled();
+    receive({ type: "characters_changed" });
+    expect(onCharactersChanged).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -474,6 +514,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.operations).toHaveBeenCalledWith({ narrate: false });
     expect(reads.inbox).toHaveBeenCalledOnce();
     expect(reads.importFolders).toHaveBeenCalledOnce();
+    expect(reads.reviews).toHaveBeenCalledOnce();
     expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
@@ -1157,6 +1198,49 @@ describe("useUpdatesSocket: a picture was turned (#1419)", () => {
     ).toBe(false);
     // The control: an unknown field still does.
     expect(realtimeDeps.pictureChangeAffectsView(["tags"])).toBe(true);
+  });
+});
+
+// The wire that carries a stack made in the other window to an open lightbox,
+// whose filmstrip the grid's deferred re-read never reaches (#3773).
+describe("useUpdatesSocket: pictures were stacked elsewhere (#3773)", () => {
+  const stacked = (extra) => ({
+    type: "pictures_changed",
+    change_kind: "updated",
+    picture_ids: [5, 9],
+    fields: ["stack_count", "stack_id"],
+    source: "ui",
+    ...extra,
+  });
+
+  it("signals the lightbox for a stack made in another window", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: "the-other-window" }));
+    expect(wsStore.wsStackUpdate).toEqual({ key: 1, pictureIds: [5, 9] });
+  });
+
+  it("stays put for this window's own stack, folded where it was made", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: wsStore.clientId }));
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+
+  it("stays put for background work, which moves no card under the reader", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(stacked({ origin_client_id: null, source: "external" }));
+    expect(wsStore.wsStackUpdate.key).toBe(0);
+  });
+
+  it("stays put for a badge count that moved no picture", () => {
+    connect();
+    const wsStore = useWsStore();
+    receive(
+      stacked({ origin_client_id: "the-other-window", fields: ["stack_count"] }),
+    );
+    expect(wsStore.wsStackUpdate.key).toBe(0);
   });
 });
 

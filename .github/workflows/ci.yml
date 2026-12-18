@@ -135,6 +135,11 @@ jobs:
           npm ci
           npm test
 
+      # `--quiet` reports errors only, so the warning-level rules stay advisory.
+      - name: Lint Frontend
+        working-directory: frontend
+        run: npm run lint -- --quiet
+
       # `npm run lint` is `tsc --noEmit`. `npm test` compiles with
       # tsconfig.test.json, which only covers src/ + test/; the lint pass is
       # what type-checks the main-process build as electron-builder will.
@@ -554,12 +559,14 @@ jobs:
           tests/test_default_tag_groups.py
           tests/test_description_cancel_blanking.py
           tests/test_desktop_dev_scratch.py
+          tests/test_detection_model.py
           tests/test_detections_scope.py
           tests/test_docker_demo_hub_rewrite.py
           tests/test_downloads_intake.py
           tests/test_drawn_faces.py
           tests/test_e2e_workflow_run_fakes.py
           tests/test_edit_selection.py
+          tests/test_engine_background_build.py
           tests/test_except_hygiene_guardrail.py
           tests/test_export_api.py
           tests/test_face_clusters.py
@@ -634,6 +641,7 @@ jobs:
           tests/test_node_pack_install.py
           tests/test_ocr_text.py
           tests/test_open_with.py
+          tests/test_open_with_windows.py
           tests/test_openapi_response_schemas.py
           tests/test_operation_log.py
           tests/test_orientation.py
@@ -644,6 +652,7 @@ jobs:
           tests/test_picture_mutation_scope.py
           tests/test_picture_plugins.py
           tests/test_picture_recipe.py
+          tests/test_picture_serving.py
           tests/test_picture_set_locking.py
           tests/test_picture_sets.py
           tests/test_picture_sets_query_cost.py
@@ -675,6 +684,7 @@ jobs:
           tests/test_root_scan_first_import.py
           tests/test_saturation_match_plugin.py
           tests/test_saved_recipes.py
+          tests/test_schema_compat.py
           tests/test_scope_table.py
           tests/test_score_agreement_stats.py
           tests/test_scrapheap_retention.py
@@ -707,6 +717,9 @@ jobs:
           tests/test_startup_permissions.py
           tests/test_stats_api.py
           tests/test_studio.py
+          tests/test_studio_figures.py
+          tests/test_studio_figures_body.py
+          tests/test_studio_figures_room.py
           tests/test_system_utils.py
           tests/test_tag_groups.py
           tests/test_tag_prediction_backfill.py
@@ -950,15 +963,20 @@ jobs:
           # unpacked) is pure cost: it was most of the 92 s install and the
           # reason this job's pip cache was 2.79 GB.
           # The specifiers are pyproject.toml's own, so CI resolves exactly
-          # the version it resolves today and just takes the +cpu build of it;
-          # `pip install .` below then finds the requirement already satisfied
-          # and leaves it alone. --index-url, not --extra-index-url: it
-          # confines this one invocation to PyTorch's own index instead of
-          # letting a second index shadow PyPI names. Nothing a user installs
-          # changes — `pip install -e .` still resolves the GPU build.
+          # the version it resolves today and just takes the +cpu build of it.
+          # --index-url, not --extra-index-url: it confines this one
+          # invocation to PyTorch's own index instead of letting a second
+          # index shadow PyPI names. Nothing a user installs changes —
+          # `pip install -e .` still resolves the GPU build.
           pip install --index-url https://download.pytorch.org/whl/cpu \
             "torch~=2.12" "torchvision~=0.27"
-          pip install .
+          # Only torch and torchvision may come from that index: its mirrors
+          # of their dependencies lag PyPI. Re-resolve the rest from PyPI
+          # (eager), holding torch to the +cpu builds just installed. Same as
+          # .github/actions/setup-backend.
+          pip freeze | grep -E '^torch(vision)?==' > "$RUNNER_TEMP/torch-pins.txt"
+          pip install --upgrade --upgrade-strategy eager \
+            -c "$RUNNER_TEMP/torch-pins.txt" .
           df -h /
           # Fail loudly if a pin change ever lets PyPI's CUDA torch win again.
           # sed, not `grep -q`: under `pipefail` an early-exiting grep SIGPIPEs
@@ -1162,10 +1180,13 @@ jobs:
             tests/test_metadata_hash.py \
             tests/test_architecture_guardrails.py \
             tests/multi_project_authz/test_multi_project_membership_authz.py \
+            tests/test_open_with_windows.py \
             tests/test_openapi_response_schemas.py \
             tests/test_find_orphaned_files.py \
             tests/test_library_layout.py \
+            tests/test_reference_folder_sidecars.py \
             tests/test_server.py \
+            tests/test_server_external_listener.py \
             tests/test_authentication.py \
             tests/test_rate_limiter.py \
             tests/test_picture_sets.py \

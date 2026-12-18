@@ -394,7 +394,10 @@ export async function extractSupportedImportFilesFromDataTransfer(
     }
 
     if (typeof item.getAsFile === "function") {
-      fallbackFiles.push(item.getAsFile());
+      const file = item.getAsFile();
+      // A null here means the browser gave no file for this item. Pushing it
+      // would make the fallback below look non-empty and skip dataTransfer.files.
+      if (file) fallbackFiles.push(file);
     }
   }
 
@@ -519,7 +522,7 @@ export function getPictureId(id) {
  * token here and could not express the one edit that needs it.
  *
  * It has to be derivable from a *grid* record, because that is what the
- * lightbox opens on and what `prefetchFullImage` / `preloadAdjacentImages`
+ * lightbox opens on and what `prefetchFullImage` / `lightboxWindow`
  * build their warm-up URLs from. All three must agree on the URL or the
  * lightbox reads a stale prefetch out of the memory cache, which is exactly
  * the bug this replaced: `pixel_sha` is not in the grid projection and only

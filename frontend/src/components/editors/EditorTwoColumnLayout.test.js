@@ -15,11 +15,16 @@ import { describe, it, expect, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 
-vi.mock("../../utils/apiClient", () => ({
-  API_BASE_URL: "/api/v1",
-  appendShareToken: (url) => url,
-  apiClient: { post: vi.fn(), patch: vi.fn() },
-}));
+vi.mock("../../utils/apiClient", async () => {
+  const { ref } = await import("vue");
+  return {
+    API_BASE_URL: "/api/v1",
+    appendShareToken: (url) => url,
+    apiClient: { post: vi.fn(), patch: vi.fn() },
+    // The grid store reads it when it starts.
+    isReadOnly: ref(false),
+  };
+});
 
 vi.mock("../../api/characters", () => ({
   createCharacter: vi.fn(),

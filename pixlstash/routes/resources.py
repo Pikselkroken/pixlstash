@@ -211,6 +211,14 @@ def create_router(server) -> APIRouter:
             running_on = first if first.startswith("GPU-") else gpus[0]["uuid"]
         wanted = auto_uuid if selected == gpu_select.AUTO else selected
         cuda = _torch_cuda()
+        if gpus and not cuda and loaded_module("torch") is not None:
+            # A CPU-only (or ROCm) torch runs on none of NVML's cards, so a
+            # sentence about which card Auto picks would describe nothing.
+            # Before torch is imported the answer is unknown: keep Auto's.
+            auto_reason = (
+                "PixlStash's current runtime runs without NVIDIA GPUs, "
+                "so it uses none of these."
+            )
         rows = [
             GpuRow(
                 **gpu,

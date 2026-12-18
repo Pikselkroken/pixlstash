@@ -30,6 +30,7 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from pixlstash.database import DBPriority
@@ -110,6 +111,15 @@ class DedupScanTask(BaseTask):
                 dedup_tier_service.find_exact_keys_in_session, scope
             )
             pages = dedup_tier_service.page_exact_keys(keys)
+            # One phase per page of exact keys (one when there are none),
+            # optional embedding and finalisation. Initialise for every
+            # persisted tier combination. The public TierPolicy currently
+            # requires embedding => near, but task resume must not turn that
+            # API invariant into an unbound local if an old or manually
+            # repaired row contains exact+embedding only.
+            exact_phases = max(1, len(pages))
+            total_phases = exact_phases + 1 + int(policy.embedding_enabled)
+            self._set_task_progress(0, total_phases)
             found = 0
             for index, page in enumerate(pages, start=1):
                 persisted = self._run_low_slice(
@@ -126,15 +136,11 @@ class DedupScanTask(BaseTask):
                 signatures_by_tier[DedupTier.EXACT.value].update(
                     persisted["signatures"]
                 )
+                self._set_task_progress(index, total_phases)
             exact_found = found
             incomplete_tiers: set[str] = set()
             partial_reasons: list[str] = []
-            # Initialise for every persisted tier combination. The public
-            # TierPolicy currently requires embedding => near, but task resume
-            # must not turn that API invariant into an unbound local if an old
-            # or manually repaired row contains exact+embedding only.
-            total_phases = 2 + int(policy.embedding_enabled)
-            self._set_task_progress(1, total_phases)
+            self._set_task_progress(exact_phases, total_phases)
 
             if policy.near_enabled:
                 buckets = self._db.run_immediate_read_task(
@@ -145,11 +151,13 @@ class DedupScanTask(BaseTask):
                     self._scan_id,
                     len(buckets),
                 )
-                # exact tier + near setup + one phase per bucket + optional
+                # exact pages + near setup + one phase per bucket + optional
                 # embedding + finalisation. With zero buckets this still leaves
                 # distinct setup/final phases and never reports terminal early.
-                total_phases = 3 + len(buckets) + int(policy.embedding_enabled)
-                self._set_task_progress(2, total_phases)
+                total_phases = (
+                    exact_phases + 2 + len(buckets) + int(policy.embedding_enabled)
+                )
+                self._set_task_progress(exact_phases + 1, total_phases)
                 if any(bucket.oversized for bucket in buckets):
                     incomplete_tiers.add(DedupTier.NEAR.value)
                     partial_reasons.append(
@@ -181,7 +189,7 @@ class DedupScanTask(BaseTask):
                     if result["incomplete"]:
                         incomplete_tiers.add(DedupTier.NEAR.value)
                         partial_reasons.extend(result["partial_reasons"])
-                    self._set_task_progress(2 + index, total_phases)
+                    self._set_task_progress(exact_phases + 1 + index, total_phases)
 
             if policy.embedding_enabled:
                 in_scope = self._db.run_immediate_read_task(
@@ -366,11 +374,11 @@ class DedupScanTask(BaseTask):
         scope = DedupScanTask._scope_for(scan)
 
         dedup_tier_service.prune_stale_groups_in_session(session)
-        total_query = select(Picture.id).where(Picture.deleted.is_(False))
+        total_query = select(func.count(Picture.id)).where(Picture.deleted.is_(False))
         predicate = scope.picture_predicate()
         if predicate is not None:
             total_query = total_query.where(predicate)
-        total_pictures = len(session.exec(total_query).all())
+        total_pictures = session.exec(total_query).one()
 
         scan.status = SCAN_RUNNING
         scan.total_pictures = total_pictures
@@ -643,11 +651,11 @@ class DedupScanTask(BaseTask):
 
         dedup_tier_service.prune_stale_groups_in_session(session)
 
-        total_query = select(Picture.id).where(Picture.deleted.is_(False))
+        total_query = select(func.count(Picture.id)).where(Picture.deleted.is_(False))
         predicate = scope.picture_predicate()
         if predicate is not None:
             total_query = total_query.where(predicate)
-        total_pictures = len(session.exec(total_query).all())
+        total_pictures = session.exec(total_query).one()
 
         scan.status = SCAN_RUNNING
         scan.total_pictures = total_pictures
