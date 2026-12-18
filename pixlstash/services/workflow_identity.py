@@ -652,10 +652,7 @@ def special_groups(document: dict) -> tuple[str, ...]:
     if intermediate_saves(nodes):
         present.add(INTERMEDIATE_SAVE)
     # A graph that runs SeedVR2 upscales, beside whatever else it samples.
-    if any(
-        SEEDVR2_CLASS_RE.match(node.class_type) and "Load" not in node.class_type
-        for node in nodes.values()
-    ):
+    if seedvr2_upscalers(nodes):
         present.add(UPSCALE)
     return tuple(group for group in SPECIAL_GROUPS if group in present)
 
@@ -1230,6 +1227,19 @@ def _v4_strip(nodes: dict[str, ReducedNode]) -> dict[str, ReducedNode]:
         if patch or gate or node.class_type in _V4_PLUMBING_CLASSES:
             groups[node_id] = PLUMBING
     return _strip(nodes, {PLUMBING}, groups=groups)
+
+
+def seedvr2_upscalers(nodes: dict[str, ReducedNode]) -> set[str]:
+    """The SeedVR2 nodes of a reduced graph that run it, its loaders left out.
+
+    Any one gives the graph the :data:`UPSCALE` stage, whatever else it
+    samples; :func:`node_groups` does not group them.
+    """
+    return {
+        node_id
+        for node_id, node in nodes.items()
+        if SEEDVR2_CLASS_RE.match(node.class_type) and "Load" not in node.class_type
+    }
 
 
 def intermediate_saves(nodes: dict[str, ReducedNode]) -> set[str]:

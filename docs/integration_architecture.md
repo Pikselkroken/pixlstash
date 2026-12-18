@@ -1058,7 +1058,8 @@ Seven rules the client must not re-derive:
    stage off for the run: its nodes are bypassed on the run's copy and what
    only they read is pruned. A card that has no such stage runs unchanged; one
    whose stage cannot be taken out (a FaceDetailer's mask or pipe is read, a
-   hires fix in pixel space, or ComfyUI is unreachable) is
+   hires fix in pixel space, a SeedVR2 node that feeds a sampler, or ComfyUI
+   is unreachable) is
    `stage_not_skippable`, never a full run. A resize that prepares an img2img
    input is not the upscale stage and stays. `seed_variance` (a
    SeedVarianceEnhancer on the conditioning) is a stage too, taken out with

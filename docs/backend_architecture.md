@@ -11714,12 +11714,20 @@ stage is refused rather than half taken out. Then:
 All or nothing: the work is done on a copy and written back only when every
 node of the stage went. A node that cannot go (a FaceDetailer whose MASK or
 DETAILER_PIPE is read, a class this ComfyUI does not know, a pixel-space hires
-fix, a graph that loops) raises `LookupError`
+fix, a SeedVR2 node feeding a sampler, a graph that loops) raises `LookupError`
 naming it, which the run reports as `stage_not_skippable: {stage, message}`.
 It blocks the card, `allow_unchecked` included, and **never falls back to a
 full run**: the owner asked for a run without the stage. With ComfyUI
 unreachable a graph holding the stage is refused the same way; one without it
 has nothing to skip.
+
+**SeedVR2 goes with the upscale stage.** `node_groups` leaves SeedVR2 out
+(#1939), so for `upscale` `bypass_stage` also takes the SeedVR2 nodes
+`special_groups` shows the stage for; their loaders go in the prune. The
+SeedVR2 pack's `SeedVR2VideoUpscaler` is bypassed onto its `image`. A SeedVR2
+node that feeds a sampler is refused, never left alone as an input step: in
+ComfyUI's own SeedVR2 pass that sampler is the upscale, and a SeedVR2 node left
+in would keep upscaling while the card shows the stage switched off.
 
 #### Adding an upscale (#1868)
 
