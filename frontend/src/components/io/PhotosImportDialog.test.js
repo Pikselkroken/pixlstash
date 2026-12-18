@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { defineComponent, h, ref } from "vue";
+import { createVuetify } from "vuetify";
+import * as components from "vuetify/components";
 
 vi.mock("../../api/projects.js", () => ({
   listProjects: vi.fn().mockResolvedValue([]),
@@ -132,5 +134,34 @@ describe("a file dropped on the Local import drop area", () => {
     expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
       "Those are copies of pictures already in your library, so nothing was imported.",
     ]);
+  });
+});
+
+// The project field sat beside an "Import to" text that did not name it, so a
+// screen reader read it as "Open", the menu icon's text.
+describe("the Import to field", () => {
+  it("is named Import to", async () => {
+    setActivePinia(createPinia());
+    const wrapper = mount(PhotosImportDialog, {
+      props: { open: true },
+      attachTo: document.body,
+      global: {
+        plugins: [createVuetify({ components })],
+        stubs: {
+          AppDialog: Slot,
+          AppButton: Slot,
+          ProjectEditor: true,
+          "v-tabs": true,
+          "v-tab": true,
+          "v-window": Slot,
+          "v-window-item": Slot,
+        },
+      },
+    });
+    await flushPromises();
+
+    const field = wrapper.find(".import-project-select input");
+    expect(field.exists()).toBe(true);
+    expect(field.attributes("aria-label")).toBe("Import to");
   });
 });

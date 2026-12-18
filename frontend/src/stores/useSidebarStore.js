@@ -163,6 +163,15 @@ export const useSidebarStore = defineStore("sidebar", () => {
     tasksPillRequest.value += 1;
   }
 
+  // The sidebar read its picture counts again: a picture was deleted, restored
+  // or imported, or joined or left a set or a person. The grid's rail counts
+  // the same pictures, so it reads again on this. A counter, like the request
+  // above, so two refreshes in a row are two signals.
+  const countsRevision = ref(0);
+  function noteCountsChanged() {
+    countsRevision.value += 1;
+  }
+
   // A double-click on a card: "show me this one". Opens the screen's rail
   // (`workflows` or `models`) only when it is shut, and then the rail on
   // screen selects the tab that describes a card. Persisted, as the toolbar
@@ -210,6 +219,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     reviewsRailOpen,
     inspectorNudge,
     tasksPillRequest,
+    countsRevision,
     cardTabRequest,
     tagFieldPending,
     sidebarForcedHidden,
@@ -226,6 +236,7 @@ export const useSidebarStore = defineStore("sidebar", () => {
     toggleLightboxRail,
     toggleReviewsRail,
     showTasksTab,
+    noteCountsChanged,
     showCardInInspector,
     requestTagField,
     persistSidebarDocked,

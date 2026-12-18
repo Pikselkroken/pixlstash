@@ -36,6 +36,7 @@ import { useSnapshotsStore } from "./stores/useSnapshotsStore";
 import { useTasksStore } from "./stores/useTasksStore";
 import { useOperationStore } from "./stores/useOperationStore";
 import { useEntityListsStore } from "./stores/useEntityListsStore";
+import { useEntityNamesStore } from "./stores/useEntityNamesStore";
 import { useLightboxWindowStore } from "./stores/useLightboxWindowStore";
 import { createPictureSet } from "./api/pictureSets";
 import { errorDetail } from "./utils/apiError";
@@ -186,6 +187,7 @@ const reviewSessionsStore = useReviewSessionsStore();
 const snapshotsStore = useSnapshotsStore();
 const tasksStore = useTasksStore();
 const entityLists = useEntityListsStore();
+const entityNames = useEntityNamesStore();
 const operationStore = useOperationStore();
 const librariesStore = useLibrariesStore();
 const librarySwitchStore = useLibrarySwitchStore();
@@ -453,8 +455,14 @@ const activeCategoryLabel = computed(() => {
       ] || "Multi";
     return `Sets – ${modeLabel} (${selectionStore.selectedSetIds.length})`;
   }
+  // The name the sidebar last read, so a rename shows at once; the label
+  // written when the view was opened only until the lists arrive.
   if (selectionStore.selectedSet) {
-    return selectionStore.lastSelectedSetLabel || "Picture Set";
+    return (
+      entityNames.setNames[selectionStore.selectedSet] ||
+      selectionStore.lastSelectedSetLabel ||
+      "Picture Set"
+    );
   }
   if (selectionStore.selectedCharacterIds.length > 1) {
     const modeLabel =
@@ -470,7 +478,11 @@ const activeCategoryLabel = computed(() => {
   if (selectionStore.selectedCharacter === SCRAPHEAP_PICTURES_ID)
     return "Scrapheap";
   if (selectionStore.selectedCharacter) {
-    return selectionStore.lastSelectedCharacterLabel || "Category";
+    return (
+      entityNames.characterNames[selectionStore.selectedCharacter] ||
+      selectionStore.lastSelectedCharacterLabel ||
+      "Category"
+    );
   }
   return "All Pictures";
 });

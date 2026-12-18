@@ -77,7 +77,7 @@ vi.mock("vue-router", () => ({
 import ImageGrid from "./ImageGrid.vue";
 import LibraryEmptyState from "./LibraryEmptyState.vue";
 
-function mountGrid({ stubs = {}, props = {} } = {}) {
+function mountGrid({ stubs = {}, props = {}, view = {} } = {}) {
   const selectionStore = useSelectionStore();
   const projectStore = useProjectStore();
   const sortStore = useSortStore();
@@ -88,6 +88,7 @@ function mountGrid({ stubs = {}, props = {} } = {}) {
   projectStore.selectedProjectId = null;
   sortStore.selectedSort = "DATE";
   sortStore.selectedDescending = true;
+  Object.assign(selectionStore, view);
   return mount(ImageGrid, {
     shallow: true,
     global: {
@@ -127,8 +128,8 @@ const COUNT_ZERO = () => Promise.resolve({ data: { count: 0 } });
 const DOWN = () => Promise.reject(new Error("Request failed with status code 503"));
 
 /** Mount, let the 80 ms first-fetch timer and the 350 ms card delay pass. */
-async function settle() {
-  const wrapper = mountGrid();
+async function settle(view = {}) {
+  const wrapper = mountGrid({ view });
   await wait(800);
   await nextTick();
   return wrapper;
@@ -260,6 +261,31 @@ describe("once the fetch has answered with nothing", () => {
     expect(cardText(wrapper)).not.toContain("Loading");
     expect(showAll(wrapper).exists()).toBe(true);
     expect(retry(wrapper).exists()).toBe(false);
+  });
+});
+
+describe("an empty set or person with nothing narrowing it", () => {
+  // Opening a new set, or one whose pictures all went to the scrap heap, said
+  // "No pictures match the current filters" with no filter on.
+  for (const [what, view, title] of [
+    ["set", { selectedSet: 7, selectedSetIds: [7] }, "This set has no pictures yet"],
+    ["person", { selectedCharacter: "4" }, "This person has no pictures yet"],
+  ]) {
+    it(`says the ${what} has no pictures yet`, async () => {
+      answer({ count: COUNT_ZERO, stream: never });
+      const wrapper = await settle(view);
+
+      expect(cardText(wrapper)).toContain(title);
+      expect(cardText(wrapper)).not.toContain("filters");
+    });
+  }
+
+  it("still says no pictures match while a filter is on", async () => {
+    answer({ count: COUNT_ZERO, stream: never });
+    useFilterStore().favouriteOnlyFilter = true;
+    const wrapper = await settle({ selectedSet: 7, selectedSetIds: [7] });
+
+    expect(cardText(wrapper)).toContain("No pictures match the current filters");
   });
 });
 

@@ -760,15 +760,18 @@ function lookAgainFromError() {
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
 // Debounce rapid tag-change bursts (e.g. a tagging run) so we don't hit
 // /pictures/stats on every task completion while the sidebar is closed.
+//
+// The sidebar's count refresh is the same kind of signal: a picture deleted,
+// restored or moved in or out of a set or person leaves the view's count and
+// tags stale. Both share one timer, so a burst of either is one read.
 let _wsTagUpdateTimer = null;
-watch(
-  () => wsStore.wsTagUpdate,
-  () => {
-    if (!sidebarStore.statsOpen) return;
-    clearTimeout(_wsTagUpdateTimer);
-    _wsTagUpdateTimer = setTimeout(refreshStats, 2000);
-  },
-);
+function refreshStatsSoon() {
+  if (!sidebarStore.statsOpen) return;
+  clearTimeout(_wsTagUpdateTimer);
+  _wsTagUpdateTimer = setTimeout(refreshStats, 2000);
+}
+watch(() => wsStore.wsTagUpdate, refreshStatsSoon);
+watch(() => sidebarStore.countsRevision, refreshStatsSoon);
 onUnmounted(() => {
   clearTimeout(_wsTagUpdateTimer);
 });

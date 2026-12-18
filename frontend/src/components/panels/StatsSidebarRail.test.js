@@ -393,6 +393,28 @@ describe("the view's stats", () => {
     ]);
   });
 
+  it("are read again, while open, after the sidebar's counts change", async () => {
+    // A set's pictures sent to the scrap heap left "3 Pictures" over an
+    // empty grid until the refresh button was pressed.
+    const sidebar = useSidebarStore();
+    mountRail();
+    await flush();
+    vi.useFakeTimers();
+    try {
+      sidebar.noteCountsChanged();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getPictureStats).toHaveBeenCalledTimes(2);
+
+      sidebar.statsOpen = false;
+      await vi.advanceTimersByTimeAsync(0);
+      sidebar.noteCountsChanged();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getPictureStats).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("count one face cluster of the person, as the grid shows", async () => {
     useSelectionStore().selectedCharacter = "5";
     useFilterStore().faceClusterFilter = {

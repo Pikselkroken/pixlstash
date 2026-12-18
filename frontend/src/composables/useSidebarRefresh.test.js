@@ -20,12 +20,16 @@ const stores = vi.hoisted(() => ({
   fetchLocked: vi.fn(),
   invalidateScopeCounts: vi.fn(),
   refreshCounts: vi.fn(),
+  noteCountsChanged: vi.fn(),
 }));
 vi.mock("../stores/useEntityListsStore", () => ({
   useEntityListsStore: () => ({ invalidate: stores.invalidate }),
 }));
 vi.mock("../stores/useLockedSetsStore", () => ({
   useLockedSetsStore: () => ({ fetch: stores.fetchLocked }),
+}));
+vi.mock("../stores/useSidebarStore", () => ({
+  useSidebarStore: () => ({ noteCountsChanged: stores.noteCountsChanged }),
 }));
 vi.mock("../stores/useDedupStore", () => ({
   useDedupStore: () => ({
@@ -62,6 +66,8 @@ describe("useSidebarRefresh", () => {
     expect(stores.invalidate).toHaveBeenCalledTimes(2);
     expect(stores.fetchLocked).toHaveBeenCalledTimes(2);
     expect(stores.refreshCounts).toHaveBeenCalledTimes(2);
+    // The grid's rail counts the same pictures, so it is told too.
+    expect(stores.noteCountsChanged).toHaveBeenCalledTimes(2);
 
     const sidebar = { refreshSidebar: vi.fn() };
     sidebarRef.value = sidebar;
