@@ -340,6 +340,23 @@ describe("ImageImporter staging", () => {
     );
   });
 
+  it("ends with the server's reason when a commit with no answer was refused", async () => {
+    stagedWhole();
+    api.commitStaging.mockRejectedValue(answered(504, "<html>504</html>"));
+    pollAnswers(
+      status("committing"),
+      status("staging", {
+        error: "Not enough disk space to finish the import.",
+      }),
+    );
+    await startImport();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(wrapper.emitted("import-error")?.[0]?.[0].message).toBe(
+      "Not enough disk space to finish the import.",
+    );
+  });
+
   it("ends as cancelled when Cancel came during a commit with no answer that never started", async () => {
     stagedWhole();
     let loseCommit;

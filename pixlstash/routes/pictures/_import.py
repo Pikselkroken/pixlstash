@@ -1835,10 +1835,15 @@ def register_routes(router, server):
         # The checks below can outlast a proxy's or the client's timeout. A
         # poll meanwhile reads "committing", so a client whose commit got no
         # answer waits instead of taking it for one that never started and
-        # discarding the files it hands off. A refused commit is put back.
+        # discarding the files it hands off. A refused commit is put back, and
+        # the status gives its reason to a client that never got the answer.
         session["stage"] = "committing"
+        session.pop("error", None)
         try:
             return _hand_off_staging_session(request, session, staging_id)
+        except HTTPException as exc:
+            session["error"] = exc.detail
+            raise
         finally:
             if session["stage"] == "committing":
                 session["stage"] = "staging"
