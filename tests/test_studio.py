@@ -279,6 +279,16 @@ def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
     assert shot["references"] == [10, 100, 41, 52, 62, 82]
 
 
+def test_a_non_breaking_hyphen_parts_words_as_a_hyphen_does():
+    people, outfits, cast = _three_people()
+    juno = {**cast[1], "pose": "three\u2011quarter view"}
+    shot = compose_shot(
+        _scene(cast=[juno]), location=STREET, people=people, outfits=outfits, props={}
+    )
+    # Juno's ¾ angle.
+    assert shot["references"] == [10, 52]
+
+
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     people, outfits, cast = _three_people()
     shot = compose_shot(

@@ -351,8 +351,9 @@ def _angle(pose: str, view: int) -> int:
         return 3  # the Reverse view sees the Back
     # "_" parts words as a space does, as in tags like "from_side".
     words = (pose or "").lower().replace("_", " ")
-    # A space, a hyphen, or an en or em dash between two words.
-    gap = r"[\s\-\u2013\u2014]"
+    # A space, a hyphen (the non-breaking U+2011 too), or an en or em dash
+    # between two words.
+    gap = r"[\s\-\u2011\u2013\u2014]"
     # ¾ is a turn, not an amount or a length: "three quarters full", "¾
     # eaten", "three quarters of the way", "3/4 sleeves". "Full body" and
     # "full length" are framing: "three-quarter full-body pose" is a turn.
