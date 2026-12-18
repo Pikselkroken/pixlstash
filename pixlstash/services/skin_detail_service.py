@@ -10,23 +10,29 @@ checks which person, set and layer a request names.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import hashlib
 import json
 import os
+import posixpath
+import re
 import shutil
 import threading
 import uuid
 from contextlib import suppress
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import cv2
 import numpy as np
+from PIL import Image
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character, Face, Picture
+from pixlstash.event_types import EventType
 from pixlstash.db_models.skin_detail import (
     SkinDetailApplied,
     SkinDetailLayer,
@@ -36,9 +42,12 @@ from pixlstash.db_models.skin_detail import (
 from pixlstash.db_models.skin_detail_render import SkinDetailRender
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import studio_db
+from pixlstash.services.edit_selection import Selection, render_mask
+from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import geometry as G
+from pixlstash.skin_detail import paint as P
 from pixlstash.skin_detail import skin_map as SM
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.skin_detail.layers import (
@@ -830,19 +839,58 @@ def draw_people(
         stack = _stack(person, chosen[key])
         for reason in person["unfitted"]:
             messages.append(f"A face of {person['name']} was left as it was: {reason}")
-        if not stack or not person["faces"]:
+        if not person["faces"]:
             continue
-        out, report = A.apply(
-            out, person["faces"], [entry for _, entry in stack], cache=DRAW_CACHE
-        )
-        drawn += len(report.drawn)
-        if report.drawn:
-            layer_ids.update(lid for lid, _ in stack)
-        for skipped in report.skipped:
-            messages.append(
-                f"A face of {person['name']} was left as it was: {skipped['reason']}"
+        if stack:
+            out, report = A.apply(
+                out, person["faces"], [entry for _, entry in stack], cache=DRAW_CACHE
             )
+            drawn += len(report.drawn)
+            if report.drawn:
+                layer_ids.update(lid for lid, _ in stack)
+            for skipped in report.skipped:
+                messages.append(
+                    f"A face of {person['name']} was left as it was: {skipped['reason']}"
+                )
+        paint = (chosen[key] or {}).get("paint")
+        if (
+            paint
+            and not (isinstance(paint, dict) and paint.get("hidden"))
+            and person["faces"]
+        ):
+            out = _painted(out, img_bgr, person, chosen[key])
     return out, drawn, messages, sorted(layer_ids)
+
+
+def _painted(out, img_bgr, person, choice):
+    """out with the body freckles of one person (``choice["paint"]``: ``{"layer_id", "selection"}``, a Mark where
+    selection) filled in, in the look of that freckle layer as the chosen set draws it (its strength and unsaved
+    settings), or at its strength in another of the person's sets. ValueError for a layer that is not one of the
+    person's freckle layers in a set, or a selection that does not parse."""
+    paint = choice["paint"]
+    if not isinstance(paint, dict):
+        raise ValueError("paint must be an object with layer_id and selection.")
+    key = str(paint.get("layer_id"))
+    found = None
+    for s in sorted(person["sets"], key=lambda s: s["set_id"] != choice.get("set_id")):
+        found = next((lay for lay in s["layers"] if str(lay["layer_id"]) == key), None)
+        if found is not None:
+            break
+    if found is None or found["kind"] != "freckles":
+        raise ValueError(f"Layer {key} is not one of this person's freckle layers.")
+    selection = Selection.model_validate(paint.get("selection") or {})
+    marked = render_mask(selection, img_bgr[..., ::-1]).astype(np.float32) / 255.0
+    layer = found["layer"]
+    drafts = choice.get("layers") or {}
+    if key in drafts:
+        layer = _drafted(layer, drafts[key], [])
+    strength = float((choice.get("strengths") or {}).get(key, found["strength"]))
+    A.check_strength("freckles", strength)
+    lm = person["faces"][0]
+    face = G.fit_face(lm.lm68, lm.lm106)
+    s_face = A.face_blur(img_bgr, face, layer["draw"]["face_blur"])
+    out, _n = P.draw_filled(out, img_bgr, face, layer, marked, strength, s_face)
+    return out
 
 
 def add_layer_row(
@@ -899,6 +947,8 @@ def new_freckle_map(image_root: str, character_id: int, seed: int):
 
 # The built-in plugin's name: a run of it draws on the original and replaces the earlier result.
 PLUGIN_NAME = "skin_detail"
+# The longest people spec kept with a result (Mark where selections hold up to 20,000 points).
+MAX_PEOPLE_TEXT = 1_000_000
 
 
 def _live_originals(session: Session, picture_ids: list[int]) -> dict[int, int]:
@@ -928,15 +978,55 @@ def originals_of(server, picture_ids: list[int]) -> list[int]:
 
 
 def original_view(server, picture_id: int) -> dict[str, Any]:
-    """``{original_id, format}`` of the picture a skin-detail result was drawn on; both None for any other picture."""
+    """``{original_id, format, people}`` of the picture a skin-detail result was drawn on, and the people spec it was
+    drawn with; all None for any other picture."""
 
     def fetch(session: Session):
         oid = _live_originals(session, [picture_id]).get(picture_id)
         if oid is None:
-            return {"original_id": None, "format": None}
-        return {"original_id": oid, "format": session.get(Picture, oid).format}
+            return {"original_id": None, "format": None, "people": None}
+        row = session.get(SkinDetailRender, picture_id)
+        people = None
+        if row is not None and row.people_json:
+            try:
+                people = json.loads(row.people_json)
+            except (ValueError, RecursionError) as exc:
+                logger.warning(
+                    "Skin detail: result %s has an unreadable people spec, shown as none: %s",
+                    picture_id,
+                    exc,
+                )
+        return {
+            "original_id": oid,
+            "format": session.get(Picture, oid).format,
+            "people": people,
+        }
 
     return studio_db.run_read(server.vault, fetch)
+
+
+def people_text(value: Any) -> Optional[str]:
+    """The plugin's ``people`` parameter as JSON text to keep with a result: an object keyed by person id, sent as
+    text or as an object. None for an empty value (each person's first set) and for anything else, which is
+    logged and not kept, so a result's ``original`` never serves what it cannot read back."""
+    if value is None or value == "" or value == {}:
+        return None
+    try:
+        people = json.loads(value) if isinstance(value, str) else value
+        # Compact, as the client sends it: a spec the routes accepted at the limit must not outgrow it here.
+        text = json.dumps(people, separators=(",", ":"))
+    except (ValueError, TypeError, RecursionError) as exc:
+        logger.warning(
+            "Skin detail: a run's people parameter is not JSON and is not kept: %s", exc
+        )
+        return None
+    if not isinstance(people, dict) or len(text) > MAX_PEOPLE_TEXT:
+        logger.warning(
+            "Skin detail: a run's people parameter is not an object of at most %d characters and is not kept",
+            MAX_PEOPLE_TEXT,
+        )
+        return None
+    return text
 
 
 def take_over_renders(
@@ -945,6 +1035,8 @@ def take_over_renders(
     outputs: list[int],
     created: list[int],
     allowed: Optional[set[int]] = None,
+    people: Optional[str] = None,
+    replace: bool = True,
 ) -> list[int]:
     """Record each new result against its original, and return the earlier results it replaces.
 
@@ -953,6 +1045,8 @@ def take_over_renders(
         outputs: the run's output picture per original (the original itself when nothing was drawn).
         created: the outputs that are new pictures.
         allowed: the picture ids the caller may change, or None for all. An earlier result outside them is kept.
+        people: the run's people spec (JSON text), kept with each new result so it can be redrawn in place.
+        replace: False keeps the earlier results (Apply as a new picture, to keep another copy).
 
     Returns:
         The earlier results of those originals that are not in the Scrapheap, for the caller to move there. Nothing
@@ -973,9 +1067,13 @@ def take_over_renders(
             if row is None:
                 if output not in created_ids:
                     continue
-                session.add(SkinDetailRender(picture_id=output, original_id=original))
-                session.flush()
+                row = SkinDetailRender(picture_id=output, original_id=original)
             elif row.original_id != original:
+                continue
+            row.people_json = people
+            session.add(row)
+            session.flush()
+            if not replace:
                 continue
             earlier = session.exec(
                 select(SkinDetailRender.picture_id)
@@ -1002,3 +1100,287 @@ def take_over_renders(
     if replaced:
         logger.info("Skin detail: new results replace earlier results %s", replaced)
     return replaced
+
+
+def redraw_result(
+    server, result_id: int, spec: dict, people: Optional[dict] = None
+) -> dict[str, Any]:
+    """Draw a skin-detail result again, in place: *spec* (draw_people's) on its original, written over the result's
+    file, with its thumbnail, fingerprints, drawn layers and kept spec brought up to date. An empty spec gives back
+    the original's pixels. Announced as a pixel change of the result. *people* is the request's people as the
+    client sent them, kept with the result as Apply keeps its parameter (default: *spec*).
+
+    Raises:
+        LookupError: no such picture, or it is not a skin-detail result of a picture outside the Scrapheap.
+        ValueError: a picture that cannot be drawn or written in place (a reference-folder file, another format),
+            a spec draw_people refuses, or one too long to keep.
+        HTTPException: 423 for a result frozen by a locked set.
+    """
+    from pixlstash.image_plugins.service import (
+        _save_output_images,
+    )  # the plugin module imports this one
+    from pixlstash.tasks.thumbnail_generation_task import ThumbnailGenerationTask
+
+    def fetch(session: Session):
+        oid = _live_originals(session, [result_id]).get(result_id)
+        if oid is None:
+            return None
+        enforce_pictures_not_locked(session, [result_id], "redraw skin detail")
+        result = session.get(Picture, result_id)
+        faces = session.exec(select(Face).where(Face.picture_id == result_id)).all()
+        return oid, result, session.get(Picture, oid), [f.bbox for f in faces]
+
+    found = studio_db.run_read(server.vault, fetch)
+    if found is None:
+        raise LookupError("This picture is not a skin-detail result.")
+    oid, result, original, bboxes = found
+    if result.deleted:
+        raise LookupError("This picture is in the Scrapheap.")
+    if result.reference_folder_id is not None:
+        raise ValueError(
+            "This result is a file in a reference folder, so it cannot be redrawn in place. Apply as a new picture instead."
+        )
+    kept = spec if people is None else people
+    spec_text = people_text(kept)
+    if kept and spec_text is None:
+        # Before anything is written: the result must not lose the spec it is redrawn from.
+        raise ValueError("The people setting is too long to keep with the result.")
+    _pic, bgr = picture_bgr(server, oid)
+    on_picture = picture_context(server, oid, bgr)["people"]
+    out, drawn, messages, layer_ids = draw_people(bgr, on_picture, spec)
+    pil = Image.fromarray(np.ascontiguousarray(out[..., ::-1]))
+    original_path = server.vault.library_picture_path(original.file_path)
+    data, ext = _save_output_images(
+        pil, original.format, original_path, taken_at=original.created_at
+    )
+    old_path = server.vault.library_picture_path(result.file_path)
+    if not old_path or not os.path.isfile(old_path):
+        raise ValueError("The result's file is missing on disk.")
+    if os.path.splitext(old_path)[1].lower() != ext.lower():
+        raise ValueError(
+            f"The result's file is a {os.path.splitext(old_path)[1]} and a redraw makes a {ext}: apply as a new picture instead."
+        )
+    # A new name in the same folder: the thumbnail URL's version is keyed on the stored path, so every view fetches
+    # the new pixels instead of painting the cached ones for up to an hour.
+    new_rel = _redrawn_name(result.file_path, ext)
+    path = server.vault.library_picture_path(new_rel)
+    if not path:
+        raise ValueError("The result's folder is not in the library.")
+    rendered = ImageUtils.render_thumbnail(
+        pil,
+        face_bboxes=ThumbnailGenerationTask._face_bboxes(
+            SimpleNamespace(faces=[SimpleNamespace(bbox=b) for b in bboxes])
+        ),
+    )
+    tmp = f"{path}.{uuid.uuid4().hex}.redraw"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        with suppress(OSError):
+            os.remove(tmp)
+        raise
+    columns: dict[str, Any] = {
+        "file_path": new_rel,
+        "pixel_sha": ImageUtils.calculate_hash_from_bytes(data),
+        "full_sha": None,
+        "full_sha_stat": None,
+        "perceptual_hash": None,
+        "colour_shares": None,
+    }
+    if rendered is not None and ImageUtils.write_thumbnail_bytes(
+        server.vault.image_root, new_rel, rendered[0]
+    ):
+        _thumb, bmp_w, bmp_h, crop = rendered
+        columns.update(
+            thumbnail_width=bmp_w,
+            thumbnail_height=bmp_h,
+            square_crop_x=crop["x"],
+            square_crop_y=crop["y"],
+            square_crop_side=crop["side"],
+        )
+    else:
+        # The replaced file's thumbnail numbers would be wrong for the new one; with them all cleared the
+        # missing-thumbnail finder makes it.
+        logger.warning(
+            "Skin detail: no thumbnail for redrawn result %s; the finder makes it",
+            result_id,
+        )
+        columns.update(
+            thumbnail_width=None,
+            thumbnail_height=None,
+            square_crop_x=None,
+            square_crop_y=None,
+            square_crop_side=None,
+        )
+
+    def write(session: Session) -> Optional[str]:
+        """Point the result at the new file; return the file it named until now, read here so that, of two
+        redraws at once, each removes the file the other replaced and no file is left behind."""
+        pic = session.get(Picture, result_id)
+        replaced_rel = pic.file_path
+        for key, value in columns.items():
+            setattr(pic, key, value)
+        session.add(pic)
+        for row in session.exec(
+            select(SkinDetailApplied).where(SkinDetailApplied.picture_id == result_id)
+        ).all():
+            session.delete(row)
+        session.flush()
+        for lid in layer_ids:
+            session.add(SkinDetailApplied(picture_id=result_id, layer_id=lid))
+        render = session.get(SkinDetailRender, result_id)
+        render.people_json = spec_text
+        session.add(render)
+        session.commit()
+        return replaced_rel
+
+    try:
+        replaced_rel = studio_db.run_write(server.vault, write)
+    except BaseException:
+        # Removed only when the result does not name it: a failure after the commit landed leaves it in use.
+        try:
+            named = studio_db.run_read(
+                server.vault, lambda session: session.get(Picture, result_id).file_path
+            )
+        except Exception as read_exc:  # the redraw's own error is the one to raise
+            logger.warning(
+                "Skin detail: could not read result %s after a failed redraw, so %s is kept: %s",
+                result_id,
+                path,
+                read_exc,
+            )
+            named = new_rel
+        if named != new_rel:
+            with suppress(OSError):
+                os.remove(path)
+            with suppress(OSError):
+                thumb_path = ImageUtils.get_thumbnail_path(
+                    server.vault.image_root, new_rel
+                )
+                if thumb_path:
+                    os.remove(thumb_path)
+        raise
+    if replaced_rel and replaced_rel != new_rel:
+        stale_file = server.vault.library_picture_path(replaced_rel)
+        stale_thumb = ImageUtils.get_thumbnail_path(
+            server.vault.image_root, replaced_rel
+        )
+        for stale in (stale_file, stale_thumb):
+            try:
+                if stale and os.path.exists(stale):
+                    os.remove(stale)
+            except OSError as exc:
+                logger.warning(
+                    "Skin detail: could not remove %s after redrawing result %s: %s",
+                    stale,
+                    result_id,
+                    exc,
+                )
+    logger.info(
+        "Skin detail: redrew result %s from picture %s as %s (%d faces, layers %s)",
+        result_id,
+        oid,
+        new_rel,
+        drawn,
+        layer_ids,
+    )
+    server.vault.notify(
+        EventType.CHANGED_PICTURES,
+        {
+            "picture_ids": [result_id],
+            "change_kind": "updated",
+            "fields": ["file_path", "pixels"],
+        },
+    )
+    return {"picture_id": result_id, "drawn": drawn, "skipped": messages}
+
+
+def then_on_outputs(
+    server, pinned_server, source_id: int, output_ids: list[int], spec: dict
+) -> list[int]:
+    """Detail face's "Then apply the skin detail again": draw *spec* on each new output of a run on *source_id*,
+    as a skin-detail result over it, so the output stays the picture underneath and its result stays live.
+
+    The outputs' own faces are not found yet when a run's pictures are imported, so each output of the source's
+    size gets the source's face rows first (Detail face keeps the face where it was). An output of another size
+    is left as it is, and logged. Returns the results made. Nothing here fails the run: a refusal is logged.
+    """
+    from pixlstash.image_plugins.service import (
+        _copy_source_faces,
+    )  # the plugin module imports this one
+    from pixlstash.services import plugin_service
+
+    try:
+        size = picture_bgr(pinned_server, source_id)[1].shape[:2]
+        same = [
+            pid
+            for pid in output_ids
+            if picture_bgr(pinned_server, pid)[1].shape[:2] == size
+        ]
+    except (LookupError, ValueError) as exc:
+        logger.warning(
+            "Skin detail: could not read picture %s or its outputs %s to draw the skin detail again: %s",
+            source_id,
+            output_ids,
+            exc,
+        )
+        return []
+    other = sorted(set(output_ids) - set(same))
+    if other:
+        logger.warning(
+            "Skin detail: outputs %s of picture %s are another size, so the skin detail is not drawn on them",
+            other,
+            source_id,
+        )
+    if not same:
+        return []
+    people = people_text(spec)
+    if people is None:
+        # The plugin reads no spec as each person's first set, which is not what the source was drawn with.
+        logger.warning(
+            "Skin detail: the people spec of picture %s is empty or cannot be kept, so outputs %s stay without it",
+            source_id,
+            same,
+        )
+        return []
+    try:
+        _copy_source_faces(pinned_server, [source_id] * len(same), same, same)
+        result = asyncio.run(
+            plugin_service.run_plugin_on_pictures(
+                server, PLUGIN_NAME, same, {"people": people}
+            )
+        )
+        take_over_renders(
+            pinned_server,
+            same,
+            result.get("output_picture_ids") or [],
+            result.get("created_picture_ids") or [],
+            people=people,
+            replace=False,
+        )
+    except Exception as exc:  # the run's pictures are in; this step must not take the import down with it
+        logger.error(
+            "Skin detail: drawing the skin detail again on outputs %s of picture %s failed; they stay without it: %s",
+            same,
+            source_id,
+            exc,
+            exc_info=True,
+        )
+        return []
+    made = list(result.get("created_picture_ids") or [])
+    logger.info(
+        "Skin detail: drew the skin detail again on outputs %s as results %s",
+        same,
+        made,
+    )
+    return made
+
+
+def _redrawn_name(file_path: str, ext: str) -> str:
+    """The stored path a redrawn result is written to: the same folder and name, with a new ``-r<8 hex>`` mark in
+    place of an earlier one."""
+    folder, name = posixpath.split(file_path.replace(os.sep, "/"))
+    stem = re.sub(r"-r[0-9a-f]{8}$", "", os.path.splitext(name)[0])
+    return posixpath.join(folder, f"{stem}-r{uuid.uuid4().hex[:8]}{ext}")

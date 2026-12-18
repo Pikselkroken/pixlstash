@@ -67,6 +67,7 @@ from pixlstash.services.comfyui_recipe_service import (
 )
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.services.set_lock_service import drop_locked_set_ids
+from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
 from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
@@ -2178,8 +2179,12 @@ def _process_comfyui_outputs(
     vram_pixels: int | None = None,
     label: str | None = None,
     hold: bool = False,
+    skin_detail: dict | None = None,
 ) -> None:
     """Poll ComfyUI for a prompt's outputs, import them, and say how it ended.
+
+    *skin_detail*, a skin-detail people spec, is drawn on each new output once it is imported, as a skin-detail
+    result over it (Detail face's "Then apply the skin detail again"; ``skin_detail_service.then_on_outputs``).
 
     *hold* imports them held: soft-deleted at once and announced to nobody,
     left in the Scrapheap for the caller to cut from or the owner to restore.
@@ -2495,6 +2500,10 @@ def _process_comfyui_outputs(
                 pinned_server, source_picture_id, new_ids
             )
             _copy_set_and_project_assignments(pinned_server, source_picture_id, new_ids)
+            if skin_detail and not hold and source_picture_id is not None:
+                skin_detail_service.then_on_outputs(
+                    server, pinned_server, source_picture_id, list(new_ids), skin_detail
+                )
         if new_ids and view_context:
             _assign_pictures_to_view_context(
                 pinned_server,

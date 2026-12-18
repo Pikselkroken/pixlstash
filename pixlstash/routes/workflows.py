@@ -1238,6 +1238,8 @@ MAX_RUN_LORAS = 32
 # is a request no row could answer, and the driver says so with a 500.
 MAX_PICTURE_ID = 2**63 - 1
 MAX_PROMPT_LENGTH = 20000
+# A skin-detail people spec carries Mark where selections, which hold up to 20,000 points.
+MAX_SKIN_DETAIL_SPEC = 1_000_000
 
 # How deep the runnable-source resolver looks for a picture or an instance to
 # run. The tiers want the card's BEST, and one candidate is not enough: the
@@ -2120,6 +2122,10 @@ class RunRequest(BaseModel):
     # the caller to keep or discard. "Create a training set…"'s character
     # sheets, which are not the library's until one is chosen.
     hold: bool = False
+    # Detail face's "Then apply the skin detail again": the skin-detail plugin's
+    # people spec (JSON text) to draw on each output, as a skin-detail result over
+    # it. The run's source is the picture underneath, with no skin detail drawn.
+    skin_detail: str | None = Field(None, max_length=MAX_SKIN_DETAIL_SPEC)
     # What fills each picture input of the workflow (#1457), first answer wins:
     # an entry here, a `fixed` pin whose picture is still kept, a stored
     # `selection` fed from `picture_ids`, and - once those have been applied
@@ -9613,6 +9619,20 @@ def create_router(server) -> APIRouter:
         distinct picture once per request however many runs read it, so an
         upload that fails has queued nothing.
         """
+        skin_detail_spec = None
+        if body.skin_detail:
+            try:
+                skin_detail_spec = json.loads(body.skin_detail)
+            except (ValueError, RecursionError) as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="skin_detail must be the skin-detail people spec, as JSON.",
+                ) from exc
+            if not isinstance(skin_detail_spec, dict):
+                raise HTTPException(
+                    status_code=422,
+                    detail="skin_detail must be a JSON object keyed by person id.",
+                )
         masked = _masked(body)
         # The masked picture first: it is the one upload that can be refused
         # (a file that is not a picture), and nothing should be up before it.
@@ -9767,6 +9787,7 @@ def create_router(server) -> APIRouter:
                     pixels = vram_history.run_pixels(instance, fed_pixels)
                     library = request.state.library_lease
                     poll_kwargs = {
+                        "skin_detail": skin_detail_spec,
                         "hold": body.hold,
                         "view_context": destination,
                         "origin_generation": library.generation,

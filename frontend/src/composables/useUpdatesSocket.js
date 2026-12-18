@@ -522,6 +522,11 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsOrientationUpdate?.key || 0) + 1;
             wsStore.wsOrientationUpdate = { key: nextKey, pictureIds };
           }
+          // New bytes or a moved file: the open lightbox re-reads the picture and its `?v=` moves.
+          if (changedFields.includes("pixels") || changedFields.includes("file_path")) {
+            const nextKey = (wsStore.wsPixelsUpdate?.key || 0) + 1;
+            wsStore.wsPixelsUpdate = { key: nextKey, pictureIds };
+          }
           // Stacked, merged or unstacked in another tab or window: an open
           // lightbox folds its filmstrip, which the grid's deferred re-read
           // never reaches while it is up. Not for this tab's own change, which

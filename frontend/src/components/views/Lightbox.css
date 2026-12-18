@@ -806,6 +806,23 @@
   padding-top: 0;
 }
 
+/* Detail face on a skin-detail result: draw the skin detail again on each output. */
+.lightbox-then {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.lightbox-then input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: rgb(var(--v-theme-primary));
+}
+
 /* Two columns, so the buttons line up whichever of them are shown. */
 .lightbox-quick-actions {
   display: grid;

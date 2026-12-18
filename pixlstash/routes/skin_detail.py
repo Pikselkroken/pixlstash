@@ -23,8 +23,10 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from pixlstash.db_models import Character
+from pixlstash.db_models import Picture
 from pixlstash.db_models.skin_detail import (
     SkinDetailLayer,
+    SkinDetailPaint,
     SkinDetailSet,
     SkinDetailSetLayer,
 )
@@ -32,10 +34,15 @@ from pixlstash.event_types import EventType
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services import skin_detail_service as S
 from pixlstash.services import studio_db
+from pixlstash.services.edit_selection import Selection
+from pixlstash.services.set_lock_service import enforce_pictures_not_locked
 from pixlstash.skin_detail import apply as A
 from pixlstash.skin_detail import build as B
 from pixlstash.skin_detail import skin_map as SM
-from pixlstash.utils.service.filter_helpers import narrow_cross_object_ids
+from pixlstash.utils.service.filter_helpers import (
+    is_resource_scoped_request,
+    narrow_cross_object_ids,
+)
 from pixlstash.skin_detail.layers import (
     FRECKLE_LIMITS,
     FRECKLE_RANGES,
@@ -48,6 +55,8 @@ from pixlstash.skin_detail.layers import (
 logger = get_logger(__name__)
 
 KINDS = Literal["freckles", "moles", "blemishes"]
+# The most people one preview or redraw names: far past any picture's faces, a cap on the work a request asks for.
+MAX_PEOPLE = 32
 # A set's colour is an index into the frontend's palette, which cycles like projects'. The cap only keeps the
 # number inside what the database stores.
 COLOUR_MIN = 0
@@ -179,12 +188,46 @@ class PersonChoice(BaseModel):
     hidden: list[str] = Field(default_factory=list)
     # Draw the layers already on the picture again. Without it they are left out, as Apply leaves them out.
     reapply: bool = False
+    # Body freckles on this picture, drawn after the set (leave them out when they are hidden).
+    paint: Optional["PaintDraw"] = None
+
+
+class PaintDraw(BaseModel):
+    """Body freckles: a Mark where selection filled in the look of one of the person's freckle layers."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    layer_id: int
+    selection: Selection = Field(default_factory=Selection)
+    # Kept in the spec but not drawn (the Body row's eye), so a result keeps its area while it is hidden.
+    hidden: bool = False
+
+
+class PaintBody(PaintDraw):
+    pass
+
+
+class PaintOut(BaseModel):
+    character_id: int
+    layer_id: Optional[int]
+    selection: dict[str, Any]
+    hidden: bool
+
+
+class PaintListOut(BaseModel):
+    paint: list[PaintOut]
+
+
+class RedrawOut(BaseModel):
+    picture_id: int
+    drawn: int
+    skipped: list[str]
 
 
 class PreviewBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    people: dict[str, PersonChoice] = Field(default_factory=dict)
+    people: dict[str, PersonChoice] = Field(default_factory=dict, max_length=MAX_PEOPLE)
 
 
 class PicturePoint(BaseModel):
@@ -266,6 +309,8 @@ class FaceMapOut(_Answer):
 class OriginalOut(_Answer):
     original_id: Optional[int] = None
     format: Optional[str] = None
+    # The people spec the result was drawn with (the plugin's people parameter), null for an older result.
+    people: Optional[dict[str, Any]] = None
 
 
 def _answers(model, code=200) -> dict:
@@ -817,6 +862,50 @@ def create_router(server) -> APIRouter:
         _changed(request)
         return Response(status_code=204)
 
+    def _spec_of(body: PreviewBody) -> dict:
+        """draw_people's spec for a preview or a redraw. A blemish count is placed as a save would place it: away
+        from the person's moles."""
+        spec = {}
+        for key, choice in body.people.items():
+            spec[key] = {
+                "set_id": choice.set_id,
+                "strengths": choice.strengths,
+                "layers": {
+                    lid: draft.model_dump(exclude_none=True)
+                    for lid, draft in choice.layers.items()
+                },
+                "hidden": choice.hidden,
+                "reapply": choice.reapply,
+            }
+            if choice.paint is not None:
+                spec[key]["paint"] = choice.paint.model_dump(mode="json")
+            if key.isdecimal() and any(
+                d.count is not None for d in choice.layers.values()
+            ):
+                spec[key]["avoid"] = studio_db.run_read(
+                    server.vault,
+                    lambda session, cid=int(key): S.person_moles(session, cid),
+                )
+        return spec
+
+    @router.post(
+        "/pictures/{picture_id}/skin-detail/redraw",
+        summary="Draw a skin-detail result again, in place, from its original",
+        responses=_answers(RedrawOut),
+    )
+    def redraw(picture_id: int, body: PreviewBody):
+        try:
+            return S.redraw_result(
+                server,
+                picture_id,
+                _spec_of(body),
+                people=body.model_dump(mode="json", exclude_unset=True).get("people"),
+            )
+        except LookupError as exc:
+            raise _not_found(str(exc)) from exc
+        except ValueError as exc:
+            raise _unprocessable(exc) from exc
+
     @router.post(
         "/pictures/{picture_id}/skin-detail/preview",
         summary="Draw a picture with sets applied, without saving it",
@@ -831,26 +920,7 @@ def create_router(server) -> APIRouter:
         except ValueError as exc:
             raise _unprocessable(exc) from exc
         people = S.picture_context(server, picture_id, bgr)["people"]
-        spec = {}
-        for key, choice in body.people.items():
-            spec[key] = {
-                "set_id": choice.set_id,
-                "strengths": choice.strengths,
-                "layers": {
-                    lid: draft.model_dump(exclude_none=True)
-                    for lid, draft in choice.layers.items()
-                },
-                "hidden": choice.hidden,
-                "reapply": choice.reapply,
-            }
-            # A blemish count is placed as a save would place it: away from the person's moles.
-            if key in people and any(
-                d.count is not None for d in choice.layers.values()
-            ):
-                spec[key]["avoid"] = studio_db.run_read(
-                    server.vault,
-                    lambda session, cid=int(key): S.person_moles(session, cid),
-                )
+        spec = _spec_of(body)
         try:
             out, drawn, messages, _layer_ids = S.draw_people(bgr, people, spec)
         except ValueError as exc:
@@ -932,8 +1002,96 @@ def create_router(server) -> APIRouter:
         answer = S.original_view(server, picture_id)
         # A scoped token sees the original only when that picture is in its scope too.
         narrow_cross_object_ids(server, request, [answer], {"original_id": "picture"})
+        if answer["original_id"] is None or is_resource_scoped_request(request):
+            # The spec names people, their sets and layers and their marked areas: a token scoped to pictures
+            # gets none of it, whoever is on them. The owner's tab is what draws a result.
+            answer["people"] = None
         if answer["original_id"] is None:
             answer["format"] = None
         return answer
+
+    # ---- body freckles: a marked area of one picture -----------------------------------------------------
+
+    def _paint_view(row: SkinDetailPaint) -> dict:
+        return {
+            "character_id": row.character_id,
+            "layer_id": row.layer_id,
+            "selection": json.loads(row.selection_json),
+            "hidden": row.hidden,
+        }
+
+    @router.get(
+        "/pictures/{picture_id}/skin-detail/paint",
+        summary="The body freckles on a picture, per person",
+        responses=_answers(PaintListOut),
+    )
+    def get_paint(picture_id: int, request: Request):
+        def read(session: Session):
+            rows = session.exec(
+                select(SkinDetailPaint)
+                .where(SkinDetailPaint.picture_id == picture_id)
+                .order_by(SkinDetailPaint.character_id)
+            ).all()
+            return {"paint": [_paint_view(r) for r in rows]}
+
+        if is_resource_scoped_request(request):
+            # People, their layers and their marked areas, as for the spec in ``original``: owner's work only.
+            return {"paint": []}
+        return studio_db.run_read(server.vault, read)
+
+    @router.put(
+        "/pictures/{picture_id}/skin-detail/paint/{character_id}",
+        summary="Save a person's body freckles on a picture",
+        responses=_answers(PaintOut),
+    )
+    def put_paint(
+        picture_id: int, character_id: int, body: PaintBody, request: Request
+    ):
+        def write(session: Session):
+            if session.get(Picture, picture_id) is None:
+                raise _not_found("Picture not found")
+            enforce_pictures_not_locked(session, [picture_id], "save body freckles")
+            _require_character(session, character_id)
+            layer = _own_layer(session, character_id, body.layer_id)
+            if layer.kind != "freckles":
+                raise HTTPException(
+                    status_code=422,
+                    detail="Painted freckles take the look of a freckle layer.",
+                )
+            row = session.get(SkinDetailPaint, (picture_id, character_id))
+            if row is None:
+                row = SkinDetailPaint(
+                    picture_id=picture_id, character_id=character_id, hidden=False
+                )
+            row.layer_id = body.layer_id
+            row.selection_json = json.dumps(body.selection.model_dump(mode="json"))
+            row.hidden = body.hidden
+            row.updated_at = _now()
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            return _paint_view(row)
+
+        view = studio_db.run_write(server.vault, write)
+        _changed(request)
+        return view
+
+    @router.delete(
+        "/pictures/{picture_id}/skin-detail/paint/{character_id}",
+        status_code=204,
+        summary="Delete a person's body freckles on a picture",
+    )
+    def delete_paint(picture_id: int, character_id: int, request: Request):
+        def write(session: Session):
+            row = session.get(SkinDetailPaint, (picture_id, character_id))
+            if row is None:
+                raise _not_found("This person has no body freckles on this picture")
+            enforce_pictures_not_locked(session, [picture_id], "delete body freckles")
+            session.delete(row)
+            session.commit()
+
+        studio_db.run_write(server.vault, write)
+        _changed(request)
+        return Response(status_code=204)
 
     return router

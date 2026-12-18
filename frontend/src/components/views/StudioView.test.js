@@ -1746,8 +1746,6 @@ describe("a scene", () => {
     await select(900, 901);
     await wrapper.find('[data-testid="scene-takes-bar"] [data-verb="finish"]').trigger("click");
     await flushPromises();
-    // Saturation match is the only step while Skin detail is hidden, so there is no step to pick.
-    expect(wrapper.find('[data-testid="studio-finish-step"]').exists()).toBe(false);
     const range = wrapper.find('[data-testid="studio-finish-parameters"] input[type="range"]');
     expect(range.attributes("aria-valuetext")).toBe("80%");
     await range.setValue("3");

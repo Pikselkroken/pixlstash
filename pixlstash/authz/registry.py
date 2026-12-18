@@ -2674,6 +2674,28 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
         _PIC,
         id_param="picture_id",
     ),
+    ("POST", "/api/v1/pictures/{picture_id}/skin-detail/redraw"): RoutePolicy(
+        _OWNER,
+        justification="Redraw a skin-detail result in place, over its file; POST blocked for READ tokens; owner only",
+    ),
+    ("GET", "/api/v1/pictures/{picture_id}/skin-detail/paint"): RoutePolicy(
+        _PIC,
+        id_param="picture_id",
+    ),
+    (
+        "PUT",
+        "/api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Save a person's body freckles on a picture; PUT blocked for READ tokens; owner only",
+    ),
+    (
+        "DELETE",
+        "/api/v1/pictures/{picture_id}/skin-detail/paint/{character_id}",
+    ): RoutePolicy(
+        _OWNER,
+        justification="Delete a person's body freckles on a picture; DELETE blocked for READ tokens; owner only",
+    ),
     # Returns the original's id only when that picture is in the token's scope too.
     ("GET", "/api/v1/pictures/{picture_id}/skin-detail/original"): RoutePolicy(
         _PIC,

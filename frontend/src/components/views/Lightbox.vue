@@ -1199,6 +1199,7 @@
           :active="sidebarTab === 'edit'"
           :comfyui-progress="comfyuiProgress"
           :comfyui-progress-percent="comfyuiProgressPercent"
+          v-model:what="editWhat"
           :paint="paint"
           :face-picking="facePick.state.active"
           :apply-to-ids="applyToIds"
@@ -1396,16 +1397,31 @@
                   Detail face
                 </AppButton>
               </div>
+              <!-- On a skin-detail result, Detail face runs on its original and draws the skin detail again on
+                   each output, so the new face gets its freckles and moles back. -->
+              <label
+                v-if="resultSkin && Object.keys(resultSkin.people).length"
+                class="lightbox-then"
+                data-testid="lightbox-then"
+              >
+                <input v-model="thenOn" type="checkbox" data-testid="lightbox-then-on" />
+                Detail face: then apply the skin detail again
+              </label>
             </div>
-            <SkinDetailSection
-              v-if="SKIN_DETAIL && image?.id"
-              :picture="image"
-              :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
-              @name-faces="nameFacesFromSkinDetail"
-              @run-plugin="(request) => emit('run-plugin', request)"
-              @preview="skinPreview = $event"
-              @preview-busy="skinPreviewBusy = $event"
-            />
+          </template>
+          <!-- Skin: the person's set on this picture, and the body freckles. -->
+          <template #skin>
+              <SkinDetailSection
+                v-if="image?.id"
+                :picture="image"
+                :paint="paint"
+                :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
+                @name-faces="nameFacesFromSkinDetail"
+                @redrawn="onSkinRedrawn"
+                @run-plugin="(request) => emit('run-plugin', request)"
+                @preview="skinPreview = $event"
+                @preview-busy="skinPreviewBusy = $event"
+              />
           </template>
         </LightboxEditPanel>
       </AppInspector>
@@ -1499,6 +1515,7 @@ import {
   setStackOrder,
 } from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
+import { getSkinDetailOriginal } from "../../api/skinDetail";
 import { recipeForPanel } from "../../utils/pictureRecipe.js";
 import { listProjects } from "../../api/projects";
 import { useGenStackPrefsStore } from "../../stores/useGenStackPrefsStore";
@@ -1530,7 +1547,6 @@ import LightboxRecipePanel from "./LightboxRecipePanel.vue";
 import LightboxEditPanel from "./LightboxEditPanel.vue";
 import PaintLayer from "./PaintLayer.vue";
 import SkinDetailSection from "../skinDetail/SkinDetailSection.vue";
-import { SKIN_DETAIL } from "../../utils/skinDetail";
 import PaintOptionsBar from "./PaintOptionsBar.vue";
 import { useFacePick } from "../../composables/useFacePick";
 import TbGlobalActions from "../panels/TbGlobalActions.vue";
@@ -1648,6 +1664,8 @@ const props = defineProps({
   // Signals the named pictures were turned (`orientation`) - a rotate, or the
   // undo/redo of one, from this tab or another.
   orientationUpdate: { type: Object, default: () => ({}) },
+  // Signals the named pictures' pixels were rewritten or moved (`pixels`, `file_path`).
+  pixelsUpdate: { type: Object, default: () => ({}) },
   // Signals a "Detect faces again" landed for the named pictures (`faces`).
   facesUpdate: { type: Object, default: () => ({}) },
   // Signals pictures were stacked, merged or unstacked in another tab or
@@ -1703,6 +1721,7 @@ const {
   detectionUpdate,
   textUpdate,
   orientationUpdate,
+  pixelsUpdate,
   facesUpdate,
   stackUpdate,
   resync,
@@ -3717,10 +3736,12 @@ function handleKeydown(e) {
   // screen, not only in its instruction box: after marking with the tools the
   // focus is on the picture or a tool. Not under an open menu or dialog: in
   // the workflow picker the highlighted row is not yet the chosen one.
+  // With What on Change, Ctrl+Enter is Run edit. On Skin it does nothing.
   if (
     e.key === "Enter" &&
     (e.ctrlKey || e.metaKey) &&
     !e.repeat &&
+    editWhat.value === "change" &&
     editPanelRef.value &&
     inspectorShown.value &&
     sidebarTab.value === "edit" &&
@@ -5199,12 +5220,29 @@ watch(
   },
   { immediate: true },
 );
+// Per picture, moves when that picture's thumbnail is rebuilt: a redraw changes the bitmap under the same id and
+// orientation, so the URL alone would be read from the browser's cache. Stepping to another picture moves none,
+// so every other picture is still read from the cache.
+const pixelStamps = ref({});
+function bumpPixelStamp(id) {
+  if (id == null) return;
+  pixelStamps.value = { ...pixelStamps.value, [id]: (pixelStamps.value[id] ?? 0) + 1 };
+}
+watch(
+  () => [image.value?.id, image.value?.thumbnail],
+  ([id, next], [prevId, prev] = []) => {
+    if (id === prevId && prev && next && next !== prev) bumpPixelStamp(id);
+  },
+);
 const fullImageSrc = computed(() => {
   if (!image.value) return "";
-  if (pinnedOrientation.value === null) {
-    return buildFullImageSrc({ ...image.value, orientation: null });
-  }
-  return buildFullImageSrc(image.value);
+  const src =
+    pinnedOrientation.value === null
+      ? buildFullImageSrc({ ...image.value, orientation: null })
+      : buildFullImageSrc(image.value);
+  const stamp = pixelStamps.value[image.value.id];
+  if (!src || !stamp) return src;
+  return `${src}${src.includes("?") ? "&" : "?"}p=${stamp}`;
 });
 
 // How long the outgoing picture stays up while the next one loads (#3774).
@@ -5487,10 +5525,39 @@ const paintActive = computed(
     editTabShown.value && inspectorShown.value && sidebarTab.value === "edit",
 );
 // ── Detail face: pick a face, then the Run popup on the face detailer ─────
+/** The Edit tab's What: change or skin. */
+const editWhat = ref("change");
+/** A skin-detail result: the picture it was made from and the people spec it was drawn with. */
+const resultSkin = ref(null);
+/** Then: a Detail face run also draws the result's skin detail on each output. On by default. */
+const thenOn = ref(true);
+watch(
+  () => image.value?.id,
+  async (id) => {
+    resultSkin.value = null;
+    if (!id) return;
+    try {
+      const origin = await getSkinDetailOriginal(id);
+      if (image.value?.id !== id) return;
+      if (origin?.original_id && origin.people && Object.keys(origin.people).length) {
+        resultSkin.value = { originalId: origin.original_id, people: origin.people };
+      }
+    } catch (err) {
+      // Then is only offered on a result; a picture whose skin detail cannot be read has none to offer.
+      console.warn(`Couldn't read the skin detail of picture ${id}`, err);
+    }
+  },
+  { immediate: true },
+);
 const facePick = useFacePick({
   pictureId: computed(() => image.value?.id ?? null),
   pictureUrl: fullImageSrc,
   runDialogStore,
+  // Then: the run goes on the original, and the result's skin detail rides along.
+  skinDetailThen: () =>
+    thenOn.value && resultSkin.value
+      ? { pictureId: resultSkin.value.originalId, people: resultSkin.value.people }
+      : null,
 });
 const detailFaceBlocked = computed(
   () =>
@@ -5551,6 +5618,9 @@ watch(
     if (tool && facePick.state.active) facePick.stop();
   },
 );
+watch(editWhat, (what) => {
+  if (what !== "change" && facePick.state.active) facePick.stop();
+});
 watch(
   () => runDialogStore.facePickAgain,
   () => {
@@ -6671,7 +6741,7 @@ async function fetchLightboxMetadata(imageId) {
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
-    for (const field of ["pixel_sha", "orientation", "frame_count"]) {
+    for (const field of ["pixel_sha", "orientation", "frame_count", "file_path"]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
       }
@@ -7166,6 +7236,27 @@ onPictureSignal(facesUpdate, "named", fetchFaceBboxes);
 onPictureSignal(orientationUpdate, "named", (id) => {
   void refreshAfterTurn(id);
 });
+
+// New pixels, or a moved file (`updated` with `fields: ["file_path", "pixels"]`), from this tab or another: the
+// metadata carries the new file_path, and the `<img>` is read again under a new `p=` stamp.
+onPictureSignal(pixelsUpdate, "named", (id) => {
+  void refreshPicturePixels(id);
+});
+
+/** A redraw landed: Then reads the spec it now holds, and the bitmap is read again. One that lands after a step to
+ * another picture is not that picture's. */
+function onSkinRedrawn({ pictureId, people }) {
+  if (String(image.value?.id) !== String(pictureId)) return;
+  if (resultSkin.value) resultSkin.value = { ...resultSkin.value, people };
+  void refreshPicturePixels(pictureId);
+}
+
+/** The picture's bytes changed under the same id: re-read its metadata, then show the new bitmap. */
+async function refreshPicturePixels(imageId) {
+  await fetchLightboxMetadata(imageId);
+  if (String(image.value?.id) !== String(imageId)) return;
+  bumpPixelStamp(image.value.id);
+}
 
 // Stacked, merged or unstacked in another tab or window. Every picture the
 // strip holds counts, not only the one on screen.

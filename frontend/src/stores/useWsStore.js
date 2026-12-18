@@ -74,6 +74,9 @@ export const useWsStore = defineStore("ws", () => {
   // and reopened. Deliberately narrower than `pixels`, which a thumbnail
   // regeneration and a layout move also raise without turning anything.
   const wsOrientationUpdate = ref({ key: 0, pictureIds: [] });
+  // The pixels were rewritten, or the file moved: the open lightbox re-reads the picture (its new file_path)
+  // and shows the new bitmap. Every producer that rewrites pixels stamps this.
+  const wsPixelsUpdate = ref({ key: 0, pictureIds: [] });
   // Signals a "Detect faces again" finished: which pictures, how many faces it
   // added, and which tab asked. The open lightbox re-reads its face boxes, and
   // useFaceRedetect offers a more sensitive run when none were added.
@@ -160,6 +163,7 @@ export const useWsStore = defineStore("ws", () => {
     wsDetectionUpdate,
     wsTextUpdate,
     wsOrientationUpdate,
+    wsPixelsUpdate,
     wsFacesUpdate,
     wsStackUpdate,
     wsResync,
