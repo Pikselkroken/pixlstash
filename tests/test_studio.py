@@ -562,6 +562,20 @@ def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
     assert "Neon rain street, drizzle over Paris, LED-lit evening." in clip["prompt"]
 
 
+def test_a_time_after_the_weather_starts_lower_case():
+    people, outfits, cast = _three_people()
+    scene = _scene(cast=cast, setting={"weather": "Light rain", "time": "Late evening"})
+    args = dict(location=STREET, people=people, outfits=outfits, props={})
+    for prompt in (
+        compose_shot(scene, **args)["prompt"],
+        compose_shot(scene, grounded=True, **args)["prompt"],
+    ):
+        assert "Light rain, late evening." in prompt
+    clip = compose_shot(scene, kind="clip", picture_tag="<Picture {n}>", **args)
+    assert "in <Subject 1>, light rain, late evening." in clip["prompt"]
+    assert "Neon rain street, light rain, late evening." in clip["prompt"]
+
+
 def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
     people, outfits, cast = _three_people()
     cast[0]["pose"] = "TV-ready smile"

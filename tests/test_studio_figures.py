@@ -298,6 +298,13 @@ def test_an_acronym_keeps_its_capitals_in_the_words():
     )
 
 
+def test_a_time_after_the_weather_starts_lower_case_in_the_words():
+    setting = {"weather": "Light rain", "time": "Late evening"}
+    assert prompt.scene_words(["Ann"], "", [""], setting) == (
+        "Ann. Light rain, late evening."
+    )
+
+
 def test_the_floor_is_read_at_the_frame_s_own_shape():
     assert light.floor_size(2560, 1440) == (2720, 1530)
     assert light.floor_size(1200, 1200) == (2720, 2720)

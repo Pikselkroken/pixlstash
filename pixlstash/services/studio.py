@@ -620,13 +620,8 @@ def _reference_clip(
             beat = f"{label} is {where_words}" if where_words else f"{label} is there"
             beats.append(f"{beat}{f', {state}' if state else ''}.")
 
-    conditions = _phrase(
-        ", ".join(
-            setting.get(key, "").strip()
-            for key in ("weather", "time")
-            if (setting.get(key) or "").strip()
-        )
-    )
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = ", ".join(part for part in phrased if part)
     task = (
         "keyframe completion + reference generation"
         if still
@@ -740,11 +735,8 @@ def _grounded_shot(
         }.get(camera.get("hold"), "kept as it is")
         place = f"The place in {tag.format(n=1)}, {kept}: {where}" if cited else where
     summary[0] += "."
-    conditions = [
-        setting.get(key, "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    ]
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = [part for part in phrased if part]
     if conditions:
         said = ", ".join(conditions)
         place = f"{place}{'. ' if place else ''}{said[:1].upper()}{said[1:]}"
@@ -938,11 +930,8 @@ def _compose_shot(
             lines.append(f"{opening} in {where}{cited}, {HOLDS[hold]}.")
     else:
         lines.append(f"{opening}.")
-    conditions = [
-        setting.get(key, "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    ]
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = [part for part in phrased if part]
     if conditions:
         said = ", ".join(conditions)
         lines.append(f"{said[:1].upper()}{said[1:]}.")

@@ -88,11 +88,8 @@ def scene_words(names: list[str], where: str, doings: list[str], setting: dict) 
         what = (doing or "").strip().rstrip(".")
         if what:
             lines.append(f"{name}, {what}.")
-    conditions = [
-        (setting.get(key) or "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
-    ]
+    phrased = (_phrase(setting.get(key) or "") for key in ("weather", "time"))
+    conditions = [part for part in phrased if part]
     if conditions:
         lines.append(f"{_upper_first(', '.join(conditions))}.")
     happening = (setting.get("happening") or "").strip().rstrip(".")
