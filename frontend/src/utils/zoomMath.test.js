@@ -9,6 +9,7 @@ import {
   anchorZoomScroll,
   atFitFloor,
   formatZoomPercent,
+  lookedAt,
   normalizeWheelDelta,
   shareInside,
   visiblePart,
@@ -384,5 +385,37 @@ describe("visiblePart and shareInside", () => {
     // Outside on both axes: two negative overlaps must not make a share.
     expect(shareInside(box, { left: 0.5, top: 0.5, right: 1, bottom: 1 })).toBe(0);
     expect(shareInside({ ...box, right: 0 }, half)).toBe(1);
+  });
+});
+
+describe("lookedAt", () => {
+  const at = (name, left, top, size = 0.1) => ({
+    name,
+    box: { left, top, right: left + size, bottom: top + size },
+  });
+  const view = { left: 0.4, top: 0.4, right: 0.6, bottom: 0.6 };
+  const name = (items, part = view, aspect = 1) =>
+    lookedAt(items, part, aspect)?.name;
+
+  it("is the one nearest the middle, not the largest", () => {
+    expect(name([at("side", 0.4, 0.4, 0.12), at("middle", 0.46, 0.46)])).toBe(
+      "middle",
+    );
+  });
+
+  it("measures the distance in the picture's own shape", () => {
+    // 0.04 across and 0.05 down: across is further on a 2:1 picture.
+    const items = [at("across", 0.49, 0.45), at("down", 0.45, 0.5)];
+    expect(name(items, view, 1)).toBe("across");
+    expect(name(items, view, 2)).toBe("down");
+  });
+
+  it("passes over one mostly off screen, or small on it", () => {
+    expect(name([at("off", 0.34, 0.45)])).toBeUndefined();
+    expect(name([at("small", 0.48, 0.48, 0.04)])).toBeUndefined();
+  });
+
+  it("is still the one the view is inside of", () => {
+    expect(name([at("close", 0.2, 0.2, 0.6)])).toBe("close");
   });
 });

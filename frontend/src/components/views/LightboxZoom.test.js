@@ -23,6 +23,9 @@ import Lightbox from "./Lightbox.vue";
 enableAutoUnmount(afterEach);
 
 let metadataResponse = [];
+// Faces by picture id, for the tests that follow one; any other picture has
+// the one face below.
+let facesById = {};
 
 const getMock = vi.fn(async (url) => {
   if (typeof url === "string" && url.includes("/workflow")) {
@@ -31,8 +34,11 @@ const getMock = vi.fn(async (url) => {
     throw e;
   }
   if (typeof url === "string" && url.includes("/faces")) {
+    const faces = facesById[/pictures\/(\d+)\/faces/.exec(url)?.[1]];
+    if (faces) return { data: { faces } };
     return { data: [{ bbox: [100, 100, 300, 200], frame_index: 0 }] };
   }
+  if (url === "/characters/5/name") return { data: { name: "Maya" } };
   if (typeof url === "string" && url.includes("/metadata")) {
     return { data: await metadataResponse };
   }
@@ -56,7 +62,11 @@ vi.mock("../../utils/apiClient", async () => {
 const STUBS = {
   RailTags: true,
   LightboxFilmstrip: true,
-  LightboxDescriptionPanel: true,
+  // The lightbox calls these two as it closes.
+  LightboxDescriptionPanel: {
+    template: "<div />",
+    methods: { cancelEditDescription() {}, resetCopyState() {} },
+  },
   AddToEntityControl: true,
   CharacterEditor: true,
   StarRatingOverlay: true,
@@ -195,6 +205,7 @@ function mediaTransform(wrapper) {
 beforeEach(() => {
   setActivePinia(createPinia());
   metadataResponse = [];
+  facesById = {};
 });
 
 afterEach(() => {
@@ -1003,4 +1014,195 @@ it("the map keeps a delete's preview through a re-measure (#3880)", async () => 
   expect(shown()).toBe(preview.attributes("src"));
   // Faces are placed in the full picture's pixels, which are not known yet.
   expect(wrapper.find(".zoom-map-face").exists()).toBe(false);
+});
+
+// The pin (#3880): every picture opens on one person's face, as it was framed.
+describe("Lightbox pinning a face", () => {
+  const row = (id, left, extra = {}) => ({
+    id,
+    frame_index: 0,
+    character_id: null,
+    bbox: [left, 100, left + 200, 200],
+    ...extra,
+  });
+  const maya = (id, left) => row(id, left, { character_id: 5 });
+  const says = (wrapper) => wrapper.find(".zoom-map-pinned");
+  /** Where a point of the 1600×1200 picture is on the stage, and at what
+   * scale: `[x, y, scale]`. */
+  const at = (wrapper, x, y) => {
+    const view = mediaTransform(wrapper);
+    const scale = view.scale * FIT;
+    return [
+      400 + view.x + (x - 800) * scale,
+      300 + view.y + (y - 600) * scale,
+      scale,
+    ].map(Math.round);
+  };
+  // Maya in 7, her middle at (1400, 150), zoomed to 200% by the wheel: the
+  // point under the pointer, (700, 75) on the stage, stays there.
+  const FRAMED = [700, 75, 2];
+
+  async function pinIn7(next) {
+    facesById = { 7: [row(1, 100), maya(2, 1300)], 8: next };
+    const wrapper = await openMeasured();
+    await flush();
+    for (let i = 0; i < 2; i += 1) {
+      await wheelCanvas(wrapper, -1000, { x: 700, y: 75 });
+    }
+    expect(wrapper.find(".zoom-map-pin").text()).toBe("Pin Maya’s face");
+    await wrapper.find(".zoom-map-pin").trigger("click");
+    return wrapper;
+  }
+
+  async function stepOn(wrapper, key = "ArrowRight") {
+    press(key);
+    await flush();
+    await measure(wrapper);
+    await flush();
+  }
+
+  async function pan(wrapper, dx, dy) {
+    const media = wrapper.find(".lightbox-media");
+    await firePointer(wrapper, media, "pointerdown", { clientX: 400, clientY: 300 });
+    await firePointer(wrapper, media, "pointermove", {
+      clientX: 400 + dx,
+      clientY: 300 + dy,
+    });
+    await firePointer(wrapper, media, "pointerup");
+  }
+
+  it("leaves the view where the reader put it, and says who is pinned", async () => {
+    const wrapper = await pinIn7([]);
+    expect(at(wrapper, 1400, 150)).toEqual(FRAMED);
+    expect(says(wrapper).text()).toBe("Pinned to Maya");
+  });
+
+  it("shows the same person at the same size and place, over a closer likeness", async () => {
+    const wrapper = await pinIn7([
+      row(11, 300, { likeness: 0.9 }),
+      { ...maya(12, 900), likeness: 0.2 },
+    ]);
+    await stepOn(wrapper);
+    expect(getMock).toHaveBeenCalledWith("/pictures/8/faces?source_face_id=2");
+    expect(at(wrapper, 1000, 150)).toEqual(FRAMED);
+    expect(says(wrapper).text()).toBe("Pinned to Maya");
+  });
+
+  it("zooms half as far on a face twice as large", async () => {
+    const wrapper = await pinIn7([
+      { ...maya(12, 0), bbox: [800, 300, 1200, 500] },
+    ]);
+    await stepOn(wrapper);
+    expect(at(wrapper, 1000, 400)).toEqual([700, 75, 1]);
+  });
+
+  it("goes to the face most alike without them, and says so", async () => {
+    const wrapper = await pinIn7([
+      row(11, 300, { likeness: 0.1 }),
+      row(12, 900, { likeness: 0.4 }),
+      row(13, 500, { likeness: null }),
+    ]);
+    await stepOn(wrapper);
+    expect(at(wrapper, 1000, 150)).toEqual(FRAMED);
+    expect(says(wrapper).text()).toBe("Closest to Maya");
+  });
+
+  it("still says closest after a step away and straight back", async () => {
+    const wrapper = await pinIn7([row(12, 900, { likeness: 0.4 })]);
+    await stepOn(wrapper);
+    // 7 never reaches the stage.
+    press("ArrowLeft");
+    await wrapper.vm.$nextTick();
+    await stepOn(wrapper);
+    expect(says(wrapper).text()).toBe("Closest to Maya");
+  });
+
+  it("shows a picture without a face whole, and goes on after it", async () => {
+    const wrapper = await pinIn7([]);
+    await stepOn(wrapper);
+    expect(zoomLabel(wrapper)).toBe("50%");
+    expect(says(wrapper).text()).toBe("No face here");
+    await stepOn(wrapper, "ArrowLeft");
+    expect(at(wrapper, 1400, 150)).toEqual(FRAMED);
+    expect(says(wrapper).text()).toBe("Pinned to Maya");
+  });
+
+  it("takes an adjusted framing along", async () => {
+    const wrapper = await pinIn7([maya(12, 900)]);
+    await stepOn(wrapper);
+    await pan(wrapper, -200, 100);
+    expect(at(wrapper, 1000, 150)).toEqual([500, 175, 2]);
+    await stepOn(wrapper, "ArrowLeft");
+    expect(at(wrapper, 1400, 150)).toEqual([500, 175, 2]);
+  });
+
+  it("keeps the framing when the picture's edge, not the reader, moved the face", async () => {
+    // Her middle is 100px from the left edge: it cannot stand at x 700.
+    const wrapper = await pinIn7([maya(12, 0)]);
+    await stepOn(wrapper);
+    expect(at(wrapper, 100, 150)).toEqual([200, 75, 2]);
+    await stepOn(wrapper, "ArrowLeft");
+    expect(at(wrapper, 1400, 150)).toEqual(FRAMED);
+  });
+
+  it("keeps the framing when the reader has panned off the face", async () => {
+    const wrapper = await pinIn7([maya(12, 900)]);
+    await stepOn(wrapper);
+    await pan(wrapper, -1200, -1200);
+    await stepOn(wrapper, "ArrowLeft");
+    expect(at(wrapper, 1400, 150)).toEqual(FRAMED);
+  });
+
+  it("goes to the face once a picture: a re-read of its faces moves nothing", async () => {
+    const wrapper = await pinIn7([maya(12, 900)]);
+    await stepOn(wrapper);
+    await pan(wrapper, -50, 0);
+    const before = mediaTransform(wrapper);
+    await wrapper.setProps({ facesUpdate: { key: 1, pictureIds: [8] } });
+    await flush();
+    expect(mediaTransform(wrapper)).toEqual(before);
+    expect(says(wrapper).exists()).toBe(true);
+  });
+
+  it.each([
+    ["Z", (wrapper) => press("z") && wrapper.vm.$nextTick()],
+    ["the map", (wrapper) => wrapper.find(".zoom-map-out").trigger("click")],
+    [
+      "the wheel",
+      async (wrapper) => {
+        // One event halves the zoom at most: 200%, 100%, fit.
+        await wheelCanvas(wrapper, 2000);
+        expect(says(wrapper).exists()).toBe(true);
+        await wheelCanvas(wrapper, 2000);
+      },
+    ],
+    [
+      "a double-click",
+      (wrapper) => wrapper.find(".lightbox-canvas").trigger("dblclick"),
+    ],
+  ])("zooming out with %s ends it", async (_, zoomOut) => {
+    const wrapper = await pinIn7([maya(12, 900)]);
+    await zoomOut(wrapper);
+    await flush();
+    expect(zoomLabel(wrapper)).toBe("50%");
+    expect(says(wrapper).exists()).toBe(false);
+    await stepOn(wrapper);
+    expect(zoomLabel(wrapper)).toBe("50%");
+  });
+
+  it("the row ends it and keeps the zoom", async () => {
+    const wrapper = await pinIn7([]);
+    await says(wrapper).trigger("click");
+    expect(says(wrapper).exists()).toBe(false);
+    expect(zoomLabel(wrapper)).toBe("200%");
+  });
+
+  it("ends when the lightbox closes", async () => {
+    const wrapper = await pinIn7([]);
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    await flush();
+    await measure(wrapper);
+    expect(says(wrapper).exists()).toBe(false);
+  });
 });

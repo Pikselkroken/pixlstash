@@ -239,3 +239,26 @@ describe("useWheelZoom - zoomToBox", () => {
     expect(zoom.atFit.value).toBe(true);
   });
 });
+
+describe("useWheelZoom - framing", () => {
+  const box = { left: 700, top: 400, right: 900, bottom: 600 };
+
+  it("zoomToBox gives back what framingOf read", () => {
+    const zoom = measured(useWheelZoom());
+    zoom.zoomToBox(box, { fill: 0.4, x: 0.1, y: -0.2 });
+    const framing = zoom.framingOf(box);
+    expect(framing.fill).toBeCloseTo(0.4);
+    expect(framing.x).toBeCloseTo(0.1);
+    expect(framing.y).toBeCloseTo(-0.2);
+  });
+
+  it("counts a picture laid out at half the size its scale says", () => {
+    const zoom = measured(useWheelZoom());
+    // 200px of face, drawn at half of 300%, fills 300 of the 600.
+    zoom.zoomToBox(box, { limit: 8, drawn: 0.5 });
+    expect(zoom.scale.value).toBe(3);
+    expect(zoom.framingOf(box, { drawn: 0.5 }).fill).toBeCloseTo(0.5);
+    // Its middle is 100 above the picture's, so 150 drawn pixels.
+    expect(zoom.offset.value).toEqual({ x: 0, y: 150 });
+  });
+});

@@ -841,12 +841,16 @@
 
           <LightboxZoomMap
             :shown="zoomMapShown"
+            :zoomed="isZoomed"
+            :pinned="facePinText"
             :picture="mapPicture"
             :frame="zoomMapFrame"
             :faces="zoomMapFaces"
             :stage-height="stageSize.height"
             @zoom-out="zoomOutFromMap"
             @zoom-to-face="zoomToFace"
+            @pin="pinFace"
+            @unpin="facePin = null"
             @focus-lost="focusLightboxCanvas"
           />
 
@@ -1528,7 +1532,9 @@ import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import {
   normalizeWheelDelta,
   ZOOM_EXIT_GESTURE_GAP_MS,
+  lookedAt,
   visiblePart,
+  ZOOM_MAX_SCALE,
 } from "../../utils/zoomMath";
 import { nextFreeCharacterName } from "../../utils/characterCreateFlow.js";
 import { bareDigit } from "../../utils/shortcutKeys";
@@ -2634,6 +2640,7 @@ watch(open, (value) => {
     addToSetControlKey.value += 1;
     zoom.reset();
     mapPicture.value = null;
+    facePin.value = null;
   } else {
     // Snapshot the grid sequence up front so prev/next stay stable for the
     // whole lifetime of the lightbox regardless of edits or background refetches.
@@ -4439,6 +4446,7 @@ function stagePadding() {
 function toggleZoomSnap() {
   if (extendView.value) return;
   zoom.toggleSnap();
+  afterOwnZoom();
 }
 
 /** Double-click: the same fit ↔ 100% toggle, anchored at the click point. */
@@ -4450,6 +4458,7 @@ function onCanvasDblClick(event) {
   }
   if (extendView.value) return;
   zoom.toggleSnap(canvasCursorFromEvent(event));
+  afterOwnZoom();
 }
 
 function onPanStart(event) {
@@ -4468,6 +4477,7 @@ function onPanMove(event) {
   const dx = event.clientX - lastPointer.value.x;
   const dy = event.clientY - lastPointer.value.y;
   zoom.panBy(dx, dy);
+  viewAdjusted = true;
   lastPointer.value = { x: event.clientX, y: event.clientY };
 }
 
@@ -4542,6 +4552,7 @@ function onCanvasWheel(event) {
   // Extend holds the view at its own fit, so the frame stays in sight.
   if (extendView.value) return;
   zoom.wheelZoom(event, canvasCursorFromEvent(event));
+  afterOwnZoom();
 }
 
 // One mouse notch (~100px) is one picture; a trackpad swipe adds up instead of
@@ -5638,6 +5649,7 @@ watch(
     if (dragging) return;
     // Out of any zoom first: the view is Extend's own fit.
     if (!zoom.atFit.value) zoom.snapTo(zoom.fitScale.value);
+    afterOwnZoom();
     fitExtendView();
   },
   { immediate: true },
@@ -6502,7 +6514,10 @@ const mapPicture = ref(null);
 const stageSize = ref({ width: 0, height: 0 });
 
 const zoomMapShown = computed(
-  () => isZoomed.value && !!mapPicture.value && !chromeHidden.value,
+  () =>
+    (isZoomed.value || !!facePin.value) &&
+    !!mapPicture.value &&
+    !chromeHidden.value,
 );
 
 const zoomMapFrame = computed(() =>
@@ -6526,18 +6541,27 @@ const zoomMapFaces = computed(() => {
     return null;
   }
   if (mapPicture.value.video) return [];
-  const { naturalWidth, naturalHeight } = lightboxDims.value;
   return faceBboxes.value.map(({ bbox, character_name: name }, idx) => ({
     label: name ? `${name}’s face` : `Face ${idx + 1}`,
     named: !!name,
-    box: {
-      left: bbox[0] / naturalWidth,
-      top: bbox[1] / naturalHeight,
-      right: bbox[2] / naturalWidth,
-      bottom: bbox[3] / naturalHeight,
-    },
+    box: partOf(bbox),
   }));
 });
+
+function boxOf([left, top, right, bottom]) {
+  return { left, top, right, bottom };
+}
+
+/** A face box as fractions of the picture. */
+function partOf(bbox) {
+  const { naturalWidth, naturalHeight } = lightboxDims.value;
+  return {
+    left: bbox[0] / naturalWidth,
+    top: bbox[1] / naturalHeight,
+    right: bbox[2] / naturalWidth,
+    bottom: bbox[3] / naturalHeight,
+  };
+}
 
 function onDeletePreviewLoad(event) {
   const { naturalWidth, naturalHeight } = event.target;
@@ -6559,6 +6583,7 @@ function onDeletePreviewLoad(event) {
 
 function zoomOutFromMap() {
   zoom.snapTo(zoom.fitScale.value);
+  afterOwnZoom();
   // The map is gone, so the second press of a double-click on it lands on the
   // picture: not a press of its own, or it would zoom straight back in.
   pressSeenSinceOpen = false;
@@ -6566,9 +6591,134 @@ function zoomOutFromMap() {
 }
 
 function zoomToFace(index) {
-  const [left, top, right, bottom] = faceBboxes.value[index].bbox;
-  zoom.zoomToBox({ left, top, right, bottom });
+  zoom.zoomToBox(boxOf(faceBboxes.value[index].bbox), { drawn: drawnRatio() });
+  viewAdjusted = true;
 }
+
+// ── A pinned face ───────────────────────────────────────────────────────────
+/** The face every picture opens on: `{faceId, characterId, name, framing,
+ * match}`, or null. `framing` is the size and place on the stage the reader
+ * gave it. `match` says what the picture on screen had to offer: `same`,
+ * `closest` or `none`. */
+const facePin = ref(null);
+// The picture `faceBboxes` belongs to, before its people's names are in.
+const facesOf = ref(null);
+// Where the pin was last applied: `{id, faceId}`, the picture and the face in
+// it. Once a picture: a re-read of its faces must not take the view away from
+// a reader who has moved on it.
+let pinAppliedTo = null;
+// The reader has zoomed or panned since, so the framing is theirs to keep.
+let viewAdjusted = false;
+
+const facePinText = computed(() => {
+  if (!facePin.value) return "";
+  const { name, match } = facePin.value;
+  if (match === "none") return "No face here";
+  if (match === "closest") return name ? `Closest to ${name}` : "Closest face";
+  return `Pinned to ${name || "this face"}`;
+});
+
+/** A picture smaller than the stage is laid out at its own size, where the
+ * zoom's scale takes it as filling the stage: the one over the other. */
+function drawnRatio() {
+  const { width, naturalWidth } = lightboxDims.value;
+  return width / naturalWidth / zoom.fitScale.value;
+}
+
+function pinFace(index) {
+  const { id, character_id: characterId, character_name: name, bbox } =
+    faceBboxes.value[index];
+  facePin.value = {
+    faceId: id,
+    characterId,
+    name,
+    framing: zoom.framingOf(boxOf(bbox), { drawn: drawnRatio() }),
+    match: "same",
+  };
+  pinAppliedTo = { id: String(image.value?.id), faceId: id };
+  viewAdjusted = false;
+}
+
+/** After the reader's own zooming, which at the whole picture ends the pin.
+ * Not asked of a picture the pin itself left at fit. */
+function afterOwnZoom() {
+  if (zoom.atFit.value) facePin.value = null;
+  else viewAdjusted = true;
+}
+
+/** The framing to take along: the reader's latest, if they have changed it and
+ * the face is still what they are looking at. */
+function currentFraming() {
+  const { framing } = facePin.value;
+  const face = faceBboxes.value.find(({ id }) => id === pinAppliedTo?.faceId);
+  if (!viewAdjusted || !face || !lightboxReady.value) return framing;
+  const at = { box: partOf(face.bbox) };
+  const { width, height } = mapPicture.value ?? {};
+  return lookedAt([at], zoomMapFrame.value, width / height)
+    ? zoom.framingOf(boxOf(face.bbox), { drawn: drawnRatio() })
+    : framing;
+}
+
+/** The pinned face in `faces`: the same person's, or else the one most like
+ * the face pinned. */
+function matchPinned(faces) {
+  const { faceId, characterId } = facePin.value;
+  const alike = (a, b) => (b.likeness ?? -2) - (a.likeness ?? -2);
+  const same = faces.filter(
+    (face) =>
+      face.id === faceId ||
+      (characterId != null && face.character_id === characterId),
+  );
+  if (same.length) return { face: same.sort(alike)[0], match: "same" };
+  const closest = faces.filter((face) => face.likeness != null).sort(alike)[0];
+  return closest ? { face: closest, match: "closest" } : { match: "none" };
+}
+
+// Leaving a picture. Ahead of the watcher that starts the next one's reads and
+// clears the measurements, which the framing still needs.
+watch(
+  () => image.value?.id,
+  () => {
+    if (facePin.value) {
+      facePin.value = {
+        ...facePin.value,
+        framing: currentFraming(),
+        match: "same",
+      };
+    }
+    pinAppliedTo = null;
+    viewAdjusted = false;
+    facesOf.value = null;
+  },
+);
+
+// Both have to be in, in either order: the picture on the stage, and its faces.
+watch([mapPicture, facesOf], () => {
+  const id = String(image.value?.id);
+  if (!facePin.value || !lightboxReady.value || pinAppliedTo?.id === id) return;
+  if (mapPicture.value?.id !== id || facesOf.value !== id) return;
+  const { face, match } = matchPinned(
+    mapPicture.value.video ? [] : [...faceBboxes.value],
+  );
+  pinAppliedTo = { id, faceId: face?.id };
+  viewAdjusted = false;
+  facePin.value = {
+    ...facePin.value,
+    // Likeness is measured from the last sure sight of the person, so a
+    // deleted first picture does not end it, and a look-alike never leads on.
+    faceId: match === "same" ? face.id : facePin.value.faceId,
+    match,
+  };
+  if (!face) {
+    zoom.snapTo(zoom.fitScale.value);
+    return;
+  }
+  zoom.zoomToBox(boxOf(face.bbox), {
+    ...facePin.value.framing,
+    limit: ZOOM_MAX_SCALE,
+    drawn: drawnRatio(),
+  });
+});
 
 // Nothing of the picture is on the stage, so there is nothing to map.
 watch([fullImageError, videoError], ([pictureFailed, videoFailed]) => {
@@ -6863,7 +7013,9 @@ async function fetchFaceBboxes(imageId) {
   const requestId = (faceBboxesRequestId += 1);
   const requestedImageId = imageId;
   try {
-    const faces = await listPictureFaces(imageId);
+    const faces = await listPictureFaces(imageId, {
+      sourceFaceId: facePin.value?.faceId,
+    });
     if (faceBboxesRequestId !== requestId) return;
     if (!image.value || image.value.id !== requestedImageId) return;
     const faceArray = Array.isArray(faces) ? faces : faces.faces;
@@ -6875,6 +7027,7 @@ async function fetchFaceBboxes(imageId) {
     if (!image.value || image.value.id !== requestedImageId) return;
     faceBboxes.value = firstFrameFaces;
     namedFacesOf.value = null;
+    facesOf.value = String(requestedImageId);
     // Fetch character names asynchronously to avoid delaying tag loading
     Promise.all(
       firstFrameFaces.map(async (face) => {

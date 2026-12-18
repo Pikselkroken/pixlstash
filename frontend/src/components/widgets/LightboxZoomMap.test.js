@@ -102,6 +102,43 @@ describe("LightboxZoomMap", () => {
     expect(offer(w).text()).toBe("Zoom to Face 3");
   });
 
+  it("offers to pin the face zoomed in on, not the larger or named one away", async () => {
+    const faces = [face("Face 1", 0.45, 0.1), face("Maya’s face", 0, 0.3, true)];
+    const w = mountMap({
+      faces,
+      frame: { left: 0.4, top: 0, right: 0.6, bottom: 0.2 },
+    });
+    expect(offer(w).text()).toBe("Zoom to Maya’s face");
+    const pin = w.find(".zoom-map-pin");
+    expect(pin.text()).toBe("Pin Face 1");
+    await pin.trigger("click");
+    expect(w.emitted("pin")).toEqual([[0]]);
+  });
+
+  it("offers no pin with no face zoomed in on", () => {
+    const w = mountMap({ faces: [face("Face 1", 0)] });
+    expect(w.find(".zoom-map-pin").exists()).toBe(false);
+  });
+
+  it("while pinned the row says who, and a press on it ends it", async () => {
+    const w = mountMap({
+      faces: [face("Face 1", 0)],
+      frame: { left: 0, top: 0, right: 0.2, bottom: 0.2 },
+      pinned: "Pinned to Maya",
+    });
+    const row = w.find(".zoom-map-pinned");
+    expect(row.text()).toBe("Pinned to Maya");
+    expect(w.find(".zoom-map-pin").exists()).toBe(false);
+    await row.trigger("click");
+    expect(w.emitted("unpin")).toHaveLength(1);
+  });
+
+  it("keeps the way off at fit, with no map and no Zoom out", () => {
+    const w = mountMap({ zoomed: false, pinned: "No face here" });
+    expect(w.find(".zoom-map-pinned").exists()).toBe(true);
+    expect(w.find(".zoom-map-out").exists()).toBe(false);
+  });
+
   it("hands focus back when the last face's button goes", async () => {
     const w = mountMap({
       faces: [face("Face 1", 0)],

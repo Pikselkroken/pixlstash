@@ -1,7 +1,8 @@
 <template>
   <!-- The lightbox's small map of a zoomed picture (#3880): the whole picture
        with a frame round the part on screen. A click on it, or Z, zooms out.
-       When a face is out of view, a button on top goes to it. The panel keeps
+       When a face is out of view, a button on top goes to it. The face being
+       looked at can be pinned: every picture then opens on it. The panel keeps
        its own clicks: through to the canvas they would hide the chrome, or
        close the lightbox from the dark area beside the picture. -->
   <div
@@ -16,6 +17,32 @@
     @touchmove.stop
     @touchend.stop
   >
+    <!-- On, the whole row is the way off: it says who is pinned. -->
+    <AppButton
+      v-if="pinned"
+      class="zoom-map-pinned"
+      variant="ghost"
+      size="sm"
+      on-dark
+      icon-left="pin"
+      tooltip="Unpin: the next pictures keep the zoom, not the face"
+      aria-pressed="true"
+      @click="act('unpin')"
+    >
+      <span class="zoom-map-pinned-text">{{ pinned }}</span>
+      <v-icon size="16">mdi-close</v-icon>
+    </AppButton>
+    <AppButton
+      v-else-if="facing"
+      class="zoom-map-pin"
+      variant="outline"
+      size="sm"
+      on-dark
+      icon-left="pin-outline"
+      tooltip="Show this face like this on every picture you open"
+      @click="act('pin', facing.index)"
+      >Pin {{ facing.label }}</AppButton
+    >
     <div v-if="target" class="zoom-map-faces">
       <AppButton
         v-if="away.length > 1"
@@ -47,6 +74,7 @@
       />
     </div>
     <button
+      v-if="zoomed"
       type="button"
       class="zoom-map-out"
       aria-label="Zoom out to the whole picture"
@@ -75,14 +103,18 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { VIcon } from "vuetify/components";
 import { cssDurationMs } from "../../utils/dom.js";
-import { shareInside } from "../../utils/zoomMath.js";
+import { lookedAt, shareInside } from "../../utils/zoomMath.js";
 import AppButton from "./AppButton.vue";
 
 const props = defineProps({
-  /** The picture is zoomed in and the lightbox's controls are up. */
+  /** The picture is zoomed in or a face is pinned, with the controls up. */
   shown: { type: Boolean, default: false },
+  /** Above fit. Not, while a face is pinned, on a picture without one. */
+  zoomed: { type: Boolean, default: true },
+  /** What the row says while a face is pinned, or "". */
+  pinned: { type: String, default: "" },
   /** What is on the stage: `{id, src, width, height, video}`, or null. Only
-   * the shape of `width` × `height` matters. */
+   * the shape of `width` × `height` matters here. */
   picture: { type: Object, default: null },
   /** The part of the picture on screen, `{left, top, right, bottom}` as
    * fractions of the picture. */
@@ -94,7 +126,13 @@ const props = defineProps({
   stageHeight: { type: Number, default: 0 },
 });
 
-const emit = defineEmits(["zoom-out", "zoom-to-face", "focus-lost"]);
+const emit = defineEmits([
+  "zoom-out",
+  "zoom-to-face",
+  "pin",
+  "unpin",
+  "focus-lost",
+]);
 
 // ── The faces out of view ───────────────────────────────────────────────────
 /** A face with less than this share of its box on screen gets a button. */
@@ -131,17 +169,30 @@ const target = computed(() => {
   );
 });
 
+/** The face the reader has zoomed in on, which the pin offers to keep. */
+const facing = computed(() =>
+  lookedAt(
+    (props.faces ?? []).map((face, index) => ({ ...face, index })),
+    props.frame,
+    props.picture.width / props.picture.height,
+  ),
+);
+
 function step(by) {
   const list = away.value;
   const at = list.findIndex((face) => face.index === target.value.index);
   last.value = list[(at + by + list.length) % list.length];
 }
 
-async function goToFace() {
+function goToFace() {
   last.value = target.value;
-  emit("zoom-to-face", target.value.index);
+  return act("zoom-to-face", target.value.index);
+}
+
+async function act(event, index) {
+  emit(event, index);
   await nextTick();
-  // With the last face reached the button is gone, and focus with it.
+  // The press may take its own button away, and focus with it.
   if (document.activeElement === document.body) emit("focus-lost");
 }
 
@@ -158,8 +209,8 @@ watch(
 );
 
 /** Half the ‹ arrow, the gap under the panel and above it, and the panel's
- * own face row, caption and padding. */
-const PANEL_ROOM_PX = 120;
+ * own two face rows, caption and padding. */
+const PANEL_ROOM_PX = 148;
 const MIN_MAP_PX = 48;
 
 const mapSize = computed(() => {
@@ -261,9 +312,40 @@ onBeforeUnmount(() => clearTimeout(flashTimer));
   padding: 0 var(--space-2);
 }
 
-.zoom-map-face :deep(.app-btn__label) {
+.zoom-map-pin,
+.zoom-map-pinned {
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 0 var(--space-2);
+}
+
+.zoom-map-face :deep(.app-btn__label),
+.zoom-map-pin :deep(.app-btn__label) {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* On is olive, as every selected thing is; the words stay the ink. */
+.zoom-map-pinned {
+  border-color: rgb(var(--v-theme-dark-surface-primary));
+  background: rgba(var(--v-theme-dark-surface-primary), 0.2);
+  color: rgb(var(--v-theme-on-dark-surface));
+}
+
+.zoom-map-pinned :deep(.app-btn__label) {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.zoom-map-pinned-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
 }
 
 .zoom-map-out {

@@ -226,6 +226,37 @@ export function shareInside(box, part) {
 }
 
 /**
+ * The box being looked at, of several over one picture: the one nearest the
+ * middle of the view, of those that are mostly on screen and large on it.
+ * Closer in than the box is wide, the view is a part of it, which counts too.
+ *
+ * @param {Array<{box: Object}>} items - `box` in fractions of the picture.
+ * @param {Object} part - the part on screen, as `visiblePart` gives it.
+ * @param {number} aspect - the picture's width over its height.
+ * @returns {Object|null} one of `items`.
+ */
+export function lookedAt(items, part, aspect) {
+  const size = { x: part.right - part.left, y: part.bottom - part.top };
+  const distance = ({ box }) =>
+    Math.hypot(
+      ((box.left + box.right - part.left - part.right) / 2) * aspect,
+      (box.top + box.bottom - part.top - part.bottom) / 2,
+    );
+  return (
+    items
+      .filter(({ box }) => {
+        const large = Math.max(
+          (box.right - box.left) / size.x,
+          (box.bottom - box.top) / size.y,
+        );
+        const inView = Math.max(shareInside(box, part), shareInside(part, box));
+        return large >= 0.25 && inView >= 0.5;
+      })
+      .sort((a, b) => distance(a) - distance(b))[0] ?? null
+  );
+}
+
+/**
  * A wheel event's deltaY in PIXELS regardless of the device's delta mode.
  * Line-mode wheels (classic mice on Firefox/Linux report DOM_DELTA_LINE) and
  * page-mode wheels would otherwise feed tiny 1–3 unit deltas into arithmetic
