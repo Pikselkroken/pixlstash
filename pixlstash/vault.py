@@ -65,6 +65,7 @@ from .resources.ledger import ledger
 from .work_planner import WorkPlanner
 from .tasks import TaskType
 from .utils.reference_folder_watcher import ReferenceFolderWatcher
+from .utils.accelerator import CPU, normalise_device
 from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
@@ -280,6 +281,35 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
         return None
     _move_trained_attachment(vault, info, (), cover_row["sha256"])
     return cover_row["sha256"]
+
+
+def _load_search_models(engine: InferenceEngine) -> None:
+    """Load the engine's CLIP and SBERT on a CPU host, where searches encode.
+
+    Left to the first search after start-up, the load ran on that request's
+    thread, behind any model the worker was building, and could pass the
+    app's 60 s request limit. Called before the engine is published, so no other
+    model load runs beside it.
+
+    Not on CUDA, where the load would take VRAM the GPU arbiter has not granted,
+    nor on Metal, whose searches use CPU copies that load anyway. A model that
+    fails here is logged and stays unloaded; the first search that needs it
+    tries the load again, as it did before.
+    """
+    if normalise_device(engine.device) != CPU or engine.query_encoders is not None:
+        return
+    for label, service in (
+        ("CLIP", engine.clip_service),
+        ("SBERT", engine.sbert_service),
+    ):
+        try:
+            service.ensure_ready()
+        except Exception:
+            logger.exception(
+                "Could not load %s for search at start-up; the first search "
+                "that needs it will try again",
+                label,
+            )
 
 
 class Vault:
@@ -706,7 +736,7 @@ class Vault:
         self._closed = False
         self._started = False
 
-    def ensure_ready(self):
+    def ensure_ready(self, load_search_models: bool = False):
         """Initialise the picture tagger so the planner can process work immediately.
 
         The server boots it on a background thread (:meth:`start_engine_build`).
@@ -716,6 +746,11 @@ class Vault:
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
+
+        Args:
+            load_search_models: Also load CLIP and SBERT before the engine is
+                published, on a CPU host. The start-up build asks for it; see
+                :func:`_load_search_models`.
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
@@ -725,7 +760,10 @@ class Vault:
             # starts. One that would start after the close must not run.
             if self._closed or self._engine:
                 return
-            self._engine = self._create_engine()
+            engine = self._create_engine()
+            if load_search_models:
+                _load_search_models(engine)
+            self._engine = engine
             self._bind_engine_services()
             self._reapply_engine_settings()
 
@@ -824,7 +862,7 @@ class Vault:
         """Run :meth:`ensure_ready` for :meth:`start_engine_build`, then wake the planner."""
         started = time.perf_counter()
         try:
-            self.ensure_ready()
+            self.ensure_ready(load_search_models=True)
         except Exception:
             logger.exception(
                 "Could not build the inference engine after %.1fs; the library "
