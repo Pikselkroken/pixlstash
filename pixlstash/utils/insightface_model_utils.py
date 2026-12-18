@@ -401,6 +401,10 @@ def _provision_pack(model_pack: str) -> None:
                 partial = target + PARTIAL_SUFFIX
                 shutil.move(os.path.join(staging_dir, name), partial)
                 moved.append((partial, target))
+            # A name that does not count as present yet is renamed last, so a
+            # stop or a refused rename before it leaves the pack incomplete
+            # rather than a new file beside an older short one.
+            moved.sort(key=lambda pair: not os.path.isfile(pair[1]))
             for partial, target in moved:
                 os.replace(partial, target)
             os.rmdir(staging_dir)

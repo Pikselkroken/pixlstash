@@ -665,6 +665,42 @@ def test_a_copy_to_another_drive_cut_short_leaves_the_pack_missing(
     assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
 
 
+def test_a_refused_rename_leaves_the_pack_missing(tmp_path, monkeypatch):
+    # An older copy left a short detector and no recogniser. Of the two
+    # renames into place, the second is refused, as Windows refuses one while
+    # another program has the file open. The new recogniser beside the old
+    # short detector would count as installed and never be repaired.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"on")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    real_replace = os.replace
+    renames = []
+
+    def _second_rename_refused(src, dst):
+        renames.append(dst)
+        if len(renames) == 2:
+            raise PermissionError(errno.EACCES, "The file is in use")
+        real_replace(src, dst)
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "replace", _second_rename_refused):
+            with pytest.raises(RuntimeError, match="place the pack manually"):
+                model_utils.ensure_model_pack_available("auraface")
+        assert not model_utils._pack_is_present("auraface")
+        model_utils._download_failures.clear()  # the backoff window has passed
+
+        model_utils.ensure_model_pack_available("auraface")
+    assert sorted(os.listdir(dest)) == pack
+    assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
+
+
 def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
     # Face extraction's GPU and CPU workers can both ask for the pack on the
     # first run. The second must wait for the first one's download rather than
