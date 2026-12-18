@@ -57,7 +57,7 @@
             :aria-controls="sub === k.id ? submenuId : undefined"
             @click="toggle(k.id)"
             @keydown.right.prevent="openKind(k.id)"
-            @keydown.enter.prevent="openKind(k.id)"
+            @keydown.enter.prevent.stop="openKind(k.id)"
           >
             <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
             <span class="fm-row-label">{{ k.label }}</span>
@@ -80,7 +80,7 @@
             :aria-controls="sub === k.id ? submenuId : undefined"
             @click="toggle(k.id)"
             @keydown.right.prevent="openKind(k.id)"
-            @keydown.enter.prevent="openKind(k.id)"
+            @keydown.enter.prevent.stop="openKind(k.id)"
           >
             <v-icon size="16" class="fm-row-lead">{{ k.icon }}</v-icon>
             <span class="fm-row-label">{{ k.label }}</span>
@@ -111,7 +111,7 @@
           :aria-controls="sub === 'problems' ? submenuId : undefined"
           @click="toggle('problems')"
           @keydown.right.prevent="openKind('problems')"
-          @keydown.enter.prevent="openKind('problems')"
+          @keydown.enter.prevent.stop="openKind('problems')"
         >
           <v-icon size="16" class="fm-row-lead">mdi-alert-outline</v-icon>
           <span class="fm-row-label">Problems</span>

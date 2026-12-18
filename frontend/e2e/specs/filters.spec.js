@@ -428,4 +428,37 @@ test.describe('grid filters', () => {
     )
     await filters.close()
   })
+
+  // A real key press, not a made-up event: the browser runs the row's own
+  // handler, then Vue's next tick (which moves focus into the submenu), and
+  // only then the menu's. Vuetify's menu reads Enter as "next tab stop" and
+  // closes when there is none after the focused element, which a pick-one
+  // submenu (one tab stop) never has.
+  test('Enter on every root row opens its submenu and keeps the menu open', async ({
+    page,
+  }) => {
+    await filters.open()
+    const kinds = await filters.menu
+      .locator('.fm-row')
+      .evaluateAll((rows) => rows.map((r) => r.querySelector('.fm-row-label').textContent.trim()))
+    expect(kinds.length, 'the menu lists its kinds').toBeGreaterThan(5)
+    await filters.close()
+
+    for (const label of kinds) {
+      await filters.open()
+      const row = filters.menu.locator('.fm-row', { hasText: label }).first()
+      await row.focus()
+      await expect(row).toBeFocused()
+      await page.keyboard.press('Enter')
+      // The menu's own state, not its visibility: a closing menu is still
+      // visible while it animates out, and hands focus back to the button.
+      await expect(filters.button, `Enter on ${label} keeps the menu`).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      )
+      await expect(row, `Enter on ${label} opens it`).toHaveAttribute('aria-expanded', 'true')
+      await expect(page.locator('.fm-sub-slot :focus')).toHaveCount(1)
+      await filters.close()
+    }
+  })
 })
