@@ -135,7 +135,7 @@
              scrolls sideways, so it clips anything drawn in place below it. -->
         <Tooltip
           v-if="image && !isReadOnly"
-          :text="stackGroupingLockReason || ''"
+          :text="stackGroupingLockReason || lastSetHint"
         >
           <template #activator="{ props: setTipProps }">
             <AddToEntityControl
@@ -146,6 +146,7 @@
               :subject-ids="[image.id]"
               :include-deleted-members="true"
               :disabled="!!stackGroupingLockReason"
+              last-set-key="G"
               :locked-set-ids="lockedSetsStore.lockedSetIds"
               @added="(payload) => emit('added-to-set', payload)"
             />
@@ -1142,6 +1143,7 @@
             :ringed-face="pictureFaceIdx"
             allow-create
             :boxed-tags="detectionLabels"
+            tag-keys
             :video-duration="videoMeta.duration"
             :faces-open="namingFaces"
             @update:faces-open="
@@ -1547,6 +1549,7 @@ import { useProjectStore } from "../../stores/useProjectStore";
 import { useSearchStore } from "../../stores/useSearchStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import {
   normalizeWheelDelta,
   ZOOM_EXIT_GESTURE_GAP_MS,
@@ -1555,7 +1558,11 @@ import {
   ZOOM_MAX_SCALE,
 } from "../../utils/zoomMath";
 import { nextFreeCharacterName } from "../../utils/characterCreateFlow.js";
-import { bareDigit } from "../../utils/shortcutKeys";
+import {
+  bareDigit,
+  bareLetter,
+  letterFromEvent,
+} from "../../utils/shortcutKeys";
 import { isImeKey } from "../../utils/keyboard";
 import AddToEntityControl from "../widgets/AddToEntityControl.vue";
 import AppBarButton from "../widgets/AppBarButton.vue";
@@ -1605,6 +1612,7 @@ import {
   isEditableElement,
   isTypingTarget,
   LIGHTBOX_HOST_ID,
+  cssDurationMs,
 } from "../../utils/dom.js";
 import { COMPARE_NOTES, compareBlockReason } from "../../utils/compare";
 import {
@@ -1791,6 +1799,11 @@ const stackGroupingLockReason = computed(() => {
     : null;
 });
 const addToSetControlRef = ref(null);
+const entityListsStore = useEntityListsStore();
+const lastSetHint = computed(() => {
+  const name = entityListsStore.lastUsedSet?.name;
+  return name ? `G adds to ${name}` : "";
+});
 // Info is the grid rail's one-picture view (`RailPicture`): T, Ctrl+V and the
 // faces panel's focus reach into it.
 const railPictureRef = ref(null);
@@ -1801,13 +1814,18 @@ const isAddingTag = computed(() => Boolean(railPictureRef.value?.tagsEditing));
  * and tell the grid. A reset only queues the tagger, whose own signal re-reads.
  */
 function onTagsApplied(change) {
-  const id = image.value?.id;
-  if (!id || change?.action === "reset") return;
-  void fetchLightboxMetadata(id);
-  emit("lightbox-change", {
-    imageId: id,
-    fields: { tags: true, smartScore: true },
-  });
+  if (change?.action === "reset") return;
+  // The pictures that changed, not the one on screen: a write can land after
+  // the reader has stepped on.
+  for (const id of change?.pictureIds ?? []) {
+    if (String(id) === String(image.value?.id)) {
+      void fetchLightboxMetadata(image.value.id);
+    }
+    emit("lightbox-change", {
+      imageId: id,
+      fields: { tags: true, smartScore: true },
+    });
+  }
 }
 // The pane stands where the right rail stands (#2163) but keeps its own open
 // flag, default open: a reader who keeps the grid's stats rail shut still
@@ -3560,19 +3578,50 @@ function stackStepTarget(fromId, direction) {
   return sorted[target] ?? null;
 }
 
+/** Is a menu open over the picture? Its keys are its own. Not any active
+ * overlay: a tooltip and the guest banner are overlays too. */
+function menuOverPicture() {
+  return !!document.querySelector(
+    ".v-overlay--active.v-menu, .lightbox .ate.open, .image-ctx-menu",
+  );
+}
+
 /**
- * The step an arrow key takes. ← and → step by stack with Ctrl (⌘ on a Mac,
+ * The sideways step a press asks for: -1 for ← or A, 1 for → or D, 0 for any
+ * other key (#3898). A and D are the arrows under the left hand, so every
+ * test for a sideways arrow asks here. They are letters first: in a text
+ * field, under a menu, or with Alt or two modifiers, they are no step.
+ *
+ * @param {KeyboardEvent} e
+ * @returns {-1|0|1}
+ */
+function sideStep(e) {
+  if (["ArrowLeft", "Left"].includes(e.key)) return -1;
+  if (["ArrowRight", "Right"].includes(e.key)) return 1;
+  const direction = { a: -1, d: 1 }[letterFromEvent(e)] ?? 0;
+  if (
+    !direction ||
+    e.altKey ||
+    [e.ctrlKey, e.metaKey, e.shiftKey].filter(Boolean).length > 1 ||
+    isTypingTarget(e.target) ||
+    menuOverPicture()
+  ) {
+    return 0;
+  }
+  return direction;
+}
+
+/**
+ * The step an arrow key takes, and A or D in place of ← or →. ← and → step by stack with Ctrl (⌘ on a Mac,
  * where Ctrl+← and Ctrl+→ switch desktops), and through the stack on screen
  * with Shift; Shift, not Alt, because Alt+← is the browser's Back. ↑ and ↓
  * always step one picture.
  *
- * @param {KeyboardEvent} e - an arrow key.
+ * @param {KeyboardEvent} e - an arrow key, A or D.
  */
 function stepByArrow(e) {
-  const direction = ["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key)
-    ? -1
-    : 1;
-  const sideways = ["ArrowLeft", "Left", "ArrowRight", "Right"].includes(e.key);
+  const sideways = sideStep(e);
+  const direction = sideways || (["ArrowUp", "Up"].includes(e.key) ? -1 : 1);
   if (sideways && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
     navigateLightboxStack(direction);
   } else if (sideways && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -3926,12 +3975,7 @@ function handleKeydown(e) {
     }
     // A guest still steps by stack with Ctrl+← and Ctrl+→ (below): only the
     // keys after this change the library.
-    if (
-      isReadOnly.value &&
-      !["ArrowLeft", "Left", "ArrowRight", "Right"].includes(e.key)
-    ) {
-      return;
-    }
+    if (isReadOnly.value && !sideStep(e)) return;
     if (commandKey === "v" && !e.shiftKey) {
       // Ctrl+V pastes the copied tags onto the picture, wherever focus is;
       // a text field keeps its own paste (the guard on this block).
@@ -3976,11 +4020,8 @@ function handleKeydown(e) {
     }
     // Let navigation keys work silently without revealing chrome
     if (
+      sideStep(e) ||
       [
-        "ArrowLeft",
-        "Left",
-        "ArrowRight",
-        "Right",
         "ArrowUp",
         "Up",
         "ArrowDown",
@@ -4114,18 +4155,11 @@ function handleKeydown(e) {
       emit("close");
     }
   } else if (
-    [
-      "ArrowLeft",
-      "Left",
-      "ArrowUp",
-      "Up",
-      "ArrowRight",
-      "Right",
-      "ArrowDown",
-      "Down",
-    ].includes(e.key)
+    sideStep(e) ||
+    ["ArrowUp", "Up", "ArrowDown", "Down"].includes(e.key)
   ) {
-    // As with the chrome hidden: no native scroll on top of the step.
+    // As with the chrome hidden: no native scroll on top of the step. And
+    // Ctrl+A and Ctrl+D do not select the page or bookmark it.
     e.preventDefault();
     stepByArrow(e);
   } else if (
@@ -4169,11 +4203,11 @@ function handleKeydown(e) {
     !e.altKey
   ) {
     void toggleFullscreen();
-  } else if (e.key === "a" || e.key === "A") {
-    if (addToSetControlRef.value?.lastUsedSet?.id) {
-      e.preventDefault();
-      addToSetControlRef.value.addToLastSet();
-    }
+  } else if (["x", "q", "r", "g"].includes(bareLetter(e))) {
+    if (e.repeat || isReadOnly.value || menuOverPicture()) return;
+    if (image.value?.id == null) return;
+    e.preventDefault();
+    pressSortingKey(bareLetter(e));
   } else if (e.key === "[" || e.key === "]") {
     // One press is one 90° step, same as the toolbar buttons; two presses make
     // 180°. Unmodified only - Ctrl+[ / Cmd+[ is the browser's own Back on
@@ -4477,6 +4511,61 @@ function handleLightboxClick(event) {
     return;
   }
   chromeHidden.value = true;
+}
+
+/**
+ * The keys that sort a picture with the left hand (#3898), once per press.
+ * On the Edit tab X and R are tools. `handlePaintKey` takes them first but not
+ * always (under a comparison, or without ComfyUI), and then they do nothing:
+ * never the delete or the tag they mean elsewhere.
+ *
+ * @param {"x"|"q"|"r"|"g"} key
+ */
+function pressSortingKey(key) {
+  if (key === "g") {
+    addToLastSet();
+  } else if (paintActive.value) {
+    return;
+  } else if (key === "x") {
+    emit("delete-picture", image.value, { repeat: false });
+  } else if (tagsEditable.value) {
+    pressTagKey(key === "q" ? 0 : 1);
+  }
+}
+
+/** G: add to the set last added to, or open the Set menu when there is none. */
+function addToLastSet() {
+  const control = addToSetControlRef.value;
+  if (stackGroupingLockReason.value) {
+    // The Set control is greyed for the same reason, with this as its tooltip.
+    noticeStore.info(stackGroupingLockReason.value, { key: "g-stacked" });
+  } else if (control?.lastUsedSet) {
+    void control.addToLastSet();
+  } else if (!fullscreen.value || fullscreenBarShown.value) {
+    control?.toggleMenu();
+  } else {
+    // The menu hangs from the bar, so the bar comes down first.
+    fullscreenBarShown.value = true;
+    scheduleFullscreenBarHide(FULLSCREEN_TAP_BAR_MS);
+    setTimeout(
+      () => menuOverPicture() || addToSetControlRef.value?.toggleMenu(),
+      cssDurationMs(getComputedStyle(document.documentElement), "--dur-2", 200),
+    );
+  }
+}
+
+/** Q (0) and R (1): switch the key's tag on this picture, wherever the pane is.
+ * With no tag yet, the pane opens on the field that chooses one. */
+function pressTagKey(index) {
+  if (!userPrefsStore.tagShortcutsLoaded) return;
+  const tag = userPrefsStore.tagShortcuts[index];
+  if (tag) {
+    void railPictureRef.value?.switchTag(image.value.id, tag);
+    return;
+  }
+  openSidebar();
+  sidebarTab.value = "info";
+  void railPictureRef.value?.chooseKeyTag(index, image.value.id);
 }
 
 /** T: the tag field, on Info, in a pane opened for it if the rail was shut.

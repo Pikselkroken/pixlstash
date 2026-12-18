@@ -25,6 +25,30 @@ export function digitFromEvent(e) {
 }
 
 /**
+ * The letter a press types, lower case, whatever is held and with Caps Lock
+ * on or off. By character, unlike the digits: a letter key is the one that
+ * carries the letter, on every layout.
+ *
+ * @param {KeyboardEvent} e
+ * @returns {string|null}
+ */
+export function letterFromEvent(e) {
+  const key = e?.key || "";
+  return /^[a-z]$/i.test(key) ? key.toLowerCase() : null;
+}
+
+/**
+ * The letter of a press with no modifier held.
+ *
+ * @param {KeyboardEvent} e
+ * @returns {string|null} null when a modifier is held or it is no letter.
+ */
+export function bareLetter(e) {
+  if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return null;
+  return letterFromEvent(e);
+}
+
+/**
  * The digit of a press with no modifier held, for the star keys.
  *
  * @param {KeyboardEvent} e

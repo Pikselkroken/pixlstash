@@ -21,6 +21,10 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
   const gridOpenGesture = ref("double");
   const viewerWheelAction = ref("zoom");
   const fontSize = ref("medium");
+  // The tags the lightbox's Q and R switch (#3898), Q's and then R's; "" for
+  // a key with none. Not loaded reads as unknown, not as "no tag".
+  const tagShortcuts = ref(["", ""]);
+  const tagShortcutsLoaded = ref(false);
   const hiddenTags = ref([]);
   const applyTagFilter = ref(false);
   const penalisedTagWeights = ref({});
@@ -117,6 +121,42 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
         text: "Couldn't save the font size. It is kept until the app closes.",
         key: "font-size-save",
       });
+    }
+  }
+
+  function hydrateTagShortcuts(cfg) {
+    const tags = Array.isArray(cfg?.tag_shortcuts) ? cfg.tag_shortcuts : [];
+    tagShortcuts.value = [0, 1].map((i) => String(tags[i] || "").trim());
+    tagShortcutsLoaded.value = true;
+  }
+
+  /**
+   * Give Q (0) or R (1) its tag; "" empties the key. Put back if the server
+   * refuses it, so a key never switches a tag that is not the stored one.
+   * @returns {Promise<boolean>} whether the key has the tag now.
+   */
+  async function setTagShortcut(index, tag) {
+    const before = tagShortcuts.value;
+    const next = before.map((t, i) => (i === index ? String(tag).trim() : t));
+    if (next[index] === before[index]) return true;
+    if (isReadOnly.value) return false;
+    tagShortcuts.value = next;
+    try {
+      await patchUserConfig({ tag_shortcuts: next });
+      return true;
+    } catch (e) {
+      console.error("Failed to save the tags for Q and R:", next, e);
+      if (tagShortcuts.value[index] === next[index]) {
+        tagShortcuts.value = tagShortcuts.value.map((t, i) =>
+          i === index ? before[i] : t,
+        );
+      }
+      useNoticeStore().push({
+        level: "error",
+        text: `Couldn't save the tag for ${index ? "R" : "Q"}.`,
+        key: "tag-shortcuts-save",
+      });
+      return false;
     }
   }
 
@@ -243,6 +283,10 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     fontSize,
     hydrateFontSize,
     setFontSize,
+    tagShortcuts,
+    tagShortcutsLoaded,
+    hydrateTagShortcuts,
+    setTagShortcut,
     hiddenTags,
     applyTagFilter,
     penalisedTagWeights,
