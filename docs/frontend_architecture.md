@@ -8275,6 +8275,15 @@ page's inspector.
   moves, every row whose objection was models, and the row being checked,
   is checked again without `cached`, since the cached check may not see the
   new file yet. A *Check again* under way stays uncached.
+- **The rows are selected as the grid's cards are.** `WorkflowsView`'s
+  `flatRows` becomes the rows the page draws (`rows`, exposed by the panel),
+  so the clicks, the keys, the pill, the card menu and Delete are the grid's
+  own code. The view listens on the panel's root and reads a row off its
+  `data-key`; a press on a control inside a row stays that control's. The menu
+  leaves out what the page has no place for (`GRID_ONLY` in
+  `WorkflowSelectionBar`): the cover, the thumbnail and the model set. The
+  inspector shows the menu and not the selection, so a new selection does not
+  nudge it.
 - **The dialogs.** The sheets step lists only the menu (text mode its cards
   with no reference input, reference mode the rest), and a sheet copy it
   makes is added to `listed`. Its parents draw a *Choose workflows…* button

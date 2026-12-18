@@ -282,6 +282,12 @@
       :on-clear-all="onTemplates ? templates.clearFilters : store.clearFilters"
     />
 
+    <!-- A verb's refusal (a rename, a convert) or a failed read. Above the
+         source, because an operation's page offers the same verbs. -->
+    <p v-if="store.error && !onTemplates" class="wfv-error" role="alert">
+      {{ store.error }}
+    </p>
+
     <WorkflowTemplatesPanel
       v-if="onTemplates"
       :column-min="COLUMN_MIN"
@@ -291,16 +297,25 @@
     />
 
     <!-- An operation's page (the sidebar's Operations): which workflows its
-         menu lists. -->
+         menu lists. Its rows take the same clicks, keys and menu as the
+         grid's cards, heard here as they bubble to its root. -->
     <OperationWorkflowsPanel
       v-else-if="onOperation"
+      ref="operationPanel"
       :key="onOperation"
       :operation="onOperation"
+      :selected="store.selectedKeys"
+      :cursor="flatRows[cursorIndex]?.key"
+      @pointerdown="
+        pressedBackground =
+          $event.button === 0 && !$event.target.closest(ROW_OR_CONTROL)
+      "
+      @click="onOperationClick"
+      @contextmenu="onOperationContextMenu"
+      @keydown="onOperationKeyDown"
     />
 
     <template v-else>
-      <p v-if="store.error" class="wfv-error" role="alert">{{ store.error }}</p>
-
       <!-- A Recipe section's Open that named a workflow this grid does not list.
            Said on screen and not only in the live region, because the reader
            made a deliberate gesture and the screen otherwise looks as though it
@@ -530,6 +545,7 @@
     <div v-if="!onTemplates" class="selbar-float wfv-pill-host">
       <WorkflowSelectionBar
         ref="selBarRef"
+        :on-operation="Boolean(onOperation)"
         @select-all="selectAllShown"
         @menu-closed="focusCursorRow"
         @open-cover="openCoverPicture"
@@ -720,6 +736,8 @@ const { confirm } = useConfirm();
 const { showWorkflowsPictures } = useWorkflowPictures();
 
 const gridEl = ref(null);
+/** The operation's page while it is shown; `rows` is what it draws. */
+const operationPanel = ref(null);
 const fileInput = ref(null);
 const selBarRef = ref(null);
 const scrollEl = ref(null);
@@ -887,11 +905,17 @@ watch(
 // model facets do not apply there. Clear them, or their chips stay over the
 // page and come back on the grid. However the page was opened: the sidebar,
 // a link, or another screen's button. The place (Favourites) is kept.
+//
+// Leaving a page drops what the grid's filters hide from the selection: a page
+// also lists rows the search or Favourites leaves out of the grid. A link
+// selects its own workflow, a hidden one included, so it is left alone.
 watch(
   () => operations.shown,
   (shown) => {
     if (shown) {
       store.setFilters({ type: null, checkpoint: null, baseModel: null });
+    } else if (!route.query?.workflow && !route.query?.topology) {
+      store.keepSelectionOnScreen();
     }
   },
   { immediate: true },
@@ -1002,10 +1026,15 @@ const withheldNames = computed(() => {
 
 /**
  * The cards as the cursor walks them: `{kind: "card", id, key, card,
- * cardIndex}`, where `key` is the workflow id and `id` the row's own.
+ * cardIndex}`, where `key` is the workflow id and `id` the row's own. On an
+ * operation's page they are that page's rows, so the selection, the keys and
+ * the card menu below serve both.
  */
 const flatRows = computed(() =>
-  store.sortedCards.map((card, cardIndex) => ({
+  (onOperation.value
+    ? (operationPanel.value?.rows ?? [])
+    : store.sortedCards
+  ).map((card, cardIndex) => ({
     kind: "card",
     id: `card:${card.id}`,
     key: card.id,
@@ -1303,7 +1332,8 @@ watch(
 watch(
   () => [...store.selectedKeys].sort().join("\n"),
   (identity) => {
-    if (identity) sidebarStore.inspectorNudge += 1;
+    // An operation's page has the menu in its inspector, not the selection.
+    if (identity && !onOperation.value) sidebarStore.inspectorNudge += 1;
   },
 );
 
@@ -1314,6 +1344,7 @@ const edgeTabLabel = computed(() => {
     if (chosen.length === 1) return chosen[0].title ?? "";
     return chosen.length > 1 ? `${chosen.length} templates` : "";
   }
+  if (onOperation.value) return "";
   // `runnableCard` is the one card the inspector describes.
   if (store.runnableCard) return store.runnableCard.name ?? "";
   const count = store.selectedKeys.length;
@@ -1387,6 +1418,45 @@ function onBackgroundClick(event) {
   pressedBackground = false;
 }
 
+// ── An operation's page ───────────────────────────────────────────────────
+//
+// Its rows hold a checkbox, a drag handle and buttons, so a press on one of
+// those is that control's and never the row's.
+const CONTROL = "button, input, label, a[href], .owp-check";
+const ROW_OR_CONTROL = `[data-key], ${CONTROL}`;
+
+/** The index of the page row an event came from, or -1. */
+function operationRowOf(event) {
+  const key = event.target.closest("[data-key]")?.dataset.key;
+  return key ? flatRows.value.findIndex((entry) => entry.key === key) : -1;
+}
+
+function onOperationClick(event) {
+  const index = operationRowOf(event);
+  if (index >= 0 && !event.target.closest(CONTROL)) onRowClick(index, event);
+  else onBackgroundClick(event);
+}
+
+function onOperationContextMenu(event) {
+  const index = operationRowOf(event);
+  if (index < 0) return;
+  event.preventDefault();
+  openRowMenu(index, event);
+}
+
+/** A key on the row itself is the grid's; on a control inside it only the ones
+ * that act on the selection, so Space still ticks and Enter still presses. */
+function onOperationKeyDown(event) {
+  if (!event.target.dataset.key) {
+    onBackgroundKeyDown(event);
+    return;
+  }
+  // A press on a row's greyed-out button focuses the row without a click, so
+  // the key is the focused row's and not the last clicked one's.
+  cursorId.value = `card:${event.target.dataset.key}`;
+  onKeyDown(event);
+}
+
 /**
  * Every card between the first already-selected row and `index`.
  *
@@ -1418,7 +1488,8 @@ function rowAt(index) {
  * every column.
  */
 function verticalTarget(direction) {
-  const cols = Math.max(1, columns.value);
+  // An operation's page is a list: one column.
+  const cols = onOperation.value ? 1 : Math.max(1, columns.value);
   const target = cursorIndex.value + direction * cols;
   return rowAt(Math.min(Math.max(target, 0), flatRows.value.length - 1));
 }
@@ -1426,7 +1497,8 @@ function verticalTarget(direction) {
 /** The DOM row for one flat entry. Keys are compared, never put in a selector. */
 function rowElement(entry) {
   if (!entry) return undefined;
-  return Array.from(gridEl.value?.querySelectorAll(".wfv-row") ?? []).find(
+  const list = operationPanel.value?.$el ?? gridEl.value;
+  return Array.from(list?.querySelectorAll("[data-key]") ?? []).find(
     (element) => element.dataset.key === entry.key,
   );
 }
@@ -1571,7 +1643,8 @@ function onBackgroundKeyDown(event) {
 function toggleFavourites(keys) {
   const on = !favourites.allFavourite("workflow", keys);
   favourites.toggle("workflow", keys);
-  store.keepSelectionOnScreen();
+  // An operation's page lists its rows whatever the Favourites place says.
+  if (!onOperation.value) store.keepSelectionOnScreen();
   const n = keys.length;
   announcement.value = `${on ? "Favourited" : "Unfavourited"} ${
     n === 1 ? "workflow" : `${n} workflows`
@@ -2071,7 +2144,7 @@ function openMenuAtCursor() {
  * *Select all shown*, from the pill's count menu and from Ctrl/Cmd+A.
  */
 function selectAllShown() {
-  store.selectRange(store.sortedCards.map((card) => card.id));
+  store.selectRange(flatRows.value.map((entry) => entry.key));
   // **Said aloud, because nothing else says it.** Ctrl/Cmd+A can select the
   // whole grid without moving the cursor or changing a single visible row a
   // screen reader is on, and the pill is a `role="toolbar"` rather than a live

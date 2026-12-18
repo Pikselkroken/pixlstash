@@ -250,6 +250,23 @@ const emit = defineEmits([
   "delete",
 ]);
 
+const props = defineProps({
+  /** The selection is on an operation's page, not the grid. */
+  onOperation: { type: Boolean, default: false },
+});
+
+/**
+ * Verbs an operation's page has no place for: its rows draw no cover or
+ * thumbnail, and its rail is the menu's, not the Workflow tab that fills a
+ * model set.
+ */
+const GRID_ONLY = new Set([
+  "open-cover",
+  "set-thumbnail",
+  "pin-thumbnail",
+  "use-set",
+]);
+
 const store = useWorkflowsStore();
 const favourites = useFavouritesStore();
 
@@ -800,7 +817,7 @@ const VerbMenu = () => {
    * refusal — is a right-click away from every one of them.
    */
   const item = (icon, label, { verb, disabled, title, kbd, danger } = {}) =>
-    h(
+    props.onOperation && GRID_ONLY.has(verb) ? null : h(
       "button",
       {
         class: [

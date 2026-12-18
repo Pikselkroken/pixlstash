@@ -243,6 +243,12 @@ async function rightPress(wrapper) {
   );
 }
 
+function leftPress(wrapper) {
+  wrapper.element.dispatchEvent(
+    new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+  );
+}
+
 const cardKeys = (wrapper) =>
   wrapper.findAll(".wfv-row").map((el) => el.attributes("data-key"));
 
@@ -623,6 +629,202 @@ describe("an operation's page", () => {
     await flush();
     expect(operations.shown).toBe("outpaint");
     expect(wrapper.find(".owp").exists()).toBe(true);
+  });
+});
+
+// ── Selecting on an operation's page ──────────────────────────────────────
+//
+// The page's rows take the grid's own clicks, keys, pill and card menu.
+describe("selecting on an operation's page", () => {
+  const ids = (wrapper) =>
+    wrapper.findAll(".owp-row").map((el) => el.attributes("data-key"));
+  const row = (wrapper, id) => wrapper.find(`.owp-row[data-key="${id}"]`);
+  const marked = (wrapper) =>
+    wrapper.findAll(".owp-row--selected").map((el) => el.attributes("data-key"));
+  const verbs = (wrapper) =>
+    wrapper
+      .findAll('[data-testid="wf-verbs"] .ctx-item')
+      .map((el) => el.attributes("data-verb"));
+
+  /** The Inpaint page: "own" built in, "tick" listed, then x, y and z. */
+  async function page() {
+    preflightWorkflowRun.mockResolvedValue({ groups: [] });
+    const manual = (id, extra) =>
+      card(id, { manual: true, type: "inpaint", ...extra });
+    let left = [
+      manual("z"),
+      manual("x"),
+      manual("tick"),
+      manual("y", { type: "txt2img" }),
+      manual("own", { built_in: true }),
+    ];
+    listWorkflowCards.mockImplementation(async () => ({
+      cards: [...left],
+      one_offs: 0,
+      hidden: 0,
+    }));
+    deleteWorkflow.mockReset();
+    deleteWorkflow.mockImplementation(async (id) => {
+      left = left.filter((entry) => entry.id !== id);
+      return { deleted: id };
+    });
+    const operations = useWorkflowOperationsStore();
+    operations.choices = {
+      ...operations.choices,
+      inpaint: { listed: ["tick"], off: [], default_id: null },
+    };
+    operations.shown = "inpaint";
+    const wrapper = mountView();
+    await flush();
+    expect(ids(wrapper)).toEqual(["own", "tick", "x", "z", "y"]);
+    return wrapper;
+  }
+
+  it("clicks, Ctrl-clicks and Shift-clicks rows, across the sections", async () => {
+    const wrapper = await page();
+    const store = useWorkflowsStore();
+    await row(wrapper, "tick").trigger("click");
+    expect(marked(wrapper)).toEqual(["tick"]);
+    await row(wrapper, "y").trigger("click", { ctrlKey: true });
+    expect(store.selectedKeys).toEqual(["tick", "y"]);
+
+    await row(wrapper, "tick").trigger("click");
+    await row(wrapper, "z").trigger("click", { shiftKey: true });
+    expect(store.selectedKeys).toEqual(["tick", "x", "z"]);
+  });
+
+  it("leaves a press on a row's own control to that control", async () => {
+    const wrapper = await page();
+    const store = useWorkflowsStore();
+    store.select("x");
+    await row(wrapper, "tick").find(".owp-check").trigger("click");
+    await row(wrapper, "tick").find("button.owp-handle").trigger("click");
+    expect(store.selectedKeys).toEqual(["x"]);
+
+    // Space on the checkbox ticks; only the row itself selects with it.
+    await row(wrapper, "tick").find(".owp-check").trigger("keydown", { key: " " });
+    expect(store.selectedKeys).toEqual(["x"]);
+    await row(wrapper, "tick").trigger("keydown", { key: " " });
+    expect(store.selectedKeys).toEqual(["x", "tick"]);
+  });
+
+  it("clears on a press beside the rows, not on a press that began on one", async () => {
+    const wrapper = await page();
+    const store = useWorkflowsStore();
+    const body = wrapper.find(".owp-body");
+    store.select("x");
+    leftPress(row(wrapper, "x"));
+    await mouseClick(body);
+    expect(store.selectedKeys).toEqual(["x"]);
+
+    leftPress(body);
+    await mouseClick(body);
+    expect(store.selectedKeys).toEqual([]);
+  });
+
+  it("walks the rows with the arrow keys, one column whatever the grid had", async () => {
+    const wrapper = await page();
+    await row(wrapper, "own").trigger("click");
+    for (const id of ["tick", "x", "z", "y", "y"]) {
+      await wrapper
+        .find('.owp-row[tabindex="0"]')
+        .trigger("keydown", { key: "ArrowDown" });
+      await flush();
+      expect(document.activeElement.dataset.key).toBe(id);
+    }
+  });
+
+  it("deletes every selected row after asking once, and lands beside them", async () => {
+    const wrapper = await page();
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await row(wrapper, "x").trigger("click");
+    await row(wrapper, "z").trigger("click", { ctrlKey: true });
+    await row(wrapper, "z").trigger("keydown", { key: "Delete" });
+    await flush();
+    await flush();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(deleteWorkflow.mock.calls.map(([id]) => id)).toEqual(["x", "z"]);
+    expect(ids(wrapper)).toEqual(["own", "tick", "y"]);
+    expect(document.activeElement.dataset.key).toBe("y");
+    ask.mockRestore();
+  });
+
+  it("Ctrl+A takes the rows the page draws, not the grid's cards", async () => {
+    const wrapper = await page();
+    const store = useWorkflowsStore();
+    // The search narrows the last section only, so "own" and "tick", which it
+    // hides from the grid, are still on the page.
+    store.setFilters({ name: "z" });
+    await flush();
+    expect(ids(wrapper)).toEqual(["own", "tick", "z"]);
+    await wrapper.find(".owp").trigger("keydown", { key: "a", ctrlKey: true });
+    expect(store.selectedKeys).toEqual(["own", "tick", "z"]);
+
+    // Back on the grid, what it does not draw is not left selected.
+    useWorkflowOperationsStore().shown = null;
+    await flush();
+    expect(store.selectedKeys).toEqual(["z"]);
+  });
+
+  it("right-click opens the card menu, without the verbs the page has no place for", async () => {
+    const wrapper = await page();
+    const store = useWorkflowsStore();
+    store.selectRange(["x", "z"]);
+    await row(wrapper, "z").trigger("contextmenu", { clientX: 10, clientY: 20 });
+    await flush();
+    expect(store.selectedKeys).toEqual(["x", "z"]);
+    expect(verbs(wrapper)).toEqual([
+      "favourite",
+      "run",
+      "show-pictures",
+      "download-missing",
+      "rename",
+      "hide",
+      "export",
+      "duplicate",
+      "inpaint-copy",
+      "outpaint-copy",
+      "delete",
+    ]);
+
+    await row(wrapper, "y").trigger("contextmenu", { clientX: 10, clientY: 20 });
+    await flush();
+    expect(store.selectedKeys).toEqual(["y"]);
+  });
+
+  it("H keeps the row selected under Favourites, and says what a verb refused", async () => {
+    const wrapper = await page();
+    const store = useWorkflowsStore();
+    store.setFilters({ favouritesOnly: true });
+    await row(wrapper, "x").trigger("click");
+    await row(wrapper, "x").trigger("keydown", { key: "h" });
+    await flush();
+    expect(row(wrapper, "x").find(".fav-heart").exists()).toBe(true);
+    await row(wrapper, "x").trigger("keydown", { key: "h" });
+    await flush();
+    expect(row(wrapper, "x").find(".fav-heart").exists()).toBe(false);
+    expect(store.selectedKeys).toEqual(["x"]);
+
+    inpaintCopyWorkflow.mockRejectedValue(new Error("No sampler."));
+    await wrapper
+      .findComponent({ name: "WorkflowSelectionBar" })
+      .vm.$emit("inpaint-copy");
+    await flush();
+    expect(wrapper.find('.wfv-error[role="alert"]').text()).toBe("No sampler.");
+  });
+
+  it("does not nudge the inspector, which shows the menu and not the row", async () => {
+    const wrapper = await page();
+    const sidebar = useSidebarStore();
+    const before = sidebar.inspectorNudge;
+    await row(wrapper, "x").trigger("click");
+    await flush();
+    expect(sidebar.inspectorNudge).toBe(before);
+    useWorkflowOperationsStore().shown = null;
+    await flush();
+    useWorkflowsStore().select("z");
+    await flush();
+    expect(sidebar.inspectorNudge).toBe(before + 1);
   });
 });
 

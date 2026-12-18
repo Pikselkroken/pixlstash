@@ -68,3 +68,29 @@ test("Ctrl+A selects every card after a click in the gap between two cards", asy
   await page.keyboard.press("ControlOrMeta+a");
   await expect(selected(page)).toHaveCount(CARDS.length);
 });
+
+// An operation's page lists the same workflows as rows, and the same clicks and
+// keys select them. The focus question is the same too: a click on the page's
+// heading has to leave focus where Ctrl+A is heard.
+test("an operation's page selects its rows by click, Shift-click and Ctrl+A", async ({
+  page,
+}) => {
+  await page.goto("/workflows?operation=inpaint");
+  const rows = page.locator(".owp-row");
+  const marked = page.locator(".owp-row--selected");
+  await expect(rows).toHaveCount(CARDS.length, { timeout: 15_000 });
+
+  await rows.nth(0).locator(".owp-name").click();
+  await expect(rows.nth(0)).toBeFocused();
+  await rows.nth(1).locator(".owp-name").click({ modifiers: ["Shift"] });
+  await expect(marked).toHaveCount(2);
+
+  await page.locator(".owp-title").click();
+  await expect(marked).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(marked).toHaveCount(CARDS.length);
+
+  await rows.nth(2).click({ button: "right" });
+  await expect(page.locator('[data-testid="wf-verbs"]')).toBeVisible();
+  await expect(marked).toHaveCount(CARDS.length);
+});
