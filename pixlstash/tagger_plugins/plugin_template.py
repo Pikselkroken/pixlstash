@@ -107,6 +107,11 @@ class MyCaptioner(TaggerPlugin):
     # offers a download button that calls download().
     requires_download = False
 
+    # When the GPU is full a batch may move to the CPU, if estimated_cpu_ram_mb()
+    # (by default your one-image VRAM figure) fits in free RAM.  Override that
+    # if your model grows on the CPU, or set this False to never move.
+    cpu_spillover = True
+
     def __init__(self) -> None:
         self._model = None
         self._device = "cpu"

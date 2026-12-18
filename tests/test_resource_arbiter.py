@@ -31,7 +31,7 @@ from pixlstash.resources.arbiter import (
     safety_margin_mb,
 )
 from pixlstash.resources.comfyui_tenant import ComfyUIProbe
-from pixlstash.resources.ledger import Ledger, SmiNvml
+from pixlstash.resources.ledger import DeviceReading, Ledger, SmiNvml
 from pixlstash.utils.accelerator import empty_accelerator_cache
 from tests.arbiter_fakes import CARD, TOTAL, FakeCheckpoint, FakeLedger, make
 
@@ -1425,6 +1425,48 @@ def test_a_comfyui_on_a_card_a_gb_off_in_size_is_not_on_this_card(monkeypatch):
     assert probe.device() is None
 
 
+def test_a_comfyui_on_a_card_whose_name_only_starts_alike_is_not_on_this_card(
+    monkeypatch,
+):
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test GPU Ti : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() is None
+
+
+def test_a_comfyui_on_a_card_whose_driver_name_has_extra_spaces_is_on_this_card(
+    monkeypatch,
+):
+    """NVML and torch read the same driver name, and ComfyUI's is collapsed
+    before the compare. A card missed here reads as remote, whose runs are
+    granted unchecked."""
+
+    class SpacedLedger(FakeLedger):
+        def devices(self, max_age_s=1.0, strict=False):
+            return [
+                DeviceReading(
+                    uuid=CARD,
+                    name="Test  GPU ",
+                    total_mb=TOTAL,
+                    used_mb=0,
+                    free_mb=TOTAL,
+                )
+            ]
+
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0]["name"] = "cuda:0 Test  GPU  : cudaMallocAsync"
+    monkeypatch.setattr(comfyui_tenant, "ledger", SpacedLedger)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    assert probe.device() == CARD
+
+
 def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     monkeypatch,
 ):
@@ -1440,6 +1482,39 @@ def test_an_identical_card_elsewhere_is_told_apart_by_a_fresh_second_read(
     probe.watch("http://comfy.invalid")
     probe._get = lambda path: next(reads, _comfy_stats(TOTAL, TOTAL - 3000))
     assert probe.device() is None
+
+
+@pytest.mark.parametrize("key", ["vram_total", "vram_free", "torch_vram_total"])
+def test_a_comfyui_figure_that_is_no_number_reads_as_missing(monkeypatch, key):
+    """ComfyUI's JSON may carry NaN, which ``int()`` refuses, and
+    GET /compute/gpus asks this probe for ComfyUI's card."""
+    fake = _ProcessLedger({CARD: {4242: 13254}})
+    monkeypatch.setattr(comfyui_tenant, "ledger", lambda: fake)
+    monkeypatch.setattr(comfyui_tenant.time, "sleep", lambda s: None)
+    stats = _comfy_stats(TOTAL, TOTAL)
+    stats["devices"][0][key] = float("nan")
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    if key == "torch_vram_total":
+        probe._mapping, probe._pid = (time.monotonic(), CARD), 4242
+        assert probe.usage_mb() == 13254, "the process's figure, as with none"
+    else:
+        assert probe.device() is None
+
+
+@pytest.mark.parametrize("stats", [["x"], {"devices": {"0": {}}}])
+def test_comfyui_stats_of_another_shape_read_as_unread(monkeypatch, stats):
+    """ComfyUI's answer is outside input: JSON that is not an object, or
+    ``devices`` that is not a list, is no reading, and GET /compute/gpus asks
+    this probe for ComfyUI's card."""
+    monkeypatch.setattr(comfyui_tenant, "ledger", FakeLedger)
+    probe = ComfyUIProbe("test-client")
+    probe.watch("http://comfy.invalid")
+    probe._get = lambda path: stats
+    # Unread, so taken as sharing PixlStash's card, as an unreachable one is.
+    assert probe.device() == CARD
+    assert probe.usage_mb() is None
 
 
 _BUSY_QUEUE = {

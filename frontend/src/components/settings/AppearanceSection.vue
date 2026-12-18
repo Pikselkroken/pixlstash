@@ -321,7 +321,9 @@ async function clearGuestSession() {
         </div>
 
         <div class="pair-title">Mouse wheel in the viewer</div>
-        <div class="pair-desc">Ctrl+wheel always zooms, Shift+wheel browses.</div>
+        <div class="pair-desc">
+          Ctrl+wheel always zooms, Shift+wheel or Alt+wheel browses.
+        </div>
         <div class="pair-body">
           <Segmented
             class="pair-seg"

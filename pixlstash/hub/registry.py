@@ -573,7 +573,10 @@ class LibraryRegistry:
                 hub edited by hand can still present it).
         """
         row = None
-        if isinstance(name_or_id, int) or str(name_or_id).isdigit():
+        # isascii: "²" passes isdigit() but not int().
+        if isinstance(name_or_id, int) or (
+            str(name_or_id).isascii() and str(name_or_id).isdigit()
+        ):
             row = self._hub.fetchone(
                 f"SELECT {_LIBRARY_COLUMNS} FROM library WHERE id = ?",
                 (int(name_or_id),),

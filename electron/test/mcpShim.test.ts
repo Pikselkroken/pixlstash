@@ -63,7 +63,7 @@ describe('mcpShimScript - what the forwarder runs', () => {
     assert.ok(script.includes('\r\n'));
   });
 
-  it('names no URL, because the server reads the configured port itself', () => {
+  it('names no URL, because the server finds the address beside its config', () => {
     // Baking one in is how the dialog shipped a dead ephemeral port once.
     assert.ok(!mcpShimScript('/opt/PixlStash/pixlstash', '/home/me/.config/pixlstash-desktop/server-config.json').includes('--url'));
     assert.ok(!mcpShimScript('x', 'C:\\cfg.json', 'C:\\python.exe').includes('--url'));

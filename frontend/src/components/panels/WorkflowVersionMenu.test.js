@@ -377,6 +377,38 @@ describe("focus", () => {
     expect(wrapper.emitted("go-back")).toBeUndefined();
   });
 
+  // The real `v-menu` closes on an Escape that reaches the window; a listener
+  // there stands in for it. Escape in a version's actions used to get there,
+  // so it closed the whole menu, not only the actions.
+  it("closes only an earlier version's actions on Escape, and the next Escape is the menu's", async () => {
+    const reachedWindow = vi.fn();
+    const onWindowKeydown = (event) =>
+      event.key === "Escape" && reachedWindow();
+    window.addEventListener("keydown", onWindowKeydown);
+    try {
+      const wrapper = mountMenu();
+      await openMenu(wrapper);
+      row(wrapper, 2).element.focus();
+      await row(wrapper, 2).trigger("keydown", { key: "ArrowRight" });
+      await wrapper.vm.$nextTick();
+      expect(document.activeElement).toBe(action(wrapper, "go-back").element);
+      action(wrapper, "go-back").element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await wrapper.vm.$nextTick();
+      expect(actions(wrapper).exists()).toBe(false);
+      expect(document.activeElement).toBe(row(wrapper, 2).element);
+      expect(reachedWindow).not.toHaveBeenCalled();
+
+      row(wrapper, 2).element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(reachedWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", onWindowKeydown);
+    }
+  });
+
   it("can be put on the chip from outside", () => {
     const wrapper = mountMenu();
     wrapper.vm.focus();
