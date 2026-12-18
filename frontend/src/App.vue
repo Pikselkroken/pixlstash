@@ -318,6 +318,9 @@ const {
   refreshSidebarDebounced: () => refreshSidebarDebounced(),
   refreshSidebarPicturesDebounced: (flash) =>
     refreshSidebarPicturesDebounced(flash),
+  onCharactersChanged: () => {
+    if (isStudioView.value) studioStore.refreshSoon();
+  },
   // `?model=` scrolls the shelf to that row and selects it.
   openModel: (modelId) =>
     router.push({ name: "models", query: { model: String(modelId) } }),
@@ -626,6 +629,7 @@ const sheetsCharacter = ref(null);
 const sheetsKind = ref("character");
 
 const sheetsOpen = ref(false);
+const sheetsLocationDraft = ref(null);
 const sheetsReturnFocus = ref(null);
 // The Studio's "Generate new person": the dialog makes the person first.
 const sheetsNewPerson = ref(false);
@@ -672,11 +676,11 @@ function closeNewLocation() {
   });
 }
 
-function newLocationToSheet() {
+function newLocationToSheet(locationDraft) {
   const trigger = newLocationTrigger;
   newLocationTrigger = null;
   locationDraw.closeDialog();
-  openSheets({ kind: "location", sheet: true, returnFocusTo: trigger });
+  openSheets({ kind: "location", sheet: true, locationDraft, returnFocusTo: trigger });
 }
 
 function onLocationDrawn(n, set, ids) {
@@ -689,6 +693,7 @@ function openSheets({
   character = null,
   returnFocusTo = null,
   sheet = false,
+  locationDraft = null,
   newPerson = false,
   projectId = null,
 }) {
@@ -698,6 +703,7 @@ function openSheets({
     return;
   }
   sheetsKind.value = kind;
+  sheetsLocationDraft.value = locationDraft;
   sheetsCharacter.value = character;
   sheetsNewPerson.value = newPerson;
   sheetsProjectId.value = projectId;
@@ -713,6 +719,7 @@ function onSheetsPeopleChanged() {
 
 function closeSheets() {
   sheetsOpen.value = false;
+  sheetsLocationDraft.value = null;
   sheetsCharacter.value = null;
 }
 
@@ -1035,13 +1042,11 @@ watch(
 // --- Lifecycle ---
 onMounted(async () => {
   markStart("pixlstash:app-mounted-to-interactive");
-  // A full restore that failed after its socket closed reloaded this tab. The
-  // card stays until dismissed, since the user may have looked away meanwhile.
+  // A full restore that failed after its socket closed reloaded this tab.
   const restoreFailure = takeFullRestoreFailure();
   if (restoreFailure) {
     noticeStore.error(`Restore failed: ${restoreFailure}`, {
       key: "full-restore-failure",
-      timeout: 0,
     });
   }
   // Start the app-wide tasks poll so the title bar's Tasks pill is live
@@ -1539,6 +1544,7 @@ defineExpose({
     <CharacterSheetsDialog
       :open="sheetsOpen"
       :kind="sheetsKind"
+      :location-draft="sheetsLocationDraft"
       :character="sheetsCharacter"
       :new-person="sheetsNewPerson"
       :project-id="sheetsProjectId"
