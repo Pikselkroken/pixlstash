@@ -215,6 +215,23 @@ def test_a_fill_level_or_a_sleeve_length_is_not_the_three_quarter_angle():
     assert shot["references"] == [10, 100, 41, 51, 62, 81, 91, 111, 121]
 
 
+def test_a_dash_or_a_spaced_slash_is_read_as_a_hyphen_or_a_slash():
+    people, outfits, cast = _three_people()
+    basket = {32: Item("Basket", "a wicker basket", [81, 82, 83, 84])}
+    mira = {**cast[0], "pose": "standing side\u2014by\u2014side with Juno"}
+    juno = {**cast[1], "pose": "three\u2013quarter view"}
+    theo = {**cast[2], "pose": "3 / 4 view"}
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[{"set_id": 32, "state": "turned threequarter", "box": None}],
+    )
+    shot = compose_shot(
+        scene, location=STREET, people=people, outfits=outfits, props=basket
+    )
+    # Mira's Front angle; Juno's, Theo's and the basket's ¾.
+    assert shot["references"] == [10, 100, 41, 52, 62, 82]
+
+
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     people, outfits, cast = _three_people()
     shot = compose_shot(

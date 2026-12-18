@@ -351,15 +351,18 @@ def _angle(pose: str, view: int) -> int:
         return 3  # the Reverse view sees the Back
     # "_" parts words as a space does, as in tags like "from_side".
     words = (pose or "").lower().replace("_", " ")
+    # A space, a hyphen, or an en or em dash between two words.
+    gap = r"[\s\-\u2013\u2014]"
     # ¾ is a turn, not a fill level or a length: "three quarters full",
     # "three-quarter-length sleeves".
     if re.search(
-        r"(?:¾|3/4|three[\s-]+quarters?\b)(?![\s-]*(?:full|empty|length))", words
+        rf"(?:¾|3\s*/\s*4|three{gap}*quarters?\b)(?!{gap}*(?:full|empty|length))",
+        words,
     ):
         return 1
     # Whole words: "inside" or "beside" is no side view, and neither is
     # people standing side by side.
-    words = re.sub(r"\bside[\s-]+by[\s-]+side\b", "", words)
+    words = re.sub(rf"\bside{gap}+by{gap}+side\b", "", words)
     if re.search(r"\b(side|sideways|profile)\b", words):
         return 2
     return 0
