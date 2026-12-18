@@ -408,6 +408,11 @@ let sidebarCtxHeaderEl = null;
 // Right-click on empty/uncovered sidebar space: offers the view toggles
 // (auto-hide, dock mode).
 const sidebarCtxEmpty = ref(false);
+// Where the menu hands focus back when it closes, best first: the row it was
+// opened on, a header's toggle, then whatever had focus before. Its items leave
+// the page with it, and a dialog one of them opens (Share, New project) reads
+// the focused element as its opener, to return to when it closes.
+let sidebarCtxReturnTo = [];
 
 // The rendered menu's height. It depends on the target (a set's menu is
 // several rows taller than a folder's), so a fixed estimate flipped the taller
@@ -2293,6 +2298,12 @@ function findDuplicatesIn(type, item) {
 }
 
 function openSidebarCtxMenu(type, item, event) {
+  const target = event?.currentTarget;
+  sidebarCtxReturnTo = [
+    target,
+    target?.querySelector?.(":scope > button"),
+    document.activeElement,
+  ].filter((el) => el instanceof HTMLElement && el !== document.body);
   // Warm the duplicate count for the object under the cursor, so the menu's
   // "Find duplicates in..." row can carry a number rather than open a queue
   // that turns out to be empty. A scoped count reuses cached hashes and is
@@ -2393,9 +2404,24 @@ function openSidebarCtxMenu(type, item, event) {
 }
 
 function closeSidebarCtxMenu() {
+  const returnTo = sidebarCtxReturnTo;
+  sidebarCtxReturnTo = [];
+  const active = document.activeElement;
+  // Focus an item moved elsewhere on purpose (an inline rename) stays there.
+  const focusInMenu =
+    !active ||
+    active === document.body ||
+    !!sidebarCtxMenuEl.value?.contains(active) ||
+    !!active.closest(".sidebar-ctx-appearance-panel");
   sidebarCtxVisible.value = false;
   setCtxIconMenuOpen.value = false;
   setCtxColorMenuOpen.value = false;
+  if (!focusInMenu) return;
+  for (const el of returnTo) {
+    if (!el.isConnected) continue;
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return;
+  }
 }
 
 // The Menu key and Shift+F10 on a focused review row: its menu, anchored to
