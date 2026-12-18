@@ -29,7 +29,7 @@ import numpy as np
 
 from . import geometry as G
 from . import skin_map as SM
-from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, MAX_BLEMISHES
+from .layers import BLEMISH_KINDS, FRECKLE_LIMITS, FRECKLE_RANGES, MAX_BLEMISHES
 
 # ---- the map's constants (they set the stored map's pixels) ----------------------------------------------------
 
@@ -39,7 +39,6 @@ DOT_TINT = (
     -0.19 * np.cos(np.radians(45.0)),
     -0.19 * np.sin(np.radians(45.0)),
 )  # (da*, db*) per dL* (idea 85)
-EXT_KNOWN = 0.95  # inside the mesh where the skin mask is at least this, the weight is the skin mask
 BANDS = (0.7, 1.4, 2.8, 5.6, 11.2)  # grain octaves, map px
 PROGRAM_FILE = os.path.join(G.DATA_DIR, "freckle_program.json")
 
@@ -64,43 +63,6 @@ def program():
 
 
 # ---- the padded canvas -----------------------------------------------------------------------------------------
-
-
-def _pad(x):
-    out = np.zeros((_N, _N) + x.shape[2:], np.float32)
-    out[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP] = x
-    return out
-
-
-def _extension_masks():
-    """(extended hull, features, fade) on the padded map (idea 113)."""
-    old = np.zeros((_N, _N), np.uint8)
-    cv2.fillPoly(old, [(G.UV_PX[G.OVAL] + _PAD).astype(np.int32)], 1)
-    ext = np.zeros((_N, _N), np.uint8)
-    cv2.fillPoly(
-        ext, [G.EXT_UV[468 + (G.EXT_K - 1) * len(G.OVAL) :].astype(np.int32)], 1
-    )
-    d = cv2.distanceTransform((1 - old).astype(np.uint8), cv2.DIST_L2, 5)
-    span = (1 - G.EXT_FADE_START) * G.EXT_REACH * G.MAP_H
-    fade = np.clip((G.EXT_REACH * G.MAP_H - d) / span, 0, 1).astype(np.float32)
-    feat = np.zeros((_N, _N), np.uint8)
-    for k, loop in SM.LOOPS.items():
-        f = np.zeros_like(feat)
-        cv2.fillPoly(f, [(G.UV_PX[loop] + _PAD).astype(np.int32)], 1)
-        feat |= cv2.dilate(f, np.ones((SM.FEATURE_PAD[k] * 2 + 1,) * 2, np.uint8))
-    return ext > 0, feat > 0, fade
-
-
-@lru_cache(maxsize=1)
-def _weight():
-    """The skin mask inside the mesh; past it the fade to the hairline, with the features cut out."""
-    ext, feat, fade = _extension_masks()
-    skin = _pad(SM.skin_mask())
-    soft_feat = cv2.GaussianBlur((~feat).astype(np.float32), (0, 0), 6)
-    w = np.where(skin > EXT_KNOWN, skin, soft_feat * fade * (ext & ~feat))
-    w = w.astype(np.float32)
-    w.flags.writeable = False
-    return w
 
 
 def _hp(x, cover):
@@ -185,7 +147,7 @@ def _grain(rng, P):
 
 def generate(P, seed):
     """The extended map (EXT_N x EXT_N x 3 CIELAB difference, float32) for the numbers P and a seed."""
-    w = _weight()
+    w = SM.map_weight()
     rng = np.random.default_rng(seed)
     dl_dots = _dots(rng, P, w)
     dl_grain = _grain(rng, P)
@@ -238,6 +200,7 @@ def freckle_maps(seed):
     lab = ext[_PAD : _PAD + G.MAP, _PAD : _PAD + G.MAP].copy()
     fields = dict(
         {k: lim[2] for k, lim in FRECKLE_LIMITS.items()},
+        **{k: list(lim[2]) for k, lim in FRECKLE_RANGES.items()},
         seeds=_seeds(seed),
         map=dict(master_blur_map_px=float(P["layer_blur_map_px"])),
     )

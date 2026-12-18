@@ -1,4 +1,4 @@
-import { ref, computed, nextTick } from "vue";
+import { ref, computed, nextTick, toRaw } from "vue";
 import { isReadOnly } from "../utils/apiClient";
 import {
   getPictureCount,
@@ -42,6 +42,9 @@ import { useSortStore } from "../stores/useSortStore";
 import { useProjectStore } from "../stores/useProjectStore";
 import { useSearchStore } from "../stores/useSearchStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useNoticeStore } from "../stores/useNoticeStore";
+import { useOperationStore } from "../stores/useOperationStore";
+import { errorDetail } from "../utils/apiError";
 import {
   ALL_PICTURES_ID,
   SCRAPHEAP_PICTURES_ID,
@@ -49,6 +52,8 @@ import {
 } from "../stores/useViewStore";
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
+const RANDOM_SORT_KEY = "RANDOM";
+const GRID_LOAD_NOTICE_KEY = "grid-load-failed";
 
 /**
  * Manages grid image fetching: fetch state, URL query building, and the
@@ -130,6 +135,8 @@ export function useGridFetch(
   const selectionStore = useSelectionStore();
   const userPrefsStore = useUserPrefsStore();
   const inboxStore = useInboxStore();
+  const noticeStore = useNoticeStore();
+  const operationStore = useOperationStore();
 
   // The three folder facets are one selection in the sidebar; the query wants
   // them as separate params.
@@ -223,6 +230,7 @@ export function useGridFetch(
       searchQuery: searchStore.searchQuery ?? "",
       selectedSort: sortStore.selectedSort ?? "",
       selectedDescending: sortStore.selectedDescending ?? null,
+      randomSeed: sortStore.randomSeed ?? null,
       stackThreshold: sortStore.stackThreshold ?? null,
       mediaTypeFilter: filterStore.mediaTypeFilter ?? "all",
       impossibleSources: filterStore.impossibleSources ?? [],
@@ -444,6 +452,9 @@ export function useGridFetch(
     } else {
       if (sortStore.selectedSort && sortStore.selectedSort.trim()) {
         params.append("sort", sortStore.selectedSort.trim());
+      }
+      if (getActiveSortKey() === RANDOM_SORT_KEY) {
+        params.append("sort_seed", String(sortStore.randomSeed));
       }
       if (typeof sortStore.selectedDescending === "boolean") {
         params.append(
@@ -668,10 +679,17 @@ export function useGridFetch(
     let fetchMode = "default";
     let fetchSucceeded = false;
     let fetchError = null;
+    // Whether this load has put pictures on screen; a later failure keeps them.
+    let picturesShown = false;
     let sortedFetchStartedAt = 0;
     const selectionParams = new URLSearchParams();
     _appendSelectionParams(selectionParams);
-    const foldsStacks = !selectionParams.has("only_deleted");
+    // The Scrapheap and the Random sort list every stack member, so the grid
+    // must not fold them (#3822). A search ignores the sort and still folds.
+    const hasSearchQuery = !!searchStore.searchQuery?.trim();
+    const foldsStacks =
+      !selectionParams.has("only_deleted") &&
+      !(activeSortKey === RANDOM_SORT_KEY && !hasSearchQuery);
     const fetchPhaseTimings = {
       countMs: null,
       placeholderMs: null,
@@ -747,6 +765,7 @@ export function useGridFetch(
     gridReady.value = false;
     imagesLoading.value = true;
     imagesError.value = null;
+    noticeStore.dismissByKey(GRID_LOAD_NOTICE_KEY);
     if (isSortedFetch && options?.showProgress === true) {
       sortedFetchStartedAt = getNowMs();
       startSmartScoreProgress(loadId, activeSortKey);
@@ -1046,8 +1065,13 @@ export function useGridFetch(
           sortStore.selectedSimilarityCharacter
             ? `&reference_character_id=${encodeURIComponent(sortStore.selectedSimilarityCharacter)}`
             : "";
+        // The Random sort keeps one order across pages only with its seed.
+        const _seedSuffix =
+          _sort?.toUpperCase() === RANDOM_SORT_KEY
+            ? `&sort_seed=${encodeURIComponent(sortStore.randomSeed)}`
+            : "";
         const _sortSuffix = _sort
-          ? `&sort=${encodeURIComponent(_sort)}&descending=${_desc}${_refCharSuffix}`
+          ? `&sort=${encodeURIComponent(_sort)}&descending=${_desc}${_refCharSuffix}${_seedSuffix}`
           : "";
         // Build character/set + project filter params for count and stream URLs.
         const _charP = new URLSearchParams();
@@ -1414,7 +1438,7 @@ export function useGridFetch(
           total > FIRST_BATCH && backgroundGap > TAIL_THRESHOLD;
         // Effective end of the background region: extends to `total` when we
         // skip the early tail so every item is eventually fetched.
-        const lastBatchStart = shouldFetchTailEarly
+        let lastBatchStart = shouldFetchTailEarly
           ? potentialLastBatchStart
           : total;
 
@@ -1450,6 +1474,7 @@ export function useGridFetch(
 
         const firstPics = firstResTimed?.body?.pictures ?? [];
         splicePictures(firstPics, 0);
+        picturesShown = true;
         hasLoadedOnce.value = true;
         initialRender.value = false;
         const prefetchEnd = Math.min(
@@ -1481,12 +1506,44 @@ export function useGridFetch(
           });
         }
 
+        // A move to the Scrapheap leaves its rows in the grid, ghosted, while
+        // its undo is open, but takes them out of the server's list at once:
+        // past them, the server's offsets are lower by their count. The
+        // Scrapheap's own list keeps them, so there they shift nothing.
+        const ghostsBefore = (end) => {
+          if (
+            selectionParams.has("only_deleted") ||
+            !operationStore.ghostPictureIds.length
+          ) {
+            return 0;
+          }
+          const ghosts = new Set(
+            operationStore.ghostPictureIds.map(getPictureId),
+          );
+          const grid = toRaw(allGridImages.value);
+          let count = 0;
+          for (let i = 0; i < Math.min(end, grid.length); i++) {
+            if (ghosts.has(getPictureId(grid[i]?.id))) count += 1;
+          }
+          return count;
+        };
+
         const lastResTimed = await tailReqPromise;
         if (fetchAllGridImages.lastRequestId !== requestId) return;
         fetchPhaseTimings.tailBatchMs = lastResTimed?.elapsedMs ?? null;
         if (lastResTimed?.body) {
-          const lastPics = lastResTimed?.body?.pictures ?? [];
-          splicePictures(lastPics, potentialLastBatchStart);
+          if (
+            allGridImages.value === streamGrid &&
+            ghostsBefore(potentialLastBatchStart) === 0
+          ) {
+            const lastPics = lastResTimed?.body?.pictures ?? [];
+            splicePictures(lastPics, potentialLastBatchStart);
+          } else {
+            // Rows went or were ghosted while the tail was out, and the server
+            // may have read it on either side of that, so its cells are not
+            // known; the background stream reads to the end instead.
+            lastBatchStart = total;
+          }
         }
 
         lastFetchSuccess.value = { key: fetchKey, at: Date.now() };
@@ -1522,15 +1579,17 @@ export function useGridFetch(
         while (bgOff < lastBatchStart) {
           if (fetchAllGridImages.lastRequestId !== requestId) return;
           followRemovals();
+          const ghosts = ghostsBefore(bgOff);
           const limit = Math.min(BG_BATCH, lastBatchStart - bgOff);
           const bgResTimed = await timeRequest(
             streamPictures(streamQuery, {
-              offset: bgOff,
+              offset: bgOff - ghosts,
               batchLimit: limit,
             }),
           );
           if (fetchAllGridImages.lastRequestId !== requestId) return;
-          if (followRemovals()) continue;
+          // A move or its undo while the batch was out: read it again.
+          if (followRemovals() || ghostsBefore(bgOff) !== ghosts) continue;
           const bgOffset = bgOff;
           bgOff += limit;
           const bgNetworkElapsedMs = bgResTimed.elapsedMs;
@@ -1612,7 +1671,9 @@ export function useGridFetch(
           getNowMs() - postProcessStartedAt,
         );
         fetchSucceeded = true;
-        return;
+        // The same answer as the other paths: a caller waits on this to act
+        // on the finished grid (#3823).
+        return { success: true, fetchMode, error: null };
       }
 
       if (fetchAllGridImages.lastRequestId !== requestId) {
@@ -1752,10 +1813,24 @@ export function useGridFetch(
       fetchError = e;
       console.warn("[useGridFetch] Grid fetch failed", { fetchKey, fetchMode }, e);
       imagesError.value = e.message || String(e);
-      // Don't wipe the grid on a transient error while the lightbox is open -
-      // the user would see the grid flash empty behind the lightbox. An
-      // in-place reread keeps the cards it never replaced.
-      if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+      if (picturesShown) {
+        // The pictures already shown stay, and so do the rows a delete
+        // rebuilds the grid from; the notice offers the rest.
+        lastFetchedGridImages.value = allGridImages.value.filter(
+          (img) => img && img.id != null,
+        );
+        loadFoldsStacks.value = foldsStacks;
+        noticeStore.error(`Couldn't load all pictures. ${errorDetail(e)}`, {
+          key: GRID_LOAD_NOTICE_KEY,
+          action: {
+            label: "Try again",
+            handler: () => fetchAllGridImages({ force: true }),
+          },
+        });
+      } else if (!lightboxOpen.value && fetchMode !== "stream-in-place") {
+        // Don't wipe the grid on a transient error while the lightbox is open -
+        // the user would see the grid flash empty behind the lightbox. An
+        // in-place reread keeps the cards it never replaced.
         allGridImages.value = [];
       }
       lastFetchError.value = { key: fetchKey, at: Date.now() };

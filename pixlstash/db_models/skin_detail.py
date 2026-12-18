@@ -17,7 +17,7 @@ checked in the routes, which return 404 or 422 for anything else.
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlmodel import Column, Field, ForeignKey, Integer
+from sqlmodel import Column, Field, ForeignKey, Integer, Text
 
 from .library import LibraryScoped
 
@@ -121,8 +121,47 @@ class SkinDetailApplied(LibraryScoped, table=True):
     )
 
 
+class SkinDetailPaint(LibraryScoped, table=True):
+    """The body freckles of one person on one picture: an area marked with the Mark where tools, filled with
+    freckles in the look of one of the person's freckle layers.
+
+    They belong to this picture only: the area is in its pixels, and no other picture of the person draws them.
+    ``selection_json`` is the Mark where document (``services/edit_selection.py``); see
+    ``pixlstash/skin_detail/paint.py``. A deleted layer leaves the area with ``layer_id`` NULL.
+    """
+
+    __tablename__ = "skin_detail_paint"
+
+    picture_id: int = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("picture.id", ondelete="CASCADE"),
+            primary_key=True,
+        )
+    )
+    character_id: int = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("character.id", ondelete="CASCADE"),
+            primary_key=True,
+            index=True,
+        )
+    )
+    layer_id: Optional[int] = Field(
+        sa_column=Column(
+            Integer,
+            ForeignKey("skin_detail_layer.id", ondelete="SET NULL"),
+            nullable=True,
+        )
+    )
+    selection_json: str = Field(sa_column=Column(Text, nullable=False))
+    hidden: bool = Field(nullable=False)
+    updated_at: datetime = Field(default_factory=_now, nullable=False)
+
+
 __all__ = [
     "SkinDetailApplied",
+    "SkinDetailPaint",
     "SkinDetailLayer",
     "SkinDetailSet",
     "SkinDetailSetLayer",

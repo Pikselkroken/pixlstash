@@ -431,6 +431,13 @@ describe("the Downloads folder", () => {
     expect(wrapper.find(".mf-dl__dot").exists()).toBe(true);
   });
 
+  it("gives a refused folder's reason in the pill's tooltip", async () => {
+    const wrapper = await open([folder(), { ...WATCHED, refused: REFUSAL }]);
+    const pill = wrapper.find(".mf-dl");
+    // The tip describes the pill too, so the reason is read out as well.
+    expect(pill.find("tooltip-stub").attributes("text")).toContain(REFUSAL);
+  });
+
   it("stops watching through the pill's menu", async () => {
     const wrapper = await open([folder(), WATCHED]);
     await byText(wrapper, "Stop watching").trigger("click");

@@ -254,6 +254,11 @@ _DRIVER = """
     from pixlstash.tagger_plugins.clip_service import ClipService
     from pixlstash.tagger_plugins.registry import TaggerPluginManager
     from pixlstash.utils import model_utils
+    from pixlstash.resources import ledger
+
+    # The race is the subject, not memory: a runner has nowhere near the RAM
+    # JoyCaption's CPU loader asks for, and would refuse before the import.
+    ledger.ram = lambda: {"total_mb": 0, "available_mb": 1_000_000}
 
     results = {"pixlstash": model_utils.__file__}
     # The CLIP load's download of the stand-in repo; nothing reads the path.

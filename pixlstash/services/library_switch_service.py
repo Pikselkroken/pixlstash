@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from pixlstash.hub import training_runs
 from pixlstash.hub.registry import (
     SCRATCH_LIBRARY_NAME as _SCRATCH_LIBRARY_NAME,
     VAULT_FILENAME,
@@ -42,6 +43,7 @@ from pixlstash.hub.registry import (
     resolve_path,
     validate_vault_folder,
 )
+from pixlstash import schema_compat
 from pixlstash.pixl_logging import get_logger
 from pixlstash.hub.bootstrap import (
     known_vault_revisions,
@@ -131,10 +133,12 @@ def assert_vault_not_newer(vault_path: str) -> None:
     a clean refusal. Checking first turns a potential corruption into a message.
 
     A vault with no ``alembic_version`` row is accepted: that is a brand-new
-    database about to be initialised, not a future one.
+    database about to be initialised, not a future one. So is a newer vault
+    whose floor this build knows: it opens as it is (:mod:`pixlstash.schema_compat`).
 
     Raises:
-        LibrarySwitchError: The vault names a revision this build does not have.
+        LibrarySwitchError: The vault names a revision this build does not have
+            and a floor it does not know, or it could not be read.
     """
     import sqlite3
 
@@ -146,15 +150,12 @@ def assert_vault_not_newer(vault_path: str) -> None:
         raise LibrarySwitchError(f"{vault_path} could not be opened: {exc}") from exc
 
     try:
-        rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
-    except sqlite3.Error:
-        # No alembic_version table: nothing to compare against.
-        return
+        unknown = schema_compat.blocking_revisions(conn, known_vault_revisions())
+    except sqlite3.Error as exc:
+        raise LibrarySwitchError(f"{vault_path} could not be read: {exc}") from exc
     finally:
         conn.close()
 
-    known = known_vault_revisions()
-    unknown = [row[0] for row in rows if row[0] and row[0] not in known]
     if unknown:
         raise LibrarySwitchError(
             newer_library_message(unknown, library=f"The library at {vault_path}")
@@ -297,8 +298,10 @@ class LibrarySwitchService:
                     raise _busy_error(busy) from exc
                 raise LibrarySwitchError(str(exc)) from exc
             try:
-                # Asked again: an upload's first files may have been staged by
-                # a request the drain waited for, and the swap deletes them.
+                # Asked again now that admission is closed: a request the drain
+                # waited for may have queued a LoRA run or staged an upload's
+                # first files, and the swap would close the library under the
+                # run or delete those files.
                 busy = self._what_is_holding_the_library()
                 if busy:
                     raise _busy_error(busy)
@@ -378,6 +381,22 @@ class LibrarySwitchService:
             commit = self._server.folder_structure_commit
             if commit and commit.get("status") in ("queued", "running"):
                 return "a folder mapping is still being organised"
+        # A LoRA run holds no read lease, and closing the library only stops
+        # watching it: its trainer trains on, its GPU lease is given up to the
+        # other library's work, and its LoRA is not imported until this
+        # library opens again. A queued run counts too: the worker claims it
+        # while it is still "queued" and launches it after the close. One read
+        # takes every status, so a run the worker starts meanwhile is seen as
+        # either queued or running.
+        vault = self._server.vault
+        if vault is not None:
+            runs = [
+                run
+                for run in training_runs.busy_runs(vault.hub)
+                if run["library_uuid"] == vault.library_uuid
+            ]
+            if runs:
+                return f'LoRA training "{runs[0]["name"]}" has not finished'
         for task in list(getattr(self._server, "import_tasks", {}).values()):
             # `library_uuid` is set once the import holds its read lease. A
             # task marked in progress before that holds nothing yet, and the

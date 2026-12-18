@@ -559,7 +559,7 @@ class _QueueingTask(BaseTask):
 
     def _run_task(self):
         self.started.set()
-        self._cancel_event.wait(5)
+        self._cancel_event.wait(60)
         holding = threading.Event()
 
         def hold(_session):
@@ -1622,8 +1622,6 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
     a current snapshot, dropping the ``metadata_hash`` column and the
     ``alembic_version`` row that records its migration, then asserting that
     the upgraded temp copy has the column back."""
-    import sqlite3
-
     from sqlalchemy import inspect as sa_inspect
     from sqlmodel import create_engine
 
@@ -3836,8 +3834,6 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
     read path is forced through the full-entity hash computation - the exact
     combination that produced ``no such column: picture.tags_file``.
     """
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
         assert "metadata_hash" in cols, "Pre-test invariant: snapshot has metadata_hash"
@@ -3852,15 +3848,11 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
 
 
 def _snapshot_columns(abs_snapshot: str) -> set:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
 
 
 def _snapshot_revision(abs_snapshot: str) -> str:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
 
@@ -5152,6 +5144,80 @@ def test_a_stop_right_after_the_swap_leaves_no_tokens(server, monkeypatch):
     assert _live_token_count(server) == 0
     assert _live_guest_row_counts(server) == (0, 0)
     assert _hub_token_count() == 0
+
+
+def _library_token_header(server) -> dict:
+    """Mint a library-wide READ token as the owner and return its header."""
+    minted = _owner(server).post(
+        "/api/v1/users/me/token",
+        json={"description": "pre-restore", "scope": "READ"},
+    )
+    assert minted.status_code == 200, minted.text
+    return {"Authorization": f"Bearer {minted.json()['token']}"}
+
+
+def _session_status(server, headers: dict) -> int:
+    from fastapi.testclient import TestClient
+
+    return (
+        TestClient(server.api)
+        .get("/api/v1/session/context", headers=headers)
+        .status_code
+    )
+
+
+def test_a_stop_during_the_swap_still_ends_every_token(server, monkeypatch):
+    """A server stop that lands on the swap leaves no token working.
+
+    ``VaultDatabase.close()`` lets the writer's running job finish and
+    refuses every job submitted after it, so anything the restore leaves to
+    a later job never runs. The next start resets the in-memory auth state
+    and runs the open-time sweep, which does not end library-wide tokens.
+    """
+    bearer = _library_token_header(server)
+    _create_file(server, "stop_during_swap.jpg")
+    _add_picture(server, filename="stop_during_swap.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    db = server.vault.db
+    service = server.vault.restore_service
+    swap = service._swap_database
+
+    def _swap_while_the_server_stops(live_db_path, new_db_path):
+        monkeypatch.setattr(db, "_closed", True)
+        swap(live_db_path, new_db_path)
+
+    monkeypatch.setattr(service, "_swap_database", _swap_while_the_server_stops)
+    with pytest.raises(RuntimeError, match="VaultDatabase is closed"):
+        service.restore_full(cp.id)
+    monkeypatch.undo()
+
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+    server.auth.revoke_stale_resource_tokens(db, server.vault.library_uuid)
+
+    assert _session_status(server, bearer) == 401, (
+        "a token from before the restore opens the restored library"
+    )
+
+
+def test_a_refused_swap_leaves_every_token_working(server, monkeypatch):
+    """Tokens end with the swap, so a swap that refuses ends none."""
+    bearer = _library_token_header(server)
+    _create_file(server, "refused_swap_tokens.jpg")
+    _add_picture(server, filename="refused_swap_tokens.jpg")
+    cp = server.vault.snapshot_service.create_snapshot("MANUAL")
+
+    def _refuse(db, live_db_path):
+        raise RuntimeError("the live database is still held open")
+
+    monkeypatch.setattr(server.vault.restore_service, "_close_live_engine", _refuse)
+    with pytest.raises(RuntimeError, match="still held open"):
+        server.vault.restore_service.restore_full(cp.id)
+    server.auth.reset_after_restore()
+    server.auth.reopen_auth_after_restore()
+
+    assert _session_status(server, bearer) == 200
 
 
 def test_full_restore_closes_auth_before_swap_and_across_queue_gap(server, monkeypatch):

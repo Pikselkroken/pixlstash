@@ -11,3 +11,13 @@
   detail made, starts from the original and replaces the earlier result. The
   earlier result goes to the Scrapheap. So a layer you hide or change is gone
   from, or changed on, the new picture.
+- Blemishes now follow the light in the picture. Their highlight sits on the
+  lit side, a little above each mark, and marks in shadow show only a soft
+  brown shadow. A Light angle slider in the blemish layer's editor sets how far
+  above the side the light comes from. Red marks also vary a little in size
+  and colour. A blemish layer you made before keeps its old look until you save
+  it from its editor.
+- Freckles can be stronger, denser across the face and nose, and slightly
+  smaller. New freckles start a little smaller. Moles can be darker, and
+  a blemish layer can hold up to 40 marks. Its Size slider enlarges the
+  marks in place up to 175% of their original diameter.

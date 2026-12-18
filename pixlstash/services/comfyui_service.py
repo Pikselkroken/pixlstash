@@ -40,7 +40,6 @@ from pixlstash.db_models import (
     PicturePendingPerson,
     PictureProjectMember,
     PictureSetMember,
-    PictureStack,
     Tag,
     TAG_PENDING_SENTINEL,
 )
@@ -68,8 +67,9 @@ from pixlstash.services.comfyui_recipe_service import (
 )
 from pixlstash.services.edit_copies import PinnedVaultServer
 from pixlstash.services.set_lock_service import drop_locked_set_ids
+from pixlstash.services import skin_detail_service
 from pixlstash.services import vram_history
-from pixlstash.stacking import normalize_stack_positions
+from pixlstash.stacking import place_at_stack_front
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.vram_utils import is_vram_oom
 
@@ -107,10 +107,12 @@ SAVE_NODE_CLASSES = FILE_SAVE_NODE_CLASSES | PIXLSTASH_SAVER_CLASSES
 # lists its own, a video included, under ``images``.
 VHS_FILES_KEY = "gifs"
 
-# Requests that vet or link a ComfyUI go straight to the address asked.
+# Requests to a ComfyUI go straight to the address asked.
 # ``requests`` otherwise honours HTTP_PROXY / HTTPS_PROXY / ALL_PROXY from the
 # environment, and a proxy is a host nobody checked. A ``None`` value drops the
-# environment's entry for that key, so ``all`` must be named as well.
+# environment's entry for that key, so ``all`` must be named as well. Pass it
+# with ``allow_redirects=False``: a redirect followed takes the environment's
+# proxy again.
 NO_PROXY = {"http": None, "https": None, "all": None}
 
 # How many followed prompts' endings are kept for GET /workflows/runs/{id}.
@@ -399,7 +401,13 @@ def cancel_runs(run_ids: list[str]) -> int:
                 calls.insert(0, ("/interrupt", {"prompt_id": prompt_id}))
             refused = False
             for path, body in calls:
-                resp = requests.post(f"{base_url}{path}", json=body, timeout=10)
+                resp = requests.post(
+                    f"{base_url}{path}",
+                    json=body,
+                    timeout=10,
+                    allow_redirects=False,
+                    proxies=NO_PROXY,
+                )
                 if resp.status_code >= 300:
                     refused = True
                     logger.warning(
@@ -565,7 +573,9 @@ def _note_running_prompts(base_url: str) -> None:
     started on it, and through a long model load it says nothing more.
     """
     try:
-        response = requests.get(f"{base_url}/queue", timeout=30)
+        response = requests.get(
+            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -861,6 +871,8 @@ def _upload_image_to_comfyui(
                 files=files,
                 data=data,
                 timeout=30,
+                allow_redirects=False,
+                proxies=NO_PROXY,
             )
         except requests.RequestException as exc:
             logger.warning("ComfyUI upload request failed: %s", exc)
@@ -936,6 +948,8 @@ def _submit_comfyui_prompt(
             f"{base_url}/prompt",
             json=payload,
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI prompt request failed: %s", exc)
@@ -1297,6 +1311,8 @@ def _fetch_comfyui_history(base_url: str, prompt_id: str) -> dict:
         response = requests.get(
             f"{base_url}/history/{prompt_id}",
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI history request failed: %s", exc)
@@ -1423,7 +1439,9 @@ def _comfyui_prompt_queued(base_url: str, prompt_id: str) -> bool:
     through the history read instead, which raises.
     """
     try:
-        response = requests.get(f"{base_url}/queue", timeout=30)
+        response = requests.get(
+            f"{base_url}/queue", timeout=30, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         queue = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -1615,6 +1633,8 @@ def _download_comfyui_image(base_url: str, entry: dict) -> tuple[bytes, str]:
             f"{base_url}/view",
             params=params,
             timeout=30,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
     except requests.RequestException as exc:
         logger.warning("ComfyUI image fetch failed: %s", exc)
@@ -1772,43 +1792,21 @@ def _import_comfyui_outputs(
     return new_ids, duplicate_ids
 
 
-def _assign_outputs_to_stack_end(
+def _assign_outputs_to_stack_front(
     server,
     stack_id: int,
     picture_ids: list[int],
 ) -> None:
-    """Add a run's output to the end of its source's stack.
+    """Put a run's output first in its source's stack, as its new cover.
 
-    The output does not take the cover (#3318): the cover changes only when
-    someone presses Make cover or hearts a member, as an import from a watch
-    folder already does.
+    Every edit lands the same way, a filter's result as well as a run's, so
+    the newest edit is always the one in front.
     """
     if not stack_id or not picture_ids:
         return
 
     def update_stack(session):
-        stack = session.get(PictureStack, stack_id)
-        if stack is None:
-            return
-        # Live members renumbered first, so the outputs follow them in order.
-        normalize_stack_positions(session, stack_id)
-        session.flush()
-        end = len(
-            session.exec(select(Picture.id).where(Picture.stack_id == stack_id)).all()
-        )
-        for idx, pic_id in enumerate(picture_ids):
-            pic = session.get(Picture, pic_id)
-            if pic is None or pic.stack_id == stack_id:
-                continue
-            pic.stack_id = stack_id
-            pic.stack_position = end + idx
-            session.add(pic)
-        session.flush()
-        # Contiguous 0-based again, with the live members ahead of deleted ones.
-        normalize_stack_positions(session, stack_id)
-
-        stack.updated_at = datetime.now(timezone.utc)
-        session.add(stack)
+        place_at_stack_front(session, stack_id, picture_ids)
         session.commit()
 
     server.vault.db.run_task(update_stack)
@@ -1989,8 +1987,9 @@ def _assign_outputs_to_lora_people(
 
     One person: a fresh output has no faces yet, so this is the deferral a
     drop onto a person uses (``Picture.pending_character_id``, which face
-    extraction turns into the largest face it finds, and drops when it finds
-    none). One whose faces are already in takes its largest unassigned one
+    extraction turns into the face where the source picture shows the person,
+    on a same-size edit such as Detail face, else the largest face it finds,
+    and drops when it finds none). One whose faces are already in takes its largest unassigned one
     instead, and never a face that names somebody else.
 
     Several people: which face is whose is a matter of likeness
@@ -2180,8 +2179,12 @@ def _process_comfyui_outputs(
     vram_pixels: int | None = None,
     label: str | None = None,
     hold: bool = False,
+    skin_detail: dict | None = None,
 ) -> None:
     """Poll ComfyUI for a prompt's outputs, import them, and say how it ended.
+
+    *skin_detail*, a skin-detail people spec, is drawn on each new output once it is imported, as a skin-detail
+    result over it (Detail face's "Then apply the skin detail again"; ``skin_detail_service.then_on_outputs``).
 
     *hold* imports them held: soft-deleted at once and announced to nobody,
     left in the Scrapheap for the caller to cut from or the owner to restore.
@@ -2478,7 +2481,7 @@ def _process_comfyui_outputs(
                 pinned_server, run_workflow_id, new_ids, run_workflow_version
             )
         if stack_id and new_ids:
-            _assign_outputs_to_stack_end(pinned_server, stack_id, new_ids)
+            _assign_outputs_to_stack_front(pinned_server, stack_id, new_ids)
         if new_ids:
             # Both I2I and T2I defer to the same mechanism: mark the output with
             # its source, let face extraction find the output's REAL faces, and
@@ -2497,6 +2500,10 @@ def _process_comfyui_outputs(
                 pinned_server, source_picture_id, new_ids
             )
             _copy_set_and_project_assignments(pinned_server, source_picture_id, new_ids)
+            if skin_detail and not hold and source_picture_id is not None:
+                skin_detail_service.then_on_outputs(
+                    server, pinned_server, source_picture_id, list(new_ids), skin_detail
+                )
         if new_ids and view_context:
             _assign_pictures_to_view_context(
                 pinned_server,
@@ -2609,7 +2616,9 @@ def _comfyui_abort(base_url: str) -> dict:
     global _queue_cleared
     result = {"interrupted": False, "queue_cleared": False}
     try:
-        resp = requests.post(f"{base_url}/interrupt", timeout=10)
+        resp = requests.post(
+            f"{base_url}/interrupt", timeout=10, allow_redirects=False, proxies=NO_PROXY
+        )
         result["interrupted"] = resp.status_code < 300
         if not result["interrupted"]:
             logger.warning(
@@ -2621,7 +2630,13 @@ def _comfyui_abort(base_url: str) -> dict:
         logger.warning("ComfyUI /interrupt request failed: %s", exc)
 
     try:
-        resp = requests.post(f"{base_url}/queue", json={"clear": True}, timeout=10)
+        resp = requests.post(
+            f"{base_url}/queue",
+            json={"clear": True},
+            timeout=10,
+            allow_redirects=False,
+            proxies=NO_PROXY,
+        )
         result["queue_cleared"] = resp.status_code < 300
         if not result["queue_cleared"]:
             logger.warning(
@@ -2652,7 +2667,9 @@ def comfyui_pixlstash_scripts(base_url: str) -> set[str] | None:
     registry and git installs; ask the node for its version if that ever breaks.
     """
     try:
-        response = requests.get(f"{base_url}/extensions", timeout=5)
+        response = requests.get(
+            f"{base_url}/extensions", timeout=5, allow_redirects=False, proxies=NO_PROXY
+        )
         response.raise_for_status()
         scripts = response.json()
     except (requests.RequestException, ValueError) as exc:
@@ -2683,7 +2700,10 @@ def comfyui_shelf_loader_current(base_url: str) -> bool | None:
     """
     try:
         response = requests.get(
-            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}", timeout=5
+            f"{base_url}/object_info/{PIXLSTASH_CHECKPOINT_LOADER}",
+            timeout=5,
+            allow_redirects=False,
+            proxies=NO_PROXY,
         )
         response.raise_for_status()
         spec = response.json().get(PIXLSTASH_CHECKPOINT_LOADER)

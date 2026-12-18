@@ -143,6 +143,25 @@ class TestPictureIsVideoImport:
         assert pic.is_video is True, "Video should have is_video=True"
         assert pic.format == "MP4"
 
+    def test_a_video_named_only_by_its_source_keeps_its_container(
+        self, tmp_path, monkeypatch
+    ):
+        """The staged and watch-folder imports pass no ``picture_uuid``, so the
+        source's name is all that says what the bytes are. A WebM stored as
+        ``.mp4`` is exported as one."""
+        monkeypatch.setattr(
+            "pixlstash.utils.image_processing.image_utils.cv2.VideoCapture",
+            _FakeVideoCapture,
+        )
+
+        pic = ImageUtils.create_picture_from_bytes(
+            image_root_path=str(tmp_path),
+            image_bytes=b"not-a-decodable-image",
+            original_file_name="Clip.WebM",
+        )
+
+        assert (pic.format, os.path.splitext(pic.file_path)[1]) == ("WEBM", ".webm")
+
     def test_a_picture_pillow_refuses_as_too_large_is_not_imported_as_a_video(
         self, tmp_path, png_pillow_refuses
     ):
@@ -266,6 +285,18 @@ def test_a_reader_does_not_open_a_named_pipe_at_a_picture_path(tmp_path):
         None,
         None,
     ]
+
+
+def test_opening_a_missing_video_logs_no_warning(tmp_path, caplog):
+    """A missing video, such as one on an unplugged drive, is a capture that
+    does not open, which callers handle, not a warning on each read."""
+    path = str(tmp_path / "gone.mp4")
+
+    with caplog.at_level(logging.DEBUG):
+        opened = VideoUtils.open_capture(path).isOpened()
+
+    assert opened is False
+    assert [r.levelname for r in caplog.records if path in r.getMessage()] == ["DEBUG"]
 
 
 def _write_clip(path, side: int) -> str:

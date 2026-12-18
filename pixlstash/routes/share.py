@@ -22,6 +22,10 @@ from pixlstash.routes.pictures._serving import (
     strip_shared_metadata,
 )
 from pixlstash.services import share_service
+from pixlstash.utils.image_processing.image_utils import (
+    ORIENTED_CACHE_SUFFIX,
+    ImageUtils,
+)
 from pixlstash.utils.watermark import VIDEO_WATERMARK_REFUSAL
 
 logger = logging.getLogger(__name__)
@@ -70,7 +74,7 @@ def create_router(server) -> APIRouter:
 
         pic_id = matched_token.resource_id
         pic = share_service.get_shared_picture(server.vault, pic_id)
-        if not pic:
+        if not pic or not pic.file_path:
             return _not_found
         fmt_lower = (
             pic.format or os.path.splitext(pic.file_path)[1].lstrip(".")
@@ -112,13 +116,41 @@ def create_router(server) -> APIRouter:
             is_heic or apply_wm or fmt_lower not in BROWSER_ORIENTED_FORMATS
         )
 
+        # Turned with no watermark, the render is the same for every link, so
+        # a plain link reads and fills the picture route's cache of it, valid
+        # while at least as new as the picture. A watermarked link renders
+        # every time and reads no cache. None for a reference-folder picture,
+        # which renders per request.
+        cache_path = None
+        if needs_transpose and not (is_heic or apply_wm):
+            cache_path = ImageUtils.render_cache_path(
+                server.vault.image_root, pic.file_path, ORIENTED_CACHE_SUFFIX
+            )
+        if cache_path and os.path.isfile(cache_path):
+            try:
+                if os.path.getmtime(cache_path) >= os.path.getmtime(file_path):
+                    # Sent below as a stored file is, stripped if the link
+                    # says so.
+                    file_path, needs_transpose = cache_path, False
+            except OSError as exc:
+                logger.warning(
+                    "Failed to access derived-render cache for shared picture "
+                    "id=%s: %s",
+                    pic_id,
+                    exc,
+                )
+
         # Transcode HEIC/HEIF to JPEG - browsers cannot display these natively.
         # For watermarked images, re-encode in the original format so the URL
         # extension and Content-Type remain consistent.
         if is_heic or apply_wm or needs_transpose:
             try:
                 content, out_mime = derived_render(
-                    file_path, fmt_lower, turn=needs_transpose, watermark=wm_bytes
+                    file_path,
+                    fmt_lower,
+                    turn=needs_transpose,
+                    watermark=wm_bytes,
+                    cache_path=cache_path,
                 )
                 if strip:
                     # A ValueError (a file that cannot be walked) falls to
@@ -128,7 +160,10 @@ def create_router(server) -> APIRouter:
                 return Response(
                     content=content,
                     media_type=out_mime,
-                    headers={"Cache-Control": "no-cache, must-revalidate"},
+                    headers={
+                        "Cache-Control": "no-cache, must-revalidate",
+                        "X-Content-Type-Options": "nosniff",
+                    },
                 )
             except Exception as exc:
                 logger.error(

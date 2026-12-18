@@ -632,6 +632,15 @@ def create_router(server) -> APIRouter:
             .order_by(stack_position_order, Picture.stack_position, Picture.id)
         ).all()
 
+    def _live_member_ids(pictures: list[Picture]) -> list[int]:
+        """The member ids a stack response names: live ones, in order.
+
+        A scrapheaped member keeps its ``stack_id`` and its position, but
+        ``/stacks/{id}/pictures`` leaves it out. Naming it here gave the client
+        a count it could never match against the members it shows.
+        """
+        return [pic.id for pic in pictures if not pic.deleted]
+
     def _scope_sees_stack(request: Request, stack_id: int) -> bool:
         """Whether a resource-scoped token holds two live members of the stack.
 
@@ -661,7 +670,7 @@ def create_router(server) -> APIRouter:
         and ``created_at`` can predate every member the grant shows.
         """
         payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         if scope_allowed is not None:
             payload["name"] = None
             payload["created_at"] = None
@@ -1219,7 +1228,7 @@ def create_router(server) -> APIRouter:
         pictures = server.vault.db.run_task(_fetch_stack_pictures, stack_id)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = server.vault.db.run_task(fetch_stack_payload, stack_id)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
     @router.patch(
@@ -1367,7 +1376,7 @@ def create_router(server) -> APIRouter:
         _announce_set_ids(context, member_ids)
         pictures = _ensure_stack_positions(request, stack_id, pictures)
         payload = safe_model_dict(stack)
-        payload["picture_ids"] = [pic.id for pic in pictures]
+        payload["picture_ids"] = _live_member_ids(pictures)
         return payload
 
     @router.delete(

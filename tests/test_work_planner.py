@@ -458,7 +458,7 @@ def test_detach_finders_raises_naming_a_finder_whose_turn_does_not_end():
     planner = WorkPlanner(
         task_runner=_NullRunner(), task_finders={TaskType.TAGGER: finder}
     )
-    planner.STOP_JOIN_TIMEOUT_S = 0.2
+    planner.DETACH_WAIT_S = 0.2
     raised = []
 
     def detach():
@@ -753,6 +753,33 @@ def test_a_detach_during_submit_returns_once_the_task_is_queued():
     finally:
         let_submit.set()
         runner.stop()
+
+
+def test_a_detach_waits_out_a_submit_slower_than_the_stop_join():
+    """A ``submit()`` that waits out a model load is not a stuck planner.
+
+    ``TagTask.on_queued()`` waits inside ``submit()`` for the tagger, which can
+    wait behind a captioner load. A detach that gave up after the stop join
+    failed the test fixtures that quiesce a server (#3802)."""
+    finder = _ClaimingFinder([4, 5])
+    in_submit = threading.Event()
+
+    class _SlowRunner:
+        def submit(self, task):
+            in_submit.set()
+            time.sleep(0.5)
+            return task.id
+
+    planner = WorkPlanner(
+        task_runner=_SlowRunner(), task_finders={TaskType.TAGGER: finder}
+    )
+    planner.STOP_JOIN_TIMEOUT_S = 0.1
+    cycle = threading.Thread(target=planner._run_finders_once, daemon=True)
+    cycle.start()
+    assert in_submit.wait(10)
+
+    assert planner.detach_finders([TaskType.TAGGER]) == {"ClaimingFinder"}
+    cycle.join(10)
 
 
 def test_a_failed_submit_releases_the_claims():

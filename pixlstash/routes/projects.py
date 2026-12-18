@@ -68,6 +68,12 @@ logger = get_logger(__name__)
 _DEFAULT_MAX_ATTACHMENT_MB = 50
 
 
+def max_attachment_bytes(server) -> int:
+    """Return the largest attachment the server accepts, in bytes."""
+    mb = server._server_config.get("max_attachment_size_mb", _DEFAULT_MAX_ATTACHMENT_MB)
+    return int(mb * 1024 * 1024)
+
+
 class ProjectCreateRequest(BaseModel):
     name: str
     description: Optional[str] = None
@@ -187,12 +193,6 @@ def create_router(server) -> APIRouter:
             )
             raise
         return full
-
-    def _max_attachment_bytes() -> int:
-        mb = server._server_config.get(
-            "max_attachment_size_mb", _DEFAULT_MAX_ATTACHMENT_MB
-        )
-        return int(mb * 1024 * 1024)
 
     def _normalise_project_name(name: Optional[str]) -> str:
         value = "" if name is None else str(name)
@@ -724,7 +724,11 @@ def create_router(server) -> APIRouter:
         # The delete has committed: a failed refresh is logged, not answered.
         if smart_set_ids:
             try:
-                refresh_smart_sets(server, smart_set_ids)
+                refresh_smart_sets(
+                    server,
+                    smart_set_ids,
+                    getattr(request.state, "origin_client_id", None),
+                )
             except Exception as exc:
                 logger.warning(
                     "Smart sets %s were not refreshed after project %s was deleted: %s",
@@ -1118,7 +1122,7 @@ def create_router(server) -> APIRouter:
     async def upload_attachment(request: Request, project_id: int, file: UploadFile):
         server.auth.require_user_id(request)
 
-        max_bytes = _max_attachment_bytes()
+        max_bytes = max_attachment_bytes(server)
         contents = await file.read()
         if len(contents) > max_bytes:
             raise HTTPException(
