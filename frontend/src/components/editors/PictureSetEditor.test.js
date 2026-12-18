@@ -324,19 +324,28 @@ describe("PictureSetEditor - smart sets (#2148)", () => {
     expect(gridStore.gridVersion).toBe(before + 1);
   });
 
-  it("leaves the grid alone after saving an ordinary set or creating a smart set", async () => {
+  // Creating a smart set runs every other unlocked smart set's filter too, and
+  // those events name this tab as well.
+  it("reads the grid again after creating a smart set", async () => {
     const gridStore = useGridStore();
     const before = gridStore.gridVersion;
-    const ordinary = mountEditor({ ...lockedSet, locked: false });
-    await saveButton(ordinary).trigger("click");
     apiClient.post.mockResolvedValueOnce({
       data: { status: "success", picture_set: { id: 9, name: "Best" } },
     });
     const created = mountEditor({ name: "Best", smart_filter: "tag=portrait" });
     await saveButton(created).trigger("click");
     await flushPromises();
-    expect(apiClient.patch).toHaveBeenCalledTimes(1);
     expect(apiClient.post).toHaveBeenCalledTimes(1);
+    expect(gridStore.gridVersion).toBe(before + 1);
+  });
+
+  it("leaves the grid alone after saving an ordinary set", async () => {
+    const gridStore = useGridStore();
+    const before = gridStore.gridVersion;
+    const ordinary = mountEditor({ ...lockedSet, locked: false });
+    await saveButton(ordinary).trigger("click");
+    await flushPromises();
+    expect(apiClient.patch).toHaveBeenCalledTimes(1);
     expect(gridStore.gridVersion).toBe(before);
   });
 

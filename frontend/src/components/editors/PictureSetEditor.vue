@@ -443,9 +443,6 @@ async function saveSetFromEditor(setData) {
     let saved = null;
     if (setData.id) {
       await patchPictureSet(setData.id, setData);
-      // The save runs a smart set's filter again (#2148). Its change events
-      // name this tab, so the grid would keep them back as its own echo.
-      if (smartLine.value) gridStore.refreshGridVersion();
     } else {
       const created = await createPictureSet(setData);
       saved = created?.picture_set ?? null;
@@ -463,6 +460,10 @@ async function saveSetFromEditor(setData) {
       }
     }
 
+    // Saving a smart set, new or not, runs every unlocked smart set's filter
+    // again (#2148). Their change events name this tab, so the grid would
+    // keep them back as its own echo.
+    if (smartLine.value) gridStore.refreshGridVersion();
     if (saved) emit("saved", saved);
     emit("close");
     emit("refresh-sidebar");

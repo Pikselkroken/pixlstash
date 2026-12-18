@@ -6306,54 +6306,68 @@ function scheduleWsTagFullRefresh() {
   );
 }
 
-watch(
-  () => gridStore.gridVersion,
-  () => {
-    if (pauseGridAutoUpdates.value) {
-      pendingGridRefreshAfterImport.value = true;
-      return;
-    }
-    const now = Date.now();
-    if (now - lastGridVersionRefreshAt.value < 1200) {
-      return;
-    }
-    lastGridVersionRefreshAt.value = now;
-    if (skipNextWsRefresh.value) {
-      skipNextWsRefresh.value = false;
-      return;
-    }
-    if (lightboxOpen.value) {
-      // Lightbox is open - quietly refresh in the background without clearing
-      // allGridImages, so the lightbox doesn't lose focus or state mid-edit.
-      debouncedFetchAllGridImages();
-      fetchAllPicturesCount();
-      return;
-    }
-    gridReady.value = false;
-    emptyStateDelayPassed.value = false;
-    if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
-      pendingScrollTop.value = {
-        top: scrollWrapper.value.scrollTop,
-        key: buildGridFetchKey(),
-      };
-    } else {
-      pendingScrollTop.value = null;
-    }
-    resetThumbnailState();
-    if (!preserveScrollOnNextFetch.value) {
-      allGridImages.value = [];
-      selectedImageIds.value = [];
-      lastSelectedImageId.value = null;
-    }
-    // Force the refetch to bypass the 1200ms de-dup cache: if the grid was
-    // just cleared we must not skip the fetch, otherwise the grid stays blank.
-    debouncedFetchAllGridImages({ force: true });
-    if (preserveScrollOnNextFetch.value) {
-      preserveScrollOnNextFetch.value = false;
-    }
+// A bump inside the 1200ms window is held for its end, not dropped: a caller
+// that bumps after its own change (whose echo the realtime layer suppresses)
+// has no other way to get its read.
+let gridVersionTrailingTimer = null;
+watch(() => gridStore.gridVersion, refreshForGridVersion);
+onUnmounted(() => {
+  clearTimeout(gridVersionTrailingTimer);
+  gridVersionTrailingTimer = null;
+});
+
+function refreshForGridVersion() {
+  if (pauseGridAutoUpdates.value) {
+    pendingGridRefreshAfterImport.value = true;
+    return;
+  }
+  const now = Date.now();
+  const sinceLast = now - lastGridVersionRefreshAt.value;
+  if (sinceLast < 1200) {
+    gridVersionTrailingTimer ??= setTimeout(() => {
+      gridVersionTrailingTimer = null;
+      refreshForGridVersion();
+    }, 1200 - sinceLast);
+    return;
+  }
+  clearTimeout(gridVersionTrailingTimer);
+  gridVersionTrailingTimer = null;
+  lastGridVersionRefreshAt.value = now;
+  if (skipNextWsRefresh.value) {
+    skipNextWsRefresh.value = false;
+    return;
+  }
+  if (lightboxOpen.value) {
+    // Lightbox is open - quietly refresh in the background without clearing
+    // allGridImages, so the lightbox doesn't lose focus or state mid-edit.
+    debouncedFetchAllGridImages();
     fetchAllPicturesCount();
-  },
-);
+    return;
+  }
+  gridReady.value = false;
+  emptyStateDelayPassed.value = false;
+  if (preserveScrollOnNextFetch.value && scrollWrapper.value) {
+    pendingScrollTop.value = {
+      top: scrollWrapper.value.scrollTop,
+      key: buildGridFetchKey(),
+    };
+  } else {
+    pendingScrollTop.value = null;
+  }
+  resetThumbnailState();
+  if (!preserveScrollOnNextFetch.value) {
+    allGridImages.value = [];
+    selectedImageIds.value = [];
+    lastSelectedImageId.value = null;
+  }
+  // Force the refetch to bypass the 1200ms de-dup cache: if the grid was
+  // just cleared we must not skip the fetch, otherwise the grid stays blank.
+  debouncedFetchAllGridImages({ force: true });
+  if (preserveScrollOnNextFetch.value) {
+    preserveScrollOnNextFetch.value = false;
+  }
+  fetchAllPicturesCount();
+}
 
 // ============================================================
 // SELECTION STATE + TOUCH SELECTION MODE

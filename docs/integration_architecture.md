@@ -2271,8 +2271,10 @@ set, `DELETE /projects/{id}`) carries that request's `origin_client_id`, so the
 acting tab takes it for its own echo and shows no "View changed externally"
 pill. That tab reads the grid again itself after the actions whose new members
 it cannot know: Reset to automatic, unlocking a smart set, changing its
-projects, deleting a project that scopes one, and saving a smart set in the
-editor. A background refresh has no `origin_client_id`, so every tab treats it
+projects, deleting a project that scopes one, and saving a smart set (new or
+existing) in the editor. The grid holds a read asked for inside its 1200 ms
+refresh window until the window ends, so two quick actions both get one. A
+background refresh has no `origin_client_id`, so every tab treats it
 as an external change.
 Backend: the *Smart sets* paragraph in §5 of the backend document.
 
