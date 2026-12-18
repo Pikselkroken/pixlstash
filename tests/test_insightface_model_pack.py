@@ -30,6 +30,7 @@ from pixlstash.tasks.missing_face_model_refresh_finder import (
     MissingFaceModelRefreshFinder,
 )
 from pixlstash.utils.insightface_batched import BatchedFaceRunner
+from pixlstash.utils.unprocessable_image_registry import UnprocessableImageRegistry
 import pixlstash.utils.insightface_model_utils as model_utils
 from pixlstash.vault import Vault
 
@@ -1217,7 +1218,9 @@ def test_a_refresh_that_runs_out_of_file_handles_does_not_hold_the_picture(
         )
         monkeypatch.setattr(task, "_init_insightface_app", lambda: None)
         monkeypatch.setattr(
-            "pixlstash.tasks.face_model_refresh_task.open", _no_handles, raising=False
+            "pixlstash.utils.image_processing.image_utils.open",
+            _no_handles,
+            raising=False,
         )
         task._run_task()
 
@@ -1473,6 +1476,7 @@ class _AsyncFakeDB:
         self.image_root = image_root
         self._commit_delay_s = commit_delay_s
         self._executor = ThreadPoolExecutor(max_workers=2)
+        self.unprocessable_images = UnprocessableImageRegistry()
 
     def submit_task(self, fn, *args, priority=None, **kwargs):
         def _work():

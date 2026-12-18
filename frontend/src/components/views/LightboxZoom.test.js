@@ -829,6 +829,14 @@ describe("Lightbox wheel - zoom or browse", () => {
     expect(zoomLabel(wrapper)).toBe("50%");
   });
 
+  it("Zoom mode: Alt+wheel browses too", async () => {
+    const wrapper = await openMeasured();
+    const before = src(wrapper);
+    await wheel(wrapper, { deltaY: 100, altKey: true });
+    expect(src(wrapper)).not.toBe(before);
+    expect(zoomLabel(wrapper)).toBe("50%");
+  });
+
   it("a line-mode notch (Firefox) is one whole step", async () => {
     const wrapper = await openMeasured();
     const before = src(wrapper);

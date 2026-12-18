@@ -60,6 +60,10 @@ def test_the_declaration_matches_what_the_downloaders_actually_write():
     )
     from pixlstash.inference.anime_face_detector import model_path
     from pixlstash.tagger_plugins.wd14 import WD14_CSV_FILE
+    from pixlstash.skin_detail.face_parser import (
+        PARSER_FILENAME,
+        model_path as parser_path,
+    )
 
     declared = declared_paths()
     assert os.path.relpath(model_path(), builtin_model_dir()) in declared
@@ -68,6 +72,8 @@ def test_the_declaration_matches_what_the_downloaders_actually_write():
     assert PIXLSTASH_TAGGER_CONFIG_FILENAME in declared
     assert PIXLSTASH_TAGGER_LICENSE_FILENAME in declared
     assert any(path.endswith(WD14_CSV_FILE) for path in declared)
+    assert PARSER_FILENAME in declared
+    assert os.path.relpath(parser_path(), builtin_model_dir()) == PARSER_FILENAME
 
 
 def test_every_engine_names_a_role_the_shelf_can_show():
