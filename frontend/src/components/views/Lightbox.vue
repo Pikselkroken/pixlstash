@@ -1415,6 +1415,8 @@
                 v-if="image?.id"
                 :picture="image"
                 :paint="paint"
+                :faces-key="faceBboxes.map((f) => `${f.id}:${f.character_id ?? ''}`).join()"
+                @name-faces="nameFacesFromSkinDetail"
                 @redrawn="onSkinRedrawn"
                 @run-plugin="(request) => emit('run-plugin', request)"
                 @preview="skinPreview = $event"
@@ -4855,6 +4857,12 @@ function closeFacesPanel() {
 function drawFaceFromPanel() {
   namingFaces.value = false;
   beginDrawMode("face");
+}
+
+/** Skin detail's "Name the person…": the faces panel lives on Info. */
+function nameFacesFromSkinDetail() {
+  sidebarTab.value = "info";
+  namingFaces.value = true;
 }
 // Shift means "add" to the selection tools, so boxes stand down while they
 // are out, as the face boxes always did.

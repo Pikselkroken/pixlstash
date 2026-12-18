@@ -71,12 +71,19 @@
     </div>
 
     <p v-if="peopleLoading" class="skin-detail__note">Reading the people on this picture…</p>
-    <p v-else-if="!people.length && noFace" class="skin-detail__note" data-testid="skin-detail-no-face">
-      No face found on this picture. Skin detail needs one: the face says whose look to use and what skin looks like.
-    </p>
-    <p v-else-if="!people.length" class="skin-detail__note">
-      No one with a face on this picture has skin detail yet.
-    </p>
+    <template v-else-if="!people.length">
+      <!-- Skin detail is kept per person, so a face nobody is named on cannot take it. -->
+      <p class="skin-detail__note" data-testid="skin-detail-no-person">{{ noPersonText }}</p>
+      <button
+        v-if="faceCount != null && work?.id === picture?.id"
+        type="button"
+        class="skin-detail__action"
+        data-testid="skin-detail-name-faces"
+        @click="emit('name-faces')"
+      >
+        {{ faceCount ? "Name the person…" : "Add a face…" }}
+      </button>
+    </template>
 
     <template v-else-if="person">
       <!-- A native select answers in text; person ids are numbers. -->
@@ -492,25 +499,28 @@ import { useNoticeStore } from "../../stores/useNoticeStore.js";
 /**
  * @prop picture - the open picture `{id, format}`.
  * @prop paint - the Mark where tools (`usePaintSelection`): its selection is a body area while it is edited.
+ * @prop facesKey - the Lightbox's faces on the picture, as `faceId:personId`
+ *   joined by commas. A face drawn, named or unnamed there reads the people again.
  * @emits run-plugin - the Lightbox's plugin request (`skin_detail`, compare).
  * @emits preview - `{url, label}` while a set is previewed, or null. The
  *   Lightbox draws it over the picture; the URL is an object URL from the api.
  * @emits preview-busy - true while a preview is being drawn, false once it
  *   lands, fails or is no longer wanted. The Lightbox shows it over the picture.
+ * @emits name-faces - the person asked to name a face, or add one. The
+ *   Lightbox opens its faces panel.
  */
 const props = defineProps({
   picture: { type: Object, default: null },
   paint: { type: Object, default: null },
+  facesKey: { type: String, default: "" },
 });
-const emit = defineEmits(["run-plugin", "preview", "preview-busy", "redrawn"]);
+const emit = defineEmits(["run-plugin", "preview", "preview-busy", "redrawn", "name-faces"]);
 
 const { confirm } = useConfirm();
 const noticeStore = useNoticeStore();
 
 const band = ref(null);
 const people = ref([]);
-/** No face was found on the picture: Skin detail needs one. */
-const noFace = ref(false);
 /** The picture's body areas, one entry per person who has one (saved on the original). */
 const paints = ref([]);
 /** The person's body area on the picture in view: {layer_id, selection, hidden}, or null. */
@@ -535,6 +545,15 @@ let pendingBody = null;
 /** The result's seed (its set, hidden layers and strengths) waits for its sets to load. */
 let seedPending = false;
 const peopleLoading = ref(false);
+/** Faces found on the picture drawn on, named or not; null when they could not be read. */
+const faceCount = ref(null);
+const noPersonText = computed(() => {
+  if (faceCount.value == null) return "Couldn't read the faces on this picture.";
+  if (!faceCount.value) return "No face was found on this picture. Skin detail needs a face that belongs to a person.";
+  // A skin-detail result is drawn on its original, whose faces the Lightbox does not show here.
+  if (work.value?.id !== props.picture?.id) return "Skin detail belongs to a person. Name the person on a face of the original picture to add it.";
+  return `Skin detail belongs to a person. Name the person on ${faceCount.value === 1 ? "this face" : "a face"} to add it.`;
+});
 const personId = ref(null);
 const person = computed(() => people.value.find((p) => p.id === personId.value) ?? null);
 const personOptions = computed(() => people.value.map((p) => ({ label: p.name, value: p.id })));
@@ -638,37 +657,52 @@ function toggleHidden(layerId) {
 
 // Only the newest reading of the picture's people may set them or end the loading state.
 let peopleSeq = 0;
+/** A face changed in the Lightbox while the people were being read: read them again once that lands. */
+let rereadAfterLoad = false;
 
-async function loadPeople() {
-  // The picture is being left: what was edited for it is saved first, and a redraw asked for it goes now.
-  flushBodySave();
-  flushRedraw();
+/** A face change may read the same picture's people again: once they were read
+ * for the picture on screen (not a result's original), or the last read failed. */
+function mayReread() {
+  return faceCount.value == null || work.value?.id === props.picture?.id;
+}
+
+/** `again` reads the same picture's people once more: what is on screen stays
+ * until the answer lands, the person in view stays chosen if still there, and
+ * a body area being edited is left alone. */
+async function loadPeople(again = false) {
+  if (!again) {
+    // The picture is being left: what was edited for it is saved first, and a redraw asked for it goes now.
+    flushBodySave();
+    flushRedraw();
+  }
   const seq = (peopleSeq += 1);
   const shown = props.picture;
-  people.value = [];
-  personId.value = null;
-  work.value = null;
-  paints.value = [];
-  body.value = null;
-  bodyFor.value = null;
-  paintsLoaded.value = false;
-  noFace.value = false;
-  editingArea.value = false;
-  pendingBody = null;
-  clearTimeout(bodyTimer);
-  resultSpec.value = null;
-  seedPending = false;
+  if (!again) {
+    people.value = [];
+    personId.value = null;
+    work.value = null;
+    faceCount.value = null;
+    rereadAfterLoad = false;
+    paints.value = [];
+    body.value = null;
+    bodyFor.value = null;
+    paintsLoaded.value = false;
+    editingArea.value = false;
+    pendingBody = null;
+    clearTimeout(bodyTimer);
+    resultSpec.value = null;
+    seedPending = false;
+  }
   if (!shown?.id) {
     peopleLoading.value = false;
     return;
   }
-  peopleLoading.value = true;
+  if (!again) peopleLoading.value = true;
   try {
     const origin = await getSkinDetailOriginal(shown.id);
     const target = origin?.original_id ? { id: origin.original_id, format: origin.format } : shown;
     const faces = await listPictureFaces(target.id);
     const list = Array.isArray(faces) ? faces : (faces?.faces ?? []);
-    noFace.value = list.length === 0;
     const ids = [...new Set(list.map((f) => f.character_id).filter((c) => c != null))];
     const named = await Promise.all(
       ids.map(async (cid) => {
@@ -683,6 +717,7 @@ async function loadPeople() {
     );
     if (seq !== peopleSeq) return;
     work.value = target;
+    faceCount.value = list.length;
     people.value = named;
     if (origin?.original_id) {
       // A result: its layers are the ones it was drawn with, on this picture.
@@ -690,19 +725,45 @@ async function loadPeople() {
       seedPending = true;
       personId.value = named.find((p) => String(p.id) in resultSpec.value)?.id ?? named[0]?.id ?? null;
     } else {
-      personId.value = named[0]?.id ?? null;
-      void loadPaints(target.id, seq);
+      personId.value = named.some((p) => p.id === personId.value) ? personId.value : (named[0]?.id ?? null);
+      // Read once per picture: a face change does not touch the areas, and reading them again would drop an edit.
+      if (!paintsLoaded.value) void loadPaints(target.id, seq);
     }
   } catch (e) {
     if (seq !== peopleSeq) return;
     console.error("Couldn't list the faces of this picture", e);
     people.value = [];
+    faceCount.value = null;
   } finally {
     if (seq === peopleSeq) peopleLoading.value = false;
+  }
+  if (seq === peopleSeq && rereadAfterLoad && mayReread()) {
+    rereadAfterLoad = false;
+    loadPeople(true);
   }
 }
 
 watch(() => props.picture?.id, () => loadPeople(), { immediate: true });
+
+// A face drawn, named, unnamed or deleted in the Lightbox reads the people
+// again; a change during the first read waits for it to land. The faces of a
+// picture just stepped to share no face id with the last picture's, so their
+// arrival reads nothing. A skin-detail result reads its original's faces,
+// which the Lightbox does not show, so its faces read nothing either.
+watch(
+  () => props.facesKey,
+  (key, old) => {
+    const ids = (k) => (k ? k.split(",").map((entry) => entry.split(":")[0]) : []);
+    const before = ids(old);
+    const now = ids(key);
+    if (before.length && now.length && !before.some((id) => now.includes(id))) return;
+    if (peopleLoading.value) {
+      rereadAfterLoad = true;
+      return;
+    }
+    if (mayReread()) loadPeople(true);
+  },
+);
 
 // The selected set follows the person's sets: the first one when the chosen
 // set is gone (deleted, or another person's).

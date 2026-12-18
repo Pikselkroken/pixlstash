@@ -699,9 +699,10 @@ class Vault:
     def ensure_ready(self):
         """Initialise the picture tagger so the planner can process work immediately.
 
-        Call this at server startup, and before work that needs the engine
-        without waiting on a worker, as a one-shot import does. Tests that do
-        not need the tagger can skip it.
+        The server boots it on a background thread (:meth:`start_engine_build`).
+        Call it before work that needs the engine without waiting on a worker,
+        as a one-shot import does. Tests that do not need the tagger can skip
+        it.
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
@@ -709,9 +710,39 @@ class Vault:
         if self._disable_background_workers or self._planner_finders is not None:
             return
         with self._engine_build_lock:
-            if not self._engine:
-                self._engine = self._create_engine()
-                self._bind_engine_services()
+            # stop() releases the engine under this lock, so a build that is
+            # already running is released there, before the next library
+            # starts. One that would start after the close must not run.
+            if self._closed or self._engine:
+                return
+            self._engine = self._create_engine()
+            self._bind_engine_services()
+            self._reapply_engine_settings()
+
+    def start_engine_build(self) -> threading.Thread:
+        """Build the inference engine on a background thread.
+
+        The server boots with this so it answers while the build runs. On a
+        first start the build downloads the taggers, which can take longer
+        than the desktop app waits for an answer. The planner's model finders
+        queue nothing until the engine is published, so no other model load
+        runs beside the build.
+
+        A failed build is logged and the library serves without tagging,
+        descriptions, face extraction or embeddings, as after a library switch
+        whose build failed. The next import that brings pictures in, or the
+        next restart, builds it again.
+
+        Returns:
+            The started build thread.
+        """
+        thread = threading.Thread(
+            target=self._build_engine_in_background,
+            name="engine-build",
+            daemon=True,
+        )
+        thread.start()
+        return thread
 
     def start(self) -> None:
         """Start background workers.
@@ -774,6 +805,56 @@ class Vault:
         if engine.query_encoders is not None:
             engine.query_encoders.load()
         return engine
+
+    def _build_engine_in_background(self) -> None:
+        """Run :meth:`ensure_ready` for :meth:`start_engine_build`, then wake the planner."""
+        started = time.perf_counter()
+        try:
+            self.ensure_ready()
+        except Exception:
+            logger.exception(
+                "Could not build the inference engine after %.1fs; the library "
+                "serves without tagging, descriptions, face extraction or "
+                "embeddings until an import or a restart builds it again",
+                time.perf_counter() - started,
+            )
+            return
+        # Closed while it built: the close releases the engine, not the planner.
+        if self._engine is None or self._closed:
+            return
+        logger.info(
+            "[boot] inference engine ready (models loaded): %.3fs",
+            time.perf_counter() - started,
+        )
+        # The planner swept while there was no engine and queued no model work.
+        self.wake()
+
+    def _reapply_engine_settings(self) -> None:
+        """Push the stored settings into the engine just published.
+
+        The engine reads the settings when its build starts. A setter that ran
+        during the build found no engine and only stored its value. Each setter
+        stores its value before it looks for the engine, so a change made while
+        the engine is published reaches it either there or here.
+        """
+        engine = self._engine
+        if engine is None:
+            return
+        # Tagger settings first: a per-tagger setter called after them is newer.
+        if self._tagger_settings is not None:
+            engine.set_tagger_settings(self._tagger_settings)
+        engine.set_keep_models_in_memory(self._keep_models_in_memory)
+        engine.set_max_vram_usage_gb(self._max_vram_gb)
+        engine.set_wd14_tagger_enabled(self._wd14_tagger_enabled)
+        engine.set_pixlstash_tagger_enabled(self._pixlstash_tagger_enabled)
+        wd14_threshold = self._wd14_threshold
+        engine.set_wd14_threshold(
+            wd14_threshold if wd14_threshold is not None else 0.85
+        )
+        offset = self._pixlstash_tagger_threshold_offset
+        engine.set_pixlstash_tagger_threshold_offset(
+            offset if offset is not None else 0.0
+        )
 
     def _bind_engine_services(self) -> None:
         """Inject the engine's service instances into registry plugins.
@@ -1274,17 +1355,23 @@ class Vault:
                 "leaving the models loaded rather than flushing the device under "
                 "it. They stay resident until the process exits."
             )
-        # Suspended for a training run, releasing a model is a CUDA call that
-        # blocks until the run ends; they were unloaded before the suspend.
-        keep_off_device = worker_alive or cuda_checkpoint.suspended()
-        if not self._disable_background_workers and not keep_off_device:
-            FaceExtractionTask.release_detection_models()
-            ImageEmbeddingTask.release_models()
-        if self._engine:
-            if not keep_off_device:
-                self._engine.close()
-            del self._engine
-            self._engine = None
+        # Waits for an engine build still running (the boot build runs on its
+        # own thread). Its models are released here, before a library switch
+        # brings up the next library, and never flushed beside that library's
+        # model loads, which on Metal kills the process.
+        with self._engine_build_lock:
+            # Suspended for a training run, releasing a model is a CUDA call
+            # that blocks until the run ends; they were unloaded before the
+            # suspend.
+            keep_off_device = worker_alive or cuda_checkpoint.suspended()
+            if not self._disable_background_workers and not keep_off_device:
+                FaceExtractionTask.release_detection_models()
+                ImageEmbeddingTask.release_models()
+            if self._engine:
+                if not keep_off_device:
+                    self._engine.close()
+                del self._engine
+                self._engine = None
         if self.db:
             self.db.close()
             del self.db
@@ -2654,6 +2741,7 @@ class Vault:
                 if not self._engine:
                     self._engine = self._create_engine()
                     self._bind_engine_services()
+                    self._reapply_engine_settings()
 
         # Register the watcher BEFORE checking the DB to avoid a TOCTOU race where
         # the task completes (and fires _notify_planner_ids_processed) in the gap

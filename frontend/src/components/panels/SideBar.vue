@@ -1029,10 +1029,12 @@ async function _offerLoosePictures() {
   // On desktop the startup screen may have read this very folder already,
   // alongside the runtime download. Resuming that read is the whole point of
   // doing it there: the wizard opens on its questions instead of on a second
-  // progress bar over an empty grid.
+  // progress bar over an empty grid. A read that found no pictures (a new,
+  // empty folder, or a read stopped early) falls through to the inspect, which
+  // decides the same way it does when nothing was parked.
   const parked = await takeParkedFolderRead();
-  if (parked?.result && _samePath(parked.path, path)) {
-    mappingStore.setRootPictureCount(parked.result.picture_count ?? 0);
+  if (parked?.result?.picture_count > 0 && _samePath(parked.path, path)) {
+    mappingStore.setRootPictureCount(parked.result.picture_count);
     autoOpenedPendingMapping = true;
     openFolderMappingWizard({
       path,

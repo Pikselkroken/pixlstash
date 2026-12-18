@@ -3869,8 +3869,16 @@ owner shows again stays shown (`_retire_builtin`). Both run first in
 `list_builtin_workflows`, under `INBOX_LOCK`. **A release that changes a built-in's file updates
 the copy the owner never edited** (`refresh_builtin_workflow`, from the same
 start-up pass, for each live one): the origin row's `content_hash` is the file
-as last filed, so a file that still hashes so costs one read and a hash. One
-that differs is stored over the workflow as its next version (`source`
+as last filed, so a file that still hashes so costs one read and a hash, plus
+a read of the copy's document: the hash leaves out the top-level `pixlstash_`
+keys, so those are compared against the copy's (after placeholder migration,
+as stored). A file that only changed them (a `pixlstash_workflow_type`
+added to a face detailer) is stored only while the copy's keys are still those
+of the newest version start-up wrote (`source` `builtin` or `release`), since
+an owner's save can change those keys and keep the hash; going back to that
+version makes the copy untouched again. The current version is read before
+anything else, so a save made while start-up reads fails the store's
+`expected_version` check. A file whose graph differs is stored over the workflow as its next version (`source`
 `release`, "updated with PixlStash" in the version menu) through
 `store_over_workflow`, with the origin row's hash moved to the new file in the
 same transaction, **only when the current version's `content_hash` is still
@@ -5864,7 +5872,7 @@ heading, so it reads as a question rather than as one more line of start-up.
 4. A retained `uvicorn.Server` listener enters the **lifespan** (Electron retains both listeners):
    - Optional `_cleanup_missing_pictures()`.
     - Logs server readiness and serves requests.
-5. `InferenceEngine` is built by `Vault.ensure_ready()`: before serving, when a library switch opens another library, and on an import that brings pictures in (for a vault whose build failed).
+5. `InferenceEngine` is built by `Vault.ensure_ready()`: on the `engine-build` thread `Vault.start_engine_build()` starts just before serving, when a library switch opens another library, and on an import that brings pictures in (for a vault whose build failed). The boot build runs in the background because a first start downloads the taggers, and the desktop app restarts a server that does not answer in time on the CPU. The planner's model finders queue nothing until the engine is published; the build thread then wakes the planner. `ensure_ready()` re-applies the stored settings to the published engine (`_reapply_engine_settings`), since a setter called during the build found no engine. A failed boot build is logged and the server keeps serving. `Vault.stop()` releases the models under `_engine_build_lock`, so closing a vault during the build (a library switch, a shutdown) waits for it and releases the engine on the closing thread, before the switch brings up the next library: on Metal a device-cache flush or a model load beside another thread's model work kills the process (`docs/apple-metal-thread-safety.md`). `ensure_ready()` builds nothing for a closed vault.
 6. On shutdown:
    - `Vault.close()` stops the planner and drains workers.
    - `VaultDatabase` flushes pending writes and closes connections.
