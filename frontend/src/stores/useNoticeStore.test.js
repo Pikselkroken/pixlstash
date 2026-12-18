@@ -4,6 +4,7 @@ import {
   useNoticeStore,
   resolveTimeout,
   DEFAULT_TIMEOUTS,
+  ACTION_TIMEOUT_MS,
 } from "./useNoticeStore";
 
 beforeEach(() => {
@@ -73,8 +74,14 @@ describe("useNoticeStore - basics", () => {
 });
 
 describe("resolveTimeout - reading-time floor (§6 rule 2)", () => {
-  it("keeps a sticky timeout sticky", () => {
-    expect(resolveTimeout({ baseTimeout: 0, text: "boom" })).toBe(0);
+  // #3668 - a 0 used to mean sticky; no card may stay up forever now.
+  it("turns a 0 window into the level's default", () => {
+    expect(resolveTimeout({ baseTimeout: 0, text: "boom" })).toBe(
+      DEFAULT_TIMEOUTS.info,
+    );
+    expect(
+      resolveTimeout({ baseTimeout: -1, text: "boom", level: "error" }),
+    ).toBe(DEFAULT_TIMEOUTS.error);
   });
 
   it("raises a short default to the reading time of a long message", () => {
@@ -92,10 +99,10 @@ describe("resolveTimeout - reading-time floor (§6 rule 2)", () => {
   });
 
   // §6 rule 1 - a 3s window to hit "Undo" fails WCAG 2.2.1.
-  it("forces any notice with an action to be sticky", () => {
+  it("gives any notice with an action the longer action window", () => {
     expect(
       resolveTimeout({ baseTimeout: 3000, text: "done", hasAction: true }),
-    ).toBe(0);
+    ).toBe(ACTION_TIMEOUT_MS);
   });
 });
 
@@ -120,11 +127,13 @@ describe("useNoticeStore - durations (§6)", () => {
     expect(store.notices).toHaveLength(1);
   });
 
-  it("keeps an error sticky when the caller asks for it", () => {
+  it("lets an error go even when the caller asks for 0 (#3668)", () => {
     const store = useNoticeStore();
     store.error("Couldn't delete the picture.", { timeout: 0 });
-    vi.advanceTimersByTime(120000);
-    expect(store.notices).toHaveLength(1);
+    expect(store.notices[0].timeout).toBe(DEFAULT_TIMEOUTS.error);
+    expect(store.notices[0].running).toBe(true);
+    vi.advanceTimersByTime(DEFAULT_TIMEOUTS.error);
+    expect(store.notices).toHaveLength(0);
   });
 
   it("auto-dismisses a success once its reading time elapses", () => {
@@ -138,12 +147,16 @@ describe("useNoticeStore - durations (§6)", () => {
     expect(store.notices).toHaveLength(0);
   });
 
-  it("makes a notice with an action sticky whatever its level", () => {
+  // #3668 - the favourite-cover card ("Keep the old cover") never went away.
+  it("lets a notice with an action go after the action window", () => {
     const store = useNoticeStore();
     store.success("Undone.", { action: { label: "Undo", handler: () => {} } });
-    expect(store.notices[0].timeout).toBe(0);
-    vi.advanceTimersByTime(60000);
+    expect(store.notices[0].timeout).toBe(ACTION_TIMEOUT_MS);
+    expect(store.notices[0].running).toBe(true);
+    vi.advanceTimersByTime(ACTION_TIMEOUT_MS - 1);
     expect(store.notices).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(store.notices).toHaveLength(0);
   });
 });
 
@@ -202,13 +215,13 @@ describe("useNoticeStore - coalescing (§9.1)", () => {
     expect(second).not.toHaveBeenCalled();
   });
 
-  it("never turns a sticky card into a timed one by coalescing", () => {
+  it("does not coalesce cards with different windows", () => {
     const store = useNoticeStore();
-    store.warning("Stopped.", { timeout: 0 });
+    store.warning("Stopped.", { timeout: 30000 });
     store.warning("Stopped.");
     expect(store.notices).toHaveLength(2);
-    vi.advanceTimersByTime(120000);
-    expect(store.notices.map((n) => n.timeout)).toEqual([0]);
+    vi.advanceTimersByTime(DEFAULT_TIMEOUTS.warning);
+    expect(store.notices.map((n) => n.timeout)).toEqual([30000]);
   });
 
   it("does not fold a keyless notice into a keyed one", () => {
@@ -490,10 +503,10 @@ describe("useNoticeStore - dismissByKey (§9.6 scoped notices)", () => {
 });
 
 describe("useNoticeStore - explicit timeout outranks the action rule (§6 rule 1)", () => {
-  it("keeps action⇒sticky as the default", () => {
+  it("keeps the action window as the default", () => {
     expect(
       resolveTimeout({ baseTimeout: 3000, text: "done", hasAction: true }),
-    ).toBe(0);
+    ).toBe(ACTION_TIMEOUT_MS);
   });
 
   it("honours a window the caller asked for on an action card", () => {
@@ -507,7 +520,7 @@ describe("useNoticeStore - explicit timeout outranks the action rule (§6 rule 1
     ).toBe(6000);
   });
 
-  it("still lets an explicit 0 mean sticky", () => {
+  it("treats an explicit 0 on an action card as no choice (#3668)", () => {
     expect(
       resolveTimeout({
         baseTimeout: 0,
@@ -515,7 +528,7 @@ describe("useNoticeStore - explicit timeout outranks the action rule (§6 rule 1
         hasAction: true,
         explicit: true,
       }),
-    ).toBe(0);
+    ).toBe(ACTION_TIMEOUT_MS);
   });
 
   it("does not cap an explicit window at the reading-time ceiling", () => {

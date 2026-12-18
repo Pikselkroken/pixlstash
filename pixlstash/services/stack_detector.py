@@ -698,7 +698,7 @@ def remove_member(hub: HubDatabase, stack_id: int, model_id: int) -> tuple[int, 
         # was deleted has to end up in exactly the state one that lost it to
         # this verb does, and two implementations of "what a stack looks like
         # after a member leaves" is how those two drift apart.
-        repair_stacks(conn, [stack_id])
+        repair_stacks(conn, [stack_id], delete_empty=True)
         released = 1 + (len(remaining) if dissolved else 0)
     logger.info(
         "Released %d model(s) from adapter_stack %d%s.",
@@ -709,7 +709,9 @@ def remove_member(hub: HubDatabase, stack_id: int, model_id: int) -> tuple[int, 
     return released, dissolved
 
 
-def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
+def repair_stacks(
+    conn, stack_ids: Iterable[int], *, delete_empty: bool = False
+) -> None:
     """Put the named stacks back in a state the shelf can draw, on an open conn.
 
     **A member can leave a run without asking this module.** Deleting its file
@@ -724,17 +726,21 @@ def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
     the survivors contiguously from 0 keeping their order, and dissolve any
     stack left with fewer than two members.
 
-    Empty ``adapter_stack`` rows are deliberately **left alone**. An interrupted
-    import leaves one and :mod:`pixlstash.services.run_importer` documents it as
-    inert; more to the point, that module inserts the stack row before its
-    members, so deleting empty ones here would race a live import into removing
-    the row it is about to point at.
+    Empty ``adapter_stack`` rows are **left alone** unless ``delete_empty`` is
+    set. An interrupted import leaves one and
+    :mod:`pixlstash.services.run_importer` documents it as inert; more to the
+    point, that module inserts the stack row before its members, so a repair
+    that deleted empty ones would race a live import into removing the row it
+    is about to point at.
 
     Args:
         conn: An open hub connection, inside the caller's transaction - the
             repair has to land with whatever removed the member.
         stack_ids: The stacks to check. An id that names no stack, and a stack
             that is already tidy, cost one read and change nothing.
+        delete_empty: Delete a stack left with no members too. Only for a
+            removal the owner asked for; anything that runs beside an import,
+            such as the checkpoint-hash duplicate merge, leaves it unset.
     """
     for stack_id in sorted({int(i) for i in stack_ids if i is not None}):
         members = [
@@ -745,7 +751,7 @@ def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
                 (stack_id,),
             ).fetchall()
         ]
-        if not members:
+        if not members and not delete_empty:
             continue
         if len(members) < MIN_GROUP_SIZE:
             conn.execute(
@@ -755,7 +761,9 @@ def repair_stacks(conn, stack_ids: Iterable[int]) -> None:
             )
             conn.execute("DELETE FROM adapter_stack WHERE id = ?", (stack_id,))
             logger.info(
-                "adapter_stack %d was left with one member and is gone.", stack_id
+                "adapter_stack %d was left with %d member(s) and is gone.",
+                stack_id,
+                len(members),
             )
             continue
         changed = False
