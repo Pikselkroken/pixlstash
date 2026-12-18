@@ -99,6 +99,59 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     expect(document.activeElement).not.toBe(area.element);
   });
 
+  it("the Save button saves the text when focus reaches it first", async () => {
+    // A mouse press (or Tab) moves focus from the field to Save before the
+    // click lands. That must not end the edit and throw the text away.
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    const save = w.find('button[aria-label="Save description"]');
+    save.element.focus();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(true);
+
+    await w.find('button[aria-label="Save description"]').trigger("click");
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "a louder harbour",
+    });
+    w.unmount();
+  });
+
+  it("pressing Save or Cancel keeps the caret in the field", async () => {
+    const w = mountPanel();
+    w.find("textarea").element.focus();
+    await w.vm.$nextTick();
+    for (const label of ["Save description", "Cancel editing"]) {
+      const press = new MouseEvent("mousedown", { cancelable: true });
+      w.find(`button[aria-label="${label}"]`).element.dispatchEvent(press);
+      expect(press.defaultPrevented).toBe(true);
+    }
+    w.unmount();
+  });
+
+  it("focus leaving the editor still cancels the edit", async () => {
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    outside.focus();
+    await w.vm.$nextTick();
+    expect(w.vm.isEditingDescription).toBe(false);
+    expect(area.element.value).toBe("a quiet harbour");
+    expect(patchPicture).not.toHaveBeenCalled();
+    w.unmount();
+    outside.remove();
+  });
+
   it("adopts an external description change while not editing", async () => {
     // This is the panel half of undo/redo reaching an open overlay: the
     // parent refetches metadata and the prop moves; the field must follow.

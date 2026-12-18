@@ -270,6 +270,7 @@
         :class="{ 'description-editor--sentinel': isSentinelDescription }"
         :role="showTabs ? 'tabpanel' : undefined"
         :aria-labelledby="showTabs ? descTabId : undefined"
+        @focusout="onEditorFocusOut"
       >
         <div class="description-field">
           <textarea
@@ -304,6 +305,7 @@
               type="button"
               aria-label="Save description"
               :disabled="isSavingDescription"
+              @mousedown.prevent
               @click.stop="saveDescription"
             >
               <Tooltip
@@ -320,6 +322,7 @@
               type="button"
               aria-label="Cancel editing"
               :disabled="isSavingDescription"
+              @mousedown.prevent
               @click.stop="cancelEditDescription"
             >
               <Tooltip
@@ -623,6 +626,12 @@ function onFieldFocus() {
 
 function onFieldBlur() {
   fieldFocused.value = false;
+}
+
+// Leaving the editor cancels the edit. Focus that moves from the field to
+// its own Save or Cancel button stays inside, so the click still lands.
+function onEditorFocusOut(event) {
+  if (event.currentTarget.contains(event.relatedTarget)) return;
   cancelEditDescription();
 }
 
