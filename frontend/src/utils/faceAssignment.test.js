@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsWithAFace,
+} from "./faceAssignment.js";
+
+describe("faceAssignment", () => {
+  it("counts a picture waiting for face detection as joined", () => {
+    const outcome = faceAssignmentOutcome({
+      assigned_picture_ids: [1],
+      pending_picture_ids: [2],
+      no_face_picture_ids: [3],
+    });
+    expect(outcome).toMatchObject({ joined: 2, noFace: 1, total: 3 });
+    expect(idsWithAFace(["1", "2", "3"], outcome)).toEqual(["1", "2"]);
+    expect(assignmentMessage(outcome, "Wren")).toBe(
+      "Assigned 2 of 3 to Wren; 1 has no face",
+    );
+  });
+
+  it("says no face was found when nothing joined", () => {
+    const outcome = faceAssignmentOutcome({ no_face_picture_ids: [3] });
+    expect(assignmentMessage(outcome, "Wren")).toBe(
+      "No face found in this picture",
+    );
+  });
+});

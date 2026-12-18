@@ -91,6 +91,7 @@ import { isReadOnly, sessionContext } from "../../utils/apiClient";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useSelectionStore } from "../../stores/useSelectionStore";
 import { useFilterStore } from "../../stores/useFilterStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import SideBar from "./SideBar.vue";
 
 const PROJECTS = [
@@ -628,6 +629,79 @@ describe("Open in file manager on a Folders row (#2448, #2458)", () => {
     expect(apiPost).not.toHaveBeenCalled();
     wrapper.vm.setTreeMode("library");
     wrapper.unmount();
+  });
+});
+
+describe("a person made from a folder says what was assigned (F1)", () => {
+  // A picture scanned with no face is not assigned, so the notice must not
+  // count it among the person's pictures.
+  async function personFromFolder(answer) {
+    apiGet.mockImplementation((url, config) =>
+      Promise.resolve(
+        url === "/library/folders/pictures"
+          ? {
+              data: {
+                picture_ids: config?.params?.path === "Book/Ada/2024" ? [7, 8] : [],
+              },
+            }
+          : respond(url),
+      ),
+    );
+    apiPost.mockImplementation((url) =>
+      Promise.resolve({
+        data:
+          url === "/characters/5/faces"
+            ? {
+                status: "success",
+                character_id: 5,
+                face_ids: [],
+                assigned_picture_ids: [],
+                pending_picture_ids: [],
+                no_face_picture_ids: [],
+                ...answer,
+              }
+            : {},
+      }),
+    );
+    const wrapper = mountSidebar();
+    await refreshAndSettle(wrapper);
+    wrapper.vm.setTreeMode("folders");
+    wrapper.vm.expandTreeKeys(["f:Book", "f:Book/Ada"]);
+    await flushPromises();
+    const row = wrapper.vm.folderRows.find((r) => r.key === "f:Book/Ada/2024");
+    wrapper.vm.createCharacterFromFolder(row);
+    await wrapper.vm.characterSaved({ id: 5, name: "2024" });
+    await flushPromises();
+    const notice = useNoticeStore().notices.find(
+      (n) => n.key === "sidebar-folder-fill",
+    );
+    wrapper.vm.setTreeMode("library");
+    wrapper.unmount();
+    return notice;
+  }
+
+  it("warns that no face was found when no picture had one", async () => {
+    const notice = await personFromFolder({ no_face_picture_ids: [7, 8] });
+    expect(notice.text).toBe(
+      "Created 2024. No face found in these 2 pictures from “2024”.",
+    );
+    expect(notice.level).toBe("warning");
+  });
+
+  it("counts only the pictures that joined when some had no face", async () => {
+    const notice = await personFromFolder({
+      assigned_picture_ids: [7],
+      no_face_picture_ids: [8],
+    });
+    expect(notice.text).toBe(
+      "Created 2024 with 1 of 2 pictures from “2024”; 1 has no face.",
+    );
+  });
+
+  it("counts a picture still waiting for face detection as assigned", async () => {
+    const notice = await personFromFolder({ pending_picture_ids: [7, 8] });
+    expect(notice.text).toBe("Created 2024 with 2 pictures from “2024”.");
+    expect(notice.level).toBe("success");
   });
 });
 

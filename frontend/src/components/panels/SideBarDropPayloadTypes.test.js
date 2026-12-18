@@ -310,6 +310,73 @@ describe("sidebar drops read the payload kind, not just imageIds", () => {
   });
 });
 
+/** The answer of POST /characters/{id}/faces for a picture assignment. */
+function assignAnswer({ assigned = [], pending = [], noFace = [] } = {}) {
+  return {
+    status: "success",
+    character_id: ADA.id,
+    face_ids: [],
+    assigned_picture_ids: assigned,
+    pending_picture_ids: pending,
+    no_face_picture_ids: noFace,
+  };
+}
+
+// A picture with no face cannot join a person (F1). The row says so, and the
+// app is not told it joined, or the Unassigned view would drop its tile.
+describe("a picture drag dropped on a person row", () => {
+  it("says no face was found and reports nothing assigned", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer({ noFace: [101, 102] }) });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(apiPost).toHaveBeenCalledWith(`/characters/${ADA.id}/faces`, {
+      picture_ids: PICTURES.imageIds,
+    });
+    expect(wrapper.emitted("images-assigned-to-character")).toBeUndefined();
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "No face found in these 2 pictures",
+    );
+    wrapper.unmount();
+  });
+
+  it("counts the pictures that joined and reports only those", async () => {
+    apiPost.mockResolvedValue({
+      data: assignAnswer({ assigned: [101], noFace: [102] }),
+    });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(wrapper.emitted("images-assigned-to-character")?.[0]?.[0]).toEqual({
+      characterId: ADA.id,
+      imageIds: [101],
+    });
+    expect(document.body.querySelector(".sidebar-inline-notice")?.textContent.trim()).toBe(
+      "Assigned 1 of 2 to Ada; 1 has no face",
+    );
+    wrapper.unmount();
+  });
+
+  it("counts pictures still waiting for face detection as assigned", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer({ pending: [101, 102] }) });
+    const wrapper = await mountSidebar({ attachTo: document.body });
+    const row = rowByTitle(wrapper, `${ADA.name} (`);
+
+    await fire(row, "drop", transfer(PICTURES));
+
+    expect(wrapper.emitted("images-assigned-to-character")?.[0]?.[0]).toEqual({
+      characterId: ADA.id,
+      imageIds: PICTURES.imageIds,
+    });
+    expect(document.body.querySelector(".sidebar-inline-notice")).toBeNull();
+    wrapper.unmount();
+  });
+});
+
 // In the desktop app a picture drag is an OS file drag of share copies with no
 // JSON (#2420). The rows must still take it: dropping on sets must not break.
 describe("sidebar rows take a desktop drag-out", () => {
@@ -370,6 +437,7 @@ describe("sidebar rows take a desktop drag-out", () => {
   });
 
   it("assigns the pictures to a person on drop", async () => {
+    apiPost.mockResolvedValue({ data: assignAnswer({ assigned: [101, 102] }) });
     const wrapper = await mountSidebar();
     const row = rowByTitle(wrapper, `${ADA.name} (`);
 

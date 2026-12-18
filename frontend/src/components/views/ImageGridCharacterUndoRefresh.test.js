@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { computed, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
+import { useNoticeStore } from "../../stores/useNoticeStore.js";
 import { useOperationStore } from "../../stores/useOperationStore.js";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 
@@ -352,6 +353,68 @@ describe("character assignment redo grid reconciliation", () => {
     expect(gridQueryCount()).toBe(0);
     expect(wrapper.vm.$.setupState.pendingLightboxGridRefresh).toBe(true);
     expect(wrapper.vm.allGridImages).toEqual([]);
+    wrapper.unmount();
+  });
+});
+
+// Creating a person from selected pictures must not claim the pictures were
+// assigned when the route found no face in them (F1). This drives the real
+// handler: the menu captures the selection, the editor reports the new person.
+describe("a person created from selected pictures says what was assigned", () => {
+  async function createPersonFrom(answer) {
+    apiPost.mockImplementation(async (url) => {
+      if (String(url ?? "").includes("/characters/9/faces")) {
+        return { data: { status: "success", face_ids: [], ...answer } };
+      }
+      return { data: {} };
+    });
+    const wrapper = mountGrid("ALL");
+    await flushPromises();
+    wrapper.vm.$.setupState.selectedImageIds = [101, 102];
+    await wrapper.vm.$.setupState.handleCreateCharacterFromMenu("Wren");
+    await wrapper.vm.$.setupState.handleCreatePersonSaved({
+      id: 9,
+      name: "Wren",
+    });
+    await flushPromises();
+    const notice = useNoticeStore().notices.find(
+      (n) => n.key === "create-person-assign",
+    );
+    return { wrapper, notice };
+  }
+
+  it("warns when neither picture has a face", async () => {
+    const { wrapper, notice } = await createPersonFrom({
+      assigned_picture_ids: [],
+      pending_picture_ids: [],
+      no_face_picture_ids: [101, 102],
+    });
+    expect(notice?.level).toBe("warning");
+    expect(notice?.text).toBe("Created Wren. No face found in these 2 pictures.");
+    wrapper.unmount();
+  });
+
+  it("counts only the picture that has a face", async () => {
+    const { wrapper, notice } = await createPersonFrom({
+      assigned_picture_ids: [101],
+      pending_picture_ids: [],
+      no_face_picture_ids: [102],
+    });
+    expect(notice?.level).toBe("success");
+    expect(notice?.text).toBe(
+      "Created Wren, assigned 1 of 2 pictures; 1 has no face.",
+    );
+    wrapper.unmount();
+  });
+
+  it("counts a picture still waiting for face detection as assigned", async () => {
+    const { wrapper, notice } = await createPersonFrom({
+      assigned_picture_ids: [101],
+      pending_picture_ids: [102],
+      no_face_picture_ids: [],
+    });
+    expect(notice?.level).toBe("success");
+    expect(notice?.text).toBe("Created Wren, assigned 2 pictures.");
     wrapper.unmount();
   });
 });

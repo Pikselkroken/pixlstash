@@ -49,6 +49,13 @@ class CharacterFaceAssignmentResponse(BaseModel):
     face_ids: Optional[list[int]] = None
     character_id: int
     already_assigned_ids: Optional[list[int]] = None
+    # Per-picture outcome of an assignment (POST only), after stack expansion:
+    # a face of the picture now belongs to the character; the picture has no
+    # face rows yet and joins once face extraction runs; or extraction ran and
+    # found no face, so nothing was assigned.
+    assigned_picture_ids: Optional[list[int]] = None
+    pending_picture_ids: Optional[list[int]] = None
+    no_face_picture_ids: Optional[list[int]] = None
 
 
 def _enforce_face_mutation_scope(
@@ -230,6 +237,8 @@ def create_router(server) -> APIRouter:
         ):
             faces_to_assign = []
             existing_faces = []
+            pending_picture_ids = []
+            no_face_picture_ids = []
             for expected_picture_id, face_id in face_assignments:
                 face = session.get(Face, face_id)
                 if face is None:
@@ -344,6 +353,12 @@ def create_router(server) -> APIRouter:
                             if pic is not None:
                                 pic.pending_character_id = character_id
                                 session.add(pic)
+                                pending_picture_ids.append(int(pic_id))
+                        else:
+                            # Only the sentinel: extraction found no face, so
+                            # there is nothing to assign. Report it rather
+                            # than let the caller count it as assigned.
+                            no_face_picture_ids.append(int(pic_id))
                         continue
 
                     if not reference_faces and len(faces) > 1:
@@ -422,14 +437,25 @@ def create_router(server) -> APIRouter:
                 for face in unique_faces
             ]
             existing_face_ids = [face.id for face in existing_faces]
-            return faces_payload, existing_face_ids
+            outcome = {
+                "assigned_picture_ids": sorted(
+                    {
+                        int(face.picture_id)
+                        for face in [*unique_faces, *existing_faces]
+                        if face.picture_id is not None
+                    }
+                ),
+                "pending_picture_ids": sorted(set(pending_picture_ids)),
+                "no_face_picture_ids": sorted(set(no_face_picture_ids)),
+            }
+            return faces_payload, existing_face_ids, outcome
 
         # Assignment is stack-atomic (the work function expands the request to
         # whole stacks), so the snapshot expands too. A request addressed by face
         # id does not name its pictures, so resolve them on the mutation's own
         # session before the write - otherwise the operation would record a
         # half-change that undo could not reverse.
-        (faces, existing_face_ids), _ = (
+        (faces, existing_face_ids, outcome), _ = (
             operation_log_service.run_recorded_metadata_task(
                 server.vault,
                 assign_faces,
@@ -457,6 +483,7 @@ def create_router(server) -> APIRouter:
                 "face_ids": [],
                 "character_id": character_id,
                 "already_assigned_ids": existing_face_ids,
+                **outcome,
             }
         server.vault.db.run_task(
             Picture.clear_field,
@@ -485,6 +512,7 @@ def create_router(server) -> APIRouter:
             "status": "success",
             "face_ids": [face["id"] for face in faces],
             "character_id": character_id,
+            **outcome,
         }
 
     @router.delete(

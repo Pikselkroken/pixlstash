@@ -115,7 +115,11 @@ export async function getCharacterMembership(pictureIds) {
  * Assign a character to the faces found in the given pictures.
  * @param {number|string} id
  * @param {Array<number|string>} pictureIds
- * @returns {Promise<Object>} the response body.
+ * @returns {Promise<Object>} the response body. Besides `face_ids`, it says
+ *   per picture (stacks widened) what happened: `assigned_picture_ids` joined,
+ *   `pending_picture_ids` join once face detection runs, and
+ *   `no_face_picture_ids` were scanned and have no face, so nothing was
+ *   assigned. Read it with `utils/faceAssignment.js`.
  */
 export async function addCharacterFaces(id, pictureIds) {
   return unwrap(

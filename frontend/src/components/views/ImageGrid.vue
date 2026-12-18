@@ -1506,6 +1506,11 @@ import {
 } from "../../api/characters";
 import { listProjects } from "../../api/projects";
 import {
+  faceAssignmentOutcome,
+  idsWithAFace,
+  noFaceNote,
+} from "../../utils/faceAssignment.js";
+import {
   chooseCharacterAssignment,
   nextFreeCharacterName,
 } from "../../utils/characterCreateFlow.js";
@@ -4092,20 +4097,43 @@ async function handleCreatePersonSaved(savedCharacter) {
     return;
   }
   try {
+    let outcome = null;
     if (pending.mode === "faces") {
       await addCharacterFacesByFaceId(characterId, pending.ids);
     } else {
-      await addCharacterFaces(characterId, pending.ids);
+      outcome = faceAssignmentOutcome(
+        await addCharacterFaces(characterId, pending.ids),
+      );
     }
     const n = pending.ids.length;
     const unit = pending.mode === "faces" ? "face" : "picture";
-    noticeStore.success(
-      `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
-      { key: "create-person-assign" },
-    );
-    // Standard post-assign bookkeeping: prunes the Unassigned view when
-    // relevant and emits refresh-sidebar (characters, sets, sort options).
-    handleAddToCharacter({ characterId, pictureIds: pending.pictureIds });
+    if (outcome?.noFace && !outcome.joined) {
+      noticeStore.warning(`Created ${name}. ${noFaceNote(outcome)}.`, {
+        key: "create-person-assign",
+      });
+    } else if (outcome?.noFace) {
+      noticeStore.success(
+        `Created ${name}, assigned ${outcome.joined} of ${outcome.total} pictures; ${noFaceNote(outcome)}.`,
+        { key: "create-person-assign" },
+      );
+    } else {
+      noticeStore.success(
+        `Created ${name}, assigned ${n} ${unit}${n === 1 ? "" : "s"}.`,
+        { key: "create-person-assign" },
+      );
+    }
+    // A picture with no face was not assigned, so the Unassigned view keeps
+    // its tile. The new person still needs the sidebar refresh.
+    const assignedPictureIds = outcome
+      ? idsWithAFace(pending.pictureIds, outcome)
+      : pending.pictureIds;
+    if (assignedPictureIds.length) {
+      // Standard post-assign bookkeeping: prunes the Unassigned view when
+      // relevant and emits refresh-sidebar (characters, sets, sort options).
+      handleAddToCharacter({ characterId, pictureIds: assignedPictureIds });
+    } else {
+      emit("refresh-sidebar");
+    }
   } catch (e) {
     console.error("Failed to assign the selection to the new person", e);
     noticeStore.error(

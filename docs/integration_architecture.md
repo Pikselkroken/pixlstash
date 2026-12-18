@@ -65,6 +65,8 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
+**Assigning pictures to a person.** `POST /characters/{id}/faces` with `{picture_ids}` answers, besides `{status, face_ids, character_id, already_assigned_ids?}`, what happened to each picture after the request is widened to whole stacks: `assigned_picture_ids` (one of its faces belongs to the person now, including faces that already did), `pending_picture_ids` (no face rows yet; `pending_character_id` is set and the picture joins when face extraction runs) and `no_face_picture_ids` (extraction ran and found no face, so nothing was assigned). `status` stays `"success"` when every picture has no face. A caller counts assigned plus pending as assigned and says the rest have no face; [`utils/faceAssignment.js`](../frontend/src/utils/faceAssignment.js) does this for the Person menu, the sidebar drop and folder fill, and *New person* from a selection. A request by `face_ids` answers the same three lists, with the two picture-only ones empty.
+
 ### 2.1 The `/dedup` contract
 
 The contract is written in two places: this section holds the full route table

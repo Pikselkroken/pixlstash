@@ -138,6 +138,12 @@ import { useGridStore } from "../../stores/useGridStore";
 import { useFilterStore } from "../../stores/useFilterStore";
 import { useRunDialogStore } from "../../stores/useRunDialogStore";
 import { errorDetail } from "../../utils/apiError";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsWithAFace,
+  noFaceNote,
+} from "../../utils/faceAssignment.js";
 import { buildLine, liveBuildRuns } from "../../utils/trainingSetBuild";
 import { smartSetDescription } from "../../utils/smartSets";
 import { useTasksStore } from "../../stores/useTasksStore";
@@ -3314,12 +3320,26 @@ function createCharacterFromFolder(row) {
 async function fillFromFolder(row, kind, entity) {
   try {
     const { picture_ids: ids = [] } = await listLibraryFolderPictures(row.path);
+    let outcome = null;
     if (ids.length && kind === "set") await bulkAddPicturesToSet(entity.id, ids);
-    else if (ids.length) await addCharacterFaces(entity.id, ids);
-    noticeStore.success(
-      `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
-      { key: "sidebar-folder-fill" },
-    );
+    else if (ids.length)
+      outcome = faceAssignmentOutcome(await addCharacterFaces(entity.id, ids));
+    if (outcome?.noFace && !outcome.joined) {
+      noticeStore.warning(
+        `Created ${entity.name}. ${noFaceNote(outcome)} from “${row.name}”.`,
+        { key: "sidebar-folder-fill" },
+      );
+    } else if (outcome?.noFace) {
+      noticeStore.success(
+        `Created ${entity.name} with ${outcome.joined} of ${outcome.total} pictures from “${row.name}”; ${noFaceNote(outcome)}.`,
+        { key: "sidebar-folder-fill" },
+      );
+    } else {
+      noticeStore.success(
+        `Created ${entity.name} with ${ids.length} picture${ids.length === 1 ? "" : "s"} from “${row.name}”.`,
+        { key: "sidebar-folder-fill" },
+      );
+    }
     if (kind === "character") {
       await fetchSidebarData();
       await fetchCharacterThumbnail(entity.id);
@@ -4465,10 +4485,24 @@ async function onCharacterDrop(characterId, event) {
 
   try {
     // Fallback: assign images to character
-    await addCharacterFaces(characterId, imageIds);
+    const outcome = faceAssignmentOutcome(
+      await addCharacterFaces(characterId, imageIds),
+    );
+    if (outcome.noFace) {
+      const name =
+        characters.value.find((c) => Number(c.id) === Number(characterId))
+          ?.name ?? "this person";
+      showNotice(assignmentMessage(outcome, name), characterId, "character");
+    }
+    // A picture with no face was not assigned: nothing to refresh for it, and
+    // the Unassigned view must keep its tile.
+    if (!outcome.joined) return;
     await fetchSidebarData();
     await fetchCharacterThumbnail(characterId);
-    emit("images-assigned-to-character", { characterId, imageIds });
+    emit("images-assigned-to-character", {
+      characterId,
+      imageIds: idsWithAFace(imageIds, outcome),
+    });
   } catch (e) {
     const detail = errorDetail(e) || e?.message || String(e);
     console.error("Error assignning character:", detail);

@@ -292,6 +292,11 @@ import { useSelectionStore } from "../../stores/useSelectionStore";
 import { ancestorsOf } from "../../utils/setTree.js";
 import { errorDetail } from "../../utils/apiError";
 import { API_BASE_URL } from "../../utils/apiClient";
+import {
+  assignmentMessage,
+  faceAssignmentOutcome,
+  idsWithAFace,
+} from "../../utils/faceAssignment.js";
 import Tooltip from "./Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
 import { entityMenuWidth } from "../../utils/dom.js";
@@ -1469,9 +1474,18 @@ async function toggleCharacter(item) {
     if (!idsToAdd.length) return;
     statusMessage.value = "Assigning...";
     try {
-      await addCharacterFaces(item.id, idsToAdd);
-      statusMessage.value = `Assigned to ${item.name}`;
-      emit("added", { characterId: item.id, pictureIds: ids });
+      const outcome = faceAssignmentOutcome(
+        await addCharacterFaces(item.id, idsToAdd),
+      );
+      statusMessage.value = assignmentMessage(outcome, item.name);
+      // A picture with no face was not assigned, so the host must not treat
+      // it as one (the Unassigned view would drop its tile).
+      if (outcome.joined) {
+        emit("added", {
+          characterId: item.id,
+          pictureIds: idsWithAFace(ids, outcome),
+        });
+      }
       // Only pictures that actually have faces - a faceless picture cannot be
       // a character member, so the optimistic update must not invent one.
       applyOptimisticMembership(
