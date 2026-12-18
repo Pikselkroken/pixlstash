@@ -1029,7 +1029,9 @@ def test_a_refresh_that_cannot_read_the_file_keeps_its_faces(tmp_path, monkeypat
     unreadable = tmp_path / "reachable" / "q.jpg"
     unreadable.mkdir(parents=True)
     paths = [unplugged, str(unreadable)]
-    with Vault(image_root=str(tmp_path)) as vault:
+    # Both folders are outside the image root: a folder missing below it is a
+    # deletion, not an unplugged drive.
+    with Vault(image_root=str(tmp_path / "library")) as vault:
 
         def seed(session):
             char = Character(name="Alice")
