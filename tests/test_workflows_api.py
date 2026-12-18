@@ -300,6 +300,7 @@ _WORKFLOW_WRITE_ROUTES = (
     # whole library the way the run route does, and write a file.
     ("POST", "/api/v1/workflows/{workflow_id}/duplicate"),
     ("POST", "/api/v1/workflows/{workflow_id}/inpaint-copy"),
+    ("POST", "/api/v1/workflows/{workflow_id}/face-detailer-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/sheet-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/outpaint-copy"),
     ("POST", "/api/v1/workflows/{workflow_id}/fixed-copy"),
@@ -8411,6 +8412,7 @@ def test_no_scoped_token_can_write_a_workflow_card(workflow_env):
         ),
         ("POST", f"{API}/workflows/{BUSY_WF}/duplicate", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/inpaint-copy", None),
+        ("POST", f"{API}/workflows/{BUSY_WF}/face-detailer-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/sheet-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/outpaint-copy", None),
         ("POST", f"{API}/workflows/{BUSY_WF}/fixed-copy", None),
@@ -8547,6 +8549,12 @@ _EVERY_WORKFLOW_ROUTE = (
         "POST",
         "/workflows/{workflow_id}/inpaint-copy",
         f"/workflows/{BUSY_WF}/inpaint-copy",
+        None,
+    ),
+    (
+        "POST",
+        "/workflows/{workflow_id}/face-detailer-copy",
+        f"/workflows/{BUSY_WF}/face-detailer-copy",
         None,
     ),
     (
@@ -19268,7 +19276,14 @@ def test_a_conversion_that_fails_says_why_and_stores_nothing(i2i):
 
 
 @pytest.mark.parametrize(
-    "route", ["duplicate", "inpaint-copy", "outpaint-copy", "sheet-copy"]
+    "route",
+    [
+        "duplicate",
+        "inpaint-copy",
+        "outpaint-copy",
+        "face-detailer-copy",
+        "sheet-copy",
+    ],
 )
 def test_a_copy_takes_the_name_it_is_given(i2i, route):
     """The name typed is the copy's, a blank one is as none, and a name past
@@ -19319,6 +19334,63 @@ def test_a_copy_for_a_face_detailer_is_one_once_it_inpaints(i2i):
         )
         assert r.status_code == 200, r.text
     assert (kind(made), kind(other)) == ("detailer", "inpaint")
+
+
+def test_converting_to_a_face_detailer_stores_one_detail_face_lists(i2i):
+    """A workflow built around FaceDetailer: the copy's card is a detailer, its
+    Run form has the redraw strength, and the original stands."""
+    i2i.graph = {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "realvisxl.safetensors"},
+        },
+        "2": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 1], "text": "a face"},
+        },
+        "5": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+        "7": {
+            "class_type": "UltralyticsDetectorProvider",
+            "inputs": {"model_name": "bbox/face_yolov8m.pt"},
+        },
+        "8": {
+            "class_type": "FaceDetailer",
+            "inputs": {
+                "image": ["5", 0],
+                "model": ["1", 0],
+                "clip": ["1", 1],
+                "vae": ["1", 2],
+                "positive": ["2", 0],
+                "negative": ["2", 0],
+                "bbox_detector": ["7", 0],
+                "seed": 5,
+                "steps": 22,
+                "cfg": 6.5,
+                "sampler_name": "euler",
+                "scheduler": "karras",
+                "denoise": 0.45,
+            },
+        },
+        "4": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "out", "images": ["8", 0]},
+        },
+    }
+    owner = i2i.owner
+    graph_before = owner.get(f"{API}/workflows/{RUN_WF}/graph").json()
+    r = owner.post(f"{API}/workflows/{RUN_WF}/face-detailer-copy")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"].endswith(" (face detailer)")
+    written = _written(i2i, body)
+    classes = {node["class_type"] for node in written.values() if "class_type" in node}
+    assert "InpaintCropImproved" in classes and "FaceDetailer" not in classes
+    card = _by_key(_cards(owner, "?include_one_offs=true"))[body["workflow_id"]]
+    assert (card["manual"], card["type"]) == (True, "detailer")
+    detail = owner.get(f"{API}/workflows/{body['workflow_id']}").json()["card"]
+    denoise = [d for d in detail["defaults"] if d["input_name"] == "denoise"]
+    assert [d["name"] for d in denoise] == ["Redraw strength"]
+    assert owner.get(f"{API}/workflows/{RUN_WF}/graph").json() == graph_before
 
 
 def test_a_sheet_copy_draws_on_its_own_canvas_and_says_it_takes_a_reference(i2i):

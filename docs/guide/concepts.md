@@ -477,8 +477,8 @@ which names each operation's task in `GUIDE_TASKS`):
   and feathering into every pad fed straight from the loader's output 0
   (`routes/workflows._extend_pads`), else `extend_not_read`.
 - **Face detailer:** its nodes read as `inpaint`; only a file that says
-  `pixlstash_workflow_type: detailer` is one, which *Clone & edit* on the Face
-  detailer page writes (`DECLARED_TYPE_KEY`).
+  `pixlstash_workflow_type: detailer` is one, which *Convert* and *Clone &
+  edit* on the Face detailer page write (`DECLARED_TYPE_KEY`).
 - **Character sheets / from a reference / outfit, location and prop:** the
   filters in `CharacterSheetStep.sortCards` and the checks in `checkCard`
   (a settable width and height, the model family from the shelf,

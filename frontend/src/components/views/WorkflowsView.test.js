@@ -78,6 +78,7 @@ vi.mock("../../api/workflows", () => ({
   duplicateWorkflow: (...args) => duplicateWorkflow(...args),
   sheetCopyWorkflow: vi.fn(),
   outpaintCopyWorkflow: vi.fn(),
+  faceDetailerCopyWorkflow: vi.fn(),
   inpaintCopyWorkflow: (...args) => inpaintCopyWorkflow(...args),
   deleteWorkflow: (...args) => deleteWorkflow(...args),
   exportWorkflow: (...args) => exportWorkflow(...args),

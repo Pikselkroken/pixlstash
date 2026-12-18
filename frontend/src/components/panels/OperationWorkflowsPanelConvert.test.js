@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   deleteWorkflow: vi.fn(),
   inpaintCopyWorkflow: vi.fn(),
   outpaintCopyWorkflow: vi.fn(),
+  faceDetailerCopyWorkflow: vi.fn(),
   sheetCopyWorkflow: vi.fn(),
 }));
 vi.mock("../../api/workflows", () => api);
@@ -240,14 +241,25 @@ describe("OperationWorkflowsPanel, Convert", () => {
   });
 
   it("starts on Clone & edit where there is no converter, with no failure to report", async () => {
-    const wrapper = await page("face_detailer");
-    expect(label(action(wrapper, "Lakeside refined"))).toBe("Clone & edit");
-    await press(wrapper, "Lakeside refined");
+    const wrapper = await page("img2img", [
+      { id: "rain", name: "Rain loop", type: "video" },
+    ]);
+    expect(label(action(wrapper, "Rain loop"))).toBe("Clone & edit");
+    await press(wrapper, "Rain loop");
     const linkOf = openHeldInComfyui.mock.calls[0][2];
     expect(linkOf({ workflow_id: "manual:x" })).toEqual({
       pixlstash_workflow: "manual:x",
-      pixlstash_guide: "face_detailer",
+      pixlstash_guide: "img2img",
     });
+  });
+
+  it("converts to a face detailer, which counts once its card says it is one", async () => {
+    api.faceDetailerCopyWorkflow.mockResolvedValue({ name: "Mine", workflow_id: "new" });
+    api.getWorkflowCard.mockResolvedValue({ card: { id: "new", type: "detailer" } });
+    const wrapper = await page("face_detailer");
+    await press(wrapper, "Lakeside refined", "Mine");
+    expect(api.faceDetailerCopyWorkflow).toHaveBeenCalledWith("lake", "Mine");
+    expect(said().text).toBe("Converted as Mine. It is in the Face detailer menu now.");
   });
 
   it("does not accept an empty or an over-long name", async () => {

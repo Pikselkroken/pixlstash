@@ -1637,7 +1637,7 @@ export const CONCEPTS = [
           { say: "Build it as an Inpaint workflow: the face's box arrives as your marking, in Load Image's MASK." },
           { say: "Crop to the face with Inpaint Crop, redraw the crop, and put it back with Inpaint Stitch. The face is then drawn at full size, however small it is in the picture." },
           { say: "Load a model the person's LoRA was trained on. Detail face adds that LoRA to the run itself." },
-          { go: "/workflows", say: "Start from Clone & edit on the Face detailer page, under Operations in the sidebar. Only a copy made there counts as a face detailer: its nodes alone read as Inpaint." },
+          { go: "/workflows", say: "Or press Convert on the Face detailer page, under Operations in the sidebar. A workflow with the Impact Pack's FaceDetailer keeps its model, prompts and settings, and redraws the face you pick. Only a copy made on that page, with Convert or Clone & edit, counts as a face detailer: its nodes alone read as Inpaint." },
         ],
       },
       {

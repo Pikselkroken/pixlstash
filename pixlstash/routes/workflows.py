@@ -214,6 +214,10 @@ from pixlstash.services.character_sheet import (
     SheetConversionRefused,
     convert_to_sheet,
 )
+from pixlstash.services.face_detailer_conversion import (
+    convert_to_face_detailer,
+    is_detailer,
+)
 from pixlstash.services.inpaint_conversion import (
     InpaintConversionRefused,
     convert_to_inpaint,
@@ -283,6 +287,7 @@ from pixlstash.services.model_shelf_service import (
     VIA_GROUPED,
 )
 from pixlstash.services.comfyui_link_service import locate
+from pixlstash.services.workflow_declared_parameters import seed_declared_parameters
 from pixlstash.services.workflow_events import announce_changed_workflows
 from pixlstash.routes.workflow_operations import Operation
 from pixlstash.routes.comfyui import (
@@ -11706,6 +11711,73 @@ def create_router(server) -> APIRouter:
             workflow,
             card,
         )
+        _announce(request, [landed], "imported")
+        return WorkflowFile(name=name, workflow_id=landed)
+
+    @router.post(
+        "/workflows/{workflow_id}/face-detailer-copy",
+        summary="Convert a workflow to a face detailer",
+        description=(
+            "Store a new manual workflow that Detail face can run. A workflow "
+            "that finds faces itself (the Impact Pack's FaceDetailer and "
+            "Detailer nodes) keeps its model, prompts and sampler settings, "
+            "and redraws the face Detail face sends instead. Any other is "
+            "converted to inpainting and marked as a face detailer. The "
+            "original is not changed."
+        ),
+        response_model=WorkflowFile,
+        status_code=201,
+        responses={
+            404: {"description": "This machine has no such card."},
+            409: {"description": "There is no graph to convert."},
+            413: {
+                "description": "The graph is past the size a stored workflow may be."
+            },
+            422: {
+                "description": "This graph cannot be converted; the detail says why."
+            },
+            500: {"description": "The copy could not be written."},
+        },
+    )
+    def face_detailer_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
+        server.auth.ensure_secure_when_required(request)
+        hub = _hub()
+        workflow, card = _require_base(hub, workflow_id)
+        source = _card_source(
+            card,
+            workflow_id=workflow.workflow_id,
+            comfyui_url=_comfyui_url(_user(request)),
+        )
+        try:
+            graph = convert_to_face_detailer(source.graph)
+        except InpaintConversionRefused as exc:
+            logger.info(
+                "[workflows] Workflow %s was not converted to a face detailer: %s",
+                workflow.workflow_id,
+                exc.reason,
+            )
+            raise HTTPException(status_code=422, detail=exc.reason) from exc
+        rebuilt = any(
+            is_detailer(str(node.get("class_type")))
+            for node in source.graph.values()
+            if isinstance(node, dict)
+        )
+        name, landed = _store_copy(
+            hub,
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (face detailer)",
+            graph,
+            # Around a detailer node the graph is a new one: the source's
+            # bindings name its nodes, not these.
+            None if rebuilt else source.bindings,
+            "duplicate",
+            workflow,
+            card,
+        )
+        if rebuilt:
+            # How strongly it redraws, as a row in the Run popup.
+            seed_declared_parameters(hub, landed, graph)
         _announce(request, [landed], "imported")
         return WorkflowFile(name=name, workflow_id=landed)
 
