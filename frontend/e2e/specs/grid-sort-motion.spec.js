@@ -5,16 +5,29 @@ import { test, expect } from '../fixtures/test.js'
 // animations, so the places are measured here. Large tiles, so that the
 // fixture library is several screens tall.
 
-test.beforeEach(async ({ apiContext, page, grid }) => {
-  const res = await apiContext.patch('/api/v1/users/me/config', {
-    data: {
-      thumbnail_size_level: 5,
-      thumbnail_mode: 'square',
-      compact_mode: false,
-      reduced_motion: false,
-    },
-  })
+const SETTINGS = {
+  thumbnail_size_level: 5,
+  thumbnail_mode: 'square',
+  compact_mode: false,
+  reduced_motion: false,
+}
+// What the shared backend had before each test, to put back after it.
+let previous
+
+async function patchConfig(apiContext, data) {
+  const res = await apiContext.patch('/api/v1/users/me/config', { data })
   expect(res.ok()).toBe(true)
+}
+
+test.beforeEach(async ({ apiContext, page, grid }) => {
+  previous = undefined
+  const res = await apiContext.get('/api/v1/users/me/config')
+  expect(res.ok()).toBe(true)
+  const config = await res.json()
+  previous = Object.fromEntries(
+    Object.keys(SETTINGS).map((key) => [key, config[key]]),
+  )
+  await patchConfig(apiContext, SETTINGS)
   // Every move the grid's cards make, in order.
   await page.addInitScript(() => {
     window.cardMoves = []
@@ -30,9 +43,8 @@ test.beforeEach(async ({ apiContext, page, grid }) => {
 })
 
 test.afterEach(async ({ apiContext }) => {
-  await apiContext.patch('/api/v1/users/me/config', {
-    data: { thumbnail_size_level: 3, reduced_motion: false },
-  })
+  // Unknown only when the read failed, before anything was changed.
+  if (previous) await patchConfig(apiContext, previous)
 })
 
 /** Scroll to `share` of the grid's height and wait for the cards there. */
