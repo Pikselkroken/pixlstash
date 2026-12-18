@@ -1468,6 +1468,7 @@ import {
   startExport,
   startFolderExport,
   getExportStatus,
+  cancelExport,
   downloadExport,
   listPicturesByIds,
   rotatePictures,
@@ -9895,7 +9896,8 @@ async function exportCurrentViewToZip(options = {}) {
       throw new Error("Missing task_id from export response.");
     }
 
-    // No deadline: the server ends every export as completed or failed, and
+    // No deadline: the server ends every export as completed, failed or
+    // cancelled, and
     // answers 404 once it has lost the task. A large export can run well past
     // ten minutes. A status request with no answer is sent again, since the
     // export runs on without the connection, and Abort or closing the grid
@@ -9903,9 +9905,7 @@ async function exportCurrentViewToZip(options = {}) {
     let downloadUrl = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
-        exportProgress.status = "cancelled";
-        exportProgress.message = "Export cancelled.";
-        exportProgress.visible = false;
+        await endCancelledExport(taskId);
         return;
       }
       let statusBody;
@@ -9933,13 +9933,17 @@ async function exportCurrentViewToZip(options = {}) {
       if (status === "failed") {
         throw new Error("Export failed on server.");
       }
+      // A cancel sent from elsewhere by the same starter. Ending it here
+      // also drops the task on the server.
+      if (status === "cancelled") {
+        await endCancelledExport(taskId);
+        return;
+      }
       await sleep(1000);
     }
 
     if (exportProgress.cancelRequested) {
-      exportProgress.status = "cancelled";
-      exportProgress.message = "Export cancelled.";
-      exportProgress.visible = false;
+      await endCancelledExport(taskId);
       return;
     }
 
@@ -9974,6 +9978,49 @@ async function exportCurrentViewToZip(options = {}) {
 function abortExport() {
   if (!exportProgress.visible) return;
   exportProgress.cancelRequested = true;
+}
+
+/**
+ * End an export the person aborted, on the server as well as here. Without
+ * the cancel, the server built the whole ZIP, or wrote every picture into the
+ * folder and opened it, after the card had already said "cancelled".
+ *
+ * A folder export (one with a `destination`) says "stopped" only once the
+ * server has taken the cancel: otherwise it keeps writing into the person's
+ * folder. The server answers "completed" when every picture was already
+ * written, and then the export is reported as finished. A ZIP that was not
+ * stopped is only a file nobody downloads, which the server removes later,
+ * and a share token is never allowed to cancel, so that case stays quiet.
+ */
+async function endCancelledExport(taskId, { destination = null } = {}) {
+  exportProgress.status = "cancelled";
+  exportProgress.message = "Export cancelled.";
+  exportProgress.visible = false;
+  let answer;
+  try {
+    answer = await cancelExport(taskId);
+  } catch (err) {
+    console.warn("[EXPORT] The server did not take the cancel for", taskId, err);
+    if (destination) {
+      noticeStore.warning(
+        "Could not stop the export on the server. It may keep writing pictures into the folder.",
+        { key: "export-folder" },
+      );
+    }
+    return;
+  }
+  if (!destination) return;
+  if (answer?.status === "completed") {
+    noticeStore.info(
+      `The export finished before it could be stopped. The pictures are in ${destination}.`,
+      { key: "export-folder" },
+    );
+    return;
+  }
+  noticeStore.info(
+    "Export stopped. The pictures written so far stay in the folder.",
+    { key: "export-folder" },
+  );
 }
 
 // Local-owner counterpart to exportCurrentViewToZip (#291): writes straight
@@ -10045,9 +10092,7 @@ async function exportCurrentViewToFolder(options = {}) {
     let completedBody = null;
     for (;;) {
       if (exportProgress.cancelRequested) {
-        exportProgress.status = "cancelled";
-        exportProgress.message = "Export cancelled.";
-        exportProgress.visible = false;
+        await endCancelledExport(taskId, { destination });
         return;
       }
       let statusBody;
@@ -10073,16 +10118,16 @@ async function exportCurrentViewToFolder(options = {}) {
       if (status === "failed") {
         throw new Error("Export failed on server.");
       }
+      // As in exportCurrentViewToZip.
+      if (status === "cancelled") {
+        await endCancelledExport(taskId, { destination });
+        return;
+      }
       await sleep(1000);
     }
 
-    if (exportProgress.cancelRequested) {
-      exportProgress.status = "cancelled";
-      exportProgress.message = "Export cancelled.";
-      exportProgress.visible = false;
-      return;
-    }
-
+    // An Abort that came while the last poll was answering "completed" is too
+    // late: every picture is written and the folder is open, so say so.
     const count = exportProgress.processed;
     // The folder the picker returned, not one read back off the status route:
     // that route is any_token (a share token polls its own ZIP export through

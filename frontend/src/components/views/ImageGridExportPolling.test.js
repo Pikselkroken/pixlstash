@@ -80,6 +80,10 @@ const kinds = [
       expect(apiGet).toHaveBeenCalledWith(ZIP_URL, { responseType: "blob" });
       expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
     },
+    cancelledNotices: [],
+    // An unstopped ZIP is only a file nobody downloads; a share token may
+    // never cancel, so it must not warn on every Abort.
+    failedCancelNotices: [],
   },
   {
     name: "folder export",
@@ -104,6 +108,21 @@ const kinds = [
         },
       ]);
     },
+    // What was written before Abort stays on disk, so the person is told.
+    cancelledNotices: [
+      {
+        level: "info",
+        key: "export-folder",
+        text: "Export stopped. The pictures written so far stay in the folder.",
+      },
+    ],
+    failedCancelNotices: [
+      {
+        level: "warning",
+        key: "export-folder",
+        text: "Could not stop the export on the server. It may keep writing pictures into the folder.",
+      },
+    ],
   },
 ];
 
@@ -286,6 +305,115 @@ describe.each(kinds)("$name", (kind) => {
     expect(statusCalls()).toBe(calls);
     await done;
   });
+
+  // Abort used to stop only the progress card. The server built the whole
+  // ZIP, or wrote every picture into the folder and opened it, anyway.
+  it("tells the server to stop the export on Abort", async () => {
+    await mountGrid();
+    exportStatus.mockImplementation(async () => running(statusCalls()));
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(1);
+    wrapper.vm.$.setupState.abortExport();
+    await advanceSeconds(2);
+    await done;
+
+    expect(apiPost).toHaveBeenCalledWith(`/pictures/export/cancel/${TASK_ID}`);
+    expect(card().visible).toBe(false);
+    expect(card().status).toBe("cancelled");
+    const calls = statusCalls();
+    await advanceSeconds(3);
+    expect(statusCalls()).toBe(calls);
+    expect(posted).toEqual(kind.cancelledNotices);
+  });
+
+  // A cancel sent from elsewhere by the export's starter ends it as
+  // "cancelled". The loop stopped only on "completed" or "failed".
+  it("stops following an export the server reports as cancelled", async () => {
+    await mountGrid();
+    exportStatus.mockImplementation(async () =>
+      statusCalls() < 2
+        ? running(statusCalls())
+        : { status: "cancelled", processed: 1, total: TOTAL, progress: 0 },
+    );
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(3);
+    const calls = statusCalls();
+    await advanceSeconds(3);
+
+    expect(statusCalls()).toBe(calls);
+    await done;
+    expect(card().visible).toBe(false);
+    expect(card().status).toBe("cancelled");
+    expect(posted).toEqual(kind.cancelledNotices);
+  });
+
+  // A cancel the server never took is not reported as a stop: a folder export
+  // would go on writing into the person's folder and then open it.
+  it("does not report a stop the server did not take", async () => {
+    await mountGrid();
+    exportStatus.mockImplementation(async () => running(statusCalls()));
+    apiPost.mockImplementation(async (url) => {
+      if (String(url).startsWith("/pictures/export/cancel/")) {
+        throw Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+      }
+      return { data: { task_id: TASK_ID } };
+    });
+
+    const done = kind.start(wrapper.vm);
+    await advanceSeconds(1);
+    wrapper.vm.$.setupState.abortExport();
+    await advanceSeconds(2);
+    await done;
+
+    expect(apiPost).toHaveBeenCalledWith(`/pictures/export/cancel/${TASK_ID}`);
+    expect(card().status).toBe("cancelled");
+    expect(posted).toEqual(kind.failedCancelNotices);
+  });
+});
+
+// The server has already written every picture and opened the folder, so an
+// Abort that arrives with the "completed" answer must not say it stopped.
+it("reports a folder export as done when the server says Abort came too late", async () => {
+  await mountGrid();
+  const folder = kinds.find((k) => k.name === "folder export");
+  exportStatus.mockImplementation(async () => running(statusCalls()));
+  apiPost.mockImplementation(async (url) =>
+    String(url).startsWith("/pictures/export/cancel/")
+      ? { data: { status: "completed" } }
+      : { data: { task_id: TASK_ID } },
+  );
+
+  const done = folder.start(wrapper.vm);
+  await advanceSeconds(1);
+  wrapper.vm.$.setupState.abortExport();
+  await advanceSeconds(2);
+  await done;
+
+  expect(apiPost).toHaveBeenCalledWith(`/pictures/export/cancel/${TASK_ID}`);
+  expect(posted).toEqual([
+    {
+      level: "info",
+      key: "export-folder",
+      text: `The export finished before it could be stopped. The pictures are in ${DESTINATION}.`,
+    },
+  ]);
+});
+
+// An Abort that arrives with the poll's "completed" answer is not sent at all.
+it("reports a folder export as done when Abort comes too late", async () => {
+  await mountGrid();
+  const folder = kinds.find((k) => k.name === "folder export");
+  exportStatus.mockImplementation(async () => {
+    wrapper.vm.$.setupState.abortExport();
+    return folder.completed(3);
+  });
+
+  await folder.start(wrapper.vm);
+
+  expect(apiPost).not.toHaveBeenCalledWith(`/pictures/export/cancel/${TASK_ID}`);
+  folder.expectFinished(3);
 });
 
 // The result pill's "In text" switch narrows a text search in the grid only.

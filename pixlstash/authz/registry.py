@@ -1153,6 +1153,10 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
     # starter the task records (routes/pictures/_export.py, owned_export).
     ("GET", "/api/v1/pictures/export/status"): RoutePolicy(_ANY),
     ("GET", "/api/v1/pictures/export/download/{task_id}"): RoutePolicy(_ANY),
+    ("POST", "/api/v1/pictures/export/cancel/{task_id}"): RoutePolicy(
+        _OWNER,
+        justification="Stops a running export (Abort) or drops a finished one; POST not in READ_SAFE, so READ tokens are blocked; owner only. The handler still answers only the export's starter (owned_export), so the owner cannot stop a share token's export",
+    ),
     ("POST", "/api/v1/pictures/export/folder"): RoutePolicy(
         _LOOPBACK,
         justification="§16.3 RED LINE (#291): writes exported pictures straight onto the host disk and, once done, opens the destination in the host file manager (same host-GUI spawn as pictures/open-location, via pixlstash/utils/host_open.py); loopback-only, allow_remote_host_ops can NOT loosen it",

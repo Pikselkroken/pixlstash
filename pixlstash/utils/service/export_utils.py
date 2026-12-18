@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unicodedata
 import zipfile
 from io import BytesIO
@@ -34,6 +35,11 @@ from sqlmodel import select
 
 
 logger = logging.getLogger(__name__)
+
+# Held by an export's last cancel check together with the change that follows
+# it, and by the cancel route while it reads the status and records the cancel.
+# So a cancel is either seen by that check or told it came too late.
+EXPORT_CANCEL_LOCK = threading.Lock()
 
 # Characters that must never survive into a zip member name. A member name is
 # interpreted as a *relative path* by the extracting tool, so a stored
@@ -209,6 +215,10 @@ def _unique_export_stem(stem: str, claimed: dict, sep: str = "_", ext: str = "")
     claimed[counter] = suffix
     claimed[_key(candidate)] = suffix
     return candidate
+
+
+class ExportCancelled(Exception):
+    """Raised inside an export when its starter asked to stop it (Abort)."""
 
 
 class _FolderSink:
@@ -1139,6 +1149,51 @@ class ExportUtils:
         return feature_faces_by_pic, face_tags_by_face, detections_by_pic, total_items
 
     @staticmethod
+    def _remove_unfinished_zip(task_id, temp_export_dir) -> None:
+        """Remove the private folder of a ZIP export that will never be served.
+
+        A cancelled or failed task records no ``private_dir``, so no later
+        sweep removes this folder; a failure is logged rather than ignored.
+        """
+        if temp_export_dir is None:
+            return
+        try:
+            shutil.rmtree(temp_export_dir)
+        except OSError as exc:
+            logger.warning(
+                "Export task %s: could not remove the unfinished export folder "
+                "%s; it stays in the temp folder: %s",
+                task_id,
+                temp_export_dir,
+                exc,
+            )
+
+    @staticmethod
+    def _stop_if_cancelled(export_tasks, task_id, written: int, total: int) -> None:
+        """Raise :class:`ExportCancelled` once Abort has asked to stop the task.
+
+        Abort sets ``cancel_requested`` through ``POST
+        /pictures/export/cancel``. The writers check before each picture and
+        again after the last one, so a cancel taken while the last picture was
+        written still stops the ZIP from being published or the folder opened.
+        """
+        if export_tasks[task_id].get("cancel_requested"):
+            raise ExportCancelled(f"stopped after {written} of {total}")
+
+    @staticmethod
+    def _pass_last_cancel_point(export_tasks, task_id, total: int, **fields) -> None:
+        """Check for a cancel one last time, then record *fields* on the task.
+
+        Both happen under :data:`EXPORT_CANCEL_LOCK`, which the cancel route
+        also holds. A cancel that comes later reads the recorded fields and
+        answers that it came too late, so it is never accepted and then left
+        unseen.
+        """
+        with EXPORT_CANCEL_LOCK:
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, total, total)
+            export_tasks[task_id].update(fields)
+
+    @staticmethod
     def _write_export_pictures(
         sink,
         server,
@@ -1178,6 +1233,7 @@ class ExportUtils:
         used_names: dict = {}
 
         for idx, pic in enumerate(pics, start=1):
+            ExportUtils._stop_if_cancelled(export_tasks, task_id, idx - 1, len(pics))
             full_path = server.vault.library_picture_path(
                 getattr(pic, "file_path", None)
             )
@@ -1789,20 +1845,30 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
-
             zip_size = os.path.getsize(zip_path)
             logger.debug(
                 f"Export task {task_id}: ZIP file created with size {zip_size} bytes."
             )
 
-            export_tasks[task_id]["status"] = "completed"
-            export_tasks[task_id]["file_path"] = zip_path
-            export_tasks[task_id]["private_dir"] = temp_export_dir
+            # A cancel after this sees "completed" and drops the task with its
+            # private_dir, so the paths are recorded in the same step.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks,
+                task_id,
+                len(pics),
+                file_path=zip_path,
+                private_dir=temp_export_dir,
+                status="completed",
+            )
+        except ExportCancelled as exc:
+            # Nobody will download a part-built ZIP, so it goes now.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s cancelled: %s", task_id, exc)
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
-            if temp_export_dir is not None:
-                shutil.rmtree(temp_export_dir, ignore_errors=True)
             logger.error(f"Export task {task_id} failed: {exc}")
+            ExportUtils._remove_unfinished_zip(task_id, temp_export_dir)
 
     @staticmethod
     def generate_folder_export(server, request, task_id, export_tasks, background_data):
@@ -1866,6 +1932,11 @@ class ExportUtils:
                     face_tags_by_face,
                     detections_by_pic,
                 )
+            # Every picture is written. From here the folder is opened, which
+            # can take a while, and a cancel is answered as too late.
+            ExportUtils._pass_last_cancel_point(
+                export_tasks, task_id, len(pics), finishing=True
+            )
 
             logger.debug(
                 f"Export task {task_id}: {len(pics)} pictures written to {destination}."
@@ -1886,6 +1957,11 @@ class ExportUtils:
 
             export_tasks[task_id]["status"] = "completed"
             export_tasks[task_id]["opened"] = opened
+        except ExportCancelled as exc:
+            # The files already written stay: they are in a folder the person
+            # chose, and the app tells them so. The folder is not opened.
+            export_tasks[task_id]["status"] = "cancelled"
+            logger.info("Export task %s to %s cancelled: %s", task_id, destination, exc)
         except Exception as exc:
             export_tasks[task_id]["status"] = "failed"
             logger.error(f"Export task {task_id} failed: {exc}")

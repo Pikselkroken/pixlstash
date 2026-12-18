@@ -991,6 +991,18 @@ export async function getExportStatus(taskId) {
 }
 
 /**
+ * Stop a running export (Abort), or drop one that has already ended.
+ * @param {string} taskId
+ * @returns {Promise<Object>} the response body: the task's `status` when the
+ *   cancel arrived.
+ */
+export async function cancelExport(taskId) {
+  return unwrap(apiClient.post(
+    `/pictures/export/cancel/${encodeURIComponent(taskId)}`,
+  ));
+}
+
+/**
  * Download a finished export.
  *
  * This is the one read whose response METADATA matters: the server names the
