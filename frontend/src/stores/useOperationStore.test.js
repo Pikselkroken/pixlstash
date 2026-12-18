@@ -1183,6 +1183,46 @@ describe("useOperationStore - ghost tiles", () => {
     expect(store.collapsingPictureIds).toEqual([]);
   });
 
+  // Undoing a restore sends the pictures back to the Scrapheap. Its own-origin
+  // `removed` echo is suppressed like a delete's, and no tile was ghosted, so
+  // the response is the only thing that can take the tiles off the grid.
+  const RESTORE = "pictures.scrapheap.restore";
+  const undoPaths = [
+    [
+      "undo",
+      (store) => store.undo(),
+      (result) => undoLastOperation.mockResolvedValue(result),
+    ],
+    [
+      "undoTo",
+      (store) => store.undoTo(10),
+      (result) => undoOperation.mockResolvedValue(result),
+    ],
+    [
+      "undoBatchById",
+      (store) => store.undoBatchById("b1"),
+      (result) => undoBatch.mockResolvedValue(result),
+    ],
+  ];
+  it.each(undoPaths)(
+    "%s of a restore hands the re-scrapheaped tiles to the grid",
+    async (_name, run, answer) => {
+      const store = await primed([
+        op({ id: 10, op_type: RESTORE, batch_id: "b1" }),
+      ]);
+      answer({
+        operations: [op({ id: 10, op_type: RESTORE, status: "undone" })],
+        restored_picture_ids: [],
+        scrapheaped_picture_ids: [1, 2],
+      });
+      serve([op({ id: 10, op_type: RESTORE, status: "undone" })]);
+      await run(store);
+
+      expect(store.takeCollapsingGhosts()).toEqual([1, 2]);
+      expect(store.ghostState).toBe("none");
+    },
+  );
+
   it("re-ghosts on redo, so the offer is symmetric", async () => {
     const store = await primed([
       op({ id: 10, op_type: MOVE, status: "undone" }),

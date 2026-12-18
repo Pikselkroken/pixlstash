@@ -957,13 +957,27 @@ export const useOperationStore = defineStore("operation", () => {
     if (entry.key !== ghostReceiptKey) commitGhosts();
   }
 
-  /** Un-ghost whatever an undo/redo response says it put back. */
+  /**
+   * Apply an undo response's lifecycle lists: un-ghost what it put back, and
+   * hand the grid the tiles of what it sent back to the Scrapheap.
+   */
   function applyLifecycleToGhosts(result) {
     const restored = result?.restored_picture_ids;
     if (Array.isArray(restored) && restored.length) {
       unghostPictures(restored);
       // A new object per undo, so a watcher sees the same ids twice.
       lastRestore.value = { ids: restored.slice() };
+    }
+    // Undoing a restore. The own-origin `removed` echo is suppressed, because
+    // a delete ghosts its own tiles, and nothing ghosted these. So the tiles
+    // leave now. The receipt's Redo brings them back through the `restored`
+    // reinsert path.
+    const scrapheaped = result?.scrapheaped_picture_ids;
+    if (Array.isArray(scrapheaped) && scrapheaped.length) {
+      collapsingPictureIds.value = [
+        ...collapsingPictureIds.value,
+        ...scrapheaped,
+      ];
     }
   }
 
