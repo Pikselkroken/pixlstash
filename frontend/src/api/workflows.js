@@ -60,8 +60,12 @@ export function workflowCoverUrl(cover) {
  * flags say, so the Filters panel can label a ticked checkbox with the number
  * it is letting in (F7).
  *
+ * `successors` maps each retired workflow id to the workflow that took its
+ * place, so a selection held across a regroup the socket missed can follow it.
+ *
  * @param {{includeHidden?: boolean, includeOneOffs?: boolean}} [options]
- * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number}>}
+ * @returns {Promise<{cards: Array<Object>, one_offs: number, hidden: number,
+ *   successors: Object<string, string>}>}
  */
 export async function listWorkflowCards({
   includeHidden = false,
@@ -76,6 +80,7 @@ export async function listWorkflowCards({
     cards: Array.isArray(body?.cards) ? body.cards : [],
     one_offs: body?.one_offs ?? 0,
     hidden: body?.hidden ?? 0,
+    successors: body?.successors ?? {},
   };
 }
 
@@ -285,8 +290,8 @@ export async function runWorkflowCard(body) {
 
 /**
  * Upscale pictures (#1868): each one is upscaled in ComfyUI and the result
- * added to the end of its stack. One run per picture, followed as `runWorkflowCard`'s
- * are.
+ * put first in its stack, as its cover. One run per picture, followed as
+ * `runWorkflowCard`'s are.
  *
  * @param {number[]} pictureIds
  * @param {{factor: number, model_sha256: ?string}} upscale
