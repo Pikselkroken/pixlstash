@@ -1,3 +1,4 @@
 - Fixed: in the Studio, a pose or prop state with a word like "inside",
   "beside" or "outside" no longer sends the side picture of the outfit or
-  prop. Only "side", "sideways" and "profile" as words pick the side view.
+  prop. Only "side", "sideways" and "profile" as words pick the side view,
+  and people standing "side by side" are still seen from the front.

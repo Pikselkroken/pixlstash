@@ -352,7 +352,9 @@ def _angle(pose: str, view: int) -> int:
     words = (pose or "").lower()
     if "¾" in words or "three-quarter" in words or "3/4" in words:
         return 1
-    # Whole words: "inside" or "beside" is no side view.
+    # Whole words: "inside" or "beside" is no side view, and neither is
+    # people standing side by side.
+    words = re.sub(r"\bside[- ]by[- ]side\b", "", words)
     if re.search(r"\b(side|sideways|profile)\b", words):
         return 2
     return 0
