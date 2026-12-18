@@ -718,8 +718,10 @@ def test_pinning_a_thumbnail_does_not_invalidate_derived_picture_fields():
         def _seed(session):
             picture = session.get(Picture, pic_id)
             picture.description = "a description somebody typed"
-            picture.text_embedding = b"embedding-bytes"
             session.add(picture)
+            session.commit()
+            # A new description empties the embedding, so seed it afterwards.
+            picture.text_embedding = b"embedding-bytes"
             session.commit()
 
         server.vault.db.run_task(_seed)
