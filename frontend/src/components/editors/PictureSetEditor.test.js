@@ -7,17 +7,22 @@
 //   - saving an UNLOCKED set sends the full body including locked.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { h } from "vue";
 
-vi.mock("../../utils/apiClient", () => ({
-  API_BASE_URL: "/api/v1",
-  apiClient: {
-    post: vi.fn().mockResolvedValue({ data: {} }),
-    patch: vi.fn().mockResolvedValue({ data: {} }),
-  },
-}));
+vi.mock("../../utils/apiClient", async () => {
+  const { ref } = await import("vue");
+  return {
+    API_BASE_URL: "/api/v1",
+    apiClient: {
+      post: vi.fn().mockResolvedValue({ data: {} }),
+      patch: vi.fn().mockResolvedValue({ data: {} }),
+    },
+    // The grid store reads it when it starts.
+    isReadOnly: ref(false),
+  };
+});
 
 // The editor imports VIcon directly from vuetify, which pulls in CSS vitest
 // can't load; replace it with a trivial stub.
@@ -31,6 +36,7 @@ vi.mock("vuetify/components", () => ({
 }));
 
 import { apiClient } from "../../utils/apiClient";
+import { useGridStore } from "../../stores/useGridStore";
 import PictureSetEditor from "./PictureSetEditor.vue";
 
 // Lightweight stubs for the App* widgets so we can read their `disabled` prop
@@ -300,6 +306,38 @@ describe("PictureSetEditor - smart sets (#2148)", () => {
     const [, body] = apiClient.patch.mock.calls[0];
     expect(body).not.toHaveProperty("smart_filter");
     expect(body).not.toHaveProperty("smart");
+  });
+
+  // The save runs the filter again on the server, and the change events name
+  // this tab, so the grid keeps them back as its own echo. It must read the
+  // view again itself.
+  it("reads the grid again after saving an existing smart set", async () => {
+    const gridStore = useGridStore();
+    const wrapper = mountEditor({
+      ...lockedSet,
+      smart: { filter: "tag=cat", summary: "Tag cat", removed: [], custom: false },
+    });
+    const before = gridStore.gridVersion;
+    await saveButton(wrapper).trigger("click");
+    await flushPromises();
+    expect(apiClient.patch).toHaveBeenCalledTimes(1);
+    expect(gridStore.gridVersion).toBe(before + 1);
+  });
+
+  it("leaves the grid alone after saving an ordinary set or creating a smart set", async () => {
+    const gridStore = useGridStore();
+    const before = gridStore.gridVersion;
+    const ordinary = mountEditor({ ...lockedSet, locked: false });
+    await saveButton(ordinary).trigger("click");
+    apiClient.post.mockResolvedValueOnce({
+      data: { status: "success", picture_set: { id: 9, name: "Best" } },
+    });
+    const created = mountEditor({ name: "Best", smart_filter: "tag=portrait" });
+    await saveButton(created).trigger("click");
+    await flushPromises();
+    expect(apiClient.patch).toHaveBeenCalledTimes(1);
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    expect(gridStore.gridVersion).toBe(before);
   });
 
   it("draws no smart line for an ordinary set", () => {

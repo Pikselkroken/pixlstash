@@ -236,6 +236,7 @@ import {
   patchPictureSet,
 } from "../../api/pictureSets";
 import { useSubmitGuard } from "../../composables/useSubmitGuard";
+import { useGridStore } from "../../stores/useGridStore";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { getEntityProjectIds } from "../../utils/projectMembership";
 import {
@@ -258,6 +259,7 @@ import { API_BASE_URL } from "../../utils/apiClient";
 // Failures report through the notice surface instead of a blocking native
 // alert() (docs/design/notice-surface.md §1).
 const noticeStore = useNoticeStore();
+const gridStore = useGridStore();
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -441,6 +443,9 @@ async function saveSetFromEditor(setData) {
     let saved = null;
     if (setData.id) {
       await patchPictureSet(setData.id, setData);
+      // The save runs a smart set's filter again (#2148). Its change events
+      // name this tab, so the grid would keep them back as its own echo.
+      if (smartLine.value) gridStore.refreshGridVersion();
     } else {
       const created = await createPictureSet(setData);
       saved = created?.picture_set ?? null;

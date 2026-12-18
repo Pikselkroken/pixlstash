@@ -724,7 +724,11 @@ def create_router(server) -> APIRouter:
         # The delete has committed: a failed refresh is logged, not answered.
         if smart_set_ids:
             try:
-                refresh_smart_sets(server, smart_set_ids)
+                refresh_smart_sets(
+                    server,
+                    smart_set_ids,
+                    getattr(request.state, "origin_client_id", None),
+                )
             except Exception as exc:
                 logger.warning(
                     "Smart sets %s were not refreshed after project %s was deleted: %s",

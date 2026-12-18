@@ -2265,8 +2265,15 @@ set list adds `smart.custom` and `smart.refused` (why the listing refused the
 set's filter on its last refresh, so the set stops changing; null otherwise). `PATCH /picture_sets/{id}` with
 `{"smart_reset": true}` is *Reset to automatic* (423 while locked). Members are
 ordinary members, so every other set route is unchanged; membership changes
-made by the refresh arrive as `CHANGED_PICTURES` with `source: "smart_set"` and
-no `origin_client_id`, which refreshes the sidebar like another tab's edit.
+made by the refresh arrive as `CHANGED_PICTURES` with `source: "smart_set"`
+(an `external` envelope). A refresh that a request ran (create, `PATCH` of the
+set, `DELETE /projects/{id}`) carries that request's `origin_client_id`, so the
+acting tab takes it for its own echo and shows no "View changed externally"
+pill. That tab reads the grid again itself after the actions whose new members
+it cannot know: Reset to automatic, unlocking a smart set, changing its
+projects, deleting a project that scopes one, and saving a smart set in the
+editor. A background refresh has no `origin_client_id`, so every tab treats it
+as an external change.
 Backend: the *Smart sets* paragraph in §5 of the backend document.
 
 ### 2.11 The character sheets contract

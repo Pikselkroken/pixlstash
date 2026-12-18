@@ -125,12 +125,19 @@ def refusal_reason(library_uuid: str | None, set_id: int, query: str) -> str | N
     return None
 
 
-def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int]:
+def refresh_smart_sets(
+    server,
+    set_ids: Iterable[int] | None = None,
+    origin_client_id: str | None = None,
+) -> list[int]:
     """Bring smart sets' members up to date now; returns the ids that changed.
 
     Every unlocked smart set, or only ``set_ids`` (and then every set, if they
     changed, for the rules that name them). One set's failure is logged and
     leaves the others to run. Waits for a refresh already running.
+
+    ``origin_client_id`` is the tab whose request ran this refresh. Its change
+    events carry it, so that tab knows the new members are its own change.
     """
     # One refresh at a time, whoever calls it: the background refresher, or a
     # route right after it creates or edits a set. Two beside each other repeat
@@ -147,10 +154,12 @@ def refresh_smart_sets(server, set_ids: Iterable[int] | None = None) -> list[int
         ):
             return []
     with _refresh_lock:
-        return _refresh_smart_sets_locked(server, set_ids)
+        return _refresh_smart_sets_locked(server, set_ids, origin_client_id)
 
 
-def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[int]:
+def _refresh_smart_sets_locked(
+    server, set_ids: Iterable[int] | None, origin_client_id: str | None
+) -> list[int]:
     """:func:`refresh_smart_sets` itself; the caller holds ``_refresh_lock``."""
     vault = server.vault
     changed: list[int] = []
@@ -209,6 +218,7 @@ def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[in
             {
                 "picture_ids": sorted(set(changed)),
                 "source": SMART_SET_SOURCE,
+                "origin_client_id": origin_client_id,
                 "change_kind": "updated",
             },
         )
@@ -218,6 +228,7 @@ def _refresh_smart_sets_locked(server, set_ids: Iterable[int] | None) -> list[in
             {
                 "picture_ids": sorted(set(changed)),
                 "source": SMART_SET_SOURCE,
+                "origin_client_id": origin_client_id,
                 "change_kind": "updated",
                 "fields": ["set_ids"],
             },
