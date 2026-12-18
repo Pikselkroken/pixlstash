@@ -800,6 +800,12 @@ one weight, one grid. Mixing icon sets is an instant tell of an unloved UI.
 - Brand/source marks (e.g. the Google Photos glyph on the import source) are *content*,
   not chrome icons — they live in their own context and are exempt from the
   one-family rule. Do not pull a third icon set into toolbars, menus, or buttons.
+- **The cover of a stack has its own mark** (`COVER` / `COVER_OUTLINE` in
+  `frontend/src/utils/iconPaths.js`, #3826): a closed stack as the grid draws it,
+  one picture in front and the edges of two more behind. It is on MDI's 24px grid
+  but not in MDI, where every close match already means something else here. The
+  outline is the action "make this the cover"; the filled form is the fact "this is
+  the cover". Never a star: stars are ratings.
 - A live reading drawn in place of a glyph is data, not an icon, and is exempt the
   same way. The title bar's Tasks pill draws its task load over the last minute as
   a small filled sparkline in `currentColor`, at the glyph's place beside the label.
