@@ -117,6 +117,15 @@ def _set_attributes_by_handle(handle, attributes: int) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def _delete_by_handle(handle) -> None:
+    """Mark the file open as *handle* for deletion when its handles close."""
+    delete = ctypes.c_ubyte(1)
+    if not win32().SetFileInformationByHandle(
+        handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) -> None:
     """Delete *file_path* through one handle, checked to be inside *folder* and
     to be the file *imported* names.
@@ -127,13 +136,15 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
 
     Windows refuses to delete a read-only file, and a photo copied from a
     camera card keeps the read-only flag the camera's protect setting gave it.
-    The flag is cleared through the same handle first, and set again if the
-    delete still fails, so a file that stays is left as it was.
+    For a read-only file only, the checked handle is reopened with the right
+    to change attributes, the flag is cleared through it, and it is set again
+    if the delete still fails, so a file that stays is left as it was. Other
+    files never ask for that right, which a folder's permissions may refuse.
     """
     api = win32()
     handle = api.CreateFileW(
         file_path,
-        _DELETE | _FILE_READ_ATTRIBUTES | _FILE_WRITE_ATTRIBUTES,
+        _DELETE | _FILE_READ_ATTRIBUTES,
         _FILE_SHARE_ALL,
         None,
         _OPEN_EXISTING,
@@ -157,19 +168,26 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         if (found.st_dev, found.st_ino) != imported:
             raise OSError("it is no longer the file that was imported")
         attributes = found.st_file_attributes
-        read_only = bool(attributes & stat.FILE_ATTRIBUTE_READONLY)
-        if read_only:
+        if not attributes & stat.FILE_ATTRIBUTE_READONLY:
+            _delete_by_handle(handle)
+            return
+        writer = api.ReOpenFile(
+            handle,
+            _FILE_WRITE_ATTRIBUTES,
+            _FILE_SHARE_ALL,
+            _FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        if writer is None or writer == _INVALID_HANDLE_VALUE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
             _set_attributes_by_handle(
-                handle, attributes & ~stat.FILE_ATTRIBUTE_READONLY
+                writer, attributes & ~stat.FILE_ATTRIBUTE_READONLY
             )
-        delete = ctypes.c_ubyte(1)
-        if not api.SetFileInformationByHandle(
-            handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
-        ):
-            error = ctypes.WinError(ctypes.get_last_error())
-            if read_only:
+            try:
+                _delete_by_handle(handle)
+            except OSError as error:
                 try:
-                    _set_attributes_by_handle(handle, attributes)
+                    _set_attributes_by_handle(writer, attributes)
                 except OSError as exc:
                     logger.warning(
                         "Could not make watched file %s read-only again after "
@@ -178,7 +196,9 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
                         error,
                         exc,
                     )
-            raise error
+                raise
+        finally:
+            api.CloseHandle(writer)
     finally:
         os.close(fd)
 

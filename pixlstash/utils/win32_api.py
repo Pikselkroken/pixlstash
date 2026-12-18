@@ -115,6 +115,7 @@ def win32() -> types.SimpleNamespace:
         GetFileInformationByHandle=bind(
             kernel32, "GetFileInformationByHandle", bool_, void_p, void_p
         ),
+        ReOpenFile=bind(kernel32, "ReOpenFile", void_p, void_p, dword, dword, dword),
         GetSecurityInfo=bind(
             advapi32,
             "GetSecurityInfo",

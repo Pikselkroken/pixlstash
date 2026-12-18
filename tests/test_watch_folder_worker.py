@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1882,6 +1883,33 @@ def test_a_read_only_watched_file_is_deleted_after_import(tmp_path, monkeypatch)
         if picture.exists():
             # Writable again, so that tmp_path can be cleaned up on Windows.
             picture.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file permissions")
+def test_a_watched_file_that_may_not_change_its_attributes_is_deleted(
+    tmp_path, monkeypatch
+):
+    """A folder's permissions can let a user delete a file but not change its
+    attributes. Wrong if delete after import asks for that right on a file
+    that is not read-only, and so leaves the file in the watch folder."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    picture = watch / "guarded.png"
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(picture)
+    subprocess.run(
+        ["icacls", str(picture), "/deny", f"{os.environ['USERNAME']}:(WA)"],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        pictures = _run_watch_import(
+            tmp_path, monkeypatch, watch, lambda: None, delete_after_import=True
+        )
+        assert [pic.original_file_name for pic in pictures] == ["guarded.png"]
+        assert not picture.exists()
+    finally:
+        if picture.exists():
+            subprocess.run(["icacls", str(picture), "/reset"], capture_output=True)
 
 
 def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
