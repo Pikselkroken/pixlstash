@@ -7159,6 +7159,12 @@ async function fetchComfyWorkflow(imageId) {
   comfyMetadata.value = null;
   const requestId = (comfyWorkflowRequestId += 1);
   const requestedImageId = imageId;
+  // The server reads no deleted picture's recipe, so in the Scrapheap the read
+  // could only fail.
+  if (props.inScrapheap) {
+    recipeTabShown.value = false;
+    return;
+  }
   try {
     const data = await getPictureRecipe(imageId, { preflight: false });
     if (comfyWorkflowRequestId !== requestId) return;

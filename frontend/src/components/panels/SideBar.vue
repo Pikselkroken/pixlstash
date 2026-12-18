@@ -4029,7 +4029,14 @@ async function fetchCharacterThumbnail(characterId) {
     const blob = await getCharacterThumbnail(characterId);
     setCharacterThumbnail(characterId, URL.createObjectURL(blob));
   } catch (e) {
-    console.error(`Failed to fetch thumbnail for character ${characterId}:`, e);
+    // A 404 is the route's answer for a person with no face to show, such as
+    // one with no pictures yet. The row draws the placeholder, which is right.
+    if (e?.response?.status !== 404) {
+      console.error(
+        `Failed to fetch thumbnail for character ${characterId}:`,
+        e,
+      );
+    }
     setCharacterThumbnail(characterId, null);
   }
 }
