@@ -1,5 +1,6 @@
 import ctypes
 import os
+import stat
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,11 +86,35 @@ def _remove_within(file_path: str, folder: str, imported: tuple[int, int]) -> No
 
 _DELETE = 0x00010000
 _FILE_READ_ATTRIBUTES = 0x80
+_FILE_WRITE_ATTRIBUTES = 0x100
 _FILE_SHARE_ALL = 0x7
 _OPEN_EXISTING = 3
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_BASIC_INFO = 0
 _FILE_DISPOSITION_INFO = 4
 _INVALID_HANDLE_VALUE = (1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1
+
+
+class _FileBasicInfo(ctypes.Structure):
+    """``FILE_BASIC_INFO``. A time of 0 leaves that time as it is."""
+
+    _fields_ = [
+        ("CreationTime", ctypes.c_int64),
+        ("LastAccessTime", ctypes.c_int64),
+        ("LastWriteTime", ctypes.c_int64),
+        ("ChangeTime", ctypes.c_int64),
+        ("FileAttributes", ctypes.c_uint32),
+    ]
+
+
+def _set_attributes_by_handle(handle, attributes: int) -> None:
+    """Give the file open as *handle* exactly *attributes*."""
+    # 0 would leave the attributes as they are, so no attributes is NORMAL.
+    info = _FileBasicInfo(FileAttributes=attributes or stat.FILE_ATTRIBUTE_NORMAL)
+    if not win32().SetFileInformationByHandle(
+        handle, _FILE_BASIC_INFO, ctypes.byref(info), ctypes.sizeof(info)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) -> None:
@@ -99,11 +124,16 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
     Windows has no ``dir_fd``. The handle is opened on the name itself, not
     where a link there leads, and the path it resolves to and the file it is
     are checked before the delete goes through that same handle.
+
+    Windows refuses to delete a read-only file, and a photo copied from a
+    camera card keeps the read-only flag the camera's protect setting gave it.
+    The flag is cleared through the same handle first, and set again if the
+    delete still fails, so a file that stays is left as it was.
     """
     api = win32()
     handle = api.CreateFileW(
         file_path,
-        _DELETE | _FILE_READ_ATTRIBUTES,
+        _DELETE | _FILE_READ_ATTRIBUTES | _FILE_WRITE_ATTRIBUTES,
         _FILE_SHARE_ALL,
         None,
         _OPEN_EXISTING,
@@ -126,11 +156,29 @@ def _remove_by_handle(file_path: str, folder: str, imported: tuple[int, int]) ->
         found = os.fstat(fd)
         if (found.st_dev, found.st_ino) != imported:
             raise OSError("it is no longer the file that was imported")
+        attributes = found.st_file_attributes
+        read_only = bool(attributes & stat.FILE_ATTRIBUTE_READONLY)
+        if read_only:
+            _set_attributes_by_handle(
+                handle, attributes & ~stat.FILE_ATTRIBUTE_READONLY
+            )
         delete = ctypes.c_ubyte(1)
         if not api.SetFileInformationByHandle(
             handle, _FILE_DISPOSITION_INFO, ctypes.byref(delete), ctypes.sizeof(delete)
         ):
-            raise ctypes.WinError(ctypes.get_last_error())
+            error = ctypes.WinError(ctypes.get_last_error())
+            if read_only:
+                try:
+                    _set_attributes_by_handle(handle, attributes)
+                except OSError as exc:
+                    logger.warning(
+                        "Could not make watched file %s read-only again after "
+                        "its delete failed (%s): %s",
+                        file_path,
+                        error,
+                        exc,
+                    )
+            raise error
     finally:
         os.close(fd)
 

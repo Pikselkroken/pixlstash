@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -1860,6 +1861,27 @@ def test_a_watch_folder_under_a_folder_that_cannot_be_listed_is_deleted_from(
             above.chmod(0o755)
 
     assert not (watch / "picture.png").exists()
+
+
+def test_a_read_only_watched_file_is_deleted_after_import(tmp_path, monkeypatch):
+    """A camera's protect setting marks a photo read-only, and copying it off
+    the card keeps the flag. Windows refuses to delete a read-only file. Wrong
+    if delete after import leaves such a file in the watch folder."""
+    watch = tmp_path / "watch"
+    watch.mkdir()
+    picture = watch / "protected.png"
+    Image.new("RGB", (8, 8), color=(0, 0, 200)).save(picture)
+    picture.chmod(stat.S_IREAD)
+    try:
+        pictures = _run_watch_import(
+            tmp_path, monkeypatch, watch, lambda: None, delete_after_import=True
+        )
+        assert [pic.original_file_name for pic in pictures] == ["protected.png"]
+        assert not picture.exists()
+    finally:
+        if picture.exists():
+            # Writable again, so that tmp_path can be cleaned up on Windows.
+            picture.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
 def test_a_watched_file_with_no_folder_to_check_is_refused_alone(tmp_path):
