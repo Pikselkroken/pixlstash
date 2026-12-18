@@ -306,7 +306,7 @@
                     @error="brokenFaces.add(openPerson.id)"
                   />
                   <span class="rund-task-text">{{
-                    openPerson?.name || faceDetail.name || "This person"
+                    openName || "This person"
                   }}</span>
                   <span v-if="severalFaces" class="rund-quiet rund-face-of">
                     face {{ openFace + 1 }} of {{ faces.length }}
@@ -3040,7 +3040,7 @@ const faceLoraRow = computed(() =>
     : null,
 );
 const faceLoraName = computed(
-  () => openPerson.value?.name || faceDetail.value?.name || "this person",
+  () => openName.value || "this person",
 );
 
 // ── Detail faces: one tab per face ───────────────────────────────────────
@@ -3088,6 +3088,11 @@ const openPerson = computed(() => {
     ? fixedPerson.value
     : { id: Number(face.personId), name: face.name };
 });
+/** `faceDetail.name` is the first face's person, so nobody else's fallback. */
+const openName = computed(
+  () =>
+    openPerson.value?.name || (openFace.value === 0 ? faceDetail.value?.name : "") || "",
+);
 
 function showFace(index) {
   const from = loraOfFace(index);

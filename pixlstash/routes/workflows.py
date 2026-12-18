@@ -8269,7 +8269,7 @@ def create_router(server) -> APIRouter:
         (an opening of an earlier version, #1792).
         """
         if body.faces:
-            if opening or saving or extract:
+            if opening:
                 raise HTTPException(
                     status_code=400,
                     detail="Open one face at a time: this run redraws several.",

@@ -78,9 +78,18 @@ def chain(passes: list[tuple[dict, set[str]]]) -> tuple[dict, list[str]]:
 
     Raises:
         NotChainable: a graph does not save exactly one picture, does not read
-            the picture it is fed, or loops.
+            the picture it is fed, loops, or has a node named as a pass's is.
     """
     joined: dict = {}
+
+    def add(name: str, node: dict) -> None:
+        if name in joined:
+            raise NotChainable(
+                "This workflow cannot do several faces: it already has a node "
+                f"named {name}. Pick one face, or another face detailer."
+            )
+        joined[name] = node
+
     known: dict[str, str] = {}
     ends: list[str] = []
     picture: list | None = None
@@ -124,7 +133,7 @@ def chain(passes: list[tuple[dict, set[str]]]) -> tuple[dict, list[str]]:
                 placed[node_id] = known[same]
                 return placed[node_id]
             placed[node_id] = known[same] = f"{prefix}{node_id}"
-            joined[placed[node_id]] = {**node, "inputs": inputs}
+            add(placed[node_id], {**node, "inputs": inputs})
             return placed[node_id]
 
         result = link(graph[saver]["inputs"]["images"])
@@ -135,7 +144,7 @@ def chain(passes: list[tuple[dict, set[str]]]) -> tuple[dict, list[str]]:
             )
         if number < len(passes):
             end = f"face{number}-done"
-            joined[end] = {"class_type": "PreviewImage", "inputs": {"images": result}}
+            add(end, {"class_type": "PreviewImage", "inputs": {"images": result}})
         else:
             end = place(saver)
         ends.append(end)

@@ -15064,6 +15064,26 @@ def test_a_shipped_detailer_runs_several_faces_as_it_declares(i2i, name):
     assert graph["face2-crop"]["inputs"]["image"] == ["stitch_face", 0]
 
 
+@pytest.mark.parametrize("taken", ["face2-3", "face1-done"])
+def test_a_workflow_already_using_a_faces_node_name_is_refused(i2i, taken):
+    """The passes' nodes are named ``face<k>-<id>``. A workflow with a node of
+    that name would lose it to the next face's, and run a wrong prompt."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    # Read by the sampler, so it is in every pass.
+    i2i.graph[taken] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "realvisxl.safetensors", "which": taken},
+    }
+    i2i.graph["3"]["inputs"]["model"] = [taken, 0]
+    picture = _real_picture(i2i.server, i2i.tmp_path, "faces-named.png")
+    body = {"picture_ids": [picture], "target": RUN_WF}
+    faces = [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])]
+    refused = _preflight(i2i.owner, **body, faces=faces)
+    [reason] = refused["groups"][0]["reasons"]
+    assert reason["code"] == "faces_not_chained" and taken in reason["message"]
+    assert _preflight(i2i.owner, **body, selection=faces[0]["selection"])["ok"]
+
+
 def test_faces_carry_their_own_selections_on_one_picture(i2i):
     pictures = [_real_picture(i2i.server, i2i.tmp_path, f"f{n}.png") for n in (1, 2)]
     faces = [_face([0, 0, 0.5, 1])]

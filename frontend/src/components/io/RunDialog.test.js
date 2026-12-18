@@ -7564,6 +7564,19 @@ describe("Detail face", () => {
       expect(await enter(plain)).toBe(1);
     });
 
+    it("never calls a later face by the first one's name", async () => {
+      // The second person's name could not be read.
+      const unnamed = faces.map((face, index) => (index === 1 ? { ...face, name: "" } : face));
+      const wrapper = await mountFaces({
+        ...threeFaces,
+        faceDetail: { ...threeFaces.faceDetail, faces: unnamed },
+      });
+      await tabs(wrapper)[1].trigger("click");
+      const form = wrapper.find(".rund-task-fields");
+      expect(wrapper.find('[data-testid="rund-face-person"]').text()).toContain("This person");
+      expect(form.html()).not.toContain("Pilot");
+    });
+
     it("moves between the tabs with the arrow keys", async () => {
       const wrapper = await mountFaces();
       const strip = wrapper.find(".rund-tabs");
