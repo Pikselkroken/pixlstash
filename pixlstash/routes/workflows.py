@@ -284,6 +284,7 @@ from pixlstash.services.model_shelf_service import (
 )
 from pixlstash.services.comfyui_link_service import locate
 from pixlstash.services.workflow_events import announce_changed_workflows
+from pixlstash.routes.workflow_operations import Operation
 from pixlstash.routes.comfyui import (
     MAX_RUNS_PER_REQUEST,
     _comfyui_url,
@@ -316,6 +317,8 @@ from pixlstash.services.workflow_export import (
 from pixlstash.services.workflow_identity import (
     CHECKPOINT_WIDGETS,
     CORE_ADDRESS_PREFIX,
+    DECLARED_TYPE_KEY,
+    DETAILER,
     LIKENESS_GATE,
     UPSCALE_LATENT,
     UPSCALE_MODEL,
@@ -327,6 +330,7 @@ from pixlstash.services.workflow_identity import (
     TWO_PASS,
     loader_swaps,
     core_node_labels,
+    declared_workflow_type,
     node_addresses,
     match_type,
     model_fix_kind,
@@ -3716,6 +3720,31 @@ class CloneLoras(BaseModel):
         if total > MAX_RUN_LORAS:
             raise ValueError(f"at most {MAX_RUN_LORAS} loaders in one chain")
         return self
+
+
+class NamedCopy(BaseModel):
+    """What a copy of a workflow is called."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(
+        None,
+        max_length=MAX_NAME_LENGTH,
+        description="The copy's name; null or blank for one made from the workflow's.",
+    )
+
+
+class WorkflowDuplicate(NamedCopy):
+    """``POST /workflows/{workflow_id}/duplicate``."""
+
+    operation: Operation | None = Field(
+        None,
+        description=(
+            "The operation the copy is to be changed into a workflow for. Only "
+            "`face_detailer` changes what is stored: the copy says it is one, "
+            "which its nodes alone cannot, and counts as one once it inpaints."
+        ),
+    )
 
 
 class CloneWithModels(BaseModel):
@@ -10315,6 +10344,10 @@ def create_router(server) -> APIRouter:
         stem = name or (os.path.splitext(card.file_name)[0] if card.file_name else "")
         return download_stem(stem or _display_name(card)) or "workflow"
 
+    def _copy_name(payload: NamedCopy | None) -> str:
+        """The name the owner typed for a copy, or ``""`` when they typed none."""
+        return download_stem(payload.name if payload else None)
+
     # Which of the two cleanings is the authority: for a file written on THIS
     # machine it is `_normalize_workflow_name` + `resolve_path_within` in
     # `routes/comfyui.py`, and `download_stem` above is advisory. For the
@@ -11530,6 +11563,7 @@ def create_router(server) -> APIRouter:
                 "(`GET …/versions`), not the current one (#1792)."
             ),
         ),
+        payload: WorkflowDuplicate | None = Body(None),
     ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
@@ -11542,11 +11576,15 @@ def create_router(server) -> APIRouter:
         )
         # Unscrubbed on purpose: this file stays on the owner's machine and is
         # meant to RUN, and a copy with its models blanked would not.
+        graph = source.graph
+        if payload and payload.operation == "face_detailer":
+            graph = {**graph, DECLARED_TYPE_KEY: DETAILER}
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} "
+            _copy_name(payload)
+            or f"{_file_stem(card, workflow.name)} "
             + (f"(version {version})" if version is not None else "(copy)"),
-            source.graph,
+            graph,
             source.bindings,
             "duplicate",
             workflow,
@@ -11578,7 +11616,9 @@ def create_router(server) -> APIRouter:
             500: {"description": "The copy could not be written."},
         },
     )
-    def inpaint_copy_workflow(request: Request, workflow_id: str):
+    def inpaint_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
@@ -11601,7 +11641,7 @@ def create_router(server) -> APIRouter:
         # but `pull`. Where the copy came from is `from_workflow_id`.
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} (inpaint)",
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (inpaint)",
             graph,
             source.bindings,
             "duplicate",
@@ -11636,7 +11676,9 @@ def create_router(server) -> APIRouter:
             500: {"description": "The copy could not be written."},
         },
     )
-    def outpaint_copy_workflow(request: Request, workflow_id: str):
+    def outpaint_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
@@ -11656,7 +11698,7 @@ def create_router(server) -> APIRouter:
             raise HTTPException(status_code=422, detail=exc.reason) from exc
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} (outpaint)",
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (outpaint)",
             graph,
             # A new graph: the source's bindings name its nodes, not these.
             None,
@@ -11693,7 +11735,9 @@ def create_router(server) -> APIRouter:
             500: {"description": "The copy could not be written."},
         },
     )
-    def sheet_copy_workflow(request: Request, workflow_id: str):
+    def sheet_copy_workflow(
+        request: Request, workflow_id: str, payload: NamedCopy | None = Body(None)
+    ):
         server.auth.ensure_secure_when_required(request)
         hub = _hub()
         workflow, card = _require_base(hub, workflow_id)
@@ -11714,7 +11758,7 @@ def create_router(server) -> APIRouter:
         # Stored as a duplicate, as the inpaint copy is.
         name, landed = _store_copy(
             hub,
-            f"{_file_stem(card, workflow.name)} (sheet)",
+            _copy_name(payload) or f"{_file_stem(card, workflow.name)} (sheet)",
             graph,
             source.bindings,
             "duplicate",
@@ -15504,10 +15548,15 @@ def create_router(server) -> APIRouter:
             # owner to discard or save as new.
             clear_changes(conn, workflow_id, None if payload.waiting_applied else RAN)
 
+        # What the file said it is, which no graph sent here carries: without
+        # it a face detailer saved from ComfyUI would come back an inpaint one.
+        declared = declared_workflow_type(
+            manual_document_and_version(hub, workflow_id)[0]
+        )
         version = _store_over(
             hub,
             workflow,
-            graph,
+            {**graph, DECLARED_TYPE_KEY: declared} if declared else graph,
             before.bindings,
             source,
             before.workflow_version,

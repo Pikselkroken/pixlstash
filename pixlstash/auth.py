@@ -172,6 +172,8 @@ COMFYUI_SCOPE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/v1/workflows/{workflow_id}/graph"),
         ("GET", "/api/v1/workflows/{workflow_id}/people"),
         ("POST", "/api/v1/comfyui/workflows/convert"),
+        # The guide beside the graph: what the canvas still lacks.
+        ("POST", "/api/v1/workflow-operations/{operation}/steps"),
         # The loader and search nodes.
         ("GET", "/api/v1/pictures/search"),
         ("GET", "/api/v1/pictures/{id}/metadata"),

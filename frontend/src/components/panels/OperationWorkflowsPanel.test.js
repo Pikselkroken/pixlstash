@@ -9,6 +9,10 @@ const SIZED = new Set(["sized"]);
 
 vi.mock("../../api/workflows", () => ({
   duplicateWorkflow: vi.fn(),
+  inpaintCopyWorkflow: vi.fn(),
+  outpaintCopyWorkflow: vi.fn(),
+  sheetCopyWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
   getWorkflowCard: vi.fn(async (id) => ({
     card: {
       defaults: SIZED.has(id) ? [{ input_name: "width" }, { input_name: "height" }] : [],

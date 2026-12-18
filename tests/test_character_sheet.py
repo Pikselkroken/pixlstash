@@ -612,7 +612,6 @@ def test_the_h3_image_text_workflows_condition_on_a_blank_picture_never_drawn_fr
 @pytest.mark.parametrize(
     ("graph", "words"),
     [
-        (_edit_graph("literal"), "already draws at a size of its own"),
         # With no picture it is text to image, and the Qwen edit encoder is
         # no CLIP Text Encode.
         (
@@ -649,6 +648,13 @@ def test_a_graph_that_cannot_draw_a_sheet_is_refused_with_its_reason(graph, word
     with pytest.raises(character_sheet.SheetConversionRefused) as refused:
         character_sheet.convert_to_sheet(graph)
     assert words in refused.value.reason
+
+
+def test_a_graph_is_not_refused_for_drawing_at_a_size_of_its_own():
+    """No workflow is refused for what it already is: the copy is the same
+    graph on a sheet's canvas. Whether its model can draw one is the page's."""
+    sheet = character_sheet.convert_to_sheet(_edit_graph("literal"))
+    assert reference_input_count(reduce_api_graph(sheet)) == 1
 
 
 def _t2i_graph(sized: bool = False) -> dict:
@@ -706,6 +712,12 @@ def test_a_text_to_image_copy_reads_its_prompt_as_the_sheets_layout(sized):
     assert not draws_sheet_layout(reduce_api_graph(graph))
 
 
+def test_a_sheet_copy_of_a_sheet_copy_is_the_same_graph():
+    once = character_sheet.convert_to_sheet(_t2i_graph())
+    once["2"]["inputs"]["region_strength"] = 0.5
+    assert character_sheet.convert_to_sheet(once) == once
+
+
 def test_a_text_to_image_copy_saves_with_save_image():
     """The advanced saver is not one PixlStash collects from: a sheet drawn
     through it would never reach the library."""
@@ -728,7 +740,6 @@ def test_a_text_to_image_copy_saves_with_save_image():
             lambda g: g["2"].update(class_type="CLIPTextEncodeSDXL"),
             "encoded by CLIPTextEncodeSDXL",
         ),
-        (lambda g: g["2"].update(class_type=SHEET_LAYOUT_ENCODER), "already draws"),
         # One encoder for both sides: the negative would become regions too.
         (lambda g: g["6"]["inputs"].update(negative=["2", 0]), "are one node"),
         (

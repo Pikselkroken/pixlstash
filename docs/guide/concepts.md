@@ -455,12 +455,14 @@ Make a ComfyUI workflow of your own that PixlStash can run, edit pictures with a
 - **Goal:** Generate · **Workspace:** Workflows
 - **Needs:** none (a reference: what to build in ComfyUI needs nothing in the library)
 - **Startup:** no · **New:** no
-- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, API format, export
+- **Search terms:** build, make a workflow, create a workflow, build a workflow, own workflow, custom workflow, my workflow, write a workflow, adapt, compatible, requirements, rules, nodes, node graph, ComfyUI, Load Image, Save Image, mask, alpha, inpaint workflow, inpainting workflow, outpaint workflow, outpainting workflow, Pad Image for Outpainting, Set Latent Noise Mask, VAE Encode, image to image, img2img, edit model, reference, sheet workflow, character sheet workflow, outfit sheet, location sheet, prop sheet, item sheet, Studio workflow, face detailer workflow, Clone & edit, API format, export
 - **Illustration:** a workflow's menu, with *Convert to Inpainting workflow* and *Convert to Outpainting workflow*.
 
 Every task is text alone: its steps are done in ComfyUI, so they ring nothing
 and get no figure. Each one states the rule the code applies, so a change to
-the rule changes the task:
+the rule changes the task. ComfyUI shows the same rules as live steps beside a
+workflow opened with *Clone & edit* (`pixlstash/services/operation_guide.py`,
+which names each operation's task in `GUIDE_TASKS`):
 
 - **What every workflow needs:** a save node, one positive prompt, `LoadImage`
   picture inputs (`services/workflow_io.py`); bypassed nodes are dropped.
@@ -474,6 +476,9 @@ the rule changes the task:
 - **Outpaint:** `ImagePadForOutpaint` reads `outpaint`; a run writes the sides
   and feathering into every pad fed straight from the loader's output 0
   (`routes/workflows._extend_pads`), else `extend_not_read`.
+- **Face detailer:** its nodes read as `inpaint`; only a file that says
+  `pixlstash_workflow_type: detailer` is one, which *Clone & edit* on the Face
+  detailer page writes (`DECLARED_TYPE_KEY`).
 - **Character sheets / from a reference / outfit, location and prop:** the
   filters in `CharacterSheetStep.sortCards` and the checks in `checkCard`
   (a settable width and height, the model family from the shelf,
@@ -488,6 +493,7 @@ the rule changes the task:
 | Image to image | lightbox › *Edit*, with nothing marked | `frontend/src/components/views/LightboxEditPanel.vue` | none | none: text alone |
 | Inpaint | lightbox › *Edit* › *Mark where*, then an Inpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone |
 | Outpaint (Extend) | lightbox › *Edit* › *Mark where* › *Extend* (X), then an Outpaint workflow | `frontend/src/components/views/PaintToolbox.vue`, `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/WorkflowSelectionBar.vue` | none | none: text alone (**unstable**) |
+| Face detailer | lightbox › *Edit* › *Detail face* | `frontend/src/components/views/LightboxEditPanel.vue`, `frontend/src/components/panels/OperationWorkflowsPanel.vue` | none | none: text alone |
 | Character sheets | right-click a person › *Generate character sheets…* | `frontend/src/components/panels/SideBar.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Sheets from a reference picture | *Generate character sheets…* › *Draw from* › *Reference and text* | `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone |
 | Outfit, location and prop sheets | Studio › a person › *Wardrobe* › *New outfit…*; *Locations* or *Props* › *New sheets…* | `frontend/src/components/views/StudioItem.vue`, `frontend/src/components/io/CharacterSheetStep.vue` | none | none: text alone (**unstable**) |

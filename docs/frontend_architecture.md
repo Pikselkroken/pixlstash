@@ -198,6 +198,7 @@ Authentication gate rendered before `App`. On mount:
 1. Reads `?token=` query parameter — if present, calls `activateShareToken()` and validates via `GET /session/context`. Valid → sets `isAuthenticated = true` and `sessionContext`.
 2. Otherwise calls `checkSession()` (a `GET /check-session` request).
 3. Shows `LoginScreen` when `isAuthenticated` is false; shows `<RouterView>` (which renders `App.vue`) when true.
+   One exception: a Guide concept's page (`/guide/:concept`) opens signed out as `PublicGuide`, since ComfyUI links to it. It shows the bundled text alone, asks the server nothing beyond the session check, and never mounts `App.vue`. An invalid share token still shows `LoginScreen` with its error.
 4. Renders a blank `root-loading` div during the async check.
 
 ### `App.vue`
@@ -403,7 +404,7 @@ It fires from exactly three places today — `logout()`, `login()` and `activate
 
 ### Layout and Shell
 
-#### `Root.vue` (58 lines)
+#### `Root.vue` (90 lines)
 Auth gate. Renders `LoginScreen` or `App` based on `isAuthenticated`. Handles `?token=` share links on mount.
 
 #### `App.vue` (640 lines)
@@ -8224,6 +8225,16 @@ answer the same question inside the surface that raised it.
 
 #### Operation pages: which workflows each menu lists
 
+**The page also makes a workflow fit** (the contract is in integration §2.3c).
+A row that does not fit, and lacks more than a model, has *Convert*, or *Clone
+& edit* where its operation has no converter (`CONVERTERS` in
+`OperationWorkflowsPanel`) or the change failed. Both ask for the copy's name
+first. What failed is kept in localStorage (`TRIED_KEY`) under the fits' key,
+so a changed workflow gets *Convert* again. A row that fits, only lacks a model
+or is a draft has no button. No workflow is refused for its kind, here or in a
+card's menu. The header's *… guide* button opens the operation's entry in the
+Guide (`guideRoute`); each entry is `guide` in `OPERATIONS`.
+
 The Workflows sidebar's **Operations** section has one row per operation
 whose menu lists workflows: Character sheet, Object sheet, Image to Image,
 Inpaint, Outpaint and Face detailer. A row's count is how many its menu lists. Picking one sets
@@ -8265,10 +8276,10 @@ page's inspector.
   Answers are kept in localStorage (`pixlstash:operationFits:v2`) under the
   operation, id, version and `changed_at`, so a changed workflow is checked
   again; an outage is never kept. *Check again* asks afresh.
-- **Clone & edit**, on one of the owner's rows found not to fit, copies the
-  workflow (`duplicateWorkflow`) and opens the copy in ComfyUI. It goes through
+- **Clone & edit** copies the workflow (`duplicateWorkflow`) and opens the
+  copy in ComfyUI with the operation's guide. It goes through
   `openHeldInComfyui`, whose tab opens before the copy is made, with a
-  `linkOf` that names `pixlstash_workflow`.
+  `linkOf` that names `pixlstash_workflow` and `pixlstash_guide`.
 - **Download**, beside a row's *Missing model* when models are all that
   stops it (`fit.download`, the missing files marked `downloadable`), starts
   them through `downloadModels`. When `useTasksStore().downloadsLanded`

@@ -1134,6 +1134,7 @@ _COMFYUI_PACK_INDIRECT_CALLS = {
     "/api/v1/characters/1/thumbnail": "GET",
     "/api/v1/picture_sets/1/thumbnail": "GET",
     "/api/v1/comfyui/workflows/convert": "POST",
+    "/api/v1/workflow-operations/1/steps": "POST",
     "/api/v1/pictures/likeness-search": "POST",
     "/api/v1/pictures/face-search": "POST",
     "/api/v1/workflows/1/graph": "PUT",

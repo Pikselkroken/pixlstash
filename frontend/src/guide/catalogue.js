@@ -1565,7 +1565,7 @@ export const CONCEPTS = [
       "Pad Image for Outpainting", "Set Latent Noise Mask", "VAE Encode", "image to image",
       "img2img", "edit model", "reference", "sheet workflow", "character sheet workflow",
       "outfit sheet", "location sheet", "prop sheet", "item sheet", "Studio workflow",
-      "API format", "export",
+      "face detailer workflow", "Clone & edit", "API format", "export",
     ],
     illustration: "a workflow's menu, with Convert to Inpainting workflow and Convert to Outpainting workflow.",
     tasks: [
@@ -1609,7 +1609,7 @@ export const CONCEPTS = [
           { say: "Load the picture with Load Image. PixlStash puts your marking in the picture's alpha channel, so Load Image's MASK output is the marked area: white is what changes." },
           { say: "Wire that MASK into Set Latent Noise Mask, VAE Encode (for Inpainting) or Inpaint Model Conditioning. Any one of these makes the card read as Inpaint." },
           { say: "If nothing reads the MASK, a run with something marked is refused rather than redraw the whole picture." },
-          { go: "/workflows", say: "Or right-click an image-to-image or edit workflow and choose Convert to Inpainting workflow: the copy crops round the marking and stitches the result back, with the Inpaint Crop and Stitch nodes." },
+          { go: "/workflows", say: "Or press Convert on the Inpaint page, under Operations in the sidebar, or right-click a workflow and choose Convert to Inpainting workflow: the copy crops round the marking and stitches the result back, with the Inpaint Crop and Stitch nodes." },
         ],
       },
       {
@@ -1623,7 +1623,21 @@ export const CONCEPTS = [
           { say: "Wire Load Image's image straight into Pad Image for Outpainting, with nothing between. A pad behind a resize gets the picture at another scale and is not used." },
           { say: "Leave the pad's sides at 0: a run from Extend writes how far you dragged each edge, and the feathering, into it." },
           { say: "Inpaint the padded picture through the pad's mask and save the result. The pad is what makes the card read as Outpaint, and Extend runs Outpaint workflows only." },
-          { go: "/workflows", say: "Or right-click a workflow and choose Convert to Outpainting workflow. It builds a FLUX.1 Fill outpainter with your workflow's prompt, offering the Fill model files to download if ComfyUI lacks them; a Qwen-Image 2.1 or FLUX.2 workflow gets its own edit model and a fixed instruction instead." },
+          { go: "/workflows", say: "Or press Convert on the Outpaint page, under Operations in the sidebar, or right-click a workflow and choose Convert to Outpainting workflow. It builds a FLUX.1 Fill outpainter with your workflow's prompt, offering the Fill model files to download if ComfyUI lacks them; a Qwen-Image 2.1 or FLUX.2 workflow gets its own edit model and a fixed instruction instead." },
+        ],
+      },
+      {
+        id: "face-detailer",
+        name: "Face detailer",
+        sentence: "A face detailer workflow redraws one face at full size and puts it back into the picture.",
+        entry: "lightbox › Edit › Detail face",
+        needs: [],
+        unstable: false,
+        steps: [
+          { say: "Build it as an Inpaint workflow: the face's box arrives as your marking, in Load Image's MASK." },
+          { say: "Crop to the face with Inpaint Crop, redraw the crop, and put it back with Inpaint Stitch. The face is then drawn at full size, however small it is in the picture." },
+          { say: "Load a model the person's LoRA was trained on. Detail face adds that LoRA to the run itself." },
+          { go: "/workflows", say: "Start from Clone & edit on the Face detailer page, under Operations in the sidebar. Only a copy made there counts as a face detailer: its nodes alone read as Inpaint." },
         ],
       },
       {

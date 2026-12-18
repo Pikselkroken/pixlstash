@@ -17,6 +17,10 @@ vi.mock("../../api/workflows", () => ({
   preflightWorkflowRun: (...args) => preflightWorkflowRun(...args),
   getWorkflowCard: vi.fn(),
   duplicateWorkflow: vi.fn(),
+  inpaintCopyWorkflow: vi.fn(),
+  outpaintCopyWorkflow: vi.fn(),
+  sheetCopyWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
 }));
 vi.mock("../../api/modelDownloads", () => ({
   startModelDownload: vi.fn(),

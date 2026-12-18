@@ -76,6 +76,8 @@ vi.mock("../../api/workflows", () => ({
   // imports and this factory omits is `undefined` at the call - which fails
   // as "not a function" inside a handler rather than as a missing mock.
   duplicateWorkflow: (...args) => duplicateWorkflow(...args),
+  sheetCopyWorkflow: vi.fn(),
+  outpaintCopyWorkflow: vi.fn(),
   inpaintCopyWorkflow: (...args) => inpaintCopyWorkflow(...args),
   deleteWorkflow: (...args) => deleteWorkflow(...args),
   exportWorkflow: (...args) => exportWorkflow(...args),

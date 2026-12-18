@@ -14,6 +14,15 @@
       <AppButton
         variant="outline"
         size="sm"
+        icon-left="book-open-variant"
+        :tooltip="`How to build ${aOrAn(op.label)} workflow of your own`"
+        data-testid="operation-guide"
+        @click="router.push(guideRoute(op))"
+        >{{ op.label }} guide</AppButton
+      >
+      <AppButton
+        variant="outline"
+        size="sm"
         icon-left="refresh"
         :loading="checking"
         tooltip="Check every workflow again, for example after a model download"
@@ -100,20 +109,26 @@
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act">
             <AppButton
-              v-if="unsupported(card)"
+              v-if="actionOf(card)"
               size="sm"
-              variant="ghost"
-              icon-left="content-copy"
-              :disabled="!canOpenComfyui"
-              :tooltip="cloneTip"
-              @click="cloneAndEdit(card)"
-              >Clone &amp; edit</AppButton
+              variant="outline"
+              :icon-left="ACTIONS[actionOf(card)].icon"
+              :loading="converting.has(card.id)"
+              :disabled="actionOf(card) === 'clone' && !canOpenComfyui"
+              :tooltip="actionTip(card)"
+              data-testid="operation-action"
+              @click="ask(card)"
+              >{{ ACTIONS[actionOf(card)].label }}</AppButton
             >
           </span>
         </li>
       </ul>
       <p v-else class="owp-empty">
-        None yet. Tick one of your workflows below that fits.
+        {{
+          CONVERTERS[op.id]
+            ? "None yet. Tick one below that fits, or convert one that does not."
+            : "None yet. Tick one below that fits."
+        }}
       </p>
 
       <div class="owp-label">
@@ -144,14 +159,16 @@
           <OperationFitStatus :fit="fitOf(card)" />
           <span class="owp-act">
             <AppButton
-              v-if="unsupported(card)"
+              v-if="actionOf(card)"
               size="sm"
-              variant="ghost"
-              icon-left="content-copy"
-              :disabled="!canOpenComfyui"
-              :tooltip="cloneTip"
-              @click="cloneAndEdit(card)"
-              >Clone &amp; edit</AppButton
+              variant="outline"
+              :icon-left="ACTIONS[actionOf(card)].icon"
+              :loading="converting.has(card.id)"
+              :disabled="actionOf(card) === 'clone' && !canOpenComfyui"
+              :tooltip="actionTip(card)"
+              data-testid="operation-action"
+              @click="ask(card)"
+              >{{ ACTIONS[actionOf(card)].label }}</AppButton
             >
           </span>
         </li>
@@ -164,32 +181,51 @@
         }}
       </p>
     </div>
+
+    <OperationConvertDialog
+      v-if="asking"
+      :title="asking.title"
+      :lead="asking.lead"
+      :suggested="asking.suggested"
+      :action="ACTIONS[asking.action]"
+      @close="asking = null"
+      @accept="accept"
+    />
   </section>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
+import { useRouter } from "vue-router";
 import { VIcon } from "vuetify/components";
 
 import AppButton from "../widgets/AppButton.vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import OperationConvertDialog from "./OperationConvertDialog.vue";
 import OperationFitStatus from "./OperationFitStatus.vue";
 import {
+  deleteWorkflow,
   duplicateWorkflow,
   getWorkflowCard,
+  inpaintCopyWorkflow,
+  outpaintCopyWorkflow,
   preflightWorkflowRun,
+  sheetCopyWorkflow,
 } from "../../api/workflows";
 import {
   openHeldInComfyui,
   useComfyuiOpen,
 } from "../../composables/useComfyuiOpen";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useWorkflowOperationsStore } from "../../stores/useWorkflowOperationsStore";
 import { useWorkflowsStore } from "../../stores/useWorkflowsStore";
 import { errorMessage } from "../../utils/apiError";
 import {
   FIT_CACHE_KEY,
+  TRIED_KEY,
   fitFromPreflight,
+  guideRoute,
   operationById,
   sheetFit,
 } from "../../utils/workflowOperations";
@@ -202,6 +238,8 @@ const props = defineProps({
 const store = useWorkflowsStore();
 const operations = useWorkflowOperationsStore();
 const tasksStore = useTasksStore();
+const notices = useNoticeStore();
+const router = useRouter();
 const { canOpenComfyui } = useComfyuiOpen();
 const headId = useId();
 
@@ -274,29 +312,29 @@ const fresh = new Set();
 /** Whether the running check is a Check again, which asks every row afresh. */
 let askingAfresh = false;
 
-function cacheKey(card) {
-  return `${props.operation}|${card.id}|${card.version ?? 1}|${card.changed_at ?? ""}`;
+function cacheKey(card, operation = props.operation) {
+  return `${operation}|${card.id}|${card.version ?? 1}|${card.changed_at ?? ""}`;
 }
 
-function readCache() {
+function readCache(key = FIT_CACHE_KEY) {
   try {
-    return JSON.parse(localStorage.getItem(FIT_CACHE_KEY) || "{}") || {};
+    return JSON.parse(localStorage.getItem(key) || "{}") || {};
   } catch (err) {
-    console.warn("[workflows] the remembered fits could not be read; checking again", err);
+    console.warn(`[workflows] ${key} could not be read; starting afresh`, err);
     return {};
   }
 }
 
 /** Keep only what still names a workflow, so the list cannot grow forever. */
-function writeCache(entries) {
+function writeCache(entries, storedAs = FIT_CACHE_KEY) {
   const ids = new Set(store.cards.map((card) => card.id));
   const kept = Object.fromEntries(
     Object.entries(entries).filter(([key]) => ids.has(key.split("|")[1])),
   );
   try {
-    localStorage.setItem(FIT_CACHE_KEY, JSON.stringify(kept));
+    localStorage.setItem(storedAs, JSON.stringify(kept));
   } catch (err) {
-    console.warn("[workflows] the fits could not be remembered; they are checked again next time", err);
+    console.warn(`[workflows] ${storedAs} could not be remembered`, err);
   }
 }
 
@@ -321,13 +359,7 @@ function cannotDo(fit) {
   return isUnfit(fit) && !fit.missing;
 }
 
-/** Whether a row gets Clone & edit: it was found not to fit. */
-function unsupported(card) {
-  return isUnfit(fitOf(card));
-}
-
-async function checkOne(card, cached) {
-  const sheet = op.value.sheet;
+async function checkOne(card, cached, { sheet } = op.value) {
   const reference = sheet && card.reference_inputs > 0;
   const [full, answer] = await Promise.all([
     sheet ? getWorkflowCard(card.id).then((body) => body.card) : null,
@@ -499,21 +531,189 @@ function dropOn(index) {
   if (from != null && from !== index) move(from, index - from);
 }
 
-// ── Clone & edit ─────────────────────────────────────────────────────────
+// ── Convert, and Clone & edit where that fails ───────────────────────────
+//
+// Both work on a copy, named first. Convert has PixlStash change the copy; a
+// workflow it could not change, and an operation with no converter, get Clone
+// & edit: the copy opens in ComfyUI with the guide beside it. No workflow is
+// refused for the kind it is, only when the change itself fails.
 
-const cloneTip = computed(() =>
-  canOpenComfyui.value
-    ? "Copy this workflow and open the copy in ComfyUI to change it"
-    : "Set up ComfyUI in Settings to edit a copy there",
-);
+const ACTIONS = {
+  convert: { label: "Convert", icon: "auto-fix" },
+  clone: { label: "Clone & edit", icon: "content-copy" },
+};
+// ponytail: no converter yet for object sheets, image to image and face
+// detailers. One gets Convert by being listed here.
+const CONVERTERS = {
+  character_sheet: sheetCopyWorkflow,
+  inpaint: inpaintCopyWorkflow,
+  outpaint: outpaintCopyWorkflow,
+};
+/** As much of a reason as goes in the link to ComfyUI. */
+const MAX_WHY_LENGTH = 300;
 
-/** Copy the workflow and open the copy in ComfyUI. The tab opens before
- * the copy is made, so a pop-up blocker lets it through. */
-async function cloneAndEdit(card) {
+const aOrAn = (label) => `${/^[aeiou]/i.test(label) ? "an" : "a"} ${label}`;
+
+/** `{name, why}` of each workflow Convert could not change, by cache key: a
+ * changed workflow is a new key, so it gets Convert again. */
+const tried = ref(readCache(TRIED_KEY));
+const converting = ref(new Set());
+
+/** A row's button, or null: one that fits has none, and neither does one that
+ * only lacks a model (its row offers the download) or has no graph yet. */
+function actionOf(card) {
+  const fit = fitOf(card);
+  if (!isUnfit(fit) || fit.download || card.draft) return null;
+  return CONVERTERS[props.operation] && !tried.value[cacheKey(card)]
+    ? "convert"
+    : "clone";
+}
+
+function actionTip(card) {
+  if (actionOf(card) === "convert") {
+    return `Make a copy that PixlStash changes into ${aOrAn(op.value.label)} workflow`;
+  }
+  if (!canOpenComfyui.value) {
+    return "Set up ComfyUI in Settings to edit a copy there";
+  }
+  const why = tried.value[cacheKey(card)]?.why;
+  return why
+    ? `Could not convert it. ${why}`
+    : "Copy this workflow and open the copy in ComfyUI to change it";
+}
+
+/** *base*, or *base* with the first number no workflow has. */
+function freeName(base) {
+  const taken = new Set(store.cards.map((card) => card.name));
+  let name = base;
+  for (let n = 2; taken.has(name); n++) name = `${base} ${n}`;
+  return name;
+}
+
+/** What the dialog is asking about: the row's card, the verb and the name. */
+const asking = ref(null);
+
+function ask(card) {
+  const action = actionOf(card);
+  if (!action) return;
+  const name = card.name || "Workflow";
+  asking.value = {
+    card,
+    action,
+    op: op.value,
+    title:
+      action === "convert"
+        ? `Convert to ${op.value.label}`
+        : "Clone and edit in ComfyUI",
+    lead:
+      action === "convert"
+        ? `PixlStash makes a copy and changes that. ${name} stays as it is.`
+        : `ComfyUI opens a copy, with the steps beside it. ${name} stays as it is.`,
+    suggested: freeName(
+      tried.value[cacheKey(card)]?.name ||
+        `${name} (${op.value.label.toLowerCase()})`,
+    ),
+  };
+}
+
+function accept(name) {
+  if (!asking.value) return;
+  const { card, action, op: asked } = asking.value;
+  asking.value = null;
+  void (action === "convert" ? convert : cloneAndEdit)(card, asked, name);
+}
+
+/** Why the copy *id* still does not fit *asked*, or "" when it does or
+ * cannot be checked. One that only lacks a model fits. */
+async function whyUnfit(id, asked) {
+  try {
+    const { card } = await getWorkflowCard(id);
+    const kind = asked.whyNot(card);
+    if (kind) return `The changed copy still does not fit: ${kind}.`;
+    const fit = await checkOne(card, false, asked);
+    return cannotDo(fit) ? fit.tip || fit.text : "";
+  } catch (err) {
+    console.warn(`[workflows] could not check the copy ${id}; it is kept`, err);
+    return "";
+  }
+}
+
+async function convert(card, asked, name) {
+  if (converting.value.has(card.id)) return;
+  converting.value = new Set(converting.value).add(card.id);
+  const shown = card.name || "that workflow";
+  try {
+    let why = "";
+    let made = null;
+    try {
+      made = await CONVERTERS[asked.id](card.id, name);
+    } catch (err) {
+      // Only a refusal says the change cannot be made: anything else (an
+      // outage, a full disk) may pass, and Convert stays.
+      if (![409, 422].includes(err?.response?.status)) throw err;
+      why = errorMessage(err, "PixlStash could not change it.");
+    }
+    if (made) why = await whyUnfit(made.workflow_id, asked);
+    if (why) {
+      if (made) await removeCopy(made.workflow_id);
+      const all = { ...readCache(TRIED_KEY), [cacheKey(card, asked.id)]: { name, why } };
+      writeCache(all, TRIED_KEY);
+      tried.value = all;
+      notices.push({
+        level: "error",
+        text: `Could not convert ${shown}. ${why} Use Clone & edit to change a copy in ComfyUI.`,
+      });
+      return;
+    }
+    await operations.save(asked.id, {
+      listed: [...operations.choiceOf(asked.id).listed, made.workflow_id],
+    });
+    // A refused save puts the menu back and says so itself.
+    const listed = operations.choiceOf(asked.id).listed.includes(made.workflow_id);
+    notices.push({
+      level: "success",
+      text:
+        `Converted as ${made.name}. ` +
+        (listed
+          ? `It is in the ${asked.label} menu now.`
+          : `Tick it to list it in the ${asked.label} menu.`),
+    });
+    store.invalidate();
+  } catch (err) {
+    console.warn(`[workflows] could not convert ${card.id} for ${asked.id}`, err);
+    notices.push({
+      level: "error",
+      text: errorMessage(err, `Could not convert ${shown}.`),
+    });
+  } finally {
+    const now = new Set(converting.value);
+    now.delete(card.id);
+    converting.value = now;
+  }
+}
+
+/** Take a copy that does not fit away again: no half-converted one is left. */
+async function removeCopy(id) {
+  try {
+    await deleteWorkflow(id);
+  } catch (err) {
+    console.warn(`[workflows] the copy ${id} does not fit and could not be removed`, err);
+    store.invalidate();
+  }
+}
+
+/** Copy the workflow and open the copy in ComfyUI with the operation's guide.
+ * The tab opens before the copy is made, so a pop-up blocker lets it through. */
+async function cloneAndEdit(card, asked, name) {
+  const why = tried.value[cacheKey(card, asked.id)]?.why;
   await openHeldInComfyui(
-    () => duplicateWorkflow(card.id),
+    () => duplicateWorkflow(card.id, undefined, { name, operation: asked.id }),
     `Could not copy ${card.name || "that workflow"}.`,
-    (made) => ({ pixlstash_workflow: made.workflow_id }),
+    (made) => ({
+      pixlstash_workflow: made.workflow_id,
+      pixlstash_guide: asked.id,
+      ...(why ? { pixlstash_guide_why: why.slice(0, MAX_WHY_LENGTH) } : {}),
+    }),
   );
   store.invalidate();
 }
@@ -529,7 +729,7 @@ async function cloneAndEdit(card) {
 .owp-head {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-5);
+  gap: var(--space-3);
   padding: var(--space-6) var(--space-6) var(--space-4);
 }
 

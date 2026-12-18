@@ -43,8 +43,7 @@ import os
 from functools import lru_cache
 
 from pixlstash.services.inpaint_conversion import InpaintConversionRefused
-from pixlstash.services.workflow_hash import WorkflowGraphError, reduce_api_graph
-from pixlstash.services.workflow_identity import reduced_workflow_type
+from pixlstash.services.workflow_hash import WorkflowGraphError
 from pixlstash.services.workflow_io import detect_workflow_io, prompt_field
 from pixlstash.pixl_logging import get_logger
 
@@ -75,37 +74,25 @@ _FAMILY_SOURCE = {
 }
 _LOADER_CLASSES = ("UNETLoader", "PixlStashCLIPLoader", "PixlStashVAELoader")
 
-_TYPE_REFUSALS = {
-    "inpaint": (
-        "This workflow already inpaints. Convert the image-to-image or "
-        "edit workflow it came from instead."
-    ),
-    "outpaint": "This workflow already outpaints.",
-    "video": "A video workflow cannot be converted to outpainting.",
-    "upscale": "An upscale workflow has no sampler to outpaint with.",
-}
-
 
 def convert_to_outpaint(graph: dict) -> dict:
     """The FLUX.1 Fill outpaint graph, prompted as *graph* is.
 
     *graph* is not modified, and nothing else of it is kept: a Qwen Image 2.1
     or FLUX.2 graph's copy runs that family's edit model
-    (:func:`edit_outpaint_graph`), any other's the Fill model.
+    (:func:`edit_outpaint_graph`), any other's the Fill model. Since the copy is
+    a new graph, what kind of workflow *graph* is does not matter: a video
+    workflow's copy makes a still, and one with no prompt starts with none.
 
     Raises:
-        InpaintConversionRefused: *graph* cannot be read, or is already
-            inpaint, outpaint, video or upscale.
+        InpaintConversionRefused: *graph* cannot be read.
     """
     try:
-        kind = reduced_workflow_type(reduce_api_graph(graph))
         io = detect_workflow_io(graph)
     except WorkflowGraphError as exc:
         raise InpaintConversionRefused(
             f"PixlStash cannot read this workflow's graph: {exc}"
         ) from exc
-    if kind in _TYPE_REFUSALS:
-        raise InpaintConversionRefused(_TYPE_REFUSALS[kind])
     family = edit_family(graph)
     if family:
         return edit_outpaint_graph(family)

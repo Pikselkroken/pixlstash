@@ -4,15 +4,29 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from pixlstash.routes.workflow_operations import OPERATIONS
+from pixlstash.services.character_sheet import (
+    SheetConversionRefused,
+    convert_to_sheet,
+)
 from pixlstash.services.edit_selection import Extension
 from pixlstash.services.inpaint_conversion import (
     InpaintConversionRefused,
     convert_to_inpaint,
+)
+from pixlstash.services.operation_guide import (
+    GUIDE_CONCEPT,
+    GUIDE_TASKS,
+    REFERENCE_FAMILIES,
+    SAVE_STEP,
+    SHEET_FAMILIES,
+    operation_guide,
 )
 from pixlstash.services.outpaint_conversion import (
     EDIT_PROMPT,
@@ -23,8 +37,12 @@ from pixlstash.services.outpaint_conversion import (
     fill_outpaint_graph,
 )
 from pixlstash.services.workflow_hash import reduce_api_graph
-from pixlstash.services.workflow_identity import reduced_workflow_type
+from pixlstash.services.workflow_identity import (
+    reduced_workflow_type,
+    reference_input_count,
+)
 from pixlstash.services.workflow_io import detect_workflow_io
+from pixlstash.utils.known_base_models import family_of, identify
 
 BUILT_IN = (
     Path(__file__).resolve().parent.parent
@@ -428,9 +446,42 @@ def _outpaint() -> dict:
     return graph
 
 
+def _also_outpaints() -> dict:
+    """It converts, and a pad beside its picture keeps it an outpaint one."""
+    graph = _sdxl_img2img()
+    graph["9"] = {"class_type": "ImagePadForOutpaint", "inputs": {"image": ["4", 0]}}
+    return graph
+
+
 def _video() -> dict:
     graph = _sdxl_img2img()
     graph["8"]["class_type"] = "SaveAnimatedWEBP"
+    return graph
+
+
+def _also_a_video() -> dict:
+    """It converts, and the animation beside its picture keeps it a video."""
+    graph = _sdxl_img2img()
+    graph["9"] = {
+        "class_type": "SaveAnimatedWEBP",
+        "inputs": copy.deepcopy(graph["8"]["inputs"]),
+    }
+    return graph
+
+
+def _masked_elsewhere() -> dict:
+    """Something else pastes through the picture's own mask, at its own size."""
+    graph = _sdxl_img2img()
+    loader = _one(graph, "LoadImage")
+    graph["9"] = {
+        "class_type": "ImageCompositeMasked",
+        "inputs": {
+            "destination": [loader, 0],
+            "source": copy.deepcopy(graph["8"]["inputs"]["images"]),
+            "mask": [loader, 1],
+        },
+    }
+    graph["8"]["inputs"]["images"] = ["9", 0]
     return graph
 
 
@@ -447,13 +498,15 @@ def _no_save() -> dict:
 @pytest.mark.parametrize(
     "graph, says",
     [
-        (_no_picture, "does not start from a picture"),
+        (_no_picture, "has no picture input"),
         (_two_pictures, "loads 2 pictures"),
         (_two_passes, "2 passes"),
-        (_already_inpaint, "already inpaints"),
-        (_outpaint, "outpaints"),
-        (_video, "video"),
-        (_upscale, "upscale"),
+        (_outpaint, "something other than the loaded picture"),
+        (_also_outpaints, "still outpaint"),
+        (_video, "still be a video workflow"),
+        (_upscale, "no sampler PixlStash can convert"),
+        (_masked_elsewhere, "ImageCompositeMasked already reads"),
+        (_also_a_video, "still be a video workflow"),
         (_no_save, "not decoded into a saved picture"),
         (_encodes_something_else, "something other than the loaded picture"),
         (_mask_loader, "LoadImageMask"),
@@ -610,19 +663,168 @@ def test_a_text_encoder_of_another_type_keeps_the_fill_graph(clip_type):
 
 
 @pytest.mark.parametrize(
-    "graph, says",
+    "graph",
     [
-        (_already_inpaint, "already inpaints"),
-        (fill_outpaint_graph, "already outpaints"),
-        (_video, "video"),
-        (_upscale, "upscale"),
+        lambda: _already_inpaint(),
+        lambda: fill_outpaint_graph("a pier"),
+        lambda: _video(),
+        lambda: _upscale(),
     ],
     ids=["inpaint", "outpaint", "video", "upscale"],
 )
-def test_each_kind_outpainting_cannot_convert_is_refused(graph, says):
-    with pytest.raises(InpaintConversionRefused) as refused:
-        convert_to_outpaint(graph())
-    assert says in refused.value.reason
+def test_no_kind_of_workflow_is_refused_for_outpainting(graph):
+    """The copy is a new graph, so what the source is does not matter. Wrong
+    if a kind is refused before it is tried, or the copy does not outpaint."""
+    out = convert_to_outpaint(graph())
+    assert reduced_workflow_type(reduce_api_graph(out)) == "outpaint"
+
+
+def test_a_workflow_that_inpaints_already_is_copied_as_it_is():
+    """Wrong if it is refused for what it is, or changed a second time: a face
+    detailer's nodes read as inpaint, and its copy is an Inpaint workflow."""
+    source = _already_inpaint()
+    out = convert_to_inpaint(source)
+    assert out == source
+    assert out is not source
+
+
+# --- The guide beside the graph (services/operation_guide.py) ---------------
+
+
+def _family(name: str) -> str | None:
+    return family_of(identify([], [name])[0])
+
+
+def _undone(operation: str, graph: dict) -> list[str]:
+    steps = operation_guide(operation, graph, _family).steps
+    assert steps[-1].id == SAVE_STEP and not steps[-1].done
+    return [step.id for step in steps[:-1] if not step.done]
+
+
+def _reads_as(operation: str, graph: dict) -> bool:
+    """Whether PixlStash would list *graph* for *operation* by its kind: the
+    client's `whyNot` (`utils/workflowOperations.js`), less the model."""
+    nodes = reduce_api_graph(graph)
+    kind = reduced_workflow_type(nodes)
+    if operation == "character_sheet":
+        return kind == "txt2img" or reference_input_count(nodes) > 0
+    if operation == "object_sheet":
+        return kind == "txt2img" and not reference_input_count(nodes)
+    return kind == {"face_detailer": "inpaint"}.get(operation, operation)
+
+
+BUILT_INS = sorted(path.name for path in BUILT_IN.glob("*.json"))
+
+
+@pytest.mark.parametrize("name", BUILT_INS)
+@pytest.mark.parametrize("operation", sorted(GUIDE_TASKS))
+def test_a_guide_with_every_step_done_is_a_workflow_pixlstash_lists(operation, name):
+    """The panel in ComfyUI and the operation's page must not disagree. Every
+    built-in, and each made over for another operation's job, for all six."""
+    source = _built_in(name)
+    graphs = [source, convert_to_outpaint(source)]
+    for convert in (convert_to_inpaint, convert_to_sheet):
+        try:
+            graphs.append(convert(source))
+        except (InpaintConversionRefused, SheetConversionRefused):
+            pass  # Not every built-in converts; the rest are still checked.
+    for graph in graphs:
+        if not _undone(operation, graph):
+            assert _reads_as(operation, graph), reduced_workflow_type(
+                reduce_api_graph(graph)
+            )
+
+
+@pytest.mark.parametrize(
+    "operation, name",
+    [
+        ("inpaint", "Qwen-Image 2.1 Inpaint.json"),
+        ("outpaint", "FLUX.1 Fill Outpaint.json"),
+        ("outpaint", "Qwen-Image 2.1 Outpaint.json"),
+        ("img2img", "FLUX.2 Klein 9B Edit.json"),
+        ("face_detailer", "Z-Image Face Detailer (PixlStash).json"),
+        ("character_sheet", "Qwen-Image 2.1 Sheet.json"),
+        ("character_sheet", "Qwen-Image 2.1 Sheet from Reference.json"),
+        ("object_sheet", "MiniMax H3 Image Sheet (PixlStash).json"),
+    ],
+)
+def test_pixlstashs_own_workflow_has_every_step_done(operation, name):
+    assert _undone(operation, _built_in(name)) == []
+
+
+def test_the_inpaint_steps_tick_as_they_are_wired():
+    """The design's own example, one edit at a time, and the node to change is
+    named at each. Wrong if a bare mask node ticks the wire, or if a mask that
+    is not the marking does."""
+    graph = _sdxl_img2img()
+    encode, sampler = _one(graph, "VAEEncode"), _one(graph, "KSampler")
+    loader = _one(graph, "LoadImage")
+    assert _undone("inpaint", graph) == ["mask-node", "mask-wire"]
+    node = operation_guide("inpaint", graph, _family).steps[1]
+    assert node.node_id == encode
+
+    graph["20"] = {"class_type": "SetLatentNoiseMask", "inputs": {}}
+    graph["20"]["inputs"]["samples"] = [encode, 0]
+    graph[sampler]["inputs"]["latent_image"] = ["20", 0]
+    assert _undone("inpaint", graph) == ["mask-wire"]
+    wire = operation_guide("inpaint", graph, _family).steps[2]
+    assert (wire.node_id, wire.wire_to) == ("20", "mask")
+
+    graph["21"] = {"class_type": "SolidMask", "inputs": {"value": 1.0}}
+    graph["20"]["inputs"]["mask"] = ["21", 0]
+    assert _undone("inpaint", graph) == ["mask-wire"]
+    # A mask of the picture's colours is not the marking either.
+    graph["21"] = {"class_type": "ImageToMask", "inputs": {"image": [loader, 0]}}
+    assert _undone("inpaint", graph) == ["mask-wire"]
+    graph["21"] = {"class_type": "GrowMask", "inputs": {"mask": [loader, 1]}}
+    assert _undone("inpaint", graph) == []
+
+
+def test_the_pad_only_counts_when_the_picture_reaches_it_directly():
+    """A run writes the extension into no pad behind a resize."""
+    graph = fill_outpaint_graph()
+    assert _undone("outpaint", graph) == []
+    graph["30"] = {"class_type": "ImageScale", "inputs": {"image": ["1", 0]}}
+    graph["2"]["inputs"]["image"] = ["30", 0]
+    assert _undone("outpaint", graph) == ["pad-wire"]
+
+
+@pytest.mark.parametrize("operation", sorted(GUIDE_TASKS))
+def test_an_empty_canvas_has_steps_and_none_done(operation):
+    """Deleting everything is where some people start."""
+    undone = _undone(operation, {})
+    assert "saver" in undone and len(undone) > 1
+
+
+def test_what_keeps_a_graph_another_kind_is_a_step_of_its_own():
+    """Wrong if a video saver or a pad left in reads as finished."""
+    masked = convert_to_inpaint(_sdxl_img2img())
+    assert _undone("inpaint", masked) == []
+    masked["40"] = {"class_type": "SaveVideo", "inputs": {}}
+    assert _undone("inpaint", masked) == ["remove-video"]
+    assert "remove-inpaint" in _undone("img2img", masked)
+    assert "remove-outpaint" in _undone("inpaint", fill_outpaint_graph())
+
+
+def test_the_guides_lists_are_the_clients():
+    """One list in Python, one in JavaScript: each task is an entry of the
+    Guide, each operation's own, and the model families are the same."""
+    src = Path(__file__).resolve().parents[1] / "frontend" / "src"
+    concept = (src / "guide" / "catalogue.js").read_text(encoding="utf-8")
+    concept = concept.split(f'id: "{GUIDE_CONCEPT}"')[1].split("\n  },")[0]
+    client = (src / "utils" / "workflowOperations.js").read_text(encoding="utf-8")
+    assert tuple(GUIDE_TASKS) == OPERATIONS
+    for operation, task in GUIDE_TASKS.items():
+        assert f'id: "{task}"' in concept, task
+        entry = client.split(f'id: "{operation}"')[1].split('id: "')[0]
+        assert f'guide: "{task}"' in entry, operation
+    listed = client.split("const SHEET_FAMILIES = {")[1].split("};")[0]
+    families = dict(re.findall(r'(\w+): "(\w+)"', listed))
+    assert set(families.values()) == SHEET_FAMILIES
+    engines = client.split("const REFERENCE_ENGINES = [")[1].split("];")[0]
+    assert {
+        families[key] for key in re.findall(r'"(\w+)"', engines)
+    } == REFERENCE_FAMILIES
 
 
 def test_an_extension_is_capped_at_three_pictures_a_side_and_64_megapixels():

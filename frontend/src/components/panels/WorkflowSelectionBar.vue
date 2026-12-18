@@ -633,48 +633,19 @@ const duplicateTitle = computed(() =>
 );
 
 /**
- * *Convert to Inpainting workflow* (#2446). Gated by the types that can never
- * convert, not by the ones that can: an edit workflow that starts from an
- * empty latent is typed `txt2img`, and it is exactly what this is for. The
- * server's 422 says why anything else is refused.
+ * *Convert to Inpainting workflow* (#2446), and to outpainting. Offered for
+ * every kind of workflow, as on the operations' pages: the server tries, and
+ * says why when the change itself cannot be made.
  */
-const NOT_CONVERTIBLE = {
-  inpaint: "This workflow already works on a selection",
-  outpaint: "This workflow already works on part of a picture",
-  video: "A video workflow cannot be converted to inpainting",
-  upscale: "An upscale workflow has no sampler to inpaint with",
-  detailer: "This workflow already works on a selection",
-};
-const inpaintRefusal = computed(() =>
-  single.value && Object.hasOwn(NOT_CONVERTIBLE, cards.value[0]?.type ?? "")
-    ? NOT_CONVERTIBLE[cards.value[0].type]
-    : undefined,
-);
 const inpaintTitle = computed(() =>
-  !single.value
-    ? "Select one workflow to convert it to inpainting"
-    : (inpaintRefusal.value ??
-      "Make a new manual workflow from this one that redraws only a selection"),
-);
-
-/** *Convert to Outpainting workflow*: the same gate, worded for outpainting. */
-const NOT_OUTPAINTABLE = {
-  inpaint: "This workflow already inpaints",
-  outpaint: "This workflow already outpaints",
-  video: "A video workflow cannot be converted to outpainting",
-  upscale: "An upscale workflow has no sampler to outpaint with",
-  detailer: "A face detailer redraws a face, so it cannot outpaint",
-};
-const outpaintRefusal = computed(() =>
-  single.value && Object.hasOwn(NOT_OUTPAINTABLE, cards.value[0]?.type ?? "")
-    ? NOT_OUTPAINTABLE[cards.value[0].type]
-    : undefined,
+  single.value
+    ? "Make a new manual workflow from this one that redraws only a selection"
+    : "Select one workflow to convert it to inpainting",
 );
 const outpaintTitle = computed(() =>
-  !single.value
-    ? "Select one workflow to convert it to outpainting"
-    : (outpaintRefusal.value ??
-      "Make a new manual workflow that extends the picture past its edges: on Qwen Image 2.1 or FLUX.2 Klein for one of theirs, on FLUX.1 Fill with this one's prompt for any other"),
+  single.value
+    ? "Make a new manual workflow that extends the picture past its edges: on Qwen Image 2.1 or FLUX.2 Klein for one of theirs, on FLUX.1 Fill with this one's prompt for any other"
+    : "Select one workflow to convert it to outpainting",
 );
 
 /**
@@ -1071,12 +1042,12 @@ const VerbMenu = () => {
       }),
       item("mdi-brush-outline", "Convert to Inpainting workflow", {
         verb: "inpaint-copy",
-        disabled: !single.value || Boolean(inpaintRefusal.value),
+        disabled: !single.value,
         title: inpaintTitle.value,
       }),
       item("mdi-arrow-expand-all", "Convert to Outpainting workflow", {
         verb: "outpaint-copy",
-        disabled: !single.value || Boolean(outpaintRefusal.value),
+        disabled: !single.value,
         title: outpaintTitle.value,
       }),
       sep(),
