@@ -72,6 +72,9 @@ SKULL_ABOVE_HAIRLINE_CM = 4.5
 LONG_BELOW_CM = 8.0  # hair reaching this far below the face and neck: 'long'
 AMOUNT_NONE = 0.15  # hair pixels per face pixel below which there is no hair shell
 T_KEYPOINT = 4.0  # the keypoint score cut-off (research idea 61)
+# The part of a reference picture read for the body: this many stored face-box widths each side of the box's
+# centre and box heights above its top, down to the picture's foot.
+AREA_HALF_WIDTH, AREA_ABOVE = 1.5, 0.5
 # Placing (ideas 226, 235, 253, q54 and q57): the furthest a clipping figure is nudged sideways, the step,
 # and the half width of a body when telling whether one person stands behind another.
 NUDGE_M, NUDGE_STEP_M, BODY_HALF_M = 0.5, 0.1, 0.25
@@ -647,11 +650,30 @@ def _gender_votes(
     return votes
 
 
-def _skeleton(path: Path) -> dict:
-    """RTMW's 17 COCO keypoints of the whole picture: name -> [x, y, score] in the picture's pixels, upright."""
+def _own_area(im: Image.Image, near: list[float] | None) -> Image.Image:
+    """The part of reference picture *im* that shows the person whose stored face box is *near*
+    (``[x0, y0, x1, y1]`` in the picture as shown), else the whole picture. In a group picture the rest shows
+    other people, whose clothes and hair would be read as the person's."""
+    if near is None:
+        return im
+    bw, bh = near[2] - near[0], near[3] - near[1]
+    cx = (near[0] + near[2]) / 2
+    return im.crop(
+        (
+            max(0, round(cx - AREA_HALF_WIDTH * bw)),
+            max(0, round(near[1] - AREA_ABOVE * bh)),
+            min(im.width, round(cx + AREA_HALF_WIDTH * bw)),
+            im.height,
+        )
+    )
+
+
+def _skeleton(path: Path, near: list[float] | None) -> dict:
+    """RTMW's 17 COCO keypoints of the person in the picture (:func:`_own_area`), upright: name -> [x, y, score]
+    in that area's pixels."""
     pose = _pose_model()
     with Image.open(path) as src:
-        im = exif_transposed(src).convert("RGB")
+        im = _own_area(exif_transposed(src).convert("RGB"), near)
     kp, sc = pose(
         np.asarray(im)[:, :, ::-1].copy(), bboxes=[[0, 0, im.width, im.height]]
     )
@@ -673,13 +695,16 @@ def _stronger_coat(coat: dict | None, ext: float, cut: bool) -> bool:
     return ext > coat["below_hips"]
 
 
-def _read_reference(paths: dict[str, Path], skels: dict[str, dict]):
-    """The colours (median RGB per material over all references) and the hair and coat measures from the parse."""
+def _read_reference(
+    paths: dict[str, Path], skels: dict[str, dict], face_boxes: dict[Path, list[float]]
+):
+    """The colours (median RGB per material over all references) and the hair and coat measures from the parse,
+    each picture read in the area around the person's stored face box in *face_boxes* (:func:`_own_area`)."""
     px = {m: [] for m in MATERIALS}
     hair, coat = None, None
     for key, path in paths.items():
         with Image.open(path) as src:
-            im = exif_transposed(src).convert("RGB")
+            im = _own_area(exif_transposed(src).convert("RGB"), face_boxes.get(path))
         orig_w = im.width
         if max(im.size) > 1600:
             im = im.resize(
@@ -952,7 +977,8 @@ def build_figures(
             height, hs = float(m.height_m), "given"
             hd = f"height {height} m from the Studio"
         p = dict(name=m.name, gender=0.0 if sex == "m" else 1.0, sex=sex, height_m=height, pocket_drop=0.0,
-                 cx_px=float(m.cx_px), feet_px=float(m.feet_px), paths=paths, ages=[v[1] for v in votes])  # fmt: skip
+                 cx_px=float(m.cx_px), feet_px=float(m.feet_px), paths=paths, face_boxes=m.face_boxes,
+                 ages=[v[1] for v in votes])  # fmt: skip
         _step(steps, "2 gender", m.name, gs, f"InsightFace votes {votes} -> {sex}", t0)
         _step(steps, "2 height", m.name, hs, hd, t0)
         p["spot0"] = _floor_point(cam, p["cx_px"], p["feet_px"])
@@ -979,7 +1005,10 @@ def build_figures(
     # Kept on each person, not by name: two cast members may share a name.
     for p in people:
         t0 = time.time()
-        p["skels"] = {key: _skeleton(path) for key, path in p["paths"].items()}
+        p["skels"] = {
+            key: _skeleton(path, p["face_boxes"].get(path))
+            for key, path in p["paths"].items()
+        }
         shown = {
             k: [q for q in COCO if b[q][2] >= T_KEYPOINT] for k, b in p["skels"].items()
         }
@@ -987,7 +1016,7 @@ def build_figures(
     # step 5 (measures): hair, coat and colours
     for p in people:
         t0 = time.time()
-        col, hair, coat = _read_reference(p["paths"], p["skels"])
+        col, hair, coat = _read_reference(p["paths"], p["skels"], p["face_boxes"])
         p["colour"] = {m: c for m, (c, _) in col.items()}
         p["hair"] = _hair_style(hair)
         p["coat"] = bool(coat and coat["below_hips"] > 0.35 and not coat["cut_by_edge"])

@@ -226,6 +226,39 @@ def test_the_gender_vote_is_the_person_s_own_face_in_a_group_picture(
     assert F._gender_votes([path], {path: [384.0, 384.0, 512.0, 512.0]}) == []
 
 
+def test_the_body_is_read_around_the_person_s_own_face_in_a_group_picture(
+    monkeypatch, tmp_path: Path
+):
+    """Someone else in red fills the left of the picture; the person, in blue,
+    stands on the right. Their keypoints and colours come from the area around
+    their stored face box, not from the whole picture. The picture is stored on
+    its side, as a camera's portrait is, and the box is where it is shown."""
+    shown = np.zeros((600, 1000, 3), np.uint8)
+    shown[:, :600] = (255, 0, 0)  # red, the bigger share of the picture
+    shown[:, 600:] = (0, 0, 255)  # blue
+    path = tmp_path / "group.png"
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: turn 90 degrees clockwise to show
+    Image.fromarray(shown).transpose(Image.Transpose.ROTATE_90).save(
+        path, exif=exif.tobytes()
+    )
+    seen = []
+
+    def pose(img, bboxes):
+        seen.append(bboxes)
+        return np.zeros((1, 17, 2)), np.zeros((1, 17))
+
+    monkeypatch.setattr(F, "_pose_model", lambda: pose)
+    monkeypatch.setattr(
+        F, "_parse_clothes", lambda im: np.full(im.size[::-1], F.UPPER_CLASSES[0])
+    )
+    boxes = {path: [768.0, 128.0, 896.0, 320.0]}
+    skel = F._skeleton(path, boxes[path])
+    assert seen == [[[0, 0, 360, 568]]]  # x 640-1000, y 32-600
+    colour, _, _ = F._read_reference({"group": path}, {"group": skel}, boxes)
+    assert colour["upper"] == ((0, 0, 255), "rule")
+
+
 def test_unique_refs_drops_a_repeated_path_and_refuses_two_names_alike(tmp_path: Path):
     a = tmp_path / "a" / "ann_ref.png"
     b = tmp_path / "b" / "ann_ref.png"
@@ -381,6 +414,6 @@ def test_a_reference_stored_on_its_side_is_read_upright(monkeypatch, tmp_path: P
 
     monkeypatch.setattr(F, "_pose_model", lambda: pose)
     monkeypatch.setattr(F, "_parse_clothes", parse)
-    F._read_reference({"a": path}, {"a": F._skeleton(path)})
+    F._read_reference({"a": path}, {"a": F._skeleton(path, None)}, {})
     assert seen["pose"] == ((200, 100), [[0, 0, 100, 200]])
     assert seen["parse"] == (100, 200)
