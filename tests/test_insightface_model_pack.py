@@ -381,7 +381,8 @@ def test_auraface_not_downloaded_when_present(tmp_path, monkeypatch):
     monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
     dest = tmp_path / "models" / "auraface"
     dest.mkdir(parents=True)
-    (dest / "glintr100.onnx").write_bytes(b"onnx")
+    for name in ("scrfd_10g_bnkps.onnx", "glintr100.onnx"):
+        (dest / name).write_bytes(b"onnx")
 
     fake_snapshot = mock.MagicMock()
     with mock.patch.dict(
@@ -527,6 +528,56 @@ def test_auraface_pack_appears_whole_or_not_at_all(tmp_path, monkeypatch):
         with mock.patch.object(model_utils.os, "replace", _replace_then_look):
             model_utils.ensure_model_pack_available("auraface")
     assert seen == [pack]
+
+
+def test_a_pack_an_older_copy_left_half_done_is_completed(tmp_path, monkeypatch):
+    # Before packs were copied in whole, a copy that stopped part-way left its
+    # first files in the pack folder, here beside a file of the user's. The pack
+    # must be taken as missing and completed, and the user's file kept.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    (dest / "scrfd_10g_bnkps.onnx").write_bytes(b"part")
+    (dest / "README.md").write_text("notes")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    fake_snapshot = mock.MagicMock(return_value=str(snapshot_dir))
+    with mock.patch.dict(
+        "sys.modules",
+        {"huggingface_hub": types.SimpleNamespace(snapshot_download=fake_snapshot)},
+    ):
+        model_utils.ensure_model_pack_available("auraface")
+    fake_snapshot.assert_called_once()
+    assert sorted(os.listdir(dest)) == ["README.md", *pack]
+    assert (dest / "scrfd_10g_bnkps.onnx").read_bytes() == b"onnx"
+    assert (dest / "README.md").read_text() == "notes"
+
+
+def test_a_linked_pack_folder_is_filled_where_it_points(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    real_dir = tmp_path / "elsewhere" / "auraface"
+    real_dir.mkdir(parents=True)
+    (real_dir / "notes.txt").write_text("the user's")
+    dest = tmp_path / "models" / "auraface"
+    dest.parent.mkdir()
+    try:
+        os.symlink(real_dir, dest, target_is_directory=True)
+    except OSError as exc:  # Windows without the symlink right
+        pytest.skip(f"cannot make a symlink here: {exc}")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    pack = ["glintr100.onnx", "scrfd_10g_bnkps.onnx"]
+    for name in pack:
+        (snapshot_dir / name).write_bytes(b"onnx")
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        model_utils.ensure_model_pack_available("auraface")
+    assert dest.is_symlink()
+    assert sorted(os.listdir(real_dir)) == sorted([*pack, "notes.txt"])
+    assert (real_dir / "notes.txt").read_text() == "the user's"
 
 
 def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
