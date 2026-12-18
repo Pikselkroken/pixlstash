@@ -771,6 +771,19 @@ describe("useGridKeyboardNav - star keys and Ctrl+V (#2139)", () => {
     expect(applyScoresForSelection).toHaveBeenCalledWith(["a", "b"], 3);
   });
 
+  // The server rates no deleted picture; a digit there would draw stars it
+  // never stored.
+  it("rates nothing in the Scrapheap", () => {
+    const heap = makeNav({ scrapheap: true });
+    heap.handleKeyDown(keyEvent({ key: "3", code: "Digit3" }));
+    expect(heap.applyScoresForSelection).not.toHaveBeenCalled();
+
+    heap.deps.selectedImageIds.value = [];
+    heap.deps.hoveredImageIdx.value = 0;
+    heap.handleKeyDown(keyEvent({ key: "3", code: "Digit3" }));
+    expect(heap.setScore).not.toHaveBeenCalled();
+  });
+
   it("Ctrl+V pastes the copied tags on the selection", async () => {
     const { handleKeyDown } = makeNav();
     const result = { pictureIds: ["a"], failed: 0 };

@@ -33,7 +33,9 @@ const lightboxSource = read("./Lightbox.vue");
 // the one signal it skipped unguarded.
 //
 // `wsPluginProgress` is not in this family: it reaches the overlay through
-// App.vue's own `pluginProgress` prop, not as a `ws…Update` signal.
+// App.vue's own `pluginProgress` prop, not as a `ws…Update` signal. Nor is
+// `countsChanged`: it tells the stats rail that pictures came or went, and the
+// lightbox shows no counts.
 const OVERLAY_SIGNALS = [
   ["wsTagUpdate", "tagUpdate"],
   ["wsDescriptionUpdate", "descriptionUpdate"],

@@ -1,6 +1,8 @@
 // H in the lightbox toggles the owner's heart, except on a picture opened from
-// the Scrapheap, which shows no heart anywhere. Harness as in
-// LightboxRotate.test.js.
+// the Scrapheap, which shows no heart anywhere. A digit rates the picture, also
+// except in the Scrapheap: the server rates no deleted picture, nor adds one to
+// a set or a project, so the Set and Project menus are not offered there
+// either. Harness as in LightboxRotate.test.js.
 
 import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { enableAutoUnmount, mount } from "@vue/test-utils";
@@ -66,7 +68,7 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openLightbox(extraProps = {}) {
+async function openLightbox(extraProps = {}, extraStubs = {}) {
   const image = { id: 7, format: "jpg", tags: [], favourite: false };
   const wrapper = mount(Lightbox, {
     props: {
@@ -79,7 +81,7 @@ async function openLightbox(extraProps = {}) {
       smartScoreUpdate: { key: 0, pictureIds: [] },
       ...extraProps,
     },
-    global: { stubs: STUBS },
+    global: { stubs: { ...STUBS, ...extraStubs } },
     attachTo: document.body,
   });
   await wrapper.setProps({ open: true });
@@ -109,5 +111,53 @@ describe("H in the lightbox", () => {
     const wrapper = await openLightbox({ favouritable: false });
     pressH();
     expect(wrapper.emitted("apply-favourite")).toBeUndefined();
+  });
+});
+
+describe("A digit in the lightbox", () => {
+  const press3 = () =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "3",
+        code: "Digit3",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+  it("rates the open picture", async () => {
+    const wrapper = await openLightbox();
+    press3();
+    expect(wrapper.emitted("apply-score")?.[0]?.[1]).toBe(3);
+  });
+
+  it("rates nothing on a picture opened from the Scrapheap", async () => {
+    const wrapper = await openLightbox({ inScrapheap: true });
+    press3();
+    expect(wrapper.emitted("apply-score")).toBeUndefined();
+  });
+});
+
+describe("Set and Project in the lightbox", () => {
+  // Both pickers sit in a tip's activator slot, which the plain stub drops.
+  const DRAWN_TIPS = {
+    "v-tooltip": {
+      template: '<div><slot name="activator" :props="{}" /></div>',
+    },
+  };
+  // The lightbox teleports out of its wrapper, so read the page.
+  const pickers = () =>
+    [...document.querySelectorAll("add-to-entity-control-stub")].map((el) =>
+      el.getAttribute("type"),
+    );
+
+  it("are offered on a picture in the library", async () => {
+    await openLightbox({}, DRAWN_TIPS);
+    expect(pickers()).toEqual(["set", "project"]);
+  });
+
+  it("are not offered on a picture opened from the Scrapheap", async () => {
+    await openLightbox({ inScrapheap: true }, DRAWN_TIPS);
+    expect(pickers()).toEqual([]);
   });
 });

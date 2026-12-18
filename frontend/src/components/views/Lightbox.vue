@@ -132,9 +132,12 @@
         <span class="lightbox-topbar-spacer"></span>
 
         <!-- Set and Project float their menus (`float-menu`): the topbar
-             scrolls sideways, so it clips anything drawn in place below it. -->
+             scrolls sideways, so it clips anything drawn in place below it.
+             Neither is offered in the Scrapheap: the server adds no deleted
+             picture to a set or a project, and the grid's menus hide both
+             there too. -->
         <Tooltip
-          v-if="image && !isReadOnly"
+          v-if="image && !isReadOnly && !inScrapheap"
           :text="stackGroupingLockReason || ''"
         >
           <template #activator="{ props: setTipProps }">
@@ -152,7 +155,7 @@
           </template>
         </Tooltip>
         <Tooltip
-          v-if="image && !isReadOnly"
+          v-if="image && !isReadOnly && !inScrapheap"
           :text="stackGroupingLockReason || ''"
         >
           <template #activator="{ props: projectTipProps }">
@@ -215,9 +218,10 @@
           @click.stop="toggleFullscreen"
         />
         <!-- Windows of 720px or less have no rail, so the rating comes back
-             here as a menu. -->
+             here as a menu. Not in the Scrapheap: the server rates no deleted
+             picture. -->
         <v-menu
-          v-if="image && railDropped"
+          v-if="image && railDropped && !inScrapheap"
           v-model="starMenuOpen"
           location="bottom end"
           origin="top end"
@@ -1114,7 +1118,7 @@
             :card="image"
             :image="image"
             :score="isReadOnly ? guestScore || 0 : image?.score || 0"
-            :readonly="!isReadOnly && isCurrentLocked"
+            :readonly="!isReadOnly && (isCurrentLocked || inScrapheap)"
             :favouritable="!isReadOnly && favouritable"
             :title="pictureName"
             :takes-tag-key="false"
@@ -3370,8 +3374,10 @@ function setScore(n) {
     emit("set-guest-score", image.value, n);
     return;
   }
-  // Score is label/curation data: a locked picture can't be re-scored.
-  if (isCurrentLocked.value) return;
+  // Score is label/curation data: a locked picture can't be re-scored. Nor can
+  // a deleted one: the server skips it and the stars would show a rating that
+  // was never stored.
+  if (isCurrentLocked.value || props.inScrapheap) return;
   const previous = image.value.score;
   image.value.score = toggleScore(previous, n);
   emit("apply-score", image.value, image.value.score, previous);

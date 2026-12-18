@@ -5,19 +5,14 @@
       'star-overlay--compact': compact,
       'star-overlay--number': numberMode,
       'star-overlay--fav-on': favouritable && favourite,
+      'star-overlay--readonly': readonly,
     }"
   >
     <template v-if="numberMode">
       <!-- A wrapper per star, so the tip takes the parent form and is built on
            first hover: this renders on every grid tile. -->
       <span class="star-slot">
-        <Tooltip
-          :text="
-            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
-          "
-          activator="parent"
-          :describe="false"
-        />
+        <Tooltip :text="stepTip" activator="parent" :describe="false" />
         <v-icon
           :icon="STAR"
           :size="iconSize"
@@ -26,10 +21,8 @@
               ? 'rgba(var(--v-theme-accent))'
               : 'rgba(var(--v-theme-on-background), 0.4)'
           "
-          :aria-label="
-            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
-          "
-          style="cursor: pointer; vertical-align: middle; display: flex"
+          :aria-label="stepTip"
+          :style="{ cursor, verticalAlign: 'middle', display: 'flex' }"
           @click.stop="cycleRating()"
         />
       </span>
@@ -46,6 +39,7 @@
       <span class="star-overlay__full">
         <span v-for="n in max" :key="n" class="star-slot">
           <Tooltip
+            v-if="!readonly"
             :text="`Set rating ${n} (${n})`"
             activator="parent"
             :describe="false"
@@ -58,8 +52,8 @@
                 ? 'rgba(var(--v-theme-accent))'
                 : 'rgba(var(--v-theme-on-background), 0.6)'
             "
-            :aria-label="`Set rating ${n} (${n})`"
-            style="cursor: pointer"
+            :aria-label="readonly ? undefined : `Set rating ${n} (${n})`"
+            :style="{ cursor }"
             @click.stop="handleClick(n)"
           />
         </span>
@@ -73,13 +67,7 @@
         class="star-overlay__short star-slot"
         @click.stop="cycleRating()"
       >
-        <Tooltip
-          :text="
-            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
-          "
-          activator="parent"
-          :describe="false"
-        />
+        <Tooltip :text="stepTip" activator="parent" :describe="false" />
         <span v-if="dScore > 0" class="star-overlay__short-n">{{
           dScore
         }}</span>
@@ -91,10 +79,8 @@
               ? 'rgba(var(--v-theme-accent))'
               : 'rgba(var(--v-theme-on-background), 0.6)'
           "
-          :aria-label="
-            dScore > 0 ? `Rated ${dScore} - click to change` : 'Click to rate'
-          "
-          style="cursor: pointer"
+          :aria-label="stepTip"
+          :style="{ cursor }"
         />
       </span>
       <span
@@ -156,17 +142,37 @@ const props = defineProps({
   favouritable: { type: Boolean, default: false },
   /** Is this picture a favourite now? */
   favourite: { type: Boolean, default: false },
+  /**
+   * Show the rating but take no click, and offer none in a tip: a locked
+   * picture, or one in the Scrapheap, which the server does not rate.
+   */
+  readonly: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(["set-score", "toggle-favourite"]);
 
 const dScore = computed(() => Math.max(0, props.score || 0));
 
+const cursor = computed(() => (props.readonly ? "default" : "pointer"));
+
+// The one-star forms' tip: what a click does, or only the rating when a click
+// does nothing.
+const stepTip = computed(() => {
+  if (props.readonly) {
+    return dScore.value > 0 ? `Rated ${dScore.value}` : "Not rated";
+  }
+  return dScore.value > 0
+    ? `Rated ${dScore.value} - click to change`
+    : "Click to rate";
+});
+
 function handleClick(n) {
+  if (props.readonly) return;
   emit("set-score", n);
 }
 
 function cycleRating() {
+  if (props.readonly) return;
   const next = dScore.value >= props.max ? 0 : dScore.value + 1;
   emit("set-score", next);
 }
@@ -267,6 +273,11 @@ function cycleRating() {
   gap: var(--space-1);
   cursor: pointer;
   line-height: 1;
+}
+
+.star-overlay--readonly .star-overlay__short,
+.star-overlay--readonly.star-overlay--number {
+  cursor: default;
 }
 
 .star-overlay--number :deep(.v-icon) {

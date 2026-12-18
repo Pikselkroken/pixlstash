@@ -317,6 +317,30 @@ describe("useGridRealtimeSync decision table", () => {
     expect(h.refreshSidebar).toHaveBeenCalledWith(true);
   });
 
+  // The Inspector's stats re-read on this, so its picture count agrees with
+  // the sidebar's after a restore or a delete.
+  it("signals the counts changed whenever it refreshes the sidebar", () => {
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: MY_ID,
+      picture_ids: [81],
+      change_kind: "restored",
+    });
+    expect(h.refreshSidebar).toHaveBeenCalledWith(false);
+    expect(h.wsStore.countsChanged).toEqual({ key: 1 });
+
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      picture_ids: [82],
+      change_kind: "updated",
+      fields: ["smart_score"],
+    });
+    expect(h.wsStore.countsChanged).toEqual({ key: 1 });
+  });
+
   it("ignores non-picture event types", () => {
     const res = h.sync.handleMessage({ type: "characters_changed" });
     expect(res.action).toBe("ignored");

@@ -317,7 +317,10 @@ const props = defineProps({
   score: { type: Number, default: 0 },
   /** The tile's heart rule: not read-only, not the Scrapheap. */
   favouritable: { type: Boolean, default: true },
-  /** The stars show the rating but take no click (a locked picture). */
+  /**
+   * The stars show the rating but take no click (a locked picture, or one in
+   * the Scrapheap).
+   */
   readonly: { type: Boolean, default: false },
   /** The picture's name, where the host's head does not already say it. */
   title: { type: String, default: "" },

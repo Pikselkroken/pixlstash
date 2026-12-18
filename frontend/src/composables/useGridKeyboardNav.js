@@ -651,9 +651,11 @@ export function useGridKeyboardNav(
       (hoveredImageIdx.value !== null || selectedImageIds.value.length > 0) &&
       !lightboxOpen.value &&
       !isReadOnly.value &&
+      !isScrapheap() &&
       starRating(event) !== null
     ) {
       // A bare 0-5 sets the star rating: the selection, else the hovered picture.
+      // Not in the Scrapheap, as H: the server rates no deleted picture.
       const score = starRating(event);
       if (selectedImageIds.value.length > 0) {
         const ids = selectedImageIds.value.slice();

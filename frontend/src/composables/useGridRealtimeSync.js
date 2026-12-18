@@ -847,6 +847,7 @@ export function useGridRealtimeSync(deps) {
       changeKind === "restored";
     if (!wsStore.isUploadInProgress && touchesSidebar) {
       refreshSidebar(changeKind !== "restored");
+      wsStore.countsChanged = { key: (wsStore.countsChanged?.key || 0) + 1 };
     }
 
     return handlePictureEvent(payload);

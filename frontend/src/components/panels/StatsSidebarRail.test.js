@@ -208,6 +208,24 @@ describe("the rail's head row", () => {
     expect(wrapper.findAll("button.inspector-tab")).toHaveLength(0);
   });
 
+  // The server rates no deleted picture: its stars show the rating only.
+  it("offers no rating on one picture in the Scrapheap", async () => {
+    const ratingTips = (w) =>
+      w
+        .findAll(".rail-picture__strip .tip")
+        .filter((t) => t.attributes("data-text")?.startsWith("Set rating"));
+    const library = mountRail();
+    await select(library, [7]);
+    expect(ratingTips(library)).toHaveLength(5);
+    library.unmount();
+
+    useSelectionStore().selectedCharacter = String(SCRAPHEAP_PICTURES_ID);
+    const heap = mountRail();
+    await select(heap, [7]);
+    expect(heap.find(".rail-picture__strip").exists()).toBe(true);
+    expect(ratingTips(heap)).toHaveLength(0);
+  });
+
   it("falls back to who and when, not the file name, without a description", async () => {
     listPictureFaces.mockResolvedValue([
       { id: 1, frame_index: 0, bbox: [0, 0, 10, 10], character_id: 4 },
@@ -439,6 +457,31 @@ describe("the view's stats", () => {
       "1,987Tags",
       "17.9Tags / picture",
     ]);
+  });
+
+  // A restore out of the Scrapheap moved the sidebar's counts but left the
+  // tile on the old number until the view changed.
+  it("are read again when pictures come or go, as the sidebar's counts are", async () => {
+    const wrapper = mountRail();
+    await flush();
+    expect(tiles(wrapper)[0]).toBe("111Pictures");
+    getPictureStats.mockResolvedValue({
+      total: 110,
+      tagged: 108,
+      untagged: 2,
+      total_tags: 1970,
+      avg_tags_per_image: 17.9,
+      top_tags: [],
+    });
+    vi.useFakeTimers();
+    try {
+      useWsStore().countsChanged = { key: 1 };
+      await vi.advanceTimersByTimeAsync(2000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await flush();
+    expect(tiles(wrapper)[0]).toBe("110Pictures");
   });
 });
 

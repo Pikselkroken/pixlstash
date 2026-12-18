@@ -91,6 +91,12 @@ export const useWsStore = defineStore("ws", () => {
   // open, so an open lightbox folds its filmstrip from this instead (#3773).
   // The tab that made the change has already folded its own.
   const wsStackUpdate = ref({ key: 0, pictureIds: [] });
+  // Bumped when a picture event changes what a view counts: a picture added,
+  // deleted, restored or moved, or a change the view filters on. The sidebar's
+  // counts refresh on the same events; the Inspector's stats follow from this.
+  // Not a `ws…Update` signal: the lightbox shows no counts, so it is not bound
+  // to it (LightboxSignalsAreWired.test.js).
+  const countsChanged = ref({ key: 0 });
   // Bumped when the live stream reopens. The events sent while it was down are
   // not replayed, so whatever follows the signals above re-reads in full.
   const wsResync = ref({ key: 0 });
@@ -166,6 +172,7 @@ export const useWsStore = defineStore("ws", () => {
     wsPixelsUpdate,
     wsFacesUpdate,
     wsStackUpdate,
+    countsChanged,
     wsResync,
     wsPluginProgress,
     isUploadInProgress,

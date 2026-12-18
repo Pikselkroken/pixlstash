@@ -758,11 +758,13 @@ function lookAgainFromError() {
 
 // When tags change on any picture, the backend cache is already cleared via the
 // CHANGED_TAGS event. Refetch stats so the sidebar reflects the updated counts.
-// Debounce rapid tag-change bursts (e.g. a tagging run) so we don't hit
-// /pictures/stats on every task completion while the sidebar is closed.
+// So too when pictures are added, deleted, restored or moved: the left
+// sidebar's counts move then, and the stats' picture count must agree with them.
+// Debounce rapid bursts (e.g. a tagging run) so we don't hit /pictures/stats on
+// every task completion while the sidebar is closed.
 let _wsTagUpdateTimer = null;
 watch(
-  () => wsStore.wsTagUpdate,
+  () => [wsStore.wsTagUpdate, wsStore.countsChanged],
   () => {
     if (!sidebarStore.statsOpen) return;
     clearTimeout(_wsTagUpdateTimer);
@@ -1464,6 +1466,7 @@ function handleResolutionBarClick(label) {
       :picture-id="oneId"
       :card="oneCard"
       :score="oneCard ? scoreOf(oneCard) : 0"
+      :readonly="isScrapheapView"
       :favouritable="!isReadOnly && !isScrapheapView"
       :description-highlight="titleHovered && head.fromDescription ? head.title : ''"
       @set-score="(n) => oneCard && emit('set-score', oneCard, n)"

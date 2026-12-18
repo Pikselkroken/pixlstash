@@ -1114,6 +1114,7 @@
                   :compact="true"
                   :stars="gridStore.showStars"
                   shortens
+                  :readonly="isScrapheapView"
                   :favouritable="!isReadOnly && !isScrapheapView"
                   :favourite="Boolean(img.favourite)"
                   @set-score="setScore(img, $event)"

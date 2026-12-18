@@ -90,3 +90,33 @@ describe("StarRatingOverlay favourite heart", () => {
     expect(wrapper.find(".star-overlay__heart").exists()).toBe(true);
   });
 });
+
+// A deleted (Scrapheap) or locked picture shows its rating, but the server
+// takes no new one, so the strip offers none.
+describe("StarRatingOverlay readonly", () => {
+  it("takes no click and offers no 'Set rating' on a read-only strip", async () => {
+    const wrapper = mountStrip({ readonly: true, shortens: true });
+    for (const star of wrapper.findAll(".star-overlay__full v-icon")) {
+      expect(star.attributes("aria-label")).toBeUndefined();
+      await star.trigger("click");
+    }
+    expect(wrapper.find(".star-overlay__full tooltip-stub").exists()).toBe(
+      false,
+    );
+    await wrapper.find(".star-overlay__short").trigger("click");
+    expect(wrapper.emitted("set-score")).toBeUndefined();
+  });
+
+  it("steps the rating from the number form only when not read-only", async () => {
+    const frozen = mountStrip({ readonly: true, numberMode: true });
+    await frozen.find(".star-slot v-icon").trigger("click");
+    expect(frozen.emitted("set-score")).toBeUndefined();
+    expect(frozen.find(".star-slot v-icon").attributes("aria-label")).toBe(
+      "Rated 3",
+    );
+
+    const live = mountStrip({ numberMode: true });
+    await live.find(".star-slot v-icon").trigger("click");
+    expect(live.emitted("set-score")).toEqual([[4]]);
+  });
+});
