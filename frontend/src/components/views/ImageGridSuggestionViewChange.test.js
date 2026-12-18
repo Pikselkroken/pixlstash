@@ -440,6 +440,23 @@ describe("the set suggestion search", () => {
     ).toBe(true);
     wrapper.unmount();
   });
+
+  it("leaves the sort unlocked under a saved likeness-groups sort, which the grid still shows", async () => {
+    mockSetSearch([suggestions]);
+    useSortStore().selectedSort = "LIKENESS_GROUPS";
+    const wrapper = mountGrid();
+    await wrapper.vm.$nextTick();
+    await armSetSuggestion(wrapper);
+
+    // Not vacuous: the set search is armed.
+    expect(wrapper.vm.setSuggestSet?.id).toBe(5);
+    // The grid fetch picks the groups before any search, so the toolbar must
+    // not say "Search relevance" or lock the sort that would leave the groups.
+    expect(
+      wrapper.findComponent({ name: "Toolbar" }).props("likenessSearchActive"),
+    ).toBe(false);
+    wrapper.unmount();
+  });
 });
 
 describe("character navigation while duplicate scanning continues", () => {

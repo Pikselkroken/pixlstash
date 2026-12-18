@@ -5416,19 +5416,26 @@ const showSelectionBar = computed(() => {
 });
 
 // ── The grid action pill's search half ──────────────────────────────────────
-// A search by picture, face, person or set. Each one puts the grid in likeness
-// order and ignores the sort, as a text search does.
-const likenessSearchActive = computed(
+// A search by picture, face, person or set is armed.
+const likenessSearchArmed = computed(
   () =>
     reverseImageSearchPictureIds.value.length > 0 ||
     Boolean(faceLikenessSearchFaceId.value) ||
     Boolean(faceSearchCharacter.value) ||
     Boolean(setSuggestSet.value),
 );
+// The grid is in that search's likeness order and ignores the sort, as for a
+// text search. A saved likeness-groups sort still wins in the grid fetch, so
+// the grid then shows the groups and the sort stays free.
+const likenessSearchActive = computed(
+  () =>
+    sortStore.selectedSort !== LIKENESS_GROUPS_SORT_KEY &&
+    likenessSearchArmed.value,
+);
 const searchResultsActive = computed(
   () =>
     Boolean(searchStore.searchQuery && searchStore.searchQuery.length > 0) ||
-    likenessSearchActive.value,
+    likenessSearchArmed.value,
 );
 
 /**
