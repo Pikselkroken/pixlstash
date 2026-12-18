@@ -460,14 +460,37 @@ Order still counts: overlap and difference views tell `[1,2]` from `[2,1]`.
 grid ignores must not drop pills it would otherwise never act on.
 
 **A sort-only change keeps the selection (#3823).** When only the sort, its
-direction or the "Similarity to" person moved (`changedOnlyAt` over the
-watcher's sort indices), `_resetGridState({ keepSelection: true })` leaves the
-selection alone. Once the forced fetch answers for the same fetch key,
-`followSelectionAfterSort` drops the selected ids the rebuilt grid does not
+direction, the "Similarity to" person or the Random seed moved (`changedOnlyAt`
+over the watcher's sort indices), the selection stays. Once the new order is in,
+`keepShownSelectionAfterSort` drops the selected ids the rebuilt grid does not
 show (members of a stack the reset closed, pictures a "Similarity to" sort
-leaves out, everything after a load that failed with nothing on screen). On
-success it also puts the cursor on the last-clicked picture (else the first
-selected one) and centres it. Under the lightbox it does nothing: the rows are
+leaves out, everything after a load that failed) and puts the cursor on the
+last-clicked picture, else the first selected one.
+
+**With a selection in the grid, the old grid stays until the new order is in**
+(`resortRoundSelection`). `fetchAllGridImages({ swapImages })` reads the whole
+list first and hands the swap to `swapInNewSort`, which scrolls so the
+last-clicked picture keeps the height it had, or centres it when less than half
+of it was in view. `useSortMotion` draws the way there: the others dim to 0.35
+while the order loads; then the held picture slides to its new column, and the
+others leave, arrive or cross in the direction the order sends them, going round
+it; then the selection marker pulses twice (`.image-grid--sort-settled`). The
+moves are Web Animations on the real cards. Cards that left are drawn in an
+inert layer inside the grid, which goes when the motion ends, so
+`.image-grid > .image-card` is the selector for the grid's own cards. A failed
+load empties the grid, because the old order is not what the toolbar says.
+Any other load that starts while the sort is loading releases the dimming
+(`onGridFetchStart`), and every reset cancels the motion.
+
+Under reduced motion the new order only fades in round the held picture. That
+follows the system's preference or `userPrefsStore.reducedMotionSetting`
+(Settings › Appearance, saved as `reduced_motion`), which puts
+`data-reduced-motion` on `<html>`: `utils/reducedMotion.js` and
+`docs/design/visual-language.md` §10.
+
+With nothing selected the grid empties and streams in from the top, as any
+other view change does. `followSelectionAfterSort` covers what is left: a sort
+made under the lightbox that loads after it closes. Under the lightbox it does nothing: the rows are
 parked, and closing the lightbox selects the picture it ended on. Every other change still
 clears the selection, and every reset drops the cursor, which is a grid index.
 

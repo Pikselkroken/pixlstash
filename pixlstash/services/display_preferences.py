@@ -1,8 +1,8 @@
-"""The app's font size and the Random sort's seed, per user.
+"""The app's font size, the Random sort's seed and reduced motion, per user.
 
-Both are stored in the hub beside the user row (hub rule: new tables, no new ``user``
-columns) and served in ``/users/me/config``, as ``font_size`` and
-``random_sort_seed``. They are the owner's own display preferences, so they are
+All are stored in the hub beside the user row (hub rule: new tables, no new ``user``
+columns) and served in ``/users/me/config``, as ``font_size``,
+``random_sort_seed`` and ``reduced_motion``. They are the owner's own display preferences, so they are
 the same in every library.
 
 A stored seed means the grid is sorted by Random (#3822). ``user.sort`` keeps
@@ -27,6 +27,9 @@ CONFIG_KEY = "font_size"
 #: The same for the Random sort's seed.
 RANDOM_SORT_KEY = "random_sort_seed"
 MAX_RANDOM_SORT_SEED = 2**31 - 1
+
+#: The same for reduced motion.
+REDUCED_MOTION_KEY = "reduced_motion"
 
 
 def read(hub, user_id: Optional[int]) -> str:
@@ -110,3 +113,43 @@ def write_random_sort_seed(hub, user_id: int, seed: Optional[int]) -> None:
             "ON CONFLICT(user_id) DO UPDATE SET seed = excluded.seed",
             (user_id, seed),
         )
+
+
+def read_reduced_motion(hub, user_id: Optional[int]) -> bool:
+    """Whether the owner turned reduced motion on."""
+    if hub is None or user_id is None:
+        return False
+    row = hub.fetchone(
+        "SELECT 1 FROM user_reduced_motion WHERE user_id = ?", (user_id,)
+    )
+    return row is not None
+
+
+def validate_reduced_motion(value) -> bool:
+    """Return *value* when it is a boolean.
+
+    Raises:
+        ValueError: It is not.
+    """
+    if not isinstance(value, bool):
+        raise ValueError(f"{REDUCED_MOTION_KEY} must be true or false")
+    return value
+
+
+def write_reduced_motion(hub, user_id: int, value) -> None:
+    """Store whether reduced motion is on.
+
+    Raises:
+        ValueError: It is not a boolean.
+    """
+    value = validate_reduced_motion(value)
+    with hub.transaction() as conn:
+        if value:
+            conn.execute(
+                "INSERT OR IGNORE INTO user_reduced_motion (user_id) VALUES (?)",
+                (user_id,),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM user_reduced_motion WHERE user_id = ?", (user_id,)
+            )

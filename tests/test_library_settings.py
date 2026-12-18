@@ -45,6 +45,7 @@ def clean(server):
     with server.hub.transaction() as conn:
         conn.execute("DELETE FROM user_display_preference")
         conn.execute("DELETE FROM user_random_sort")
+        conn.execute("DELETE FROM user_reduced_motion")
     yield
 
 
@@ -474,3 +475,35 @@ class TestRandomSortSeed:
         response = client.patch(url, json={"random_sort_seed": seed})
         assert response.status_code == 400, response.text
         assert client.get(url).json()["random_sort_seed"] == 7
+
+
+class TestReducedMotion:
+    """The Reduced motion switch, kept in its own hub table."""
+
+    def test_it_is_off_and_a_patch_round_trips(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        assert client.get(url).json()["reduced_motion"] is False
+
+        response = client.patch(url, json={"reduced_motion": True})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        assert client.get(url).json()["reduced_motion"] is True
+
+        # The same value again is not an update, and neither is another setting.
+        assert (
+            client.patch(url, json={"reduced_motion": True}).json()["updated"] is False
+        )
+        client.patch(url, json={"font_size": "large"})
+        assert client.get(url).json()["reduced_motion"] is True
+
+        client.patch(url, json={"reduced_motion": False})
+        assert client.get(url).json()["reduced_motion"] is False
+
+    @pytest.mark.parametrize("value", [None, 1, "true"])
+    def test_a_value_that_is_not_a_boolean_is_refused(self, server, value):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(url, json={"reduced_motion": value})
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["reduced_motion"] is False

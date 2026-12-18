@@ -3,6 +3,7 @@ import vue from '@vitejs/plugin-vue'
 import { readFileSync } from 'fs'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
+import reducedMotionCss from './reducedMotionCss.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -28,6 +29,7 @@ function readPixlStashVersion() {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [vue()],
+  css: { postcss: { plugins: [reducedMotionCss()] } },
   define: {
     __APP_VERSION__: JSON.stringify(readPixlStashVersion()),
   },

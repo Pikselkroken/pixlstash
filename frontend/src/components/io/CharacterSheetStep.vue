@@ -870,6 +870,7 @@ import {
   writeChoices,
 } from "../../utils/recentValues";
 import { HANDLES, moveBox, nudgeBox, resizeBox } from "../../utils/sheetCuts";
+import { reducedMotion } from "../../utils/reducedMotion";
 import {
   CUSTOM_STYLE_EXAMPLE,
   ITEM_KINDS,
@@ -2454,8 +2455,10 @@ function showSlot(key) {
     const slot = [...(mainPane.value?.querySelectorAll("[data-slot]") || [])].find(
       (el) => el.dataset.slot === key,
     );
-    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    slot?.scrollIntoView?.({ block: "start", behavior: still ? "auto" : "smooth" });
+    slot?.scrollIntoView?.({
+      block: "start",
+      behavior: reducedMotion.value ? "auto" : "smooth",
+    });
   });
 }
 

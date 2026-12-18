@@ -552,6 +552,58 @@
     border-radius: inherit;
   }
 }
+
+/* A new sort order (useSortMotion.js). While it loads the old pictures stay,
+   dimmed, and the last-clicked one keeps its place under a full ring. */
+.image-grid--sort-pending .image-card {
+  transition: opacity var(--dur-1) var(--ease-standard);
+}
+.image-grid--sort-pending .image-card:not([aria-selected="true"]) {
+  opacity: 0.35;
+}
+.image-card--sort-held {
+  /* Its info row has no ground of its own, and the others pass under it. */
+  background: rgb(var(--v-theme-background));
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-4);
+  z-index: var(--z-raised);
+}
+.image-card--sort-held .selection-overlay {
+  box-shadow:
+    var(--selection-edge),
+    inset 0 0 0 var(--space-2) var(--active-bar);
+}
+/* In place: the marker that is already there grows into a full olive ring and
+   settles back, twice. Olive, because it means selected; the amber landing
+   pulse means new. Inside the tile, so it works where tiles touch. */
+.image-grid--sort-settled .selection-overlay {
+  animation: sortSettledPulse var(--dur-attention) var(--ease-standard) 2;
+}
+@keyframes sortSettledPulse {
+  0%,
+  100% {
+    box-shadow:
+      var(--selection-edge),
+      inset 0 0 0 0 var(--active-bar);
+  }
+  45% {
+    background: color-mix(in srgb, var(--active-bar) 46%, transparent);
+    box-shadow:
+      var(--selection-edge),
+      inset 0 0 0 6px var(--active-bar);
+  }
+}
+/* The ring holds still until the class goes, instead of beating. */
+@media (prefers-reduced-motion: reduce) {
+  .image-grid--sort-settled .selection-overlay {
+    animation: none;
+    background: color-mix(in srgb, var(--active-bar) 46%, transparent);
+    box-shadow:
+      var(--selection-edge),
+      inset 0 0 0 6px var(--active-bar);
+  }
+}
+
 /* Touch select mode: show a checkmark badge on each selected image */
 .touch-select-mode .image-card {
   user-select: none;
@@ -904,6 +956,30 @@
   background: none;
   box-shadow: inset 0 0 var(--space-4) var(--space-2) var(--active-bar);
   outline: var(--space-1) solid var(--active-bar);
+}
+
+/* The outline above is a full ring already, so a new sort order only deepens
+   the glow. */
+.image-grid--justified .image-card--sort-held {
+  border-radius: 0;
+}
+.image-grid--justified .image-card--sort-held .selection-overlay {
+  box-shadow: inset 0 0 var(--space-4) var(--space-2) var(--active-bar);
+}
+.image-grid--justified.image-grid--sort-settled .selection-overlay {
+  animation-name: sortSettledPulseJustified;
+}
+@keyframes sortSettledPulseJustified {
+  45% {
+    box-shadow: inset 0 0 var(--space-7) 14px var(--active-bar);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-grid--justified.image-grid--sort-settled .selection-overlay {
+    animation: none;
+    background: none;
+    box-shadow: inset 0 0 var(--space-7) 14px var(--active-bar);
+  }
 }
 
 /* The keyboard cursor's inset olive ring would read as a selection beside the

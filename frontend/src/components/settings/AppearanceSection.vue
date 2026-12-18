@@ -5,6 +5,7 @@ import { clearGuestScoreSession } from "../../api/pictures";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useTasksStore } from "../../stores/useTasksStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
+import { reducedMotion, systemReducedMotion } from "../../utils/reducedMotion";
 import { VSwitch } from "vuetify/components";
 import AppSelect from "../widgets/AppSelect.vue";
 import AppButton from "../widgets/AppButton.vue";
@@ -302,6 +303,20 @@ async function clearGuestSession() {
           hide-details
           label="Show keyboard shortcut indicator"
         />
+        <!-- The system's own preference always counts, so it shows as on. -->
+        <v-switch
+          :model-value="reducedMotion"
+          :disabled="systemReducedMotion"
+          color="primary"
+          density="compact"
+          hide-details
+          :label="
+            systemReducedMotion
+              ? 'Reduced motion (set by your system)'
+              : 'Reduced motion'
+          "
+          @update:model-value="(on) => userPrefs.setReducedMotion(on)"
+        />
       </div>
     </SettingsSection>
 
@@ -364,7 +379,7 @@ async function clearGuestSession() {
   padding-bottom: var(--space-3);
 }
 
-/* Two switches side by side (auto-hide + keyboard hint), mirroring the
+/* Switches two to a row (auto-hide + keyboard hint first), mirroring the
    Theme / Date Format two-column row above - one row instead of two sections. */
 .appearance-switch-row {
   display: grid;

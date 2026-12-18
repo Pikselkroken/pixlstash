@@ -109,6 +109,9 @@ def create_router(server) -> APIRouter:
         payload["random_sort_seed"] = display_preferences.read_random_sort_seed(
             server.hub, getattr(user, "id", None)
         )
+        payload["reduced_motion"] = display_preferences.read_reduced_motion(
+            server.hub, getattr(user, "id", None)
+        )
         return payload
 
     def _host_local(request: Request) -> bool:
@@ -335,6 +338,9 @@ def create_router(server) -> APIRouter:
         smart_score_penalised_tags: Optional[dict] = None
         hidden_tags: Optional[list] = None
         tagger_settings: Optional[dict] = None
+        reduced_motion: Optional[bool] = Field(
+            default=None, description="Less motion in the app. False when not set."
+        )
         font_size: Optional[str] = Field(
             default=None, description="`small`, `medium` or `large`."
         )
@@ -693,6 +699,15 @@ def create_router(server) -> APIRouter:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        reduced_motion = None
+        if display_preferences.REDUCED_MOTION_KEY in patch_data:
+            require_hub(server, "No hub is attached to keep reduced motion in.")
+            try:
+                reduced_motion = display_preferences.validate_reduced_motion(
+                    patch_data.pop(display_preferences.REDUCED_MOTION_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _refuse_orphaning_a_link(user, value) -> None:
             """A linked current connection keeps its address (#2194).
@@ -858,6 +873,13 @@ def create_router(server) -> APIRouter:
         )
         if random_seed_changed:
             display_preferences.write_random_sort_seed(server.hub, user_id, random_seed)
+        reduced_motion_changed = reduced_motion is not None and reduced_motion != (
+            display_preferences.read_reduced_motion(server.hub, user_id)
+        )
+        if reduced_motion_changed:
+            display_preferences.write_reduced_motion(
+                server.hub, user_id, reduced_motion
+            )
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
         # reload these settings.
@@ -950,7 +972,12 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or font_size_changed or random_seed_changed
+        updated = (
+            updated
+            or font_size_changed
+            or random_seed_changed
+            or reduced_motion_changed
+        )
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"

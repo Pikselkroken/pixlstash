@@ -150,6 +150,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import Tooltip from "../widgets/Tooltip.vue";
 
+import { reducedMotion } from "../../utils/reducedMotion.js";
+
 const props = defineProps({
   // The thumbs to draw: a window of the strip, each carrying its `index`.
   items: { type: Array, default: () => [] },
@@ -368,7 +370,7 @@ function scrollViewportTo(left, smooth) {
   const el = viewportRef.value;
   const max = Math.max(0, totalWidth.value - el.clientWidth);
   const target = Math.min(Math.max(0, left), max);
-  if (smooth && typeof el.scrollTo === "function") {
+  if (smooth && !reducedMotion.value && typeof el.scrollTo === "function") {
     el.scrollTo({ left: target, behavior: "smooth" });
   } else {
     el.scrollLeft = target;

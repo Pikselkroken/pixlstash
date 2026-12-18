@@ -695,6 +695,7 @@ import { formatUserClock } from "../../utils/utils";
 import { copyText } from "../../utils/clipboard";
 import { isTypingTarget } from "../../utils/dom.js";
 import { gbTenths, pronounOf, roleText } from "../../utils/trainingPlan.js";
+import { reducedMotion } from "../../utils/reducedMotion.js";
 import {
   baseMarkOf,
   failureText,
@@ -1641,7 +1642,10 @@ function followNewest() {
 function scrollToStart() {
   following = false;
   placedAt = null;
-  scrollRef.value?.scrollTo({ left: 0, behavior: "smooth" });
+  scrollRef.value?.scrollTo({
+    left: 0,
+    behavior: reducedMotion.value ? "auto" : "smooth",
+  });
 }
 
 watch([drawingIndex, pitch, () => columns.value.length], () => nextTick(followNewest));

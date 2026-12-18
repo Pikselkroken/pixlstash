@@ -93,3 +93,18 @@ describe("Smart score turns", () => {
     await expect(next).resolves.toBe("read");
   });
 });
+
+describe("reduced motion", () => {
+  it("is put on the page and saved, once per change", async () => {
+    patchUserConfig.mockResolvedValue({});
+    const prefs = useUserPrefsStore();
+    const root = document.documentElement;
+    await prefs.setReducedMotion(true);
+    await prefs.setReducedMotion(true);
+    expect(patchUserConfig).toHaveBeenCalledTimes(1);
+    expect(patchUserConfig).toHaveBeenCalledWith({ reduced_motion: true });
+    expect(root.hasAttribute("data-reduced-motion")).toBe(true);
+    await prefs.setReducedMotion(false);
+    expect(root.hasAttribute("data-reduced-motion")).toBe(false);
+  });
+});

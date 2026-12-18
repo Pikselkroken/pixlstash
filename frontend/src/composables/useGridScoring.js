@@ -14,6 +14,7 @@ import { useSortStore } from "../stores/useSortStore";
 import { useFilterStore } from "../stores/useFilterStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { errorDetail } from "../utils/apiError";
+import { reducedMotion } from "../utils/reducedMotion.js";
 
 // The most new pictures one insert reads by id. Every id goes into one query
 // string, which the server refuses above about 64 KiB and the dev proxy above
@@ -356,7 +357,10 @@ export function useGridScoring({
         if (!grid) return;
         const card = grid.querySelectorAll(".image-card")[insertIndex];
         if (card && card.scrollIntoView) {
-          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.scrollIntoView({
+            behavior: reducedMotion.value ? "auto" : "smooth",
+            block: "center",
+          });
         }
       });
     }

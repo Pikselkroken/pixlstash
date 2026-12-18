@@ -72,6 +72,7 @@
 <script setup>
 import { NEEDS } from "../../guide/catalogue";
 import { firstConceptFor, useGuideStore } from "../../stores/useGuideStore";
+import { reducedMotion } from "../../utils/reducedMotion.js";
 
 const props = defineProps({
   concept: { type: Object, required: true },
@@ -101,7 +102,10 @@ const number = (i) => String(i + 1).padStart(2, "0");
 
 function jump(task) {
   const heading = document.getElementById(`guide-docs-${task.id}-name`);
-  heading?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  heading?.scrollIntoView?.({
+    block: "start",
+    behavior: reducedMotion.value ? "auto" : "smooth",
+  });
   heading?.focus?.({ preventScroll: true });
 }
 </script>

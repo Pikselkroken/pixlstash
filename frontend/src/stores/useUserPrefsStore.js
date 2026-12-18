@@ -3,6 +3,7 @@ import { defineStore } from "pinia";
 import { isReadOnly } from "../utils/apiClient";
 import { patchUserConfig } from "../api/config";
 import { useNoticeStore } from "./useNoticeStore";
+import { applyReducedMotionSetting } from "../utils/reducedMotion";
 
 export const FONT_SIZES = ["small", "medium", "large"];
 // The root font size. The type ramp, the spacing steps and the control
@@ -154,6 +155,30 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     return true;
   }
 
+  // Less motion in the app, on top of what the system asks for.
+  const reducedMotionSetting = ref(false);
+  watch(reducedMotionSetting, applyReducedMotionSetting, {
+    immediate: true,
+    flush: "sync",
+  });
+
+  async function setReducedMotion(value) {
+    const next = Boolean(value);
+    if (next === reducedMotionSetting.value) return;
+    reducedMotionSetting.value = next;
+    if (isReadOnly.value) return;
+    try {
+      await patchUserConfig({ reduced_motion: next });
+    } catch (e) {
+      console.error("Failed to save reduced motion:", next, e);
+      useNoticeStore().push({
+        level: "error",
+        text: "Couldn't save Reduced motion. It is kept until the app closes.",
+        key: "reduced-motion-save",
+      });
+    }
+  }
+
   async function setHidePurgeSnapshotWarning(val) {
     const next = Boolean(val);
     if (hidePurgeSnapshotWarning.value === next) return;
@@ -253,6 +278,8 @@ export const useUserPrefsStore = defineStore("userPrefs", () => {
     embedWatermark,
     hidePurgeSnapshotWarning,
     setHidePurgeSnapshotWarning,
+    reducedMotionSetting,
+    setReducedMotion,
     inSmartScoreTurn,
     keepWorkflowOnExport,
     saveKeepWorkflowOnExport,

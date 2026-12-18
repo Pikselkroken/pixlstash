@@ -1873,6 +1873,14 @@ CREATE TABLE IF NOT EXISTS user_random_sort (
 )
 """
 
+# Less motion in the app; see ``services/display_preferences.py``. A row means
+# the owner turned it on in Settings.
+_V2_USER_REDUCED_MOTION = """
+CREATE TABLE IF NOT EXISTS user_reduced_motion (
+    user_id  INTEGER PRIMARY KEY
+)
+"""
+
 # The runs that ended, for the Tasks tab's Finished group (#2050): one row per
 # run PixlStash queued (``run_id``, ``run-<hex>``), grouped into the batch one
 # ``POST /workflows/run`` made of one workflow (``batch_id``, its first run's
@@ -1998,6 +2006,7 @@ _V2_WORKFLOW_TABLES = (
     # Font size.
     _V2_USER_DISPLAY_PREFERENCE,
     _V2_USER_RANDOM_SORT,
+    _V2_USER_REDUCED_MOTION,
     *_V2_WORKFLOW_INDEXES,
 )
 
