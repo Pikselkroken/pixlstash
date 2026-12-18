@@ -107,6 +107,28 @@ describe("onMenuKeydown", () => {
     expect(document.activeElement.id).toBe("a");
   });
 
+  // Home and End in a text field move the caret, so the menu leaves them to
+  // it; the arrows still leave the field for the rows.
+  it("leaves Home and End to a find field's caret", () => {
+    buildMenu(`<input id="find" />${ROWS}`);
+    const find = document.getElementById("find");
+    find.focus();
+    for (const key of ["Home", "End"]) {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      find.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(find);
+    }
+    find.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    expect(document.activeElement.id).toBe("a");
+  });
+
   it("does nothing when the menu holds no enabled row", () => {
     const menu = buildMenu(`<button class="ctx-item" id="a" disabled>A</button>`);
     expect(press(menu, "ArrowDown").defaultPrevented).toBe(false);
