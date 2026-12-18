@@ -1328,9 +1328,11 @@ def test_picture_faces_score_likeness_to_a_source_face(set_env):
         assert in_scope[made["alike"]] == pytest.approx(0.8, abs=1e-4)
         refusals = [
             anon.get(url, params={"source_face_id": source}, headers=headers)
-            for source in (made["outside"], 987654)
+            for source in (made["outside"], 987654, 2**70)
         ]
-        assert [r.status_code for r in refusals] == [403, 403]
+        assert [r.status_code for r in refusals] == [403, 403, 403]
+        # Word for word the same, or the refusal says which faces exist.
+        assert len({r.text for r in refusals}) == 1, [r.text for r in refusals]
     finally:
 
         def _remove(session):

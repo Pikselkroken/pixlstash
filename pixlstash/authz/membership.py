@@ -594,6 +594,9 @@ SIMILARITY_SOURCE_REFUSAL_DETAIL = (
 
 def _face_picture_id(server, face_id: int) -> int | None:
     """Return the picture a face belongs to, or ``None`` when no such face exists."""
+    if not 0 < face_id < 2**63:
+        # No SQLite rowid: binding it would raise, where the answer is "none".
+        return None
 
     def _lookup(session):
         face = session.get(Face, face_id)
@@ -640,11 +643,16 @@ def enforce_similarity_source_scope(server, request: Request) -> None:
                 enforce_picture_scope(server, request, obj_id)
             elif kind == "face":
                 picture_id = _face_picture_id(server, obj_id)
-                if picture_id is None:
+                try:
+                    if picture_id is None:
+                        raise HTTPException(status_code=403)
+                    enforce_picture_scope(server, request, picture_id)
+                except HTTPException as exc:
+                    # One body for both: the picture rule's own wording would
+                    # say the face exists.
                     raise HTTPException(
                         status_code=403, detail=SIMILARITY_SOURCE_REFUSAL_DETAIL
-                    )
-                enforce_picture_scope(server, request, picture_id)
+                    ) from exc
             else:
                 enforce_set_scope(server, request, obj_id)
 

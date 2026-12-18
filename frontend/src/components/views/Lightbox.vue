@@ -1532,7 +1532,7 @@ import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 import {
   normalizeWheelDelta,
   ZOOM_EXIT_GESTURE_GAP_MS,
-  lookedAt,
+  shareInside,
   visiblePart,
   ZOOM_MAX_SCALE,
 } from "../../utils/zoomMath";
@@ -6647,14 +6647,15 @@ function afterOwnZoom() {
 }
 
 /** The framing to take along: the reader's latest, if they have changed it and
- * the face is still what they are looking at. */
+ * have not left the face. */
 function currentFraming() {
   const { framing } = facePin.value;
   const face = faceBboxes.value.find(({ id }) => id === pinAppliedTo?.faceId);
   if (!viewAdjusted || !face || !lightboxReady.value) return framing;
-  const at = { box: partOf(face.bbox) };
-  const { width, height } = mapPicture.value ?? {};
-  return lookedAt([at], zoomMapFrame.value, width / height)
+  const box = partOf(face.bbox);
+  const part = zoomMapFrame.value;
+  // At any size: a wider view is a framing too.
+  return Math.max(shareInside(box, part), shareInside(part, box)) >= 0.5
     ? zoom.framingOf(boxOf(face.bbox), { drawn: drawnRatio() })
     : framing;
 }
@@ -7057,6 +7058,8 @@ async function fetchFaceBboxes(imageId) {
   } catch (e) {
     console.error("Error in fetchFaceBboxes:", e);
     faceBboxes.value = [];
+    // A pinned face has nothing to wait for here.
+    if (faceBboxesRequestId === requestId) facesOf.value = String(imageId);
   }
 }
 

@@ -35,6 +35,7 @@ const getMock = vi.fn(async (url) => {
   }
   if (typeof url === "string" && url.includes("/faces")) {
     const faces = facesById[/pictures\/(\d+)\/faces/.exec(url)?.[1]];
+    if (faces === "fails") throw new Error("no faces");
     if (faces) return { data: { faces } };
     return { data: [{ bbox: [100, 100, 300, 200], frame_index: 0 }] };
   }
@@ -1134,6 +1135,24 @@ describe("Lightbox pinning a face", () => {
     expect(at(wrapper, 1000, 150)).toEqual([500, 175, 2]);
     await stepOn(wrapper, "ArrowLeft");
     expect(at(wrapper, 1400, 150)).toEqual([500, 175, 2]);
+  });
+
+  it("takes a much wider framing along too", async () => {
+    const wrapper = await pinIn7([maya(12, 900)]);
+    await stepOn(wrapper);
+    // Out from 200% to 70%: the face is 140px of an 800px stage.
+    await wheelCanvas(wrapper, Math.log(2 / 0.7) / 0.002 / 2, { x: 700, y: 75 });
+    await wheelCanvas(wrapper, Math.log(2 / 0.7) / 0.002 / 2, { x: 700, y: 75 });
+    expect(zoomLabel(wrapper)).toBe("70%");
+    await stepOn(wrapper, "ArrowLeft");
+    expect(zoomLabel(wrapper)).toBe("70%");
+  });
+
+  it("shows the picture whole when its faces could not be read", async () => {
+    const wrapper = await pinIn7("fails");
+    await stepOn(wrapper);
+    expect(zoomLabel(wrapper)).toBe("50%");
+    expect(says(wrapper).text()).toBe("No face here");
   });
 
   it("keeps the framing when the picture's edge, not the reader, moved the face", async () => {
