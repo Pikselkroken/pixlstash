@@ -7180,23 +7180,22 @@ usePublishTransientProgress(() => ({
 // shows its size as the "of N".
 const filterCountBaseQuery = computed(() => buildFilterCountBaseQuery());
 
-// ── Character membership undo/redo must reconcile a character grid ───
-// The history endpoint changes the face metadata and the operation store updates
+// ── Membership undo/redo must reconcile a view scoped by it ───────────
+// The history endpoint changes the membership and the operation store updates
 // its history/receipt, but the resulting pictures_changed event carries this
 // tab's own origin and is deliberately suppressed by the realtime grid sync.
-// That leaves a character view showing pictures whose assignment was just
-// undone or redone until an unrelated full refresh. Subscribe to the completed
-// shared history action, as DuplicateQueue does for its domain state, and
-// re-read only when character membership can affect the active grid.
-const CHARACTER_MEMBERSHIP_HISTORY_ACTIONS = new Set([
+// That leaves a person, project or set view showing pictures whose membership
+// was just undone or redone, and missing the ones it put back, until an
+// unrelated full refresh. A stack change is the same in every view: the grid
+// folds each stack to its cover, so an undone stack keeps its members hidden
+// and a redone one leaves them loose. Subscribe to the completed shared
+// history action, as DuplicateQueue does for its domain state, and re-read
+// only when the undone membership can affect the active grid.
+const MEMBERSHIP_HISTORY_ACTIONS = new Set([
   "undo",
   "undoTo",
   "undoBatchById",
   "redo",
-]);
-const CHARACTER_MEMBERSHIP_OP_TYPES = new Set([
-  "characters.assign",
-  "characters.unassign",
 ]);
 
 const isCharacterScopedView = computed(() => {
@@ -7211,8 +7210,30 @@ const isCharacterScopedView = computed(() => {
   ].includes(key);
 });
 
+// Operation type -> whether the active grid is scoped by what it changes.
+// Adding pictures to a set that belongs to a project also puts them in that
+// project, so a set change can move pictures in a project view too. Stack
+// changes, including the duplicate-review verdicts that stack or unstack
+// pictures, fold or unfold cards in any view.
+const setOrProjectScopedView = () =>
+  hasSetSelection.value || isProjectScopedView.value;
+const anyView = () => true;
+const MEMBERSHIP_OP_SCOPES = {
+  "stacks.create": anyView,
+  "stacks.dissolve": anyView,
+  "dedup.stack": anyView,
+  "dedup.split_stack": anyView,
+  "dedup.reopen": anyView,
+  "characters.assign": () => isCharacterScopedView.value,
+  "characters.unassign": () => isCharacterScopedView.value,
+  "pictures.project": () => isProjectScopedView.value,
+  "picture_sets.members.add": setOrProjectScopedView,
+  "picture_sets.members.remove": setOrProjectScopedView,
+  "picture_sets.members.replace": setOrProjectScopedView,
+};
+
 /** Operations a history action is about to touch, before its stack moves. */
-function characterMembershipHistoryTargets(name, args) {
+function membershipHistoryTargets(name, args) {
   if (name === "undo") {
     return operationStore.nextUndo ? [operationStore.nextUndo] : [];
   }
@@ -7233,22 +7254,18 @@ function characterMembershipHistoryTargets(name, args) {
 }
 
 operationStore.$onAction(({ name, args, after }) => {
-  if (!CHARACTER_MEMBERSHIP_HISTORY_ACTIONS.has(name)) return;
-  const targets = characterMembershipHistoryTargets(name, args);
-  if (
-    !targets.some((op) =>
-      CHARACTER_MEMBERSHIP_OP_TYPES.has(String(op?.op_type || "")),
-    )
-  ) {
-    return;
-  }
+  if (!MEMBERSHIP_HISTORY_ACTIONS.has(name)) return;
+  const scopes = membershipHistoryTargets(name, args)
+    .map((op) => MEMBERSHIP_OP_SCOPES[String(op?.op_type || "")])
+    .filter(Boolean);
+  if (!scopes.length) return;
 
   after(async (result) => {
     // History actions return null on failure; `undoTo` returns the number of
     // operations actually reverted, including a partial successful walk. A
     // failed undo or redo must leave the current grid untouched.
     const succeeded = name === "undoTo" ? Number(result) > 0 : result != null;
-    if (!succeeded || !isCharacterScopedView.value) return;
+    if (!succeeded || !scopes.some((inScope) => inScope())) return;
     if (lightboxOpen.value) {
       pendingLightboxGridRefresh.value = true;
       return;
