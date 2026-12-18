@@ -918,7 +918,7 @@ def test_a_scene_is_made_cast_and_listed_in_its_project(env, monkeypatch):
     other = _project(client)
     location = _item(client, "location", project_ids=[project])
     person = _person(client)
-    outfit = _item(client, "outfit")
+    outfit = _item(client, "outfit", parent_character_id=person)
     prop = _item(client, "prop", project_ids=[project])
     resp = client.post(
         f"{API_PREFIX}/studio/scenes",
