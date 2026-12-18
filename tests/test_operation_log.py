@@ -2198,6 +2198,48 @@ def test_a_row_recorded_before_the_slimming_restores_gaps_exactly(
     assert _members(server, stack_id) == after
 
 
+def test_undo_of_a_slimmed_removal_refuses_when_the_stack_was_locked_since(
+    client, server
+):
+    """The row leaves the renumbered siblings out, but undo still renumbers them.
+
+    A sibling locked after the removal freezes the stack, so the undo must be
+    refused with ``423`` before anything is written, as it is for a row that
+    stores every sibling. Once the set is unlocked, the undo goes through.
+    """
+    stack_id, _ids = _make_stack(client, 4)
+    before = _members(server, stack_id)
+    cover = _cover(before)
+    resp = client.request(
+        "DELETE", f"{API}/stacks/{stack_id}/members", json={"picture_ids": [cover]}
+    )
+    assert resp.status_code == 200, resp.text
+    after = _members(server, stack_id)
+    operation = _operations(server, op_type="stacks.dissolve")[0]
+    recorded_before, _ = _recorded(client, operation)
+    assert set(recorded_before) == {str(cover)}
+
+    sibling = next(pid for pid in after if pid != cover)
+    _lock_picture(server, sibling, name="locked-after-removal")
+    resp = client.post(f"{API}/operations/undo")
+    assert resp.status_code == 423, resp.text
+    assert sibling in resp.json()["detail"]["picture_ids"]
+    assert _members(server, stack_id) == after
+    assert _operations(server, op_type="stacks.dissolve")[0]["status"] == "applied"
+
+    def _unlock(session):
+        session.exec(
+            update(PictureSet)
+            .where(PictureSet.name == "locked-after-removal")
+            .values(locked=False)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_unlock)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _members(server, stack_id) == before
+
+
 def test_scrapheap_move_of_a_locked_picture_is_refused_and_records_nothing(
     client, server
 ):

@@ -756,11 +756,11 @@ def _restore_rebuilds_stack(
     dropped: set[str],
     from_state: dict[str, dict],
     to_state: dict[str, dict],
-    to_delta: dict[str, dict],
+    stack_entries: set[str],
     from_members: list[str],
     to_members: list[str],
 ) -> bool:
-    """Whether restoring *to_delta* without *dropped* puts the stack back exactly.
+    """Whether restoring without *dropped* puts the stack back exactly.
 
     Runs the order :func:`_resequence_stacks` builds on a restore over the
     snapshots: pinned members at their recorded positions, the others in their
@@ -768,12 +768,14 @@ def _restore_rebuilds_stack(
     ``normalize_stack_positions``. The result must equal every member's
     position on the *to* side. The stack also needs a kept entry that joins or
     leaves it, because that entry carries the :data:`STACK_RESEQUENCE` marker
-    the restore acts on.
+    the restore acts on. *stack_entries* holds the ids whose stored value on
+    the *to* side is a stack value; only this stack's members are looked up in
+    it, so a call costs the stack's size, not the operation's.
     """
     written = {
         picture_id
-        for picture_id, facets in to_delta.items()
-        if picture_id not in dropped and isinstance(facets.get(FACET_STACK), dict)
+        for picture_id in (*from_members, *to_members)
+        if picture_id in stack_entries and picture_id not in dropped
     }
     if written.isdisjoint(from_members) and written.isdisjoint(to_members):
         return False
@@ -845,15 +847,23 @@ def _slim_stack_renumbers(
 
     before_members = _members_by_stack(before)
     after_members = _members_by_stack(after)
+    before_entries, after_entries = (
+        {
+            picture_id
+            for picture_id, facets in delta.items()
+            if isinstance(facets.get(FACET_STACK), dict)
+        }
+        for delta in (before_delta, after_delta)
+    )
     dropped: set[str] = set()
     slimmed: set[int] = set()
     for stack_id, picture_ids in renumbered.items():
         members_after = after_members.get(stack_id, [])
         members_before = before_members.get(stack_id, [])
         if _restore_rebuilds_stack(
-            picture_ids, after, before, before_delta, members_after, members_before
+            picture_ids, after, before, before_entries, members_after, members_before
         ) and _restore_rebuilds_stack(
-            picture_ids, before, after, after_delta, members_before, members_after
+            picture_ids, before, after, after_entries, members_before, members_after
         ):
             dropped |= picture_ids
             slimmed.add(stack_id)
@@ -1961,7 +1971,21 @@ def apply_state_in_session(
             the state would add a picture to, or take one out of, a locked set;
             ``410`` when a scrapheap target has since been permanently purged.
     """
-    enforce_pictures_not_locked(session, [int(pid) for pid in (state or {})], action)
+    # A slimmed state leaves out the siblings its restore renumbers
+    # (:func:`_resequence_stacks`), so the guard also covers every current
+    # member of the stacks its values name for a rebuild.
+    rebuilt_stack_ids = {
+        int(stack_id)
+        for facets in (state or {}).values()
+        if isinstance((facets or {}).get(FACET_STACK), dict)
+        for stack_id in facets[FACET_STACK].get(STACK_RESEQUENCE) or ()
+    }
+    guarded_ids = [int(pid) for pid in (state or {})]
+    if rebuilt_stack_ids:
+        guarded_ids += session.exec(
+            select(Picture.id).where(Picture.stack_id.in_(rebuilt_stack_ids))
+        ).all()
+    enforce_pictures_not_locked(session, guarded_ids, action)
     _enforce_scrapheap_targets_exist(session, state, action)
     label_ids = _label_bearing_ids(state)
     touched: list[int] = []
