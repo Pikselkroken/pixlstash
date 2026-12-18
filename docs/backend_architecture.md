@@ -9186,8 +9186,9 @@ year folders as Sets and a year is the one container name that says nothing
 about what it groups. The level above then reads Project through the ordinary
 level vote (*"2 of 2 folders read as Project"*).
 
-**`capture_day`** — EXIF `DateTimeOriginal` (falling back to `DateTime`) from
-**the same sample the face pass opens**. `_load_sample` reads the tag before it
+**`capture_day`** — EXIF `DateTimeOriginal` (falling back to
+`DateTimeDigitized`, then `DateTime`) from **the same sample the face pass
+opens**. `_load_sample` reads the tag before it
 decodes, and with no inference engine it opens the file for the tag alone, so
 the sample pass now runs whether or not `detect_faces` is available and only
 the detection is optional; the stage is still reported as `faces` on the wire.
