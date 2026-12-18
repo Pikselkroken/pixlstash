@@ -580,6 +580,43 @@ def test_a_linked_pack_folder_is_filled_where_it_points(tmp_path, monkeypatch):
     assert (real_dir / "notes.txt").read_text() == "the user's"
 
 
+def test_a_linked_pack_file_on_another_drive_is_replaced_not_written_through(
+    tmp_path, monkeypatch
+):
+    # The pack folder holds a link to a file outside it, and the detector is
+    # missing. A move across drives copies; the copy must not overwrite the
+    # file the link points at.
+    monkeypatch.setattr(model_utils, "_configured_root", lambda: str(tmp_path))
+    outside = tmp_path / "elsewhere" / "mine.onnx"
+    outside.parent.mkdir()
+    outside.write_bytes(b"keep")
+    dest = tmp_path / "models" / "auraface"
+    dest.mkdir(parents=True)
+    try:
+        os.symlink(outside, dest / "glintr100.onnx")
+    except OSError as exc:  # Windows without the symlink right
+        pytest.skip(f"cannot make a symlink here: {exc}")
+    snapshot_dir = tmp_path / "hf_snapshot"
+    snapshot_dir.mkdir()
+    for name in ("glintr100.onnx", "scrfd_10g_bnkps.onnx"):
+        (snapshot_dir / name).write_bytes(b"onnx")
+    staging = str(dest) + model_utils.PARTIAL_SUFFIX
+    real_rename = os.rename
+
+    def _rename_across_drives(src, dst):
+        if str(src).startswith(staging + os.sep):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(src, dst)
+
+    hub = types.SimpleNamespace(snapshot_download=lambda *_a, **_k: str(snapshot_dir))
+    with mock.patch.dict("sys.modules", {"huggingface_hub": hub}):
+        with mock.patch.object(model_utils.os, "rename", _rename_across_drives):
+            model_utils.ensure_model_pack_available("auraface")
+    assert outside.read_bytes() == b"keep"
+    assert not (dest / "glintr100.onnx").is_symlink()
+    assert (dest / "glintr100.onnx").read_bytes() == b"onnx"
+
+
 def test_two_callers_at_once_get_the_pack_from_one_download(tmp_path, monkeypatch):
     # Face extraction's GPU and CPU workers can both ask for the pack on the
     # first run. The second must wait for the first one's download rather than
