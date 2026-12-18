@@ -764,6 +764,10 @@ onUnmounted(() => document.removeEventListener("keydown", handleKeydown));
   align-items: start;
   max-height: 168px;
   overflow-y: auto;
+  /* Only the colours scroll, top to bottom. Left visible, overflow-x would
+     compute to auto, and at a fractional display scale the scaled swatch's
+     overhang rounds past the padding and shows an empty horizontal bar. */
+  overflow-x: hidden;
   /* The scroll container clips at its padding box, so give the selected/hovered
      swatch's scale(1.1) overhang (~1.5px per side) room instead of clipping
      its border on the edge rows and columns. */
