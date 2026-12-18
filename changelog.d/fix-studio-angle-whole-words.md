@@ -4,3 +4,6 @@
   and people standing "side by side" are still seen from the front.
 - Fixed: in the Studio, a pose written "three quarter" with a space now
   sends the ¾ picture of the outfit or prop, like "three-quarter".
+- Fixed: in the Studio, a prop state such as "¾ full" or "three quarters
+  empty", or a pose with "three-quarter-length sleeves", no longer sends
+  the ¾ picture of the prop or outfit. Only a turn picks the ¾ view.

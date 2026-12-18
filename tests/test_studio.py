@@ -183,6 +183,38 @@ def test_three_quarter_written_with_a_space_is_the_three_quarter_angle():
     assert shot["references"] == [10, 52]
 
 
+def test_a_fill_level_or_a_sleeve_length_is_not_the_three_quarter_angle():
+    people, outfits, cast = _three_people()
+    props = {
+        32: Item("Basket", "a wicker basket", [81, 82, 83, 84]),
+        33: Item("Jug", "a glass jug", [91, 92, 93, 94]),
+        34: Item("Glass", "a wine glass", [111, 112, 113, 114]),
+        35: Item("Cup", "a tea cup", [121, 122, 123, 124]),
+    }
+    mira = {**cast[0], "pose": "in three quarter length sleeves"}
+    juno = {**cast[1], "pose": "in a three-quarter-length coat"}
+    theo = {**cast[2], "pose": "turned three quarters to the left"}
+    states = ["three quarters full", "three quarter full of water"]
+    states += ["three-quarters empty", "¾ full"]
+    scene = _scene(
+        cast=[mira, juno, theo],
+        props=[
+            {"set_id": set_id, "state": state, "box": None}
+            for set_id, state in zip(props, states)
+        ],
+    )
+    shot = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props=props,
+        max_references=9,
+    )
+    # Theo's ¾ angle; every other outfit's and prop's Front.
+    assert shot["references"] == [10, 100, 41, 51, 62, 81, 91, 111, 121]
+
+
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
     people, outfits, cast = _three_people()
     shot = compose_shot(
