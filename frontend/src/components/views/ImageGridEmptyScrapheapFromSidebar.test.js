@@ -19,7 +19,7 @@
 // server says there is nothing to delete (fail-safe is its own regression).
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
@@ -294,6 +294,52 @@ describe('sidebar "Empty Scrapheap" opens the delete-forever confirm', () => {
     await nextTick();
 
     expect(previewCalls()).toHaveLength(0);
+
+    wrapper.unmount();
+  });
+});
+
+// The Scrapheap grid shows every member of a stack as its own card, so the
+// lightbox must not fold them behind a cover. Folded, the arrow keys skipped
+// the other members and the counter read fewer pictures than the heap held.
+describe("the lightbox in the Scrapheap", () => {
+  function serveOneStack() {
+    const pictures = [
+      { id: 1, stack_id: 7 },
+      { id: 2, stack_id: 7 },
+    ];
+    apiGet.mockImplementation((url) =>
+      Promise.resolve({
+        data: String(url).startsWith("/pictures/stream")
+          ? { pictures, done: true, next_offset: 2 }
+          : { pictures, count: 2, total: 2 },
+      }),
+    );
+  }
+
+  it("steps through every stack member the grid shows", async () => {
+    serveOneStack();
+    const wrapper = mountGrid({ selectedCharacter: SCRAPHEAP_PICTURES_ID });
+    await vi.waitFor(() =>
+      expect(wrapper.vm.allGridImages.map((card) => card.id)).toEqual([1, 2]),
+    );
+
+    expect(wrapper.findComponent({ name: "Lightbox" }).props("foldsStacks")).toBe(
+      false,
+    );
+
+    wrapper.unmount();
+  });
+
+  it("still folds a stack to its cover in All Pictures", async () => {
+    serveOneStack();
+    const wrapper = mountGrid();
+    await vi.waitFor(() => expect(wrapper.vm.imagesLoading).toBe(false));
+    await flushPromises();
+
+    expect(wrapper.findComponent({ name: "Lightbox" }).props("foldsStacks")).toBe(
+      true,
+    );
 
     wrapper.unmount();
   });

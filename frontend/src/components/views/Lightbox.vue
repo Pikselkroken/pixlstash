@@ -1676,8 +1676,8 @@ const props = defineProps({
   // been missed.
   resync: { type: Object, default: () => ({}) },
   showStacks: { type: Boolean, default: true },
-  // False when the grid lists every stack member on its own, as the Random
-  // sort does (#3822). The filmstrip then shows every member too.
+  // False when the grid lists every stack member on its own, as the Scrapheap
+  // and the Random sort do (#3822). The filmstrip then shows every member too.
   foldsStacks: { type: Boolean, default: true },
   // The grid's own stack colour for a picture, so a stack wears the same hue
   // here as in the grid. The grid numbers stacks by where they appear on it,
