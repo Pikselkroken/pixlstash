@@ -206,8 +206,6 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
     journal (committed ahead of the rename) says so. A file that is gone, or is
     there and cannot be read, still blanks, or it would be retried for ever.
     A real vault, because it is what tells the task about a move."""
-    vault = Vault(image_root=str(tmp_path), planner_finders=())
-    db = vault.db
     names = ["filed", "moving", "deleted", "unreadable"]
     (tmp_path / "Unassigned").mkdir()
     (tmp_path / "Somebody").mkdir()
@@ -240,7 +238,8 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
         def estimate_vram_mb(self, image_count, plugin_name=None):
             return 0
 
-    try:
+    with Vault(image_root=str(tmp_path), planner_finders=()) as vault:
+        db = vault.db
         ids = db.run_task(seed)
         # As the finder read them, before any of it happened.
         handed = [
@@ -259,8 +258,6 @@ def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
         assert _selectable(db) == set(ids[:2])
         # Skipped, not held: the next sweep reads them at the new path.
         assert not db.unprocessable_images.active_suppressed_ids()
-    finally:
-        vault.close()
 
 
 @pytest.mark.parametrize(
