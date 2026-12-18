@@ -527,6 +527,44 @@ def test_data_step_20_re_reads_a_seedvr2_topology(tmp_path, monkeypatch):
         hub.close()
 
 
+def test_data_step_27_re_reads_a_cached_upscale_stage(tmp_path, monkeypatch):
+    """An input resize cached as the upscale stage is re-read by the specials
+    pass, and a graph upscaling its result keeps the stage."""
+    hub = HubDatabase(str(tmp_path / "hub.db"))
+    resized = record_api_graph(hub, make_graph(img2img=True))
+    upscaled = record_api_graph(hub, make_graph(upscale=True))
+    with hub.transaction() as conn:
+        # As the build before wrote it.
+        conn.execute(
+            "UPDATE workflow_topology_core SET specials = ? WHERE topology_hash = ?",
+            (UPSCALE, resized.topology_hash),
+        )
+        conn.execute("PRAGMA user_version = 26")
+    path = hub.path
+    hub.close()
+    hub = HubDatabase(path)
+    try:
+
+        def specials(keys):
+            return hub.fetchone(
+                "SELECT specials FROM workflow_topology_core WHERE topology_hash = ?",
+                (keys.topology_hash,),
+            )["specials"]
+
+        assert specials(resized) is None
+
+        def explode(*args, **kwargs):
+            raise AssertionError("core_hash was re-run to fill specials alone")
+
+        monkeypatch.setattr(workflow_cards, "core_hash", explode)
+        finder = WorkflowCardBackfillFinder(hub=hub)
+        assert finder.find_task()._run_task()["identified"] == 2
+        assert (specials(resized), specials(upscaled)) == ("", UPSCALE)
+        assert _drained(finder)
+    finally:
+        hub.close()
+
+
 def test_filling_specials_alone_does_not_rerun_the_refinement(hub, monkeypatch):
     """The upgrade may not pay the hub's most expensive pass for two words.
 
