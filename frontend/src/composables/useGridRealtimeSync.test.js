@@ -1259,6 +1259,41 @@ describe("useGridRealtimeSync - restored (scrapheap comeback)", () => {
     expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
   });
 
+  it("keeps a library pill for a picture whose Scrapheap removal is dropped", () => {
+    const h = makeCoalescingHarness({ scrapheapView: true });
+    h.selectedSort.value = "SMART_SCORE";
+    h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    h.view.scrapheap = false;
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "external",
+      origin_client_id: null,
+      change_kind: "updated",
+      fields: ["smart_score"],
+      picture_ids: [3],
+    });
+    h.tick();
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([]);
+    expect(h.wsStore.addSortChangedExternalIds).toHaveBeenCalledWith([3]);
+  });
+
+  it("keeps the removal of a picture sent back to the Scrapheap after its restore", () => {
+    const h = makeCoalescingHarness({ scrapheapView: true });
+    h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: MY_ID,
+      change_kind: "removed",
+      picture_ids: [3],
+    });
+    h.view.scrapheap = false;
+    h.tick();
+    // Picture 3 is back in the Scrapheap, so its library card goes.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
+  });
+
   it("keeps the plain removal for an external removal in the Scrapheap view", () => {
     const h = makeHarness({ scrapheapView: true });
     h.sync.handleMessage({

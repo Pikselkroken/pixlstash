@@ -181,8 +181,11 @@ export function useGridRealtimeSync(deps) {
   // Ids whose removal or pill comes from reading a `restored` (or a pending
   // arrival) from the Scrapheap view's side. They apply only if the grid still
   // shows that view at flush: after a switch to the library, a restored
-  // picture belongs on screen. A plain removal stays right in any view.
-  let scrapheapScopedIds = new Set();
+  // picture belongs on screen. A plain removal stays right in any view. One
+  // set per effect, so a later library pill for the same id is not dropped
+  // with the obsolete Scrapheap removal.
+  let scrapheapRemovedIds = new Set();
+  let scrapheapPillIds = new Set();
   let sawRemove = false; // a removal event arrived this window (even empty-id)
   let addPillIds = new Set(); // → "New pictures" pill
   let sortPillIds = new Set(); // → "View changed externally" pill
@@ -194,7 +197,8 @@ export function useGridRealtimeSync(deps) {
     updatedFields = new Map();
     removedIds = new Set();
     arrivedIds = new Set();
-    scrapheapScopedIds = new Set();
+    scrapheapRemovedIds = new Set();
+    scrapheapPillIds = new Set();
     sawRemove = false;
     addPillIds = new Set();
     sortPillIds = new Set();
@@ -251,8 +255,8 @@ export function useGridRealtimeSync(deps) {
       updatedFields.delete(id);
       arrivedIds.delete(id);
       removedIds.add(id);
-      if (scrapheapView) scrapheapScopedIds.add(id);
-      else scrapheapScopedIds.delete(id);
+      if (scrapheapView) scrapheapRemovedIds.add(id);
+      else scrapheapRemovedIds.delete(id);
     }
     ensureFlushScheduled();
   }
@@ -268,6 +272,7 @@ export function useGridRealtimeSync(deps) {
       restoredIds.delete(id);
       updatedFields.delete(id);
       removedIds.add(id);
+      scrapheapRemovedIds.delete(id);
       arrivedIds.add(id);
     }
     ensureFlushScheduled();
@@ -281,7 +286,8 @@ export function useGridRealtimeSync(deps) {
   function enqueueSortPill(ids, { scrapheapView = false } = {}) {
     for (const id of ids) {
       sortPillIds.add(id);
-      if (scrapheapView) scrapheapScopedIds.add(id);
+      if (scrapheapView) scrapheapPillIds.add(id);
+      else scrapheapPillIds.delete(id);
     }
     ensureFlushScheduled();
   }
@@ -296,17 +302,19 @@ export function useGridRealtimeSync(deps) {
     // longer describes the grid on screen; the new view's own fetch already
     // shows the right state. A re-read would insert a Scrapheap picture there.
     const leftScrapheap =
-      (scrapheapScopedIds.size > 0 || arrivedIds.size > 0) &&
+      (scrapheapRemovedIds.size > 0 ||
+        scrapheapPillIds.size > 0 ||
+        arrivedIds.size > 0) &&
       grid.isScrapheapView?.() !== true;
-    const keep = (id) => !leftScrapheap || !scrapheapScopedIds.has(id);
-    const removed = [...removedIds].filter(keep);
+    const keepIn = (scoped) => (id) => !leftScrapheap || !scoped.has(id);
+    const removed = [...removedIds].filter(keepIn(scrapheapRemovedIds));
     const arrived = leftScrapheap ? [] : [...arrivedIds];
     const hadRemove = sawRemove;
     const added = [...addedIds];
     const restored = [...restoredIds];
     const updated = [...updatedFields.entries()];
     const addPill = [...addPillIds];
-    const sortPill = [...sortPillIds].filter(keep);
+    const sortPill = [...sortPillIds].filter(keepIn(scrapheapPillIds));
     resetBuffers();
 
     // Apply removals whenever a removal event arrived, even with no ids: an
