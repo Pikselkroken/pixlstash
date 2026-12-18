@@ -5,6 +5,7 @@
 // its leading All/Any row puts each kind back to its own "off" value, and every
 // count is the view plus exactly one filter.
 
+import { readFileSync } from "node:fs";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { setActivePinia, createPinia } from "pinia";
@@ -702,6 +703,53 @@ describe("FilterMenu", () => {
     expect(wrapper.find(".fm-sub").exists()).toBe(true);
     await wrapper.find(".fm-sub .tbm-ghost").trigger("click");
     expect([store.dateFromFilter, store.dateToFilter]).toEqual(["", ""]);
+  });
+
+  it("keeps Problems in reach on a short window: the rows scroll under the header", async () => {
+    // jsdom lays nothing out, so the cap is read from the style block and the
+    // sizes and the scroll are set by hand.
+    const source = readFileSync(
+      `${process.cwd()}/src/components/panels/FilterMenu.vue`,
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const blockOf = (selector) => {
+      const start = source.indexOf(`\n${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      return source.slice(start, source.indexOf("}", start));
+    };
+    expect(blockOf(".fm-root")).toContain("max-height: min(80vh, 760px);");
+    expect(blockOf(".fm-root")).toContain("flex-direction: column;");
+    expect(blockOf(".fm-root-body")).toContain("overflow-y: auto;");
+
+    const proto = HTMLElement.prototype;
+    const saved = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
+    Object.defineProperty(proto, "offsetHeight", {
+      configurable: true,
+      get() {
+        if (this.classList.contains("fm-root")) return 480;
+        if (this.classList.contains("fm-sub-slot")) return 100;
+        return 0;
+      },
+    });
+    try {
+      const wrapper = await mountMenu();
+      const body = wrapper.find(".fm-root > .fm-root-body");
+      expect(body.exists()).toBe(true);
+      const problems = wrapper
+        .findAll(".fm-root-body button.fm-row")
+        .find((b) => b.find(".fm-row-label").text() === "Problems");
+      expect(problems, "Problems is not in the scrolling body").toBeTruthy();
+      // Scrolled 200px down to reach Problems, 450px down the rows.
+      Object.defineProperty(problems.element, "offsetTop", { value: 450 });
+      Object.defineProperty(body.element, "scrollTop", { value: 200 });
+      await openKind(wrapper, "Problems");
+      expect(wrapper.find(".fm-sub-slot").attributes("style")).toContain(
+        "margin-top: 242px",
+      );
+      wrapper.unmount();
+    } finally {
+      if (saved) Object.defineProperty(proto, "offsetHeight", saved);
+    }
   });
 });
 
