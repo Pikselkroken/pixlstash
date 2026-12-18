@@ -1184,7 +1184,7 @@ describe("Lightbox pinning a face", () => {
   });
 
   it.each([
-    ["Z", (wrapper) => press("z") && wrapper.vm.$nextTick()],
+    ["Z", () => press("z")],
     ["the map", (wrapper) => wrapper.find(".zoom-map-out").trigger("click")],
     [
       "the wheel",
