@@ -1820,7 +1820,7 @@ class Vault:
             stack = hub.fetchone(
                 "SELECT stack_id, MAX(stack_position) AS last FROM model "
                 "WHERE training_run_id = ? AND stack_id IS NOT NULL "
-                "GROUP BY stack_id ORDER BY COUNT(*) DESC LIMIT 1",
+                "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
                 (info["id"],),
             )
             steps = [

@@ -1321,6 +1321,41 @@ def test_a_run_trained_longer_joins_its_stack_and_takes_the_finals_name(shelf):
     ) == file_digest(str(run_dir / "Clementine.safetensors"))
 
 
+def test_a_run_trained_longer_over_two_tied_stacks_joins_the_newest(shelf):
+    """The owner moved one step into a stack made later and unstacked another,
+    so each stack holds one of the run's models."""
+    stand_in, info, run_id = _imported_then_trained_on(shelf)
+    hub = shelf["hub"]
+    with hub.transaction() as conn:
+        newer = conn.execute(
+            "INSERT INTO adapter_stack (name, created_at, updated_at) "
+            "VALUES ('picked steps', '2026-08-10T00:00:00+00:00', "
+            "'2026-08-10T00:00:00+00:00')"
+        ).lastrowid
+        conn.execute(
+            "UPDATE model SET stack_id = ?, stack_position = 0 "
+            "WHERE training_run_id = ? AND training_step = 500",
+            (newer, run_id),
+        )
+        conn.execute(
+            "UPDATE model SET stack_id = NULL, stack_position = NULL "
+            "WHERE training_run_id = ? AND training_step = 250",
+            (run_id,),
+        )
+    run_dir = shelf["run_dir"]
+    os.rename(
+        run_dir / "Clementine.safetensors", run_dir / "Clementine_000000750.safetensors"
+    )
+    write_adapter(run_dir / "Clementine.safetensors", seed=b"final-1000")
+
+    result = Vault._import_training_run(
+        stand_in, str(run_dir), {**info, "continued_from_step": 750}
+    )
+
+    assert result["stack_id"] == newer
+    assert _shelf_files(hub, run_id)["Clementine.safetensors"] == (None, 1, newer)
+
+
 def test_a_shelf_rename_its_rows_refuse_is_put_back(shelf):
     """A failed row update gives the renamed shelf copy its old name back."""
     stand_in, info, run_id = _imported_then_trained_on(shelf)
