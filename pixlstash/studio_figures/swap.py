@@ -65,15 +65,17 @@ def face_app():
         return _app
 
 
-def own_face(faces: list, near: list[float] | None):
-    """Of InsightFace's *faces*, the person's: of those whose centre lies in
-    *near*, their stored face box ``[x0, y0, x1, y1]`` in the picture as
-    shown, the one whose centre is nearest its centre; with no *near*, the
-    biggest. None when there is no such face.
+def own_face(faces: list, near: list[list[float]] | None):
+    """Of InsightFace's *faces*, the person's. *near* holds their stored face
+    boxes ``[x0, y0, x1, y1]`` in the picture as shown: the first box with a
+    face's centre in it gives the face whose centre is nearest the box's
+    centre. With no *near*, the biggest. None when no box has a face in it.
 
     In a group picture the biggest face can be someone else's. A stored box
     this detector finds nothing in (drawn by hand, or found at a lower
-    detector threshold) gives None: the faces around it are other people's.
+    detector threshold) gives nothing: the faces around it are other people's.
+    A picture can show the person more than once (a character sheet), so each
+    of their boxes is tried.
     """
     if near is None:
         if not faces:
@@ -81,22 +83,23 @@ def own_face(faces: list, near: list[float] | None):
         return max(
             faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])
         )
-    inside = [
-        f
-        for f in faces
-        if near[0] <= (f.bbox[0] + f.bbox[2]) / 2 <= near[2]
-        and near[1] <= (f.bbox[1] + f.bbox[3]) / 2 <= near[3]
-    ]
-    if not inside:
-        return None
-    cx, cy = (near[0] + near[2]) / 2, (near[1] + near[3]) / 2
-    return min(
-        inside,
-        key=lambda f: (
-            ((f.bbox[0] + f.bbox[2]) / 2 - cx) ** 2
-            + ((f.bbox[1] + f.bbox[3]) / 2 - cy) ** 2
-        ),
-    )
+    for box in near:
+        inside = [
+            f
+            for f in faces
+            if box[0] <= (f.bbox[0] + f.bbox[2]) / 2 <= box[2]
+            and box[1] <= (f.bbox[1] + f.bbox[3]) / 2 <= box[3]
+        ]
+        if inside:
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            return min(
+                inside,
+                key=lambda f: (
+                    ((f.bbox[0] + f.bbox[2]) / 2 - cx) ** 2
+                    + ((f.bbox[1] + f.bbox[3]) / 2 - cy) ** 2
+                ),
+            )
+    return None
 
 
 def biggest_face(im: Image.Image) -> list[float] | None:
@@ -106,11 +109,11 @@ def biggest_face(im: Image.Image) -> list[float] | None:
 
 
 def head_picture(
-    path: Path, side: int = HEAD_SIDE, *, near: list[float] | None
+    path: Path, side: int = HEAD_SIDE, *, near: list[list[float]] | None
 ) -> Image.Image:
     """The person's head from their reference picture: a square 2.6 faces
     wide, a little above the face's centre, at *side* px. Their face is the
-    one at *near* (:func:`own_face`).
+    one at their stored boxes *near* (:func:`own_face`).
 
     Raises:
         ValueError: no face in the picture.

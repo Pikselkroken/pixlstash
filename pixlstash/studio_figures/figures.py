@@ -128,8 +128,8 @@ class CastMember:
     cx_px: float  # planned centre column, frame pixels
     feet_px: float  # planned feet row, frame pixels
     height_m: float | None = None  # None: the adult default by InsightFace gender
-    # Their stored face box in each reference picture (``swap.own_face``).
-    face_boxes: dict[Path, list[float]] = field(default_factory=dict)
+    # Their stored face boxes in each reference picture (``swap.own_face``).
+    face_boxes: dict[Path, list[list[float]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -630,10 +630,10 @@ def _face_app():
 
 
 def _gender_votes(
-    paths: list[Path], face_boxes: dict[Path, list[float]]
+    paths: list[Path], face_boxes: dict[Path, list[list[float]]]
 ) -> list[tuple[str, int]]:
     """InsightFace's gender and age on the person's face in each reference picture (a CNN classifier): the one at
-    their stored box in *face_boxes*, else the biggest (``swap.own_face``)."""
+    their stored boxes in *face_boxes*, else the biggest (``swap.own_face``)."""
     app = _face_app()
     votes = []
     for path in paths:
@@ -650,25 +650,26 @@ def _gender_votes(
     return votes
 
 
-def _own_area(im: Image.Image, near: list[float] | None) -> Image.Image:
-    """The part of reference picture *im* that shows the person whose stored face box is *near*
-    (``[x0, y0, x1, y1]`` in the picture as shown), else the whole picture. In a group picture the rest shows
-    other people, whose clothes and hair would be read as the person's."""
+def _own_area(im: Image.Image, near: list[list[float]] | None) -> Image.Image:
+    """The part of reference picture *im* that shows the person, around the first of their stored face boxes
+    *near* (``[x0, y0, x1, y1]`` in the picture as shown), else the whole picture. In a group picture the rest
+    shows other people, whose clothes and hair would be read as the person's."""
     if near is None:
         return im
-    bw, bh = near[2] - near[0], near[3] - near[1]
-    cx = (near[0] + near[2]) / 2
+    box = near[0]
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    cx = (box[0] + box[2]) / 2
     return im.crop(
         (
             max(0, round(cx - AREA_HALF_WIDTH * bw)),
-            max(0, round(near[1] - AREA_ABOVE * bh)),
+            max(0, round(box[1] - AREA_ABOVE * bh)),
             min(im.width, round(cx + AREA_HALF_WIDTH * bw)),
             im.height,
         )
     )
 
 
-def _skeleton(path: Path, near: list[float] | None) -> dict:
+def _skeleton(path: Path, near: list[list[float]] | None) -> dict:
     """RTMW's 17 COCO keypoints of the person in the picture (:func:`_own_area`), upright: name -> [x, y, score]
     in that area's pixels."""
     pose = _pose_model()
@@ -696,10 +697,12 @@ def _stronger_coat(coat: dict | None, ext: float, cut: bool) -> bool:
 
 
 def _read_reference(
-    paths: dict[str, Path], skels: dict[str, dict], face_boxes: dict[Path, list[float]]
+    paths: dict[str, Path],
+    skels: dict[str, dict],
+    face_boxes: dict[Path, list[list[float]]],
 ):
     """The colours (median RGB per material over all references) and the hair and coat measures from the parse,
-    each picture read in the area around the person's stored face box in *face_boxes* (:func:`_own_area`)."""
+    each picture read in the area around the person's stored face boxes in *face_boxes* (:func:`_own_area`)."""
     px = {m: [] for m in MATERIALS}
     hair, coat = None, None
     for key, path in paths.items():
