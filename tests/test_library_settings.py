@@ -43,6 +43,7 @@ def clean(server):
     reset_owner_auth(server)
     library_settings_service.set_similarity_character(server.vault.db, None)
     with server.hub.transaction() as conn:
+        conn.execute("DELETE FROM user_tag_shortcut")
         conn.execute("DELETE FROM user_display_preference")
         conn.execute("DELETE FROM user_random_sort")
     yield
@@ -401,6 +402,64 @@ class TestRequestBody:
             headers={"Content-Type": "application/json"},
         )
         assert response.status_code == 422, response.text
+
+
+class TestTagShortcuts:
+    """The tags of the lightbox's Q and R keys, in their own hub table (#3898)."""
+
+    def test_neither_key_has_a_tag_by_default(self, server):
+        body = _owner(server).get(f"{API}/users/me/config").json()
+        assert body["tag_shortcuts"] == ["", ""]
+
+    def test_a_patch_round_trips_trimmed(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(url, json={"tag_shortcuts": [" Portfolio ", "  "]})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+
+        again = client.patch(url, json={"tag_shortcuts": ["Portfolio", ""]})
+        assert again.json()["updated"] is False
+
+        # A patch about something else leaves them alone; blanks clear them.
+        client.patch(url, json={"font_size": "large"})
+        assert client.get(url).json()["tag_shortcuts"] == ["Portfolio", ""]
+        client.patch(url, json={"tag_shortcuts": ["", ""]})
+        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
+
+    @pytest.mark.parametrize(
+        "tags",
+        [
+            None,
+            "portfolio",
+            ["portfolio"],
+            ["a", "b", "c"],
+            ["a", 1],
+            ["a", None],
+            ["x" * 201, ""],
+            ["__tag", ""],
+            ["", " __tag:engine"],
+        ],
+    )
+    def test_anything_else_is_refused_and_saves_nothing(self, server, tags):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        client.patch(url, json={"tag_shortcuts": ["kept", ""]})
+        response = client.patch(url, json={"tag_shortcuts": tags, "font_size": "large"})
+        assert response.status_code == 400, response.text
+        body = client.get(url).json()
+        assert body["tag_shortcuts"] == ["kept", ""]
+        assert body["font_size"] == "medium"
+
+    def test_a_patch_refused_elsewhere_saves_no_tags(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        response = client.patch(
+            url, json={"tag_shortcuts": ["a", "b"], "no_such_setting": 1}
+        )
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["tag_shortcuts"] == ["", ""]
 
 
 class TestFontSize:

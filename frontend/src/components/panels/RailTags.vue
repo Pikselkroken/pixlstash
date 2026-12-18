@@ -5,7 +5,11 @@
        by how many of them carry the tag (ink); one picture's by how sure the
        tagger was (teal); anomaly tags wear the error hue at the front. -->
   <div ref="rootRef" class="rail-tags">
-    <div v-if="!readOnly" class="rail-tags__compose">
+    <div
+      v-if="!readOnly"
+      class="rail-tags__compose"
+      :class="{ 'rail-tags__compose--keys': tagKeys }"
+    >
       <div
         class="rail-tags__field"
         :class="{ 'rail-tags__field--focus': focused }"
@@ -70,7 +74,15 @@
       <p v-else-if="retagNote" class="rail-tags__note" role="status">
         {{ retagNote }}
       </p>
+      <TagKeyRows
+        v-if="tagKeys && n === 1"
+        ref="keyRowsRef"
+        v-bind="keyRows"
+        :typing="focused"
+        @toggle="onKeyToggle"
+      />
     </div>
+    <TagKeyRows v-else-if="tagKeys && n === 1 && !isReadOnly" locked v-bind="keyRows" />
 
     <div class="rail-sec" :class="{ 'rail-sec--tabs': showTabs }">
       <div
@@ -663,11 +675,13 @@ import { useWsStore } from "../../stores/useWsStore";
 import { useContextMenuAt } from "../../composables/useContextMenuAt";
 import { errorDetail } from "../../utils/apiError";
 import { hasNativeCopyContext, isTypingTarget } from "../../utils/dom.js";
-import { formatSentinelTag } from "../../utils/tags.js";
+import { formatSentinelTag, isSentinelTag } from "../../utils/tags.js";
 import { chipText, colourKey, NEUTRAL_KEYS } from "../../utils/tagColour.js";
 import { onMenuKeydown } from "../../utils/menuKeyboard.js";
 import { vSubmenuFit } from "../../utils/submenuFit";
+import { useTagShortcuts } from "../../composables/useTagShortcuts";
 import KeyCap from "../widgets/KeyCap.vue";
+import TagKeyRows from "./TagKeyRows.vue";
 import Tooltip from "../widgets/Tooltip.vue";
 import { isImeKey } from "../../utils/keyboard";
 
@@ -686,6 +700,8 @@ const props = defineProps({
    * carry a box glyph, and pointing at one emits `hover-tag`.
    */
   boxedTags: { type: Set, default: () => new Set() },
+  /** The lightbox: the rows for the tags of its Q and R (`TagKeyRows`). */
+  tagKeys: { type: Boolean, default: false },
 });
 
 /**
@@ -1708,8 +1724,39 @@ onBeforeUnmount(() => {
   hoverTag(null);
 });
 
+// ── Q and R (#3898) ──────────────────────────────────────────────────────────
+const keyRowsRef = ref(null);
+const keyRows = computed(() => ({
+  pictureId: pictureIds.value[0],
+  applied: tagsOnAll.value.map((t) => t.name),
+  own: applied.value.map((t) => t.name).filter((name) => !isSentinelTag(name)),
+  library: library.value.filter(
+    (row) => row?.tag && !isHidden(row.tag) && !isSentinelTag(row.tag),
+  ),
+}));
+
+const { toggle: switchTag } = useTagShortcuts({
+  onApplied(change) {
+    emit("tags-applied", change);
+    const known = library.value.some((row) => fold(row.tag) === fold(change.tag));
+    if (!known) void fetchLibrary({ force: true });
+    // Another picture may be open by now; its tags did not change.
+    if (!change.pictureIds.includes(pictureIds.value[0])) return;
+    keepInSight([change.tag]);
+    void refreshSelectionTags();
+  },
+});
+
+function onKeyToggle({ tag, pictureId, addOnly }) {
+  void switchTag(pictureId, tag, { addOnly });
+}
+
 defineExpose({
   focus,
+  /** Q or R with a tag: switch it on the picture the key was pressed on. */
+  switchTag,
+  /** Q or R without one: choose it, and put it on that picture. */
+  chooseKeyTag: (index, pictureId) => keyRowsRef.value?.choose(index, pictureId),
   /** The caret is in the tag field: a host defers re-renders that would blur it. */
   editing: focused,
   pasteClipboard,
@@ -1726,6 +1773,18 @@ defineExpose({
   flex-direction: column;
   gap: var(--space-3);
   font-size: var(--text-xs);
+}
+
+/* "Assign" stands beside the field while a key has no tag; everything else
+   takes the full width. */
+.rail-tags__compose--keys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.rail-tags__compose--keys > .rail-tags__sugg,
+.rail-tags__compose--keys > .rail-tags__note {
+  grid-column: 1 / -1;
 }
 
 .rail-tags__field {

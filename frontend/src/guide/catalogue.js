@@ -353,7 +353,7 @@ export const CONCEPTS = [
         needs: ["picture"],
         unstable: false,
         steps: [
-          { target: '[data-guide="browse-inspect.zoom"]', say: "With a picture open in the lightbox, click the magnifier (or press Z) to snap to 100 %." },
+          { target: '[data-guide="browse-inspect.zoom"]', say: "With a picture open in the lightbox, click the magnifier (or press Z) to snap to 100 %. A small map shows where you are: click it, or press Z again, to see the whole picture." },
         ],
       },
       {
