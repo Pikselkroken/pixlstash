@@ -65,26 +65,50 @@ def face_app():
         return _app
 
 
-def biggest_face(im: Image.Image) -> list[float] | None:
-    """The biggest face's box in *im*, ``[x0, y0, x1, y1]`` pixels, or None."""
-    faces = face_app().get(np.asarray(im.convert("RGB"))[:, :, ::-1].copy())
+def own_face(faces: list, near: list[float] | None):
+    """Of InsightFace's *faces*, the person's: the one whose centre is nearest
+    the centre of *near*, their stored face box ``[x0, y0, x1, y1]`` in the
+    picture as shown, else the biggest. None when there are no faces.
+
+    In a group picture the biggest face can be someone else's.
+    """
     if not faces:
         return None
-    f = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
-    return [float(v) for v in f.bbox[:4]]
+    if near is None:
+        return max(
+            faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])
+        )
+    cx, cy = (near[0] + near[2]) / 2, (near[1] + near[3]) / 2
+    return min(
+        faces,
+        key=lambda f: (
+            ((f.bbox[0] + f.bbox[2]) / 2 - cx) ** 2
+            + ((f.bbox[1] + f.bbox[3]) / 2 - cy) ** 2
+        ),
+    )
 
 
-def head_picture(path: Path, side: int = HEAD_SIDE) -> Image.Image:
+def biggest_face(im: Image.Image) -> list[float] | None:
+    """The biggest face's box in *im*, ``[x0, y0, x1, y1]`` pixels, or None."""
+    f = own_face(face_app().get(np.asarray(im.convert("RGB"))[:, :, ::-1].copy()), None)
+    return None if f is None else [float(v) for v in f.bbox[:4]]
+
+
+def head_picture(
+    path: Path, side: int = HEAD_SIDE, *, near: list[float] | None
+) -> Image.Image:
     """The person's head from their reference picture: a square 2.6 faces
-    wide, a little above the face's centre, at *side* px.
+    wide, a little above the face's centre, at *side* px. Their face is the
+    one at *near* (:func:`own_face`).
 
     Raises:
         ValueError: no face in the picture.
     """
     im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-    f = biggest_face(im)
-    if f is None:
+    found = own_face(face_app().get(np.asarray(im)[:, :, ::-1].copy()), near)
+    if found is None:
         raise ValueError(f"No face found in the reference picture {path}.")
+    f = [float(v) for v in found.bbox[:4]]
     fh = f[3] - f[1]
     crop = min(2.6 * fh, im.width, im.height)
     cx, cy = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2 - 0.25 * fh

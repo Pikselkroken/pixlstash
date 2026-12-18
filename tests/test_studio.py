@@ -19,7 +19,7 @@ from PIL import Image
 from sqlmodel import select
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Picture, PictureSetMember
+from pixlstash.db_models import Face, Picture, PictureSetMember
 from pixlstash.db_models.studio import Scene
 from pixlstash.routes import workflows as workflow_routes
 from pixlstash.server import Server
@@ -2034,6 +2034,18 @@ def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
 
 def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
     scene_id, picture_id = _figure_scene(env, monkeypatch)
+    # The person's face in their reference picture, beside someone else's.
+    box = [96, 8, 128, 40]
+
+    def faces(session):
+        person = session.get(Scene, scene_id).cast[0]["character_id"]
+        session.add(Face(picture_id=picture_id, face_index=0, bbox=[8, 8, 72, 72]))
+        session.add(
+            Face(picture_id=picture_id, face_index=1, character_id=person, bbox=box)
+        )
+        session.commit()
+
+    env.server.vault.db.run_task(faces, priority=DBPriority.IMMEDIATE)
     monkeypatch.setattr(
         workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
     )
@@ -2055,5 +2067,6 @@ def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatc
     assert member.doing == "reading a letter"
     assert member.reference_paths and all(p.is_file() for p in member.reference_paths)
     assert plan.location_path == member.reference_paths[0]
+    assert member.face_boxes == {member.reference_paths[0]: box}
     assert started["render"]["cn_apply"]["class_type"] == "QwenImageDiffsynthControlnet"
     assert "q_lora" not in started["face"] and "enc" in started["face"]

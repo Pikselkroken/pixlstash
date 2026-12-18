@@ -34,6 +34,7 @@ import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.studio_figures import swap
 from pixlstash.utils.insightface_model_utils import (
     DEFAULT_MODEL_PACK,
     ensure_model_pack_available,
@@ -123,6 +124,8 @@ class CastMember:
     cx_px: float  # planned centre column, frame pixels
     feet_px: float  # planned feet row, frame pixels
     height_m: float | None = None  # None: the adult default by InsightFace gender
+    # Their stored face box in each reference picture (``swap.own_face``).
+    face_boxes: dict[Path, list[float]] = field(default_factory=dict)
 
 
 @dataclass
@@ -622,8 +625,11 @@ def _face_app():
     return _cached("insightface:genderage", load)
 
 
-def _gender_votes(paths: list[Path]) -> list[tuple[str, int]]:
-    """InsightFace's gender and age on the biggest face of each reference picture (a CNN classifier)."""
+def _gender_votes(
+    paths: list[Path], face_boxes: dict[Path, list[float]]
+) -> list[tuple[str, int]]:
+    """InsightFace's gender and age on the person's face in each reference picture (a CNN classifier): the one at
+    their stored box in *face_boxes*, else the biggest (``swap.own_face``)."""
     app = _face_app()
     votes = []
     for path in paths:
@@ -634,11 +640,8 @@ def _gender_votes(paths: list[Path]) -> list[tuple[str, int]]:
                 path,
             )
             continue
-        faces = app.get(img)
-        if faces:
-            f = max(
-                faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])
-            )
+        f = swap.own_face(app.get(img), face_boxes.get(path))
+        if f is not None:
             votes.append((f.sex.lower(), int(f.age)))
     return votes
 
@@ -931,7 +934,7 @@ def build_figures(
     for m in cast:
         t0 = time.time()
         paths = _unique_refs(m.reference_paths)
-        votes = _gender_votes(list(paths.values()))
+        votes = _gender_votes(list(paths.values()), m.face_boxes)
         if votes:
             counts = Counter(v[0] for v in votes)
             sex, gs = (
