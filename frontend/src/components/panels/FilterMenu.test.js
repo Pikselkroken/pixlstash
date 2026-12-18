@@ -611,6 +611,27 @@ describe("FilterMenu", () => {
     wrapper.unmount();
   });
 
+  // The menu sits in a v-menu that cancels Enter inside its content, so a
+  // focused row gets no click from Enter: the row must open on Enter itself.
+  it("opens a row's submenu on Enter, as on →", async () => {
+    const wrapper = mount(FilterMenu, {
+      props: { countBaseQuery: "set_id=4", open: true },
+      global: { stubs: { "v-icon": true, Tooltip: true } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    for (const label of ["Sharing", "Colour", "Problems"]) {
+      const row = wrapper
+        .findAll("button.fm-row")
+        .find((b) => b.find(".fm-row-label").text() === label);
+      await row.trigger("keydown", { key: "Enter" });
+      await flushPromises();
+      expect(row.attributes("aria-expanded"), label).toBe("true");
+      expect(wrapper.find(".fm-sub").exists(), label).toBe(true);
+    }
+    wrapper.unmount();
+  });
+
   it("lets ← move the caret in a search field, and leaves once it is at the start", async () => {
     const wrapper = mount(FilterMenu, {
       props: { countBaseQuery: "set_id=4", open: true },
