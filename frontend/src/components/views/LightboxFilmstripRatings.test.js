@@ -61,7 +61,7 @@ afterEach(() => {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("the lane under a thumb", () => {
-  function mountStrip(items, props = {}) {
+  function mountStrip(items, props = {}, stubs = {}) {
     return mount(LightboxFilmstrip, {
       props: {
         items: items.map((item, index) => ({ index, rating: 0, ...item })),
@@ -75,6 +75,7 @@ describe("the lane under a thumb", () => {
         stubs: {
           "transition-group": false,
           Tooltip: { props: ["text"], template: "<i :data-tip='text'></i>" },
+          ...stubs,
         },
       },
       attachTo: document.body,
@@ -215,6 +216,80 @@ describe("the lane under a thumb", () => {
     const guest = mountStrip([{ id: 7, rating: 3 }], { favouritable: false });
     expect(guest.find(".filmstrip-rate").exists()).toBe(true);
     expect(guest.find(".filmstrip-fav").exists()).toBe(false);
+  });
+
+  it("puts no control inside another, so the keyboard reaches each one", () => {
+    const strip = mountStrip([
+      { id: 7, stackPlace: { position: 0, count: 2 } },
+      { id: 5, stackPlace: { position: 1, count: 2 } },
+    ]);
+    const CONTROL = "button, [role='button'], [tabindex]";
+    const controls = [
+      ...strip.find(".filmstrip-list").element.querySelectorAll(CONTROL),
+    ];
+    const nested = controls.filter((el) =>
+      el.parentElement.closest(CONTROL),
+    );
+    expect(nested.map((el) => el.className)).toEqual([]);
+    const lane = [".filmstrip-rate", ".filmstrip-fav", ".filmstrip-stack-btn"];
+    for (const at of [0, 1]) {
+      for (const control of lane) {
+        expect(thumb(strip, at).find(control).element.tagName).toBe("BUTTON");
+      }
+    }
+  });
+
+  it("rates and hearts from the keyboard, and gives the focus back", async () => {
+    // The row's own stars as real buttons, as the Enter key needs them.
+    const strip = mountStrip([{ id: 7 }, { id: 5, rating: 3 }], {}, {
+      StarRatingOverlay: {
+        name: "StarRatingOverlay",
+        emits: ["set-score"],
+        template: `<span><button v-for="n in 5" :key="n" type="button"
+          :data-n="n" @click="$emit('set-score', n)">{{ n }}</button></span>`,
+      },
+    });
+    // Enter on a focused button is a click with no press count.
+    const press = (el) =>
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    const rate = thumb(strip, 1).find(".filmstrip-rate").element;
+    rate.focus();
+    press(rate);
+    await flush();
+    expect(row(strip).exists()).toBe(true);
+    // On the star the picture has now.
+    expect(document.activeElement.dataset.n).toBe("3");
+    press(row(strip).find("[data-n='5']").element);
+    await flush();
+    const [item, n] = strip.emitted("set-score")[0];
+    expect([item.id, n]).toEqual([5, 5]);
+    expect(row(strip).exists()).toBe(false);
+    expect(document.activeElement).toBe(rate);
+
+    const fav = thumb(strip, 1).find(".filmstrip-fav").element;
+    press(fav);
+    expect(strip.emitted("toggle-favourite")[0][0].id).toBe(5);
+    expect(strip.emitted("select")).toBeUndefined();
+  });
+
+  it("gives the focus back to the star when Escape shuts the row", async () => {
+    const strip = mountStrip([{ id: 7 }], {}, {
+      StarRatingOverlay: {
+        name: "StarRatingOverlay",
+        template: `<span><button type="button" data-n="1">1</button></span>`,
+      },
+    });
+    const rate = thumb(strip, 0).find(".filmstrip-rate").element;
+    rate.focus();
+    rate.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+    await flush();
+    expect(document.activeElement.dataset.n).toBe("1");
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await flush();
+    expect(row(strip).exists()).toBe(false);
+    expect(document.activeElement).toBe(rate);
   });
 
   it("names the cover in the stack bar, where pressing it does nothing", async () => {

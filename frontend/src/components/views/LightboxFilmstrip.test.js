@@ -81,7 +81,9 @@ describe("LightboxFilmstrip picks", () => {
     expect(thumbs[0].find(".filmstrip-badge--pick").text()).toBe("2");
     expect(thumbs[2].find(".filmstrip-badge--pick").exists()).toBe(false);
     expect(thumbs[1].classes()).toContain("filmstrip-thumb--picked");
-    expect(thumbs[2].attributes("aria-pressed")).toBe("false");
+    expect(
+      thumbs[2].find(".filmstrip-picture").attributes("aria-pressed"),
+    ).toBe("false");
   });
 
   it("names each thumb for its picture, as the grid names its tiles", () => {
@@ -97,8 +99,8 @@ describe("LightboxFilmstrip picks", () => {
       global: { stubs: { "v-icon": true, "transition-group": false } },
     });
     const names = strip
-      .findAll(".filmstrip-thumb")
-      .map((thumb) => thumb.attributes("aria-label"));
+      .findAll(".filmstrip-picture")
+      .map((picture) => picture.attributes("aria-label"));
     expect(names).toEqual([
       "Picture a.jpg, 640 by 480 pixels",
       "Video b.mp4",
@@ -163,7 +165,9 @@ describe("LightboxFilmstrip scrolling", () => {
     });
     const thumbs = strip.findAll(".filmstrip-thumb");
     expect(thumbs[1].classes()).toContain("filmstrip-thumb--active");
-    expect(thumbs[1].attributes("aria-current")).toBe("true");
+    expect(
+      thumbs[1].find(".filmstrip-picture").attributes("aria-current"),
+    ).toBe("true");
     expect(thumbs[0].classes()).not.toContain("filmstrip-thumb--active");
   });
 
