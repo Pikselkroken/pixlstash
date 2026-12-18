@@ -4391,6 +4391,9 @@ async function deleteSelected(
       const stackId = getPictureStackId(img);
       if (
         !stackId ||
+        // The load kept every member as its own tile (the Random sort, #3822),
+        // so no tile stands for a whole stack.
+        !loadFoldsStacks.value ||
         expandedStackIds.value.has(stackId) ||
         expandedStacks?.has(stackId)
       ) {
