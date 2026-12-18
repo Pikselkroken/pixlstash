@@ -9177,7 +9177,8 @@ inside its lightboxes, so the rail is empty on `/studio`.
   toolbar's back button reads *Scene*. The button, Esc, the inspector's ×
   and a click on the bare stage go back to the whole scene, where Shoot is;
   only from there do they leave the scene (`goBack`, shared by the button
-  and Esc). Ctrl+Enter shoots from anywhere.
+  and Esc). Ctrl+Enter shoots from anywhere in the scene, but not from a
+  dialog open over it.
 - **The frame: shape and size** (`StudioScene.vue`, Shoot group). *Frame*
   is the scene's `camera.aspect` (one of eight named shapes, or none for the
   location picture's own) and *Size* its `camera.megapixels` (1 to 16, the most ComfyUI's resize takes, or
