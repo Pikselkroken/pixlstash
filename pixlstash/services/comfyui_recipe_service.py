@@ -2643,8 +2643,8 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
     The intermediate-save stage is the exception to the next paragraph: its
     nodes are :func:`~pixlstash.services.workflow_identity.intermediate_saves`'.
 
-    Every node :func:`~pixlstash.services.workflow_identity.node_groups` puts in
-    *group* goes through :func:`bypass_node`, consumers before what they read,
+    Every node :func:`~pixlstash.services.workflow_identity.stage_groups` puts
+    in *group* goes through :func:`bypass_node`, consumers before what they read,
     so a FaceDetailer reading another's pipe is taken out first. A node with no
     linked input (``UpscaleModelLoader``, ``SAMLoader``, a detector provider)
     is not bypassed: it has nothing to stand in for it, and once what read it
@@ -2682,7 +2682,7 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         INTERMEDIATE_SAVE,
         SEED_VARIANCE,
         intermediate_saves,
-        node_groups,
+        stage_groups,
     )
 
     graph = deepcopy(prompt_graph)
@@ -2695,7 +2695,7 @@ def bypass_stage(prompt_graph: dict, group: str, object_info: dict) -> list[dict
         intermediate_saves(reduced)
         if group == INTERMEDIATE_SAVE
         else {
-            n for n, node_group in node_groups(reduced).items() if node_group == group
+            n for n, node_group in stage_groups(reduced).items() if node_group == group
         }
     )
     in_stage = {n for n in staged if live_before is None or n in live_before}

@@ -24018,6 +24018,49 @@ def test_a_graph_with_its_own_upscale_is_left_alone(upscalable, monkeypatch):
     assert [n["class_type"] for n in graph.values()].count("ImageScaleBy") == 1
 
 
+def test_a_graph_resizing_its_input_still_gets_the_added_upscale(
+    upscalable, monkeypatch
+):
+    """A resize before the sampler fits the input to the model: it is not an
+    upscale of the graph's own, so the run's upscale is added, not dropped."""
+    resized = json.loads(json.dumps(RUN_DOCUMENT))
+    resized["1"]["inputs"]["ckpt_name"] = "realvisxl.safetensors"
+    resized["2"]["inputs"]["lora_name"] = "add_detail.safetensors"
+    resized["6"] = {"class_type": "EmptyImage", "inputs": {"width": 768, "height": 768}}
+    resized["7"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["6", 0], "width": 512, "height": 512},
+    }
+    resized["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0]}}
+    resized["3"]["inputs"]["latent_image"] = ["8", 0]
+    monkeypatch.setattr(
+        workflows_routes,
+        "_load_embedded_api_prompt",
+        lambda server, picture_id, object_info=None: (
+            json.loads(json.dumps(resized)),
+            [],
+        ),
+    )
+    info = {**RUN_OBJECT_INFO, **UPSCALE_OBJECT_INFO}
+    size = {"width": ["INT", {}], "height": ["INT", {}]}
+    info["EmptyImage"] = {"input": {"required": size}, "output": ["IMAGE"]}
+    info["ImageScale"] = {
+        "input": {"required": {"image": ["IMAGE"], **size}},
+        "output": ["IMAGE"],
+    }
+    info["VAEEncode"] = {
+        "input": {"required": {"pixels": ["IMAGE"]}},
+        "output": ["LATENT"],
+    }
+    monkeypatch.setattr(
+        workflows_routes,
+        "_read_object_info",
+        lambda url, **_: (json.loads(json.dumps(info)), None),
+    )
+    graph = _run(upscalable, workflow_id=RUN_WF, upscale={"factor": 1.5})
+    assert _fed(graph, "4")["class_type"] == "ImageScaleBy", graph
+
+
 def test_an_upscale_a_graph_cannot_take_is_refused_not_dropped(upscalable, monkeypatch):
     """A run asked to upscale never comes out at 1x without a word."""
     video = json.loads(json.dumps(RUN_DOCUMENT))

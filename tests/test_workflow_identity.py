@@ -646,6 +646,17 @@ def test_upscale_kinds_say_how_the_stage_upscales():
     assert upscale_kinds(_doc(make_graph(upscale=True))) == ("model",)
     assert upscale_kinds(_doc(make_graph(hires=True))) == ("latent",)
     assert kinds(**{"40": make_node("ImageScaleBy", image=["6", 0])}) == ("resize",)
+    # The resize that fits the input picture to the model is not the stage.
+    assert upscale_kinds(_doc(make_graph(img2img=True))) == ()
+    # A latent upscale sized off the input picture is still a hires fix.
+    sized = {
+        "22": make_node("GetImageSize", image=["10", 0]),
+        "20": make_node(
+            "LatentUpscale", samples=["5", 0], width=["22", 0], height=["22", 1]
+        ),
+    }
+    hires = make_graph(img2img=True, hires=True, extra=sized)
+    assert upscale_kinds(_doc(hires)) == ("latent",)
     ultimate = {
         "40": make_node("UpscaleModelLoader", model_name="4x.pth"),
         "41": make_node("UltimateSDUpscale", image=["6", 0], upscale_model=["40", 0]),
@@ -778,6 +789,15 @@ def test_special_groups_says_what_one_graph_has():
     # A hires fix is an upscale: the second sampler goes with the latent
     # upscale it refines, exactly as `core_hash` strips it.
     assert special_groups(_doc(make_graph(hires=True))) == (UPSCALE,)
+    # An upscale before anything is sampled prepares the input picture.
+    upscaled_input = {
+        "40": make_node("UpscaleModelLoader", model_name="4x.pth"),
+        "41": make_node(
+            "ImageUpscaleWithModel", upscale_model=["40", 0], image=["10", 0]
+        ),
+        "11": make_node("ImageScale", image=["41", 0], width=512, height=512),
+    }
+    assert special_groups(_doc(make_graph(img2img=True, extra=upscaled_input))) == ()
     # Plumbing is not post-processing, and a LoRA is not either.
     assert special_groups(_doc(make_graph(preview=True))) == ()
     assert special_groups(_doc(make_graph(loras=("alice.safetensors",)))) == ()

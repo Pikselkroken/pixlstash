@@ -329,6 +329,8 @@ def _img2img(graph: dict) -> dict:
 
 
 def test_an_input_resize_is_not_the_upscale_stage():
+    # Nor does the graph upscale already, so a run's added upscale is kept.
+    assert not has_upscale(_img2img(_base()))
     graph = _img2img(_base())
     graph["21"] = {
         "class_type": "ImageScaleBy",
@@ -340,6 +342,27 @@ def test_an_input_resize_is_not_the_upscale_stage():
 
     assert _actions(changes) == {"21": "bypassed"}
     assert graph == _img2img(_base())
+
+
+def test_a_resize_to_another_pictures_size_is_not_the_upscale_stage():
+    """The result fitted back to the input picture's size to be pasted onto it:
+    without the resize the paste is wrong, not smaller."""
+    graph = _img2img(_base())
+    graph["70"] = {"class_type": "GetImageSize", "inputs": {"image": ["60", 0]}}
+    graph["71"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["8", 0], "width": ["70", 0], "height": ["70", 1]},
+    }
+    graph["72"] = {
+        "class_type": "ImageCompositeMasked",
+        "inputs": {"destination": ["60", 0], "source": ["71", 0], "x": 0, "y": 0},
+    }
+    graph["9"]["inputs"]["images"] = ["72", 0]
+    before = copy.deepcopy(graph)
+
+    assert not has_upscale(graph)
+    assert bypass_stage(graph, UPSCALE, OBJECT_INFO) == []
+    assert graph == before
 
 
 def test_a_hires_fix_in_pixel_space_refuses():
