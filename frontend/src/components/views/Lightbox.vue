@@ -6659,7 +6659,16 @@ async function fetchLightboxMetadata(imageId) {
     // `<img>` has already decoded. An in-place rotate moves it
     // and nothing else, which is exactly the case a local-wins merge would
     // swallow whole.
-    for (const field of ["pixel_sha", "orientation", "frame_count"]) {
+    // `size_bytes` and `comfyui_models` are not in the grid projection: a card
+    // from the grid carries them as null placeholders, which would otherwise
+    // hide the real values and leave Info without its Size and Model rows.
+    for (const field of [
+      "pixel_sha",
+      "orientation",
+      "frame_count",
+      "size_bytes",
+      "comfyui_models",
+    ]) {
       if (data[field] !== undefined && data[field] !== null) {
         merged[field] = data[field];
       }
