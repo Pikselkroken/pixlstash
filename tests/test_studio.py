@@ -562,6 +562,27 @@ def test_a_weather_and_time_keep_the_capitals_they_were_written_with():
     assert "Neon rain street, drizzle over Paris, LED-lit evening." in clip["prompt"]
 
 
+def test_a_clip_keeps_an_acronym_that_opens_a_scene_s_text():
+    people, outfits, cast = _three_people()
+    cast[0]["pose"] = "TV-ready smile"
+    scene = _scene(
+        cast=cast, setting={"time": "LED-lit evening", "light": "LED strips overhead"}
+    )
+    prompt = compose_shot(
+        scene,
+        location=STREET,
+        people=people,
+        outfits=outfits,
+        props={},
+        kind="clip",
+        picture_tag="<Picture {n}>",
+    )["prompt"]
+    assert "in <Subject 1>, LED-lit evening." in prompt
+    assert "live-action video: LED strips overhead." in prompt
+    assert "; TV-ready smile." in prompt
+    assert "ambience of Neon rain street, LED-lit evening." in prompt
+
+
 def test_a_collage_has_a_figure_for_a_person_without_a_reference():
     """Mira brings refs but has none: she is a figure all the same, so every
     boxed person is in the collage."""

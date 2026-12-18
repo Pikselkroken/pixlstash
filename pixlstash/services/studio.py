@@ -33,7 +33,7 @@ from pixlstash.db_models.adapter_attachment import (
 from pixlstash.db_models.studio import Scene
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring.character_likeness import select_reference_faces_for_character
-from pixlstash.services.character_sheet import PANEL_COUNT
+from pixlstash.services.character_sheet import PANEL_COUNT, _phrase
 from pixlstash.training.dataset_picker import face_room, framing_label
 
 logger = get_logger(__name__)
@@ -594,9 +594,9 @@ def _reference_clip(
         where_words = place_words(member.get("box"))
         beat = f"{where_words[:1].upper()}{where_words[1:]}, " if where_words else ""
         beat += f"{who_says}, {spoken}" if spoken else f"{who_says} is there"
-        pose = (member.get("pose") or "").strip().rstrip(".")
+        pose = _phrase(member.get("pose") or "")
         if pose:
-            beat += f"; {pose[:1].lower()}{pose[1:]}"
+            beat += f"; {pose}"
         beats.append(f"{beat}.")
 
     for entry in scene.props or []:
@@ -620,10 +620,12 @@ def _reference_clip(
             beat = f"{label} is {where_words}" if where_words else f"{label} is there"
             beats.append(f"{beat}{f', {state}' if state else ''}.")
 
-    conditions = ", ".join(
-        setting.get(key, "").strip()
-        for key in ("weather", "time")
-        if (setting.get(key) or "").strip()
+    conditions = _phrase(
+        ", ".join(
+            setting.get(key, "").strip()
+            for key in ("weather", "time")
+            if (setting.get(key) or "").strip()
+        )
     )
     task = (
         "keyframe completion + reference generation"
@@ -639,16 +641,16 @@ def _reference_clip(
     summary = f"[{task}] The target video shows {shows}" + (
         f" in {place}" if place else ""
     )
-    summary += f", {conditions[:1].lower()}{conditions[1:]}." if conditions else "."
+    summary += f", {conditions}." if conditions else "."
     if still:
         retention.append(
             f"{still} ([Shot 1] first frame): fully_preserved - the shot begins "
             "exactly from this frame."
         )
 
-    light = (setting.get("light") or "").strip().rstrip(".")
+    light = _phrase(setting.get("light") or "")
     opening = "The target video is a realistic, naturally lit live-action video"
-    opening += f": {light[:1].lower()}{light[1:]}." if light else "."
+    opening += f": {light}." if light else "."
     shot = _CLIP_SHOTS.get(camera.get("shot") or "medium", _CLIP_SHOTS["medium"])
     body = f"[Shot 1] {f'The shot begins from {still}. ' if still else ''}{shot}"
     body += f" inside {place}." if place else "."
@@ -658,7 +660,7 @@ def _reference_clip(
     beats.append("Everyone keeps their face, hair and clothes from start to end.")
     sound = (
         f"The natural ambience of {location.name}"
-        + (f", {conditions[:1].lower()}{conditions[1:]}" if conditions else "")
+        + (f", {conditions}" if conditions else "")
         + "."
         if location is not None
         else "Quiet natural ambience."
