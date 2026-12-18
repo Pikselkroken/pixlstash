@@ -7111,7 +7111,8 @@ async function handleCreatePersonSaved(savedCharacter) {
 // this much of one behind it.
 const WINDOW_BEHIND = 2 / 3;
 // ponytail: megapixels stand in for memory, as a row carries no file size.
-// About 2 bytes a pixel for a PNG, so 600 MB and 200 MB at the very most.
+// The files held, at about 2 bytes a pixel for a PNG, come to some 600 MB and
+// 200 MB. Decoded pixels are the browser's to keep or drop, and not counted.
 const WINDOW_MEGAPIXELS = { desktop: 300, phone: 100 };
 const WINDOW_COVERS = { desktop: 2, phone: 1 };
 const WINDOW_MEMBERS = { desktop: 3, phone: 2 };
