@@ -25,7 +25,8 @@
         :aria-label="ariaLabel || undefined"
         :aria-invalid="error ? 'true' : undefined"
         @input="emit('update:modelValue', $event.target.value)"
-        @blur="emit('blur')"
+        @focus="emit('focus', $event)"
+        @blur="emit('blur', $event)"
         @keydown.enter="!isImeKey($event) && emit('enter')"
       />
     </div>
@@ -73,7 +74,9 @@ const props = defineProps({
   max: { type: [String, Number], default: "" },
 });
 
-const emit = defineEmits(["update:modelValue", "enter", "blur"]);
+// focus and blur pass the native event on: a tooltip activator's handlers
+// bound to the field read it.
+const emit = defineEmits(["update:modelValue", "enter", "focus", "blur"]);
 
 const inputRef = ref(null);
 

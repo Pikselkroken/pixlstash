@@ -9,10 +9,13 @@ and the end-to-end scan/export/write-back behaviour through a real Server:
 - tag write-back updates only the tags sidecar, leaving the description alone.
 """
 
+import errno
 import logging
 import math
 import os
 import shutil
+import stat
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -32,10 +35,11 @@ from pixlstash.db_models import (
 )
 from pixlstash.routes.reference_folders import _validate_sidecar_suffix
 from pixlstash.server import Server
+from pixlstash.services.model_mover import publish_no_clobber, unlink_source
 from pixlstash.tasks import TaskType
 from pixlstash.tasks.reference_folder_scan_task import ReferenceFolderScanTask
 from pixlstash.tasks.tag_task import TagTask
-from pixlstash.utils import reference_folder_validator
+from pixlstash.utils import caption_file_utils, reference_folder_validator
 from pixlstash.utils.caption_file_utils import (
     SIDECAR_TYPE_TAGS,
     classify_sidecar,
@@ -148,12 +152,92 @@ def test_write_sidecar_does_not_open_a_named_pipe_at_its_name(tmp_path):
     target = tmp_path / "photo_tags.txt"
 
     with named_pipe(str(target)) as freed:
-        written = write_sidecar(str(target), "cat, dog")
+        written = write_sidecar(str(target), "cat, dog", str(tmp_path))
         content = target.read_text(encoding="utf-8")
 
     assert freed == [], "the compare read opened the named pipe"
     assert written is not None
     assert content == "cat, dog"
+
+
+def test_write_sidecar_does_not_compare_through_a_link_out_of_its_folder(tmp_path):
+    """The compare read is bounded by the folder, as the import's read is, so
+    whether a link out of it is written over does not depend on what the file
+    it leads to holds. That file is left as it is."""
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write(str(tmp_path / "secret.txt"), "test-hunter2")
+    link = folder / "photo_tags.txt"
+    os.symlink(tmp_path / "secret.txt", link)
+
+    assert write_sidecar(str(link), "test-hunter2", str(folder)) is not None
+
+    assert not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "test-hunter2"
+    assert (tmp_path / "secret.txt").read_text(encoding="utf-8") == "test-hunter2"
+
+
+def test_write_sidecar_writes_over_a_caption_that_is_not_utf8(tmp_path):
+    """A caption another tool saved in a legacy encoding is replaced by new
+    text that holds no U+FFFD."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    written = write_sidecar(str(target), "cat, dog", str(tmp_path))
+
+    assert written is not None
+    assert target.read_text(encoding="utf-8") == "cat, dog"
+
+
+def test_write_sidecar_does_not_write_u_fffd_over_a_caption_that_is_not_utf8(
+    tmp_path, caplog
+):
+    """Text read in with U+FFFD for the characters of a legacy caption would
+    lose those characters from the file, so the file is left as it is."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
+        assert write_sidecar(str(target), "caf\ufffd, dog, cat", str(tmp_path)) is None
+
+    assert target.read_bytes() == "café, dog".encode("cp1252")
+    assert any(
+        "Not writing caption file" in m and str(target) in m for m in caplog.messages
+    )
+
+
+def test_write_sidecar_leaves_a_cp1252_caption_that_holds_the_text(tmp_path):
+    """The compare read decodes the file as the import does, so writing the
+    text it already holds leaves it as it is."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes("café, dog".encode("cp1252"))
+
+    assert write_sidecar(str(target), "café, dog", str(tmp_path)) is not None
+    assert target.read_bytes() == "café, dog".encode("cp1252")
+
+
+def test_a_byte_order_mark_is_not_read_into_a_caption_that_is_not_utf8(tmp_path):
+    """A byte order mark is dropped on the Windows-1252 read too, so it does
+    not start the first tag."""
+    target = tmp_path / "photo_tags.txt"
+    target.write_bytes(b"\xef\xbb\xbf" + "café, dog".encode("cp1252"))
+
+    assert read_caption_text(str(target), str(tmp_path)) == "café, dog"
+
+
+def test_sniff_caption_reads_a_caption_that_is_not_utf8(tmp_path):
+    """A Windows-1252 caption shows its accents, and a UTF-8 caption whose
+    read limit cuts a character in two still reads as UTF-8."""
+    legacy = tmp_path / "a_tags.txt"
+    legacy.write_bytes("café, dog".encode("cp1252"))
+    long_utf8 = tmp_path / "b_description.txt"
+    long_utf8.write_bytes(("x" + "é" * 3000).encode("utf-8"))
+
+    assert sniff_caption(str(legacy), str(tmp_path)) == ("tags", "café, dog")
+    assert sniff_caption(str(long_utf8), str(tmp_path)) == (
+        "description",
+        "x" + "é" * 99,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +435,48 @@ def test_a_caption_linked_out_of_its_folder_is_logged_once(tmp_path, caplog):
         assert logged() == 2
 
 
+def test_a_caption_refused_for_another_reason_is_logged_again(
+    tmp_path, caplog, monkeypatch
+):
+    """A refusal is logged again when its reason changes, and not when only the
+    spelling of the folder does."""
+    if not os.path.isfile("/etc/hosts"):
+        pytest.skip("no /etc/hosts on this platform")
+    monkeypatch.setattr(caption_file_utils, "_refused_captions", {})
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    os.symlink(folder, tmp_path / "alias")
+    link = folder / "cat_tags.txt"
+    os.symlink("/etc/hosts", link)
+
+    def logged() -> int:
+        return sum("Not reading caption file" in m for m in caplog.messages)
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.utils.caption_file_utils"):
+        assert read_caption_text(str(link), str(folder)) is None
+        assert read_caption_text(str(link), str(tmp_path / "alias")) is None
+        assert logged() == 1
+        # Read from "/", the link stays in the folder but leads into /etc.
+        assert read_caption_text(str(link), "/") is None
+        assert logged() == 2
+        assert read_caption_text(str(link), str(folder)) is None
+        assert logged() == 3
+
+
+def test_refused_captions_are_cleared_past_the_cap(tmp_path, monkeypatch):
+    """A link deleted while refused is never read again, so the map of
+    refusals is cleared once it is full rather than kept growing."""
+    monkeypatch.setattr(caption_file_utils, "_refused_captions", {})
+    monkeypatch.setattr(caption_file_utils, "_REFUSED_CAPTIONS_CAP", 2)
+    folder = tmp_path / "refs"
+    folder.mkdir()
+    _write(str(tmp_path / "secret.txt"), "test-hunter2")
+    for name in ("a", "b", "c"):
+        os.symlink(tmp_path / "secret.txt", folder / f"{name}_tags.txt")
+        assert read_caption_text(str(folder / f"{name}_tags.txt"), str(folder)) is None
+    assert list(caption_file_utils._refused_captions) == [str(folder / "c_tags.txt")]
+
+
 def test_a_caption_linked_into_a_system_directory_is_not_read(tmp_path):
     """A folder can hold a system directory (a folder read rooted at ``/``),
     so a link into one stays inside it: it is still not read, and an ordinary
@@ -393,6 +519,18 @@ def test_a_caption_in_a_folder_under_a_blocked_prefix_is_read(tmp_path, monkeypa
 # Server-backed scan / export / write-back tests
 # ---------------------------------------------------------------------------
 
+# Backfill finders whose tasks open a picture's file. Windows refuses to remove
+# or rename a file that another handle has open, so one of them reading the
+# picture a test is moving fails the move with WinError 32.
+_PICTURE_READING_FINDERS = (
+    TaskType.QUALITY,
+    TaskType.COMFYUI_EXTRACTION,
+    TaskType.TEXT_SCORE,
+    TaskType.THUMBNAIL_GENERATION,
+    TaskType.ORIENTATION,
+    TaskType.LIKENESS_PARAMETERS,
+)
+
 
 @pytest.fixture(scope="module")
 def server():
@@ -405,6 +543,9 @@ def server():
             # a tag edit and that edit's write-back.
             srv.vault._planner_work_finders.pop(TaskType.REFERENCE_FOLDER_SCAN)
             srv.vault._work_planner.detach_finders((TaskType.REFERENCE_FOLDER_SCAN,))
+            for task_type in _PICTURE_READING_FINDERS:
+                srv.vault._planner_work_finders.pop(task_type)
+            srv.vault._work_planner.detach_finders(_PICTURE_READING_FINDERS)
             yield srv
 
 
@@ -794,6 +935,30 @@ def test_write_back_updates_tags_sidecar_only(server, tmp_path):
     assert _read(tags_path) == "bird"
     assert _read(desc_path) == "A blue bird."  # untouched
     assert os.stat(desc_path).st_mtime == desc_mtime
+
+
+def test_a_tag_edit_keeps_the_accents_of_a_cp1252_tags_file(server, tmp_path):
+    """A tags file another tool saved in Windows-1252 keeps its accented
+    characters through a scan and a tag edit; only the encoding changes."""
+    client = _login_client(server)
+    folder_dir = str(tmp_path / "refs")
+    folder_id = _make_folder(server, folder_dir, sync_tags=True)
+    img = _make_image(folder_dir, "cake.png")
+    tags_path = os.path.splitext(img)[0] + "_tags.txt"
+    with open(tags_path, "wb") as fh:
+        fh.write("café, crème brûlée, dog".encode("cp1252"))
+    _run_scan(server, folder_id, folder_dir)
+    pic_id = server.vault.db.run_task(
+        lambda s: s.exec(
+            select(Picture.id).where(Picture.reference_folder_id == folder_id)
+        ).first()
+    )
+
+    resp = client.post(f"/pictures/{pic_id}/tags", json={"tag": "cat"})
+    assert resp.status_code == 200, resp.text
+
+    with open(tags_path, "rb") as fh:
+        assert fh.read() == "café, crème brûlée, dog, cat".encode("utf-8")
 
 
 def _changed_outside(server, folder_id, folder_dir, tags, description):
@@ -1605,6 +1770,11 @@ def test_move_reference_picture_auto_renames_on_collision(server, tmp_path):
     assert os.path.isfile(pic.file_path)
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows normalises cat\\.. away before it follows a link, and so does "
+    "ntpath.realpath: the sidecar stays in the destination",
+)
 def test_move_reference_picture_blocks_sidecar_escaping_destination(server, tmp_path):
     """A sidecar suffix must not relocate the sidecar out of the destination.
 
@@ -1649,6 +1819,647 @@ def test_move_reference_picture_blocks_sidecar_escaping_destination(server, tmp_
     assert os.path.isfile(img)
     assert not os.path.exists(os.path.join(dest_dir, "cat.png"))
     assert _picture(server, pic_id).file_path == img
+
+
+def _cat_to_move(server, tmp_path, *, with_tags=False):
+    source_dir = str(tmp_path / "source")
+    dest_dir = str(tmp_path / "dest")
+    source_folder_id = _make_folder(server, source_dir)
+    dest_folder_id = _make_folder(server, dest_dir)
+    img = _make_image(source_dir, "cat.png")
+    pic_id = _index_picture(server, source_folder_id, img)
+    if with_tags:
+        tags_path = os.path.join(source_dir, "cat_tags.txt")
+        _write(tags_path, "cat, calm")
+        _set_picture_sidecars(server, pic_id, tags_file=tags_path)
+    with open(img, "rb") as fh:
+        picture = fh.read()
+    return source_dir, dest_dir, dest_folder_id, img, pic_id, picture
+
+
+def _contents(folder):
+    contents = {}
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), "rb") as fh:
+            contents[name] = fh.read()
+    return contents
+
+
+def _arrives_after_every_check(monkeypatch, path):
+    """Put another file at *path* while ``os.path.exists`` still answers False
+    for it, as when another writer gets there right after each check."""
+    _write(path, "another file")
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        os.path, "exists", lambda p: False if p == path else real_exists(p)
+    )
+
+
+def _as_if_on_another_drive(monkeypatch, path):
+    """Refuse to rename or hard-link *path* out of its folder, as when it is on
+    another drive."""
+    real_replace, real_rename, real_link = os.replace, os.rename, os.link
+
+    def across(real):
+        def put(src, dst, **kwargs):
+            if src == path and os.path.dirname(dst) != os.path.dirname(path):
+                raise OSError(errno.EXDEV, "Invalid cross-device link", src)
+            return real(src, dst, **kwargs)
+
+        return put
+
+    monkeypatch.setattr(os, "replace", across(real_replace))
+    monkeypatch.setattr(os, "rename", across(real_rename))
+    monkeypatch.setattr(os, "link", across(real_link))
+
+
+def test_move_keeps_a_file_that_arrives_at_the_chosen_name(
+    server, tmp_path, monkeypatch
+):
+    client = _login_client(server)
+    _, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path, with_tags=True
+    )
+    _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat.png"))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    # The picture takes the next name, and its sidecar follows that name.
+    assert _contents(dest_dir) == {
+        "cat.png": b"another file",
+        "cat_1.png": picture,
+        "cat_1_tags.txt": b"cat, calm",
+    }
+    pic = _picture(server, pic_id)
+    assert (pic.file_path, pic.tags_file) == (
+        os.path.join(dest_dir, "cat_1.png"),
+        os.path.join(dest_dir, "cat_1_tags.txt"),
+    )
+
+
+def test_move_keeps_a_file_saved_at_the_name_as_the_picture_lands(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves at the chosen name in the instant before the
+    picture is put there. Its file stays and the picture takes the next name."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    chosen = os.path.join(dest_dir, "cat.png")
+    saved = []
+
+    def another_save_first(put):
+        def put_after_it(src, dst, **kwargs):
+            if src == img and dst == chosen and not saved:
+                saved.append(dst)
+                _save_by_rename(dst)
+            return put(src, dst, **kwargs)
+
+        return put_after_it
+
+    monkeypatch.setattr(os, "replace", another_save_first(os.replace))
+    monkeypatch.setattr(os, "rename", another_save_first(os.rename))
+    monkeypatch.setattr(os, "link", another_save_first(os.link))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {},
+        {"cat.png": b"another file", "cat_1.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows moves the picture with one rename, not a link"
+)
+def test_move_keeps_the_picture_when_its_old_name_goes_as_it_lands(
+    server, tmp_path, monkeypatch
+):
+    """Another program removes the picture's old name right after the picture
+    is linked at its new one. The new name is then its only name, and it stays."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    chosen = os.path.join(dest_dir, "cat.png")
+    real_link = os.link
+
+    def link_then_another_removes_the_old_name(src, dst, **kwargs):
+        real_link(src, dst, **kwargs)
+        if src == img and dst == chosen:
+            os.remove(img)
+
+    monkeypatch.setattr(os, "link", link_then_another_removes_the_old_name)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
+    assert _picture(server, pic_id).file_path == chosen
+
+
+def test_move_keeps_a_file_that_arrives_at_the_sidecar_name(
+    server, tmp_path, monkeypatch
+):
+    client = _login_client(server)
+    _, dest_dir, dest_folder_id, _, pic_id, picture = _cat_to_move(
+        server, tmp_path, with_tags=True
+    )
+    _arrives_after_every_check(monkeypatch, os.path.join(dest_dir, "cat_tags.txt"))
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert _contents(dest_dir) == {
+        "cat.png": picture,
+        "cat_tags.txt": b"another file",
+        "cat_tags_1.txt": b"cat, calm",
+    }
+    assert _picture(server, pic_id).tags_file == os.path.join(
+        dest_dir, "cat_tags_1.txt"
+    )
+
+
+def test_move_rollback_keeps_a_file_that_arrives_at_the_source_name(
+    server, tmp_path, monkeypatch
+):
+    """A rolled-back move does not put a file back over one that took its old
+    name meanwhile; the moved file stays at its destination instead."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    moved = os.path.join(dest_dir, "cat.png")
+    real_hash = ImageUtils.calculate_hash_from_file_path
+
+    def another_file_arrives_and_the_hash_differs(path):
+        if path != moved:
+            return real_hash(path)
+        _write(img, "another file")
+        return "0" * 64
+
+    monkeypatch.setattr(
+        ImageUtils,
+        "calculate_hash_from_file_path",
+        another_file_arrives_and_the_hash_differs,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 409, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": b"another file"},
+        {"cat.png": picture},
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.getuid() == 0,
+    reason="Windows and root still delete files in a read-only folder",
+)
+@pytest.mark.parametrize("another_drive", [False, True], ids=["same", "another"])
+def test_a_failed_move_leaves_nothing_at_the_destination(
+    server, tmp_path, monkeypatch, another_drive
+):
+    """A picture in a folder the server cannot delete from cannot be moved, and
+    the move leaves no file at the name it chose, on the same drive or after a
+    copy to another one."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    if another_drive:
+        _as_if_on_another_drive(monkeypatch, img)
+
+    os.chmod(source_dir, 0o555)
+    try:
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    finally:
+        os.chmod(source_dir, 0o755)
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({"cat.png": picture}, {})
+
+
+@pytest.mark.skipif(
+    os.name != "nt", reason="Windows refuses to delete a read-only file"
+)
+def test_move_carries_a_read_only_picture_on_one_drive(server, tmp_path):
+    """A read-only picture moves to another folder on its drive. Windows
+    renames a read-only file but will not delete one."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    os.chmod(img, stat.S_IREAD)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
+def test_move_carries_a_symlinked_picture_to_another_filesystem(server, tmp_path):
+    """A symlinked picture moves to a folder on another filesystem as a link;
+    ``/dev/shm`` stands in for a second drive."""
+    if (
+        not os.path.isdir("/dev/shm")
+        or os.stat("/dev/shm").st_dev == os.stat(tmp_path).st_dev
+    ):
+        pytest.skip("needs /dev/shm on a filesystem apart from tmp_path")
+    client = _login_client(server)
+    other_drive = tempfile.mkdtemp(dir="/dev/shm")
+    try:
+        source_dir = os.path.join(other_drive, "source")
+        dest_dir = str(tmp_path / "dest")
+        source_folder_id = _make_folder(server, source_dir)
+        dest_folder_id = _make_folder(server, dest_dir)
+        real = _make_image(source_dir, "real.png")
+        link = os.path.join(source_dir, "cat.png")
+        os.symlink(real, link)
+        pic_id = _index_picture(server, source_folder_id, link)
+
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+        assert resp.status_code == 200, resp.text
+
+        moved = os.path.join(dest_dir, "cat.png")
+        assert (os.listdir(source_dir), os.listdir(dest_dir)) == (
+            ["real.png"],
+            ["cat.png"],
+        )
+        assert os.readlink(moved) == real
+        assert _picture(server, pic_id).file_path == moved
+    finally:
+        shutil.rmtree(other_drive)
+
+
+def _save_by_rename(path):
+    _write(path + ".new", "another file")
+    os.replace(path + ".new", path)
+
+
+def _copy_onto_a_full_disk(src, dst, **kwargs):
+    _write(dst, "part of the picture")
+    raise OSError(errno.ENOSPC, "No space left on device", dst)
+
+
+# What a move's copy to another drive calls to copy the bytes.
+_COPY_BYTES = "copy2" if os.name == "nt" and sys.version_info >= (3, 12) else "copyfile"
+
+
+def test_a_copy_to_another_drive_takes_the_next_name_when_a_file_is_saved_at_it(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves at the chosen name while the move copies the
+    picture to another drive. Its file stays and the picture takes the next
+    name."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+
+    def save_at_the_name_during_the_copy(src, dst, **kwargs):
+        _save_by_rename(os.path.join(dest_dir, "cat.png"))
+        return real_copy(src, dst, **kwargs)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_at_the_name_during_the_copy)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {},
+        {"cat.png": b"another file", "cat_1.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
+
+
+def test_a_failed_copy_to_another_drive_keeps_a_file_saved_at_the_name(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves at the chosen name and the copy to another drive
+    then fails. The move fails and both files stay."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+
+    def save_at_the_name_then_fill_the_disk(src, dst, **kwargs):
+        _save_by_rename(os.path.join(dest_dir, "cat.png"))
+        return _copy_onto_a_full_disk(src, dst, **kwargs)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_at_the_name_then_fill_the_disk)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": picture},
+        {"cat.png": b"another file"},
+    )
+
+
+def test_a_copy_to_another_drive_stays_when_the_source_goes(
+    server, tmp_path, monkeypatch
+):
+    """Another program removes the picture once the move has copied its
+    bytes to another drive. The copy is the one left, so it stays and the row
+    names it."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+
+    def remove_the_source_after_its_bytes(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        os.remove(src)
+        return copied
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, remove_the_source_after_its_bytes)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == ({}, {"cat.png": picture})
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
+def test_a_copy_to_another_drive_keeps_a_file_saved_at_the_source_name(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves a new file at the picture's name once the move
+    has copied the picture to another drive. The new file stays, and the copy
+    is the moved picture."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+
+    def save_at_the_source_name_after_its_bytes(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        _save_by_rename(src)
+        return copied
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, save_at_the_source_name_after_its_bytes)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": b"another file"},
+        {"cat.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat.png")
+
+
+def test_a_failed_copy_to_another_drive_keeps_a_file_saved_over_the_copy(
+    server, tmp_path, monkeypatch
+):
+    """Another program saves a file over the picture's copy on another drive
+    as soon as the copy lands, and the picture then cannot be removed. The
+    move fails and both files stay."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+
+    def save_over_the_copy(src, dst):
+        publish_no_clobber(src, dst)
+        if src != img:
+            _save_by_rename(dst)
+
+    def keep_the_source(path, copied):
+        return False if path == img else unlink_source(path, copied)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber", save_over_the_copy
+    )
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.unlink_source", keep_the_source
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": picture},
+        {"cat.png": b"another file"},
+    )
+
+
+def test_a_failed_copy_to_another_drive_says_a_new_file_id_keeps_the_copy(
+    server, tmp_path, monkeypatch, caplog
+):
+    """On FAT or exFAT the rename that publishes the copy gives it a new file
+    id, so the copy no longer reads as the one made and a move whose picture
+    cannot be removed keeps it. The warning gives that reason."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+
+    def publish_with_a_new_file_id(src, dst):
+        publish_no_clobber(src, dst)
+        if src != img:
+            shutil.copy2(dst, dst + ".new")
+            os.replace(dst + ".new", dst)
+
+    def keep_the_source(path, copied):
+        return False if path == img else unlink_source(path, copied)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber",
+        publish_with_a_new_file_id,
+    )
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.unlink_source", keep_the_source
+    )
+
+    with caplog.at_level(logging.WARNING, logger="pixlstash.routes.reference_folders"):
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    assert resp.status_code == 500, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {"cat.png": picture},
+        {"cat.png": picture},
+    )
+    assert "FAT or exFAT" in caplog.text
+
+
+def test_a_copy_to_another_drive_takes_the_next_name_when_its_source_goes(
+    server, tmp_path, monkeypatch
+):
+    """Another program removes the picture once the move has copied its bytes
+    to another drive, then saves a file at the chosen name just before the copy
+    lands there. The copy is the one left of the picture, so it takes the next
+    name."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+
+    def remove_the_source_after_its_bytes(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        os.remove(src)
+        return copied
+
+    def save_at_the_name_as_the_copy_lands(src, dst):
+        if src != img and dst == os.path.join(dest_dir, "cat.png"):
+            _save_by_rename(dst)
+        publish_no_clobber(src, dst)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, remove_the_source_after_its_bytes)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber",
+        save_at_the_name_as_the_copy_lands,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    assert (_contents(source_dir), _contents(dest_dir)) == (
+        {},
+        {"cat.png": b"another file", "cat_1.png": picture},
+    )
+    assert _picture(server, pic_id).file_path == os.path.join(dest_dir, "cat_1.png")
+
+
+def test_a_copy_to_another_drive_that_cannot_be_published_stays_when_its_source_goes(
+    server, tmp_path, monkeypatch, caplog
+):
+    """A copy that cannot be put at its name is removed while the picture is
+    still in place. Once another program has removed the picture after its
+    bytes were copied, the copy is the one left of it, so it stays, and the
+    warning names it."""
+    client = _login_client(server)
+    source_dir, dest_dir, dest_folder_id, img, pic_id, picture = _cat_to_move(
+        server, tmp_path
+    )
+    real_copy = getattr(shutil, _COPY_BYTES)
+    remove_the_source = False
+
+    def copy_then_maybe_remove_the_source(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        if remove_the_source:
+            os.remove(src)
+        return copied
+
+    def refuse_to_publish_the_copy(src, dst):
+        if src != img:
+            raise PermissionError(errno.EACCES, "Permission denied", dst)
+        publish_no_clobber(src, dst)
+
+    _as_if_on_another_drive(monkeypatch, img)
+    monkeypatch.setattr(shutil, _COPY_BYTES, copy_then_maybe_remove_the_source)
+    monkeypatch.setattr(
+        "pixlstash.routes.reference_folders.publish_no_clobber",
+        refuse_to_publish_the_copy,
+    )
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 500, resp.text
+    assert (_contents(source_dir), _contents(dest_dir)) == ({"cat.png": picture}, {})
+
+    remove_the_source = True
+    with caplog.at_level(logging.WARNING, logger="pixlstash.routes.reference_folders"):
+        resp = client.post(
+            f"/reference-folders/{dest_folder_id}/move-pictures",
+            json={"picture_ids": [pic_id]},
+        )
+    assert resp.status_code == 500, resp.text
+
+    assert _contents(source_dir) == {}
+    kept = _contents(dest_dir)
+    assert list(kept.values()) == [picture]
+    assert os.path.join(dest_dir, *kept) in caplog.text
+
+
+@pytest.mark.skipif(
+    os.name != "nt" or sys.version_info < (3, 12),
+    reason="named streams are an NTFS feature that copy2 keeps from Python 3.12",
+)
+def test_a_copy_to_another_drive_keeps_the_pictures_named_streams(
+    server, tmp_path, monkeypatch
+):
+    """A move to another drive keeps the picture's named streams, such as the
+    Zone.Identifier a downloaded file carries."""
+    client = _login_client(server)
+    _, dest_dir, dest_folder_id, img, pic_id, _ = _cat_to_move(server, tmp_path)
+    _write(img + ":pixlstash.test", "a named stream")
+    _as_if_on_another_drive(monkeypatch, img)
+
+    resp = client.post(
+        f"/reference-folders/{dest_folder_id}/move-pictures",
+        json={"picture_ids": [pic_id]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    with open(os.path.join(dest_dir, "cat.png:pixlstash.test"), encoding="utf-8") as fh:
+        assert fh.read() == "a named stream"
 
 
 def test_scan_refuses_to_persist_unsafe_detected_suffix(server, tmp_path):
