@@ -589,6 +589,19 @@ def test_a_character_ids_value_that_is_no_person_id_is_ignored(
         assert answers[0] == answers[1], path
 
 
+@pytest.mark.parametrize("person", [pytest.param(str(2**63), id="past-64-bits"), "٣"])
+def test_the_stats_refuse_a_person_id_that_is_no_number(env, person):
+    """The stats refuse "nobody" already. The first is past what a database
+    id holds, and ``int()`` would read the second as person 3."""
+    _, client = env
+    for character_id in (person, "nobody"):
+        r = client.get("/pictures/stats", params={"character_id": character_id})
+        assert (r.status_code, r.json().get("detail")) == (
+            400,
+            "Invalid character_id",
+        ), character_id
+
+
 @pytest.mark.parametrize(
     "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
 )
@@ -612,12 +625,68 @@ def test_the_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
 
 def test_the_likeness_sort_refuses_reference_person_zero(env):
     """No person has id 0. Read as no reference, a 0 would have the count
-    count every picture with a face while the listing stays empty."""
+    count every picture with a face while the listing stays empty. A set's
+    listing refuses it the same way."""
     _, client = env
     params = {"sort": "CHARACTER_LIKENESS", "reference_character_id": "0"}
-    for path in ("/pictures", "/pictures/count"):
+    r = client.post("/picture_sets", json={"name": f"Zero likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    for path in ("/pictures", "/pictures/count", f"/picture_sets/{set_id}"):
         r = client.get(path, params=params)
         assert r.status_code == 400, (path, r.text)
+
+
+@pytest.mark.parametrize(
+    "person", ["³", "nobody", pytest.param(str(2**63), id="past-64-bits")]
+)
+def test_a_sets_likeness_sort_answers_a_person_id_that_is_no_number(env, person):
+    """A person matches no face, and a reference must name someone, as the
+    listing answers them."""
+    server, client = env
+    alike, other = _pictures(server, "set-likeness", [3, 3])
+    r = client.post("/characters", json={"name": f"Set likeness {uuid.uuid4()}"})
+    assert r.status_code == 200, r.text
+    reference = r.json()["character"]["id"]
+
+    def add_faces(session):
+        for picture_id, character_id in ((alike, reference), (other, None)):
+            session.add(
+                Face(
+                    picture_id=picture_id,
+                    frame_index=0,
+                    face_index=0,
+                    character_id=character_id,
+                    bbox=[0, 0, 10, 10],
+                    features=np.ones(3, dtype=np.float32).tobytes(),
+                )
+            )
+        session.commit()
+
+    server.vault.db.run_task(add_faces)
+    r = client.post("/picture_sets", json={"name": f"Set likeness {uuid.uuid4()}"})
+    set_id = r.json()["picture_set"]["id"]
+    r = client.post(
+        f"/picture_sets/{set_id}/members", json={"picture_ids": [alike, other]}
+    )
+    assert r.status_code in (200, 201), r.text
+
+    def pictures(**params):
+        r = client.get(
+            f"/picture_sets/{set_id}", params={"sort": "CHARACTER_LIKENESS", **params}
+        )
+        assert r.status_code == 200, (params, r.text)
+        return [picture["id"] for picture in r.json()["pictures"]]
+
+    assert pictures(character_id=person, reference_character_id=reference) == []
+    assert pictures(character_id=reference, reference_character_id=reference) == [alike]
+    r = client.get(
+        f"/picture_sets/{set_id}",
+        params={"sort": "CHARACTER_LIKENESS", "reference_character_id": person},
+    )
+    assert (r.status_code, r.json().get("detail")) == (
+        400,
+        "reference_character_id must be a person's id",
+    )
 
 
 def test_a_rule_whose_person_id_is_no_number_refreshes_to_nothing(env, caplog):
@@ -907,7 +976,7 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
         client, "Refresh fails", "tag=smart-refresh-fails", project_ids=[project_id]
     )
 
-    def fail(server_, set_ids=None):
+    def fail(server_, set_ids=None, origin_client_id=None):
         raise RuntimeError("refresh broke")
 
     monkeypatch.setattr("pixlstash.routes.projects.refresh_smart_sets", fail)
@@ -919,3 +988,84 @@ def test_a_failed_refresh_after_a_project_delete_is_logged(env, monkeypatch, cap
     [record] = [r for r in caplog.records if "refresh broke" in r.getMessage()]
     assert f"[{set_id}]" in record.getMessage()
     assert f"project {project_id}" in record.getMessage()
+
+
+def _refresh_events(monkeypatch, server):
+    """The CHANGED_PICTURES events smart-set refreshes send from now on."""
+    events = []
+    real_notify = server.vault.notify
+
+    def capture(event_type, data=None):
+        if (
+            event_type == EventType.CHANGED_PICTURES
+            and isinstance(data, dict)
+            and data.get("source") == smart_set_refresher.SMART_SET_SOURCE
+        ):
+            events.append(data)
+        return real_notify(event_type, data)
+
+    monkeypatch.setattr(server.vault, "notify", capture)
+    return events
+
+
+def test_a_refresh_a_route_runs_names_the_tab_that_asked(env, monkeypatch):
+    """Creating, resetting and the project delete each refresh smart sets, and
+    the tab that asked sees its own change: the events carry its client id, so
+    it does not take its own change for one from outside the app."""
+    server, client = env
+    tab = {"X-Client-Id": "test-tab-smart-origin"}
+    a, b = _pictures(server, "smart-origin", [5, 5])
+    project_id = client.post("/projects", json={"name": "Origin scope"}).json()["id"]
+    r = client.patch(
+        "/pictures/project", json={"picture_ids": [a], "project_id": project_id}
+    )
+    assert r.status_code == 200, r.text
+    events = _refresh_events(monkeypatch, server)
+
+    r = client.post(
+        "/picture_sets",
+        json={
+            "name": "Origin",
+            "smart_filter": "tag=smart-origin",
+            "project_ids": [project_id],
+        },
+        headers=tab,
+    )
+    assert r.status_code == 200, r.text
+    set_id = r.json()["picture_set"]["id"]
+    assert _members(client, set_id) == {a}
+    created = list(events)
+
+    assert client.delete(f"/picture_sets/{set_id}/members/{a}").status_code == 200
+    events.clear()
+    r = client.patch(f"/picture_sets/{set_id}", json={"smart_reset": True}, headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a}
+    reset = list(events)
+
+    events.clear()
+    r = client.delete(f"/projects/{project_id}", headers=tab)
+    assert r.status_code == 200, r.text
+    assert _members(client, set_id) == {a, b}
+    deleted = list(events)
+
+    for route, sent in (("create", created), ("reset", reset), ("delete", deleted)):
+        assert sent, f"{route} sent no refresh event"
+        assert {e.get("origin_client_id") for e in sent} == {"test-tab-smart-origin"}, (
+            route,
+            sent,
+        )
+
+
+def test_a_background_refresh_names_no_tab(env, monkeypatch):
+    server, client = env
+    (a,) = _pictures(server, "smart-no-origin", [1])
+    set_id = _smart(client, "No origin", "tag=smart-no-origin&min_score=4")
+    events = _refresh_events(monkeypatch, server)
+    _set_score(server, a, 5)
+
+    refresh_smart_sets(server)
+
+    assert _members(client, set_id) == {a}
+    assert events
+    assert all(e.get("origin_client_id") is None for e in events)

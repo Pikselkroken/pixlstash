@@ -12,6 +12,7 @@ import torch
 from PIL import Image
 
 from pixlstash.pixl_logging import get_logger
+from pixlstash.resources.ledger import fits_in_ram
 from pixlstash.tagger_plugins.base import TagResult, TaggerPlugin
 from pixlstash.utils.accelerator import (
     empty_accelerator_cache,
@@ -37,6 +38,8 @@ _DEFAULT_TAG_PROMPT = (
 
 _BASE_VRAM_MB = 8_000  # NF4/INT8 quantised footprint
 _PER_IMAGE_VRAM_MB = 512
+# On the CPU the model loads in float32 whatever the precision: 8.5B x 4 bytes.
+_CPU_RAM_MB = 34_000
 
 _VIDEO_EXTS = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv", ".wmv"})
 
@@ -344,6 +347,13 @@ class JoyCaptionService:
             use_cpu = self._device == "cpu"
 
             if use_cpu:
+                # A load that does not fit is a native abort of the whole
+                # server, not an exception. Raised here, the caller falls back.
+                if not fits_in_ram(_CPU_RAM_MB, "JoyCaption"):
+                    raise RuntimeError(
+                        f"JoyCaption needs about {_CPU_RAM_MB} MB of RAM to run "
+                        "on the CPU and this machine does not have that free"
+                    )
                 torch_dtype = torch.float32
                 device_map = "cpu"
             elif self._precision == "nf4":
@@ -582,6 +592,8 @@ class JoyCaptionPlugin(TaggerPlugin):
     supports_tags: bool = True
     supports_descriptions: bool = True
     requires_download: bool = True
+    # Never spilled: ~100 s per image on the CPU, and _CPU_RAM_MB of RAM.
+    cpu_spillover: bool = False
     default_enabled: bool = False
 
     def __init__(self) -> None:

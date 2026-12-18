@@ -8,6 +8,7 @@ import tempfile
 import os
 import json
 import psutil
+import pytest
 import tracemalloc
 from PIL import Image
 
@@ -91,6 +92,173 @@ def test_get_picture_set_metadata_and_members():
         server.close()
         temp_dir.cleanup()
         gc.collect()
+
+
+@pytest.fixture(scope="module")
+def set_read_server():
+    """One server for the set read's filter tests: each seeds its own set."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    try:
+        yield client, server
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_a_set_read_applies_the_listings_filters(set_read_server):
+    """A set read lists what the grid's set view lists for the same filters:
+    a folder filter leaves out the member in another folder. A set named in
+    the query does not narrow the set in the path."""
+    client, server = set_read_server
+    from pixlstash.db_models import Picture, PictureSet, PictureSetMember
+
+    inside = os.path.join(os.sep, "library", "inside")
+
+    def seed(session):
+        kept = Picture(file_path=os.path.join(inside, "kept.jpg"))
+        left = Picture(file_path=os.path.join(os.sep, "library", "out", "a.jpg"))
+        picture_set = PictureSet(name="Folders")
+        other_set = PictureSet(name="Other")
+        session.add_all([kept, left, picture_set, other_set])
+        session.flush()
+        for picture in (kept, left):
+            session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
+        session.add(PictureSetMember(set_id=other_set.id, picture_id=left.id))
+        ids = picture_set.id, other_set.id, kept.id, left.id
+        session.commit()
+        return ids
+
+    set_id, other_set_id, kept_id, left_id = server.vault.db.run_task(seed)
+    params = {"file_path_prefix": inside}
+    listed = client.get("/pictures", params={**params, "set_id": set_id})
+    assert listed.status_code == 200, listed.text
+    assert [row["id"] for row in listed.json()] == [kept_id]
+
+    resp = client.get(f"/picture_sets/{set_id}", params=params)
+    assert resp.status_code == 200, resp.text
+    assert [p["id"] for p in resp.json()["pictures"]] == [kept_id]
+
+    params = {
+        "stack_state": "unstacked",
+        "set_id": other_set_id,
+        "set_ids": other_set_id,
+    }
+    resp = client.get(f"/picture_sets/{set_id}", params=params)
+    assert resp.status_code == 200, resp.text
+    assert {p["id"] for p in resp.json()["pictures"]} == {kept_id, left_id}
+
+
+def test_a_collapsed_set_read_matches_a_stack_as_the_grid_does(set_read_server):
+    """With stacks collapsed, a stack matches the ComfyUI filters when its
+    members do between them, as in the grid; with a project, the stack is
+    represented by its member inside the project."""
+    client, server = set_read_server
+    from pixlstash.db_models import (
+        Picture,
+        PictureProjectMember,
+        PictureSet,
+        PictureSetMember,
+        PictureStack,
+        Project,
+    )
+
+    def seed(session):
+        stack, project = PictureStack(), Project(name="Shoot")
+        picture_set = PictureSet(name="Stacked")
+        session.add_all([stack, project, picture_set])
+        session.flush()
+        cover = Picture(
+            file_path="cover.jpg",
+            stack_id=stack.id,
+            stack_position=0,
+            comfyui_models=json.dumps(["A"]),
+        )
+        # A picture with no model list is queued for ComfyUI extraction,
+        # which would write "[]" over its LoRAs.
+        second = Picture(
+            file_path="second.jpg",
+            stack_id=stack.id,
+            stack_position=1,
+            comfyui_models=json.dumps([]),
+            comfyui_loras=json.dumps(["X"]),
+        )
+        session.add_all([cover, second])
+        session.flush()
+        for picture in (cover, second):
+            session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
+        session.add(PictureProjectMember(picture_id=second.id, project_id=project.id))
+        ids = picture_set.id, project.id, cover.id, second.id
+        session.commit()
+        return ids
+
+    set_id, project_id, cover_id, second_id = server.vault.db.run_task(seed)
+    params = {"comfyui_model": "A", "comfyui_lora": "X"}
+    listed = client.get(
+        "/pictures", params={**params, "set_id": set_id, "fields": "grid"}
+    )
+    assert listed.status_code == 200, listed.text
+    assert [row["id"] for row in listed.json()] == [cover_id]
+
+    resp = client.get(f"/picture_sets/{set_id}", params=params)
+    assert resp.status_code == 200, resp.text
+    assert [p["id"] for p in resp.json()["pictures"]] == [cover_id]
+
+    params = {"comfyui_lora": "X", "project_id": project_id}
+    resp = client.get(f"/picture_sets/{set_id}", params=params)
+    assert resp.status_code == 200, resp.text
+    assert [p["id"] for p in resp.json()["pictures"]] == [second_id]
+
+
+def test_a_set_read_lists_the_library_only_for_a_key_that_filters(
+    set_read_server, monkeypatch
+):
+    """A key the listing ignores, such as a cache-buster, does not start the
+    library-wide id listing; a real filter does, and a refused key is 400."""
+    client, server = set_read_server
+    from pixlstash.db_models import Picture, PictureSet, PictureSetMember
+    from pixlstash.routes import picture_sets
+
+    def seed(session):
+        picture, picture_set = Picture(file_path="busted.jpg"), PictureSet(name="Cb")
+        session.add_all([picture, picture_set])
+        session.flush()
+        session.add(PictureSetMember(set_id=picture_set.id, picture_id=picture.id))
+        ids = picture_set.id, picture.id
+        session.commit()
+        return ids
+
+    set_id, picture_id = server.vault.db.run_task(seed)
+    listings = []
+    real_listing = picture_sets.select_pictures_for_listing
+
+    def spy(**kwargs):
+        if kwargs.get("return_ids_only"):
+            listings.append(kwargs["request"].query_params.keys())
+        return real_listing(**kwargs)
+
+    monkeypatch.setattr(picture_sets, "select_pictures_for_listing", spy)
+    for params in ({"_": "1"}, {"_": "1", "sort": "DATE"}):
+        resp = client.get(f"/picture_sets/{set_id}", params=params)
+        assert resp.status_code == 200, resp.text
+        assert [p["id"] for p in resp.json()["pictures"]] == [picture_id]
+    assert listings == []
+
+    resp = client.get(
+        f"/picture_sets/{set_id}", params={"_": "1", "file_path_prefix": "elsewhere"}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["pictures"] == []
+    assert len(listings) == 1
+    # Read after the key check: still a filter. Without a person it is a 422.
+    resp = client.get(f"/picture_sets/{set_id}", params={"face_cluster": "1"})
+    assert resp.status_code == 422, resp.text
+    assert len(listings) == 2
+    listings.clear()
+
+    resp = client.get(f"/picture_sets/{set_id}", params={"full_sha": "x"})
+    assert resp.status_code == 400, resp.text
+    assert listings == []
 
 
 def test_add_and_remove_picture_from_set():
@@ -190,6 +358,47 @@ def test_update_and_delete_picture_set():
         assert resp.status_code == 404, resp.text
         assert resp.json()["detail"] == "Picture set not found"
     finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_set_membership_changes_announce_set_ids():
+    """Every membership route names the pictures whose ``set_ids`` changed, so a
+    card's set tabs follow a change made in another window."""
+    temp_dir, client, server = setup_server_with_temp_db()
+    real_notify = server.vault.notify
+    try:
+        picture_id = _import_one_picture(client)
+        resp = client.post("/picture_sets", json={"name": "Tabs"})
+        set_id = resp.json()["picture_set"]["id"]
+        announced = []
+
+        def capture(event_type, data=None):
+            if isinstance(data, dict) and data.get("fields") == ["set_ids"]:
+                announced.append(data["picture_ids"])
+            return real_notify(event_type, data)
+
+        server.vault.notify = capture
+        # `client.request` gets no automatic API prefix, unlike `client.post`.
+        members = f"/api/v1/picture_sets/{set_id}/members"
+        steps = [
+            ("bulk add", "POST", members, {"picture_ids": [picture_id]}),
+            ("remove", "DELETE", f"{members}/{picture_id}", None),
+            ("replace", "PUT", members, {"picture_ids": [picture_id]}),
+            ("evict", "PUT", members, {"picture_ids": [], "allow_empty": True}),
+            ("add", "POST", f"{members}/{picture_id}", None),
+            ("delete set", "DELETE", f"/api/v1/picture_sets/{set_id}", None),
+        ]
+        seen = {}
+        for label, method, path, body in steps:
+            announced.clear()
+            resp = client.request(method, path, json=body)
+            assert resp.status_code == 200, (label, resp.text)
+            seen[label] = list(announced)
+        assert seen == {label: [[picture_id]] for label, *_ in steps}
+    finally:
+        server.vault.notify = real_notify
         server.close()
         temp_dir.cleanup()
         gc.collect()
