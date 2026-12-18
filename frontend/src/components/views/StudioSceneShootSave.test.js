@@ -159,6 +159,29 @@ describe("a scene's Shoot", () => {
     expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
   });
 
+  it("goes on past a change the server refused, which sending again can't save", async () => {
+    const refused = Object.assign(new Error("Request failed with status code 422"), {
+      response: { status: 422, data: { detail: [{ msg: "String should have at most 200 characters" }] } },
+    });
+    api.patchScene.mockImplementation((id, body) =>
+      body.name?.length > 200 ? Promise.reject(refused) : Promise.resolve({ ...SCENE, ...body }),
+    );
+    mounted = mount(StudioScene, {
+      props: { sceneId: 1 },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const name = mounted.find('[data-testid="scene-name"]');
+    await name.setValue("x".repeat(201));
+    await name.trigger("change");
+    await flushPromises();
+    await mounted.find('[data-testid="scene-shoot"]').trigger("click");
+    await flushPromises();
+
+    expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
+  });
+
   it("stops when a change still can't be saved", async () => {
     api.patchScene.mockRejectedValue(new Error("Network Error"));
     mounted = mount(StudioScene, {

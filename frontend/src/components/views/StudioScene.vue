@@ -826,7 +826,7 @@ import {
 } from "../../utils/studioWorkflows";
 import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useStudioStore } from "../../stores/useStudioStore";
-import { errorMessage } from "../../utils/apiError";
+import { errorMessage, noServerAnswer } from "../../utils/apiError";
 import { runKey } from "../../utils/gpuMemory";
 import {
   LOCATION_VIEWS,
@@ -990,11 +990,13 @@ async function save(fields) {
     // order, and the older one would then be the one stored.
     const sent = saved.then(() => patchScene(props.sceneId, body));
     // Settled to nothing: the barrier must not keep each answer (a whole
-    // scene) reachable from the next one. A field whose save failed waits
-    // for the next save, which sends what the draft holds by then.
+    // scene) reachable from the next one. A field whose save got no answer
+    // waits for the next save, which sends what the draft holds by then; one
+    // the server refused would only be refused again.
     saved = sent.then(
       () => {},
-      () => {
+      (e) => {
+        if (!noServerAnswer(e)) return;
         for (const f of Object.keys(body)) if (lastSent.get(f) === body) pendingFields.add(f);
       },
     );
