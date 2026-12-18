@@ -16,9 +16,10 @@ class ModelLifecycleManager:
     """Manages the init lock, ensure-ready policies, and unload strategies
     across a set of inference services.
 
-    Owns the single ``threading.Lock`` that serialises concurrent model
-    initialisation so two tasks starting simultaneously cannot both try to
-    load the same model weights.
+    Owns one init lock for tagging and one for captioning, so two tasks
+    starting at once cannot both load the same model weights. They are
+    separate because Florence-2's first load includes its multi-GB download,
+    and a WD14 or PixlStash tagger load must not wait for it.
 
     The key policy encoded here is that Florence-2 stays resident across
     ``safe_idle_unload`` because its reload is expensive and fragile.
@@ -28,7 +29,8 @@ class ModelLifecycleManager:
 
     def __init__(self, device: str) -> None:
         self._device = device
-        self._init_lock = threading.Lock()
+        self._tagging_init_lock = threading.Lock()
+        self._captioning_init_lock = threading.Lock()
 
     def ensure_tagging_ready(
         self,
@@ -37,7 +39,7 @@ class ModelLifecycleManager:
         use_wd14: bool,
         use_pixlstash_tagger: bool,
     ) -> bool:
-        """Load WD14 and/or the PixlStash tagger under the init lock.
+        """Load WD14 and/or the PixlStash tagger under the tagging init lock.
 
         Args:
             wd14_service: :class:`WD14Service` instance.
@@ -50,7 +52,7 @@ class ModelLifecycleManager:
             load (caller should set ``use_pixlstash_tagger = False``).
         """
         pixlstash_tagger_failed = False
-        with self._init_lock:
+        with self._tagging_init_lock:
             if use_wd14:
                 wd14_service.init()
             if use_pixlstash_tagger and not pixlstash_tagger_service.is_loaded():
@@ -59,14 +61,14 @@ class ModelLifecycleManager:
         return not pixlstash_tagger_failed
 
     def ensure_captioning_ready(self, florence_service) -> None:
-        """Load Florence-2 under the init lock if not already loaded.
+        """Load Florence-2 under the captioning init lock if not already loaded.
 
         Args:
             florence_service: :class:`Florence2Service` instance.
         """
         if florence_service.is_loaded():
             return
-        with self._init_lock:
+        with self._captioning_init_lock:
             if not florence_service.is_loaded():
                 florence_service.ensure_ready()
 

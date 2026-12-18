@@ -331,6 +331,41 @@ def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):
     assert seen == [False, False]
 
 
+def test_a_tagger_load_does_not_wait_for_a_florence_download():
+    """Wrong if it does: tagging stalls for Florence-2's multi-GB first fetch."""
+    from pixlstash.inference.model_lifecycle import ModelLifecycleManager
+
+    lifecycle = ModelLifecycleManager(device="cpu")
+    downloading = threading.Event()
+    release = threading.Event()
+
+    def _download():
+        downloading.set()
+        assert release.wait(10), "the test never released the download"
+
+    florence = SimpleNamespace(is_loaded=lambda: False, ensure_ready=_download)
+    wd14_loaded = threading.Event()
+    wd14 = SimpleNamespace(init=wd14_loaded.set)
+    captioner = threading.Thread(
+        target=lifecycle.ensure_captioning_ready, args=(florence,), daemon=True
+    )
+    captioner.start()
+    assert downloading.wait(5), "the stand-in download never began"
+    try:
+        tagger = threading.Thread(
+            target=lifecycle.ensure_tagging_ready,
+            args=(wd14, None, True, False),
+            daemon=True,
+        )
+        tagger.start()
+        tagger.join(2)
+
+        assert wd14_loaded.is_set(), "the WD14 load waited for the download"
+    finally:
+        release.set()
+        captioner.join(5)
+
+
 def test_a_clip_load_holds_the_construction_lock(monkeypatch):
     import sys
     from types import SimpleNamespace
