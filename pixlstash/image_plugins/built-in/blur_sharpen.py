@@ -43,6 +43,7 @@ class BlurSharpenPlugin(ImagePlugin):
                 "label": "Strength",
                 "type": "number",
                 "default": 1.0,
+                "min": 0,
                 "description": "Effect strength (higher means stronger).",
             },
             {
@@ -69,7 +70,7 @@ class BlurSharpenPlugin(ImagePlugin):
         mode = str(params.get("mode") or "blur").strip().lower()
         if mode not in self.MODES:
             mode = "blur"
-        strength = self._coerce_positive_number(params.get("strength"), 1.0)
+        strength = self._coerce_number(params.get("strength"), 1.0)
         angle = self._coerce_number(params.get("angle"), 0.0)
 
         out: list[Image.Image] = []
@@ -105,7 +106,7 @@ class BlurSharpenPlugin(ImagePlugin):
         mode = str(params.get("mode") or "blur").strip().lower()
         if mode not in self.MODES:
             mode = "blur"
-        strength = self._coerce_positive_number(params.get("strength"), 1.0)
+        strength = self._coerce_number(params.get("strength"), 1.0)
         angle = self._coerce_number(params.get("angle"), 0.0)
 
         return self.transform_video(

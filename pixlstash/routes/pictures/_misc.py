@@ -25,6 +25,7 @@ from pixlstash.hub.workflow_card_reads import (
     run_filed_workflow_ids,
     variant_workflows,
 )
+from pixlstash.image_plugins.base import PluginParameterError
 from pixlstash.pixl_logging import get_logger
 from pixlstash.scoring import (
     fetch_smart_score_data,
@@ -387,6 +388,8 @@ def register_routes(router, server):
                 origin_client_id=origin_client_id,
                 stack=stack,
             )
+        except PluginParameterError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         except RuntimeError as exc:

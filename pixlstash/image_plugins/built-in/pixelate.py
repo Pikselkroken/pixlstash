@@ -57,6 +57,9 @@ class PixelatePlugin(ImagePlugin):
                 "label": "Block size",
                 "type": "number",
                 "default": 2,
+                "min": 2,
+                "max": 8,
+                "step": 1,
                 "description": (
                     "Downscale factor before NN reconstruction (2-8). "
                     "2 produces the finest staircase steps closest to the "
@@ -69,6 +72,8 @@ class PixelatePlugin(ImagePlugin):
                 "label": "Error rate",
                 "type": "number",
                 "default": 0.9,
+                "min": 0,
+                "max": 1,
                 "description": (
                     "Fraction of edge pixels (at the downscaled resolution) that "
                     "receive a directional swap (0.0-1.0). "
@@ -81,6 +86,8 @@ class PixelatePlugin(ImagePlugin):
                 "label": "Strength",
                 "type": "number",
                 "default": 0.95,
+                "min": 0,
+                "max": 1,
                 "description": (
                     "Blend strength along detected hair edges "
                     "(0.0 = no effect, 1.0 = fully aliased at edges). "
@@ -92,9 +99,11 @@ class PixelatePlugin(ImagePlugin):
                 "label": "Blur",
                 "type": "number",
                 "default": 0.5,
+                "min": 0,
+                "max": 2,
                 "description": (
                     "Gaussian blur sigma applied after the aliasing effect "
-                    "(0.0 = none, 1.0 = strong). Softens the hard NN block "
+                    "(0.0 = none, 1.0 = strong, 2.0 at most). Softens the hard NN block "
                     "boundaries slightly, mimicking the blurriness in under-"
                     "sampled renders. 0.3-0.6 is a natural range."
                 ),
@@ -104,9 +113,11 @@ class PixelatePlugin(ImagePlugin):
                 "label": "Sharpen",
                 "type": "number",
                 "default": 0.4,
+                "min": 0,
+                "max": 2,
                 "description": (
                     "Unsharp-mask strength applied after the blur step "
-                    "(0.0 = none, 1.0 = strong). Restores perceived crispness "
+                    "(0.0 = none, 1.0 = strong, 2.0 at most). Restores perceived crispness "
                     "without removing the aliasing artefacts. 0.3-0.5 pairs "
                     "well with a blur of 0.4-0.6."
                 ),
@@ -134,21 +145,19 @@ class PixelatePlugin(ImagePlugin):
     ) -> list[Image.Image]:
         params = parameters or {}
         block_size = max(
-            2, min(8, int(self._coerce_positive_number(params.get("block_size"), 2.0)))
+            2, min(8, int(self._coerce_number(params.get("block_size"), 2.0)))
         )
         error_rate = max(
-            0.0, min(1.0, self._coerce_positive_number(params.get("error_rate"), 0.9))
+            0.0, min(1.0, self._coerce_number(params.get("error_rate"), 0.9))
         )
-        strength = max(
-            0.0, min(1.0, self._coerce_positive_number(params.get("strength"), 0.95))
-        )
+        strength = max(0.0, min(1.0, self._coerce_number(params.get("strength"), 0.95)))
         blur_strength = max(
             0.0,
-            min(2.0, self._coerce_positive_number(params.get("blur_strength"), 0.5)),
+            min(2.0, self._coerce_number(params.get("blur_strength"), 0.5)),
         )
         sharpen_strength = max(
             0.0,
-            min(2.0, self._coerce_positive_number(params.get("sharpen_strength"), 0.4)),
+            min(2.0, self._coerce_number(params.get("sharpen_strength"), 0.4)),
         )
         # Private (0700) because the overlay is the picture itself, tinted.
         debug_dir = (
