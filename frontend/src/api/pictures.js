@@ -497,11 +497,13 @@ export async function getThumbnails(ids) {
  * whole request applied.
  *
  * @param {Array<number|string>} pictureIds
+ * @param {string} [batchId] - one gesture id shared across request chunks.
  * @returns {Promise<Object>} the response body, including `skipped_locked`.
  */
-export async function deletePictures(pictureIds) {
+export async function deletePictures(pictureIds, batchId) {
   return unwrap(apiClient.delete(`/pictures`, {
     data: { picture_ids: pictureIds },
+    ...operationBatchHeaders(batchId),
   }));
 }
 
@@ -614,6 +616,9 @@ export async function previewScrapheapDelete(
  * with the destruction preview and refuses this call without it (400 when it is
  * missing, 409 when it is spent, expired, or for a different selection).
  *
+ * The route answers only when every picture is gone, which for a large heap
+ * takes longer than the client's default timeout, so the request has none.
+ *
  * @param {Object} [options]
  * @param {Array<number|string>} [options.pictureIds]
  * @param {boolean} [options.includeProtected=false]
@@ -630,11 +635,13 @@ export async function purgeScrapheap({
     confirm_token: confirmToken,
   };
   if (pictureIds) data.picture_ids = pictureIds;
-  return unwrap(apiClient.delete(`/pictures/scrapheap`, { data }));
+  return unwrap(apiClient.delete(`/pictures/scrapheap`, { data, timeout: 0 }));
 }
 
 /**
  * Restore pictures from the scrapheap; omit the ids to restore all of them.
+ * Like the purge, the route answers only when it has finished, so the request
+ * has no client timeout.
  * @param {Array<number|string>} [pictureIds]
  * @returns {Promise<Object>} the response body.
  */
@@ -642,6 +649,7 @@ export async function restoreScrapheap(pictureIds) {
   return unwrap(apiClient.post(
     `/pictures/scrapheap/restore`,
     pictureIds ? { picture_ids: pictureIds } : undefined,
+    { timeout: 0 },
   ));
 }
 
@@ -728,6 +736,11 @@ export async function listPicturePlugins() {
 
 /**
  * Run a picture plugin over a set of pictures.
+ *
+ * No timeout: the run is one request, and a model plugin's first download or
+ * a large selection takes minutes. The server would finish and import the
+ * outputs after the client had already reported a failure.
+ *
  * @param {string} name - the plugin's name (URL-encoded here).
  * @param {Object} body - `picture_ids`, `parameters`, optional `captions`,
  *   and whether to `stack` the outputs with their sources.
@@ -737,6 +750,7 @@ export async function runPicturePlugin(name, body) {
   return unwrap(apiClient.post(
     `/pictures/plugins/${encodeURIComponent(name)}`,
     body,
+    { timeout: 0 },
   ));
 }
 
@@ -897,15 +911,20 @@ export async function submitGuestScores(payload) {
  * {@link getExportStatus}, which eventually yields a `download_url` for
  * {@link downloadExport}.
  *
- * @param {string} [query=""] - pre-encoded selection/filter query string.
+ * A selection's ids go in the request body: one `id=` per picture in the URL
+ * can make it longer than a proxy accepts (#3496).
+ *
+ * @param {string} [query=""] - pre-encoded filter and option query string.
+ * @param {Array<number|string>|null} [pictureIds=null] - the selection's ids,
+ *   or null to export what `query` names.
  * @returns {Promise<Object>} the response body, whose `task_id` drives polling.
  */
-export async function startExport(query = "") {
-  return unwrap(apiClient.get(
-    query
-      ? `/pictures/export?${query}`
-      : `/pictures/export`,
-  ));
+export async function startExport(query = "", pictureIds = null) {
+  const url = query ? `/pictures/export?${query}` : `/pictures/export`;
+  if (pictureIds) {
+    return unwrap(apiClient.post(url, { picture_ids: pictureIds }));
+  }
+  return unwrap(apiClient.get(url));
 }
 
 /**
@@ -917,11 +936,19 @@ export async function startExport(query = "") {
  * file manager once done. Poll the same {@link getExportStatus}; a completed
  * folder export never gets a `download_url`.
  *
- * @param {string} query - pre-encoded selection/filter query string,
+ * @param {string} query - pre-encoded filter and option query string,
  *   including `destination`.
+ * @param {Array<number|string>|null} [pictureIds=null] - the selection's ids,
+ *   sent in the body as {@link startExport} sends them, or null to export
+ *   what `query` names.
  * @returns {Promise<Object>} the response body, whose `task_id` drives polling.
  */
-export async function startFolderExport(query) {
+export async function startFolderExport(query, pictureIds = null) {
+  if (pictureIds) {
+    return unwrap(apiClient.post(`/pictures/export/folder/selection?${query}`, {
+      picture_ids: pictureIds,
+    }));
+  }
   return unwrap(apiClient.post(`/pictures/export/folder?${query}`));
 }
 

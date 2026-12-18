@@ -16,8 +16,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -50,14 +48,11 @@ from pixlstash.tasks.scrapheap_retention_purge_finder import (
 from pixlstash.tasks.scrapheap_retention_purge_task import ScrapheapRetentionPurgeTask
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from tests.authz_guard import no_spa_fallback  # noqa: F401
-from tests.utils import wipe_tables
+from tests.utils import MIGRATIONS_DIR, run_alembic, sqlite_variable_limit, wipe_tables
 
 # The SPA catch-all answers unmatched GETs with 200, so a wrong URL can make a
 # positive assertion vacuous. See tests/authz_guard.py.
 pytestmark = pytest.mark.usefixtures("no_spa_fallback")
-
-_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_MIGRATIONS_DIR = os.path.join(_PROJECT_ROOT, "pixlstash")
 
 # Auto-purge SHIPS OFF (``scrapheap_service.DEFAULT_RETENTION_DAYS is None``):
 # nothing is destroyed on a timer the user never chose. So the baseline install
@@ -305,18 +300,95 @@ def test_restore_clears_deleted_at(server, tmp_path):
     assert _get_picture(server, pic_id).deleted_at is not None
 
 
-# ── Migration backfill ────────────────────────────────────────────────────────
+def test_restore_brings_back_more_pictures_than_sqlite_binds(server):
+    """A selection larger than one SQLite statement can bind comes back whole."""
 
+    def _insert(session: Session):
+        pictures = [
+            Picture(
+                file_path=f"heap-{n}.png",
+                pixel_sha=f"heap-{n}",
+                format="PNG",
+                deleted=True,
+                deleted_at=datetime.now(timezone.utc),
+            )
+            for n in range(1000)
+        ]
+        session.add_all(pictures)
+        session.commit()
+        return [int(picture.id) for picture in pictures]
 
-def _run_alembic(args, db_url):
-    env = {**os.environ, "PIXLSTASH_DB_URL": db_url, "PYTHONPATH": _PROJECT_ROOT}
-    return subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic.ini"] + args,
-        cwd=_MIGRATIONS_DIR,
-        env=env,
-        capture_output=True,
-        text=True,
+    ids = server.vault.db.run_task(_insert)
+    client = _client(server)
+    with sqlite_variable_limit(server):
+        resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ids})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["restored_count"] == 1000
+    still_deleted = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(
+            select(Picture.id).where(Picture.deleted.is_(True))
+        ).all()
     )
+    assert still_deleted == []
+
+
+def test_restore_rejects_a_non_integer_picture_id(server):
+    client = _client(server)
+    resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": ["abc"]})
+    assert resp.status_code == 400, resp.text
+
+
+def _seed_picture_one(server, *, deleted):
+    """Seed picture 1, the row that ``int(1.5)`` and ``int(True)`` both name."""
+
+    def _insert(session: Session):
+        session.add(
+            Picture(
+                id=1,
+                file_path="one.png",
+                pixel_sha="one",
+                format="PNG",
+                deleted=deleted,
+                deleted_at=datetime.now(timezone.utc) if deleted else None,
+            )
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+
+
+@pytest.mark.parametrize("bad_id", [1.5, True], ids=["float", "bool"])
+def test_restore_rejects_a_float_or_bool_picture_id(server, bad_id):
+    _seed_picture_one(server, deleted=True)
+    client = _client(server)
+    resp = client.post("/pictures/scrapheap/restore", json={"picture_ids": [bad_id]})
+    assert resp.status_code == 400, resp.text
+    assert _get_picture(server, 1).deleted is True
+
+
+@pytest.mark.parametrize("bad_id", [1.5, True], ids=["float", "bool"])
+def test_bulk_delete_rejects_a_float_or_bool_picture_id(server, bad_id):
+    _seed_picture_one(server, deleted=False)
+    client = _client(server)
+    resp = client.request("DELETE", "/api/v1/pictures", json={"picture_ids": [bad_id]})
+    assert resp.status_code == 400, resp.text
+    assert _get_picture(server, 1).deleted is False
+
+
+@pytest.mark.parametrize("bad_ids", [[True], [True, 1.5]], ids=["bool", "bool+float"])
+def test_thumbnails_skip_a_float_or_bool_picture_id(server, bad_ids):
+    """``true`` and ``1.5`` name no picture, not picture 1."""
+    _seed_picture_one(server, deleted=False)
+    client = _client(server)
+    resp = client.post("/pictures/thumbnails", json={"ids": bad_ids})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {}
+    resp = client.post("/pictures/thumbnails", json={"ids": [1]})
+    assert resp.status_code == 200, resp.text
+    assert list(resp.json()) == ["1"]
+
+
+# ── Migration backfill ────────────────────────────────────────────────────────
 
 
 def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
@@ -330,7 +402,7 @@ def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
         db_path = os.path.join(tmp, "test_vault.db")
         db_url = f"sqlite:///{db_path}"
 
-        up = _run_alembic(["upgrade", "head"], db_url)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, f"{up.stdout}\n{up.stderr}"
 
         # Rewind to 0078: drop deleted_at so the DB looks like a real v1.7 install.
@@ -351,7 +423,7 @@ def test_migration_backfills_deleted_at_for_existing_scrapheap_rows():
             assert "deleted_at" not in cols
 
         before = datetime.now(timezone.utc).replace(microsecond=0)
-        up = _run_alembic(["upgrade", "head"], db_url)
+        up = run_alembic(["upgrade", "head"], db_url, MIGRATIONS_DIR)
         assert up.returncode == 0, f"{up.stdout}\n{up.stderr}"
 
         with contextlib.closing(sqlite3.connect(db_path)) as conn:
@@ -1186,6 +1258,55 @@ def test_delete_forever_skips_a_locked_stack_sibling(server, tmp_path):
     assert os.path.isfile(sibling_path)
 
 
+def test_delete_forever_of_the_last_member_deletes_the_stack(server, tmp_path):
+    """A stack goes with its last picture row, and not before.
+
+    Purging one member leaves the stack for the scrapheaped member still in
+    it, since a restore puts that member back there. Purging the last one
+    deletes the stack row instead of leaving it with no members.
+    """
+    client = _client(server)
+    first_id, _ = _make_reference_picture(
+        server, str(tmp_path / "a"), "a.png", allow_delete=True
+    )
+    second_id, _ = _make_reference_picture(
+        server, str(tmp_path / "b"), "b.png", allow_delete=True
+    )
+
+    def _stack(session: Session):
+        stack = PictureStack()
+        session.add(stack)
+        session.commit()
+        session.refresh(stack)
+        for pos, pid in enumerate((first_id, second_id)):
+            pic = session.get(Picture, pid)
+            pic.stack_id = stack.id
+            pic.stack_position = pos
+            session.add(pic)
+        session.commit()
+        return stack.id
+
+    stack_id = server.vault.db.run_task(_stack)
+    for pid in (first_id, second_id):
+        delete_resp = client.delete(f"/pictures/{pid}")
+        assert delete_resp.status_code == 200, delete_resp.text
+
+    def _stack_row(session: Session):
+        return session.get(PictureStack, stack_id)
+
+    body = _delete_forever(client, False, ids=[first_id])
+    assert body["deleted_count"] == 1, body
+    assert server.vault.db.run_task(_stack_row) is not None, (
+        "A stack must outlive a purge while a scrapheaped member still holds it"
+    )
+
+    body = _delete_forever(client, False, ids=[second_id])
+    assert body["deleted_count"] == 1, body
+    assert server.vault.db.run_task(_stack_row) is None, (
+        "Purging a stack's last member must delete the stack row too"
+    )
+
+
 def test_delete_forever_still_destroys_everything_it_should(server, tmp_path):
     """Over-blocking regression guard: with nothing locked, behaviour is
     unchanged from before the lock check existed."""
@@ -1218,6 +1339,26 @@ def test_delete_forever_still_destroys_everything_it_should(server, tmp_path):
     assert _get_picture(server, prot_id) is None
     assert not os.path.isfile(prot_path)
     assert _ledger_flags_for(server, prot_path) == [True]
+
+
+def test_delete_forever_drops_the_hold_on_a_picture_it_destroys(server, tmp_path):
+    """A picture on an unplugged drive is held while the drive is away, and
+    the next picture added can take the destroyed picture's id."""
+    client = _client(server)
+    drive = tmp_path / "drive"
+    pic_id, path = _make_reference_picture(
+        server, str(drive), "pic.png", allow_delete=True
+    )
+    delete_resp = client.delete(f"/pictures/{pic_id}")
+    assert delete_resp.status_code == 200, delete_resp.text
+    shutil.move(str(drive), str(tmp_path / "unplugged"))
+    holds = server.vault.db.unprocessable_images
+    holds.mark_unreachable(pic_id, path)
+    assert holds.is_suppressed(pic_id)
+
+    body = _delete_forever(client, False)
+    assert body["deleted_count"] == 1, body
+    assert not holds.is_suppressed(pic_id)
 
 
 # ── The server must require its own confirmation, not trust the dialog ────────
@@ -2398,6 +2539,129 @@ def test_the_purge_reaps_a_file_deleted_on_a_present_mount(
     assert _get_picture(server, away_id) is None
 
 
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+@pytest.mark.parametrize(
+    "locked_folder, mode",
+    [("", 0o444), ("locked", 0o444), ("locked", 0o000)],
+    ids=["library-folder-read-only", "subfolder-read-only", "subfolder-no-access"],
+)
+def test_a_folder_that_cannot_be_entered_keeps_its_pictures(
+    server, tmp_path, locked_folder, mode
+):
+    """A folder without execute permission hides its files from
+    ``os.path.isfile``, yet with read permission it still lists their names,
+    and a subfolder's library folder lists the subfolder. Neither the purge nor
+    the start-up cleanup may read its picture as deleted."""
+    refs = tmp_path / "refs"
+    locked = refs / locked_folder
+    locked.mkdir(parents=True)
+    picture_id, path = _make_reference_picture(
+        server, str(refs), os.path.join(locked_folder, "a.png"), allow_delete=True
+    )
+
+    os.chmod(locked, mode)
+    try:
+        assert _purge(server, picture_id)["purged"] == 0
+        server._cleanup_missing_pictures()
+    finally:
+        os.chmod(locked, 0o755)
+    assert _get_picture(server, picture_id) is not None
+    assert _ledger_flags_for(server, path) == []
+
+
+def test_a_deleted_subfolder_still_has_its_pictures_purged(server, tmp_path):
+    """The other direction: a subfolder that was really removed, below a
+    library folder that still lists a file, is not an unreadable folder, so
+    its picture is purged and recorded as removed."""
+    other = tmp_path / "other"
+    (other / "gone").mkdir(parents=True)
+    (other / "notes.txt").write_text("kept")
+    gone_id, gone = _make_reference_picture(
+        server, str(other), os.path.join("gone", "b.png"), allow_delete=True
+    )
+
+    shutil.rmtree(other / "gone")
+    assert _purge(server, gone_id)["purged"] == 1
+    assert _ledger_flags_for(server, gone) == [True]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param(
+            "link-loop",
+            marks=pytest.mark.skipif(
+                os.name == "nt",
+                reason="a symlink needs a privilege Windows runners may lack",
+            ),
+        ),
+        "name-too-long",
+    ],
+)
+def test_a_path_that_can_name_no_file_has_its_picture_purged(server, tmp_path, broken):
+    """A subfolder that became a link to itself, or a stored name too long for
+    the file system, cannot hold the file, so the picture is purged as a
+    deleted one, not kept as one in a folder that cannot be read."""
+    refs = tmp_path / "refs"
+    (refs / "sub").mkdir(parents=True)
+    picture_id, path = _make_reference_picture(
+        server, str(refs), os.path.join("sub", "a.png"), allow_delete=True
+    )
+    if broken == "link-loop":
+        shutil.rmtree(refs / "sub")
+        os.symlink("sub", refs / "sub")
+    else:
+        path = os.path.join(str(refs), "x" * 300, "a.png")
+
+        def _repoint(session: Session):
+            pic = session.get(Picture, picture_id)
+            pic.file_path = path
+            session.add(pic)
+            session.commit()
+
+        server.vault.db.run_task(_repoint)
+
+    assert _purge(server, picture_id)["purged"] == 1
+    assert _ledger_flags_for(server, path) == [True]
+
+
+@pytest.mark.skipif(
+    hasattr(os, "getuid") and os.getuid() == 0,
+    reason="root ignores the permission bits this test removes",
+)
+def test_a_folder_that_cannot_be_entered_is_named_as_a_cause(server, tmp_path, caplog):
+    """The purge and Delete forever, keeping a picture in a folder that cannot
+    be entered, name a folder that cannot be read among the causes, not only
+    an unplugged drive or a network share."""
+    client = _client(server)
+    locked = tmp_path / "refs" / "locked"
+    locked.mkdir(parents=True)
+    picture_id, _ = _make_reference_picture(
+        server, str(locked.parent), os.path.join("locked", "a.png"), allow_delete=True
+    )
+    assert client.delete(f"/pictures/{picture_id}").status_code == 200
+
+    os.chmod(locked, 0o000)
+    try:
+        assert _purge(server, picture_id)["purged"] == 0
+        _delete_forever(client, False)
+    finally:
+        os.chmod(locked, 0o755)
+
+    causes = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(
+            ("MissingFilePurgeTask: SKIPPING", "Delete-forever: cannot reach")
+        )
+    ]
+    assert len(causes) == 2
+    assert all("cannot be read" in cause for cause in causes), causes
+
+
 def test_the_scan_records_a_mount_point_and_keeps_its_rows_while_away(
     server, tmp_path, monkeypatch
 ):
@@ -2580,6 +2844,28 @@ def test_startup_cleanup_warns_of_nothing_when_every_missing_row_is_locked(
         if r.name == "pixlstash.maintenance" and r.levelname == "WARNING"
     ] == []
     assert _get_picture(server, frozen_id) is not None
+
+
+def test_startup_cleanup_removes_more_stale_records_than_sqlite_binds(server):
+    """``--cleanup-missing-pictures`` removes every stale record when there are
+    more of them than one SQLite statement can bind."""
+
+    def _insert(session: Session):
+        session.add_all(
+            Picture(file_path=f"gone-{n}.png", pixel_sha=f"gone-{n}", format="PNG")
+            for n in range(1000)
+        )
+        session.commit()
+
+    server.vault.db.run_task(_insert)
+
+    with sqlite_variable_limit(server):
+        server._cleanup_missing_pictures()
+
+    remaining = server.vault.db.run_immediate_read_task(
+        lambda session: session.exec(select(Picture.id)).all()
+    )
+    assert remaining == []
 
 
 # ── Item 1: the retention impact endpoint ─────────────────────────────────────
@@ -3387,6 +3673,7 @@ def test_an_export_with_a_malformed_filter_is_refused_before_it_starts(
             {"sort": "CHARACTER_LIKENESS"},
             (400, "reference_character_id is required for CHARACTER_LIKENESS sort"),
         ),
+        ({"full_sha": "x"}, (400, "Cannot filter pictures by 'full_sha'")),
     ):
         resp = client.get("/pictures/export", params=bad)
         assert (resp.status_code, resp.json().get("detail")) == refusal

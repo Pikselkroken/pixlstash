@@ -430,6 +430,25 @@ def test_a_handed_back_result_without_a_root_is_refused(owner_env):
     assert "root" in response.json()["detail"].lower()
 
 
+def test_a_handed_back_result_without_a_usable_picture_count_is_refused(owner_env):
+    """Missing, text, or past SQLite's integer range: each is a 400, before
+    the commit slot is taken. A count SQLite cannot store would otherwise
+    fail after the slot is set, and every later commit would get a 409."""
+    owner = owner_env["owner"]
+    root = os.path.join(owner_env["tmp"], "no-usable-count")
+    _make_tree(root, {"": ["a.jpg"]})
+
+    for picture_count in (None, "abc", 2**63):
+        read_result = {"root": {"path": root}}
+        if picture_count is not None:
+            read_result["picture_count"] = picture_count
+        response = owner.post(
+            _COMMIT, json={"read_result": read_result, "assignments": []}
+        )
+        assert response.status_code == 400, (picture_count, response.text)
+        assert "picture count" in response.json()["detail"].lower()
+
+
 def test_an_unknown_read_task_id_is_a_404(owner_env):
     r = owner_env["owner"].post(_COMMIT, json={"task_id": "nope", "assignments": []})
     assert r.status_code == 404, r.text
@@ -1724,10 +1743,14 @@ def test_a_switch_refused_by_a_running_commit_says_why(owner_env):
 
 
 def test_a_switch_refused_by_a_one_shot_import_says_why(owner_env):
-    """A one-shot import is marked ``in_progress`` until it ends."""
+    """A one-shot import is marked ``in_progress`` until it ends. It holds the
+    library only once it has its read lease, which records the library."""
     server = owner_env["server"]
-    server.import_tasks["pretend-import"] = {"status": "in_progress", "stage": "queued"}
+    task = {"status": "in_progress", "stage": "queued"}
+    server.import_tasks["pretend-import"] = task
     try:
+        assert server.library_switch._what_is_holding_the_library() is None
+        task["library_uuid"] = server.library_registry.active_library().uuid
         assert (
             server.library_switch._what_is_holding_the_library()
             == "an import is still running"

@@ -68,7 +68,10 @@ from pixlstash.routes._helpers import (
     read_json_object,
 )
 from pixlstash.routes.pictures import FaceListResponse
-from pixlstash.routes.pictures._helpers import _token_scope_clause
+from pixlstash.routes.pictures._helpers import (
+    _get_hidden_tags_from_request,
+    _token_scope_clause,
+)
 from pixlstash.utils.library_layout import Facet
 from pixlstash.utils.field_allowlist import (
     CHARACTER_CROSS_OBJECT_FIELDS,
@@ -83,12 +86,11 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_QUALITY,
     THUMBNAIL_WEBP_METHOD,
 )
+from pixlstash.utils.image_processing.orientation import exif_transposed
 from pixlstash.utils.image_processing.video_utils import VideoUtils
-from pixlstash.utils.query.predicate_filter import is_truthy_flag
 from pixlstash.scoring import (
     select_reference_faces_for_character,
 )
-from pixlstash.utils.service.caption_utils import normalize_hidden_tags
 from pixlstash.utils.service.filter_helpers import (
     combine_likeness_scores,
     fetch_scope_allowed_character_ids,
@@ -99,6 +101,7 @@ from pixlstash.utils.service.filter_helpers import (
     VALID_COMBINE_MODES,
     visible_project_ids,
 )
+from pixlstash.utils.service.scope_table import scope_id_subquery
 from pixlstash.utils.path_utils import resolve_path_within
 from pixlstash.utils.serialization_utils import safe_model_dict
 
@@ -741,18 +744,6 @@ def create_router(server) -> APIRouter:
         """
         enforce_character_scope(server, request, character_id)
 
-    def _get_hidden_tags_from_request(request: Request) -> list[str]:
-        if not is_truthy_flag(request.query_params.get("apply_tag_filter")):
-            return []
-        try:
-            user = server.auth.get_user_for_request(request)
-        except HTTPException:
-            user = server.auth.get_user()
-        if not user:
-            return []
-        normalized = normalize_hidden_tags(getattr(user, "hidden_tags", None))
-        return normalized or []
-
     @router.get(
         "/characters/{id}/summary",
         summary="Get character category summary",
@@ -771,7 +762,7 @@ def create_router(server) -> APIRouter:
         - If character_id is set: that character's pictures
         """
         start = time.time()
-        hidden_tags = _get_hidden_tags_from_request(request)
+        hidden_tags = _get_hidden_tags_from_request(server, request)
         hidden_tag_set = {str(tag).strip().lower() for tag in hidden_tags if tag}
         hidden_tag_filter = None
         if hidden_tag_set:
@@ -1331,9 +1322,12 @@ def create_router(server) -> APIRouter:
                 return {"character_assignments": {}, "pictures_with_faces": []}
 
         def fetch(session, ids: list[int]):
+            id_scope = scope_id_subquery(
+                session, ids, name="_pixlstash_character_membership_ids"
+            )
             rows = session.exec(
                 select(Face.character_id, Face.picture_id).where(
-                    Face.picture_id.in_(ids),
+                    Face.picture_id.in_(id_scope),
                     Face.face_index != -1,
                 )
             ).all()
@@ -1522,10 +1516,11 @@ def create_router(server) -> APIRouter:
         require_servable_field(Character, field, CHARACTER_EXTRA_SERVABLE_FIELDS)
 
         if field == "thumbnail":
-            # 11: the automatic crop is the best-ranked picture's face. (10
-            # tightened it to the detector's face box; 9 made it WebP; 8 added
+            # 12: a photo stored on its side is cut as shown. (11 made the
+            # automatic crop the best-ranked picture's face; 10 tightened it to
+            # the detector's face box; 9 made it WebP; 8 added
             # ``pinned_picture_id``.)
-            thumbnail_cache_version = 11
+            thumbnail_cache_version = 12
             cache_dir = os.path.join(server.vault.image_root, "tmp", "face_thumbnails")
             os.makedirs(cache_dir, exist_ok=True)
             # A character filed under a share link's project can have pictures
@@ -1742,9 +1737,9 @@ def create_router(server) -> APIRouter:
                 else:
                     raw = Image.open(picture_path)
                     raw.load()  # force HEIF/lazy decoders to materialise before conversion
-                    image = raw.convert(
-                        "RGB"
-                    ).copy()  # detach from any HEIF CtxImage context
+                    # Turned upright, as face boxes are on the picture as shown;
+                    # the copy detaches it from any HEIF CtxImage context.
+                    image = exif_transposed(raw).convert("RGB").copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"

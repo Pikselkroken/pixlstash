@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pixlstash.database import DBPriority
-from pixlstash.db_models import Character, Face, Picture
+from pixlstash.db_models import Character, Face, Picture, PictureStack
 from pixlstash.db_models.tag import Tag
 from pixlstash.event_types import EventType
 from pixlstash.scoring.likeness_ranking_cache import LikenessRankingCache
@@ -682,6 +682,25 @@ def test_listing_routes_read_offset_and_limit_as_the_route_types_them():
         gc.collect()
 
 
+def test_listing_routes_refuse_a_score_that_is_not_an_integer():
+    """``1.0`` passes the routes' integer score parameters, but the listing
+    reads the score from the query string: it is a 422, as on search."""
+    tmp, client, server = _setup_server()
+    try:
+        _seed_pictures(server, total=1)
+        for url in (
+            "/pictures?min_score=1.0",
+            "/pictures/count?max_score=1.0",
+            "/pictures/stream?min_score=1.0",
+        ):
+            resp = client.get(url)
+            assert resp.status_code == 422, (url, resp.text)
+    finally:
+        server.close()
+        tmp.cleanup()
+        gc.collect()
+
+
 def test_pictures_endpoint_paginates_correctly():
     """The non-stream /pictures endpoint must return all pictures when the
     caller advances offset by limit until fewer than limit results come back.
@@ -967,3 +986,72 @@ def test_face_extraction_clears_likeness_rankings():
     generation = vault.likeness_rankings.generation
     deferred_write.set_result(None)
     assert vault.likeness_rankings.generation > generation
+
+
+def test_random_sort_is_stable_per_seed_and_shows_every_stack_member(
+    shared_server,
+):
+    """Random keeps one order across pages and reloads for a seed, gives
+    another order for another seed, and lists every member of a stack even
+    when the grid asks for stack leaders (#3822)."""
+    client, server = shared_server
+
+    def _insert(session):
+        loose = [Picture(file_path=f"random_sort/loose_{i:02d}.jpg") for i in range(40)]
+        session.add_all(loose)
+        stack = PictureStack()
+        session.add(stack)
+        session.flush()
+        members = [
+            Picture(
+                file_path=f"random_sort/member_{i}.jpg",
+                stack_id=stack.id,
+                stack_position=i,
+            )
+            for i in range(3)
+        ]
+        session.add_all(members)
+        session.commit()
+        return [p.id for p in loose], [p.id for p in members]
+
+    loose_ids, member_ids = server.vault.db.run_task(
+        _insert, priority=DBPriority.IMMEDIATE
+    )
+    every_id = set(loose_ids) | set(member_ids)
+    scope = "fields=grid&file_path_prefix=random_sort&sort=RANDOM"
+
+    def listed(seed, *, limit=None, offset=0):
+        page = f"&limit={limit}&offset={offset}" if limit is not None else ""
+        resp = client.get(f"/pictures?{scope}&sort_seed={seed}{page}")
+        assert resp.status_code == 200, resp.text
+        return [p["id"] for p in resp.json()]
+
+    whole = listed(11)
+    assert set(whole) == every_id
+    assert len(whole) == len(every_id)
+    paged = []
+    for offset in range(0, len(whole), 7):
+        paged.extend(listed(11, limit=7, offset=offset))
+    assert paged == whole
+    assert listed(11) == whole
+    other = listed(12)
+    assert set(other) == every_id
+    assert other != whole
+    assert whole not in (sorted(whole), sorted(whole, reverse=True))
+
+    streamed, _ = _drain_stream(
+        client,
+        batch_limit=9,
+        extra_params="&file_path_prefix=random_sort&sort=RANDOM&sort_seed=11"
+        "&stack_leaders_only=true",
+    )
+    assert [p["id"] for p in streamed] == whole
+    count = client.get(
+        "/pictures/count?stack_leaders_only=true&file_path_prefix=random_sort"
+        "&sort=RANDOM&sort_seed=11"
+    )
+    assert count.status_code == 200, count.text
+    assert count.json()["count"] == len(every_id)
+
+    refused = client.get(f"/pictures?{scope}&sort_seed=soon")
+    assert refused.status_code == 422, refused.text

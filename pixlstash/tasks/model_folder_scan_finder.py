@@ -22,6 +22,7 @@ fact; only one vault is live at a time.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from datetime import datetime
@@ -31,7 +32,10 @@ from pixlstash.event_types import EventType
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.builtin_models import is_declared_root
-from pixlstash.services.managed_model_store import refused_by_path_rules
+from pixlstash.services.managed_model_store import (
+    refused_after_relocation,
+    refused_by_path_rules,
+)
 from pixlstash.services.model_folder_scanner import (
     ARRIVING_SETTLE_S,
     TAKEN_FROM_KINDS,
@@ -220,9 +224,12 @@ class ModelFolderScanFinder(BaseTaskFinder):
         """Whether the path rules allow *row*'s folder to be read.
 
         A refused folder is neither scanned nor watched, and its rows are left
-        as they are.
+        as they are. A folder PixlStash owns is held to the rules once a
+        relocation has moved it.
         """
-        refusal = refused_by_path_rules(row)
+        refusal = refused_by_path_rules(row) or refused_after_relocation(
+            row, os.path.dirname(self._hub.path)
+        )
         if refusal is None:
             self._refused.pop(row["id"], None)
             return True

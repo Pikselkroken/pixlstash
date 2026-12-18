@@ -20,6 +20,7 @@ import SettingsTwoCol from "./SettingsTwoCol.vue";
 import { VSlider, VSwitch, VIcon, VProgressLinear } from "vuetify/components";
 import { errorDetail } from "../../utils/apiError";
 import { isImeKey } from "../../utils/keyboard";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -235,7 +236,7 @@ async function setHideToTray(value) {
 // only reaches a shell started after it, so the row has to say so.
 const shellCommandSub = computed(
   () =>
-    `Puts a pixlstash command in ${shellCommandDir.value || "your user bin directory"} so you can attach libraries and install plugins from a terminal. Open a new terminal.`,
+    `Puts the pixlstash and pixlstash-mcp commands in ${shellCommandDir.value || "your user bin directory"} so you can attach libraries, install plugins and connect an AI agent from a terminal. Open a new terminal.`,
 );
 
 // Installing can be refused (a `pixlstash` the user wrote themselves is in the
@@ -434,6 +435,7 @@ const maxVramGbHydrating = ref(false);
 const maxVramGbAutoSaveReady = ref(false);
 let maxVramGbSaveTimer = null;
 let maxVramGbSavedTimer = null;
+let unmounted = false;
 
 function deriveMaxVramSliderMax(totalVramGb) {
   const total = Number(totalVramGb);
@@ -511,7 +513,10 @@ async function saveMaxVramGb() {
     maxVramGbValue.value = nextValue;
     maxVramGbSuccess.value = "Saved.";
   } catch (e) {
+    console.warn("Could not save the VRAM limit.", e);
     maxVramGbError.value = errorDetail(e) || "Failed to update VRAM budget.";
+    // A save that fails after Settings has closed has no pane left to show it.
+    if (unmounted) useNoticeStore().error("Could not save the VRAM limit.");
   } finally {
     maxVramGbLoading.value = false;
     if (maxVramGbSuccess.value) {
@@ -593,6 +598,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
   if (stopProgress) stopProgress();
   if (portCheckTimer) clearTimeout(portCheckTimer);
   // Closing Settings unmounts the pane: a VRAM limit still inside its
@@ -908,7 +914,9 @@ watch(
           sub="Caps PixlStash's own tagging and search. ComfyUI and training are not limited."
         >
           <div class="vram-row">
-            <span class="vram-value">{{ maxVramGbValue }} GB</span>
+            <!-- Until the stored limit and the card's size are both read, the
+                 refs hold the 2 GB floor: show no number rather than that. -->
+            <span class="vram-value">{{ maxVramGbAutoSaveReady ? `${maxVramGbValue} GB` : "—" }}</span>
             <div class="vram-track">
               <v-slider
                 v-model="maxVramGbValue"
@@ -924,7 +932,8 @@ watch(
               />
             </div>
             <span class="vram-meta">
-              max {{ maxVramGbMax }} GB
+              <template v-if="maxVramGbAutoSaveReady">max {{ maxVramGbMax }} GB</template>
+              <template v-else-if="!sharingError">Loading…</template>
               <template v-if="maxVramGbError">
                 · <span class="vram-err">{{ maxVramGbError }}</span>
               </template>
