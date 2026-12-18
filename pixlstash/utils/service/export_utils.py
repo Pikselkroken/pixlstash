@@ -570,7 +570,11 @@ class ExportUtils:
             "background": "",
             "elements": elements,
         }
-        zip_file.writestr(f"{name_stem}.json", json.dumps(caption, indent=2) + "\n")
+        # Ideogram's training tools expect compact, unescaped UTF-8 JSON.
+        zip_file.writestr(
+            f"{name_stem}.json",
+            json.dumps(caption, ensure_ascii=False, separators=(",", ":")),
+        )
 
     @staticmethod
     def _parse_export_params(request, background_data):
