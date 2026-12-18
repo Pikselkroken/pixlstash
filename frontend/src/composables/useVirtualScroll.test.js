@@ -301,6 +301,51 @@ describe("useVirtualScroll render window (square mode)", () => {
     expect(vs.scrollWrapper.value.scrollTop).toBe(30 * rowH);
   });
 
+  // The range pill reads the picture at visibleEnd - 1. A short last row once
+  // put the end past the list, so the pill found no last picture and showed
+  // only the first date.
+  it("ends the visible range at the last picture when the last row is short", () => {
+    const vs = squareHarness(52);
+    vs.updateRowHeightFromGrid();
+    const rowH = vs.rowHeight.value;
+    const cols = useGridStore().columns;
+    expect(52 % cols).not.toBe(0);
+
+    // Every row on screen, no scroll.
+    vs.scrollWrapper.value.clientHeight = Math.ceil(52 / cols + 2) * rowH;
+    vs.recalculateVisibleRange();
+    expect(vs.visibleStart.value).toBe(0);
+    expect(vs.visibleEnd.value).toBe(52);
+
+    // Scrolled to the bottom.
+    vs.scrollWrapper.value.clientHeight = VIEWPORT_H;
+    vs.scrollWrapper.value.scrollTop = Math.ceil(52 / cols) * rowH - VIEWPORT_H;
+    vs.recalculateVisibleRange();
+    expect(vs.visibleStart.value).toBeGreaterThan(0);
+    expect(vs.visibleEnd.value).toBe(52);
+  });
+
+  it("ends the held range at the last picture while a resize holds the top", async () => {
+    vi.useFakeTimers();
+    try {
+      const vs = squareHarness(52);
+      const gridStore = useGridStore();
+      vs.updateRowHeightFromGrid();
+      const rowH = vs.rowHeight.value;
+      const cols = gridStore.columns;
+      // The last row at the top of the viewport.
+      vs.scrollWrapper.value.scrollTop = Math.floor(52 / cols) * rowH;
+      vs.recalculateVisibleRange();
+      // The window narrows: the range follows the top picture for a moment.
+      gridStore.maxColumns = cols - 2;
+      await nextTick();
+      vs.recalculateVisibleRange();
+      expect(vs.visibleEnd.value).toBe(52);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still yields an empty window for an empty grid", () => {
     const vs = squareHarness(0);
     vs.visibleStart.value = 0;
@@ -504,7 +549,11 @@ describe("useVirtualScroll square resize keeps the top picture", () => {
       // scrollTop moves mid-drag as the grid re-renders; the anchor does not.
       scrollWrapper.value.scrollTop += 3000;
       vi.advanceTimersByTime(50);
-      expectRendered(vs, topPicture, `during the drag at ${maxColumns} columns`);
+      expectRendered(
+        vs,
+        topPicture,
+        `during the drag at ${maxColumns} columns`,
+      );
     }
   });
 

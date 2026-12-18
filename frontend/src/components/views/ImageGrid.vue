@@ -9403,7 +9403,12 @@ watch(
       // Last visible row (may be partially visible)
       const lastVisibleRow = (scrollTop + el.clientHeight - 1) / cardHeight;
       const newVisibleStart = Math.floor(firstVisibleRow) * cols;
-      const newVisibleEnd = Math.ceil(lastVisibleRow) * cols;
+      // Held to the list length, as in computeVisibleRange: the last row is
+      // often short.
+      const newVisibleEnd = Math.min(
+        Math.ceil(lastVisibleRow) * cols,
+        allGridImagesLength.value,
+      );
       visibleStart.value = newVisibleStart;
       visibleEnd.value = newVisibleEnd;
       updateVisibleThumbnails();

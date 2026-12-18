@@ -293,7 +293,9 @@ export function useVirtualScroll(
   // Returns ITEM indices in both modes: [start, end) is exactly the set of
   // items whose row intersects the viewport. This is the contract the parent's
   // updateVisibleThumbnails depends on - if these drifted from what is painted
-  // the grid would show blank tiles.
+  // the grid would show blank tiles. The square grid's last row is often short,
+  // so its end is held to the list length: the range pill reads the item at
+  // end - 1 (visibleRangeLabel in ImageGrid.vue).
   function computeVisibleRange() {
     const el = scrollWrapper.value;
     if (!el) return null;
@@ -320,13 +322,19 @@ export function useVirtualScroll(
       const last = Math.max(0, allGridImagesLength.value - 1);
       const start = Math.floor(Math.min(anchorIndex, last) / cols) * cols;
       const rows = Math.ceil(el.clientHeight / cardHeight) + 1;
-      return { start, end: start + rows * cols };
+      return {
+        start,
+        end: Math.min(start + rows * cols, allGridImagesLength.value),
+      };
     }
     const firstVisibleRow = scrollTop / cardHeight;
     const lastVisibleRow = (scrollTop + el.clientHeight - 1) / cardHeight;
     return {
       start: Math.floor(firstVisibleRow) * cols,
-      end: Math.ceil(lastVisibleRow) * cols,
+      end: Math.min(
+        Math.ceil(lastVisibleRow) * cols,
+        allGridImagesLength.value,
+      ),
     };
   }
 
