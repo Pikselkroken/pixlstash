@@ -72,7 +72,7 @@
             @click.stop="stepStack(-1)"
           >
             <Tooltip
-              text="Previous in this stack"
+              text="Previous in this stack (Shift+←)"
               activator="parent"
               :describe="false"
             />
@@ -90,7 +90,7 @@
             @click.stop="stepStack(1)"
           >
             <Tooltip
-              text="Next in this stack"
+              text="Next in this stack (Shift+→)"
               activator="parent"
               :describe="false"
             />
@@ -3452,6 +3452,58 @@ function navigateLightboxImage(direction) {
   setLightboxImageById(sorted[nextIdx]?.id ?? null);
 }
 
+/**
+ * Ctrl+← and Ctrl+→: the cover of the neighbouring stack, open or folded,
+ * wrapping like ← and →. A picture outside a stack counts as a stack of one.
+ *
+ * @param {1|-1} direction
+ */
+function navigateLightboxStack(direction) {
+  const sorted = filmstripImages.value;
+  if (!image.value || !sorted.length) return;
+  const idx = filmstripIndexById.value.get(String(image.value.id)) ?? -1;
+  if (idx === -1) return;
+  const count = sorted.length;
+  const runStart = (i) => {
+    const stackId = getPictureStackId(sorted[i]);
+    while (stackId && i > 0 && getPictureStackId(sorted[i - 1]) === stackId) {
+      i -= 1;
+    }
+    return i;
+  };
+  const stackId = getPictureStackId(image.value);
+  let last = idx;
+  while (stackId && getPictureStackId(sorted[last + 1]) === stackId) last += 1;
+  const first = runStart(idx);
+  // The stack is the whole strip: there is no other stack to go to.
+  if (first === 0 && last === count - 1) return;
+  const target =
+    direction > 0 ? (last + 1) % count : runStart((first - 1 + count) % count);
+  setLightboxImageById(sorted[target]?.id ?? null);
+}
+
+/**
+ * The step an arrow key takes. ← and → step by stack with Ctrl (⌘ on a Mac,
+ * where Ctrl+← and Ctrl+→ switch desktops), and through the stack on screen
+ * with Shift; Shift, not Alt, because Alt+← is the browser's Back. ↑ and ↓
+ * always step one picture.
+ *
+ * @param {KeyboardEvent} e - an arrow key.
+ */
+function stepByArrow(e) {
+  const direction = ["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key)
+    ? -1
+    : 1;
+  const sideways = ["ArrowLeft", "Left", "ArrowRight", "Right"].includes(e.key);
+  if (sideways && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    navigateLightboxStack(direction);
+  } else if (sideways && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    stepStack(direction);
+  } else {
+    navigateLightboxImage(direction);
+  }
+}
+
 function selectImageByIndex(idx) {
   const list = filmstripImages.value;
   if (!Array.isArray(list)) return;
@@ -3850,11 +3902,11 @@ function handleKeydown(e) {
     ) {
       // The step is the key's whole job: left to its default, Chromium also
       // scrolls the last-clicked scroller (the filmstrip) 40px, after the
-      // strip has centred the picture. A text field keeps its caret.
+      // strip has centred the picture. A text field keeps its caret, and an
+      // arrow with a modifier is its own (word jump, select).
       if (!isEditableElement(e.target)) e.preventDefault();
-      if (["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key))
-        showPrevImage();
-      else showNextImage();
+      else if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      stepByArrow(e);
       return;
     }
     if (e.key === "Escape") {
@@ -3974,13 +4026,21 @@ function handleKeydown(e) {
     } else if (props.dismissable) {
       emit("close");
     }
-  } else if (["ArrowLeft", "Left", "ArrowUp", "Up"].includes(e.key)) {
+  } else if (
+    [
+      "ArrowLeft",
+      "Left",
+      "ArrowUp",
+      "Up",
+      "ArrowRight",
+      "Right",
+      "ArrowDown",
+      "Down",
+    ].includes(e.key)
+  ) {
     // As with the chrome hidden: no native scroll on top of the step.
     e.preventDefault();
-    showPrevImage();
-  } else if (["ArrowRight", "Right", "ArrowDown", "Down"].includes(e.key)) {
-    e.preventDefault();
-    showNextImage();
+    stepByArrow(e);
   } else if (
     (e.key === "Delete" || e.key === "Backspace") &&
     !e.ctrlKey &&
