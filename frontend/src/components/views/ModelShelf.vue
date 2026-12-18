@@ -1700,11 +1700,13 @@ async function askAndDelete(permanent) {
     warning: permanent
       ? ""
       : `A very large file may be too big for the ${trash} and be deleted outright.`,
-    loss: {
-      count: ids.length,
-      label: many ? "models and their files" : "model and its file",
-      note: permanent ? undefined : `They go to the ${trash}.`,
-    },
+    // Not for the trash: that delete has an Undo.
+    loss: permanent
+      ? {
+          count: ids.length,
+          label: many ? "models and their files" : "model and its file",
+        }
+      : null,
     confirmLabel: permanent ? "Delete permanently" : `Move to ${trash}`,
     danger: true,
   });

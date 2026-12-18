@@ -7,7 +7,7 @@
 <template>
   <div class="loss-block">
     <b>{{ count.toLocaleString() }}</b>
-    <span>{{ label }}<br />{{ note }}</span>
+    <span>{{ label }}<br />There is no undo.</span>
   </div>
 </template>
 
@@ -16,7 +16,6 @@ defineProps({
   count: { type: Number, required: true },
   /** What is lost, in the number the count asks for: "pictures and their files". */
   label: { type: String, required: true },
-  note: { type: String, default: "There is no undo." },
 });
 </script>
 

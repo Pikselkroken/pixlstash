@@ -42,6 +42,7 @@ from PIL import Image
 from sqlalchemy import event
 from sqlmodel import delete, select, update
 
+from pixlstash import auth
 from pixlstash.db_models import (
     Operation,
     Picture,
@@ -1818,8 +1819,12 @@ def test_operation_pictures_counts_a_picture_once_across_a_batch(client, server)
     assert body["picture_count"] == 2
 
 
-def test_a_read_token_cannot_read_an_operations_pictures(client, server):
-    """The step's ids can name any picture, so a share token gets none."""
+def test_a_read_token_cannot_read_an_operations_pictures(client, server, monkeypatch):
+    """The step's ids can name any picture, so a share token gets none.
+
+    Asked twice: the READ belt in ``auth.py`` answers first, so it is emptied
+    for the second ask and the gate has to refuse on its own.
+    """
     picture_id = _upload(client)
     resp = client.post(f"{API}/pictures/{picture_id}/tags", json={"tag": "private"})
     assert resp.status_code == 200, resp.text
@@ -1838,6 +1843,9 @@ def test_a_read_token_cannot_read_an_operations_pictures(client, server):
         share = bearer_client(server, token)
         assert share.get(f"{API}/pictures").status_code == 200
         assert share.get(url).status_code == 403
+        with monkeypatch.context() as patch:
+            patch.setattr(auth, "READ_BLOCKED_GET_PREFIXES", ())
+            assert share.get(url).status_code == 403
 
 
 def test_restore_from_the_scrapheap_is_recorded_symmetrically(client, server):

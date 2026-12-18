@@ -30,7 +30,7 @@ function normalizeOptions(options) {
     title: o.title ?? "Are you sure?",
     message: o.message ?? "",
     warning: o.warning ?? "",
-    // `{ count, label, note? }`: the red block for what cannot be undone
+    // `{ count, label }`: the red block for what cannot be undone
     // (LossBlock). The number belongs there, not in the message as well.
     loss: o.loss ?? null,
     confirmLabel: o.confirmLabel ?? "Confirm",
