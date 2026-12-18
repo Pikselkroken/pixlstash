@@ -359,7 +359,6 @@ from pixlstash.services.workflow_library_service import (
     read_library_ids,
     read_picture_pixels,
     read_picture_shapes,
-    read_picture_sizes,
     read_oldest_kept_by_pixel_sha,
     read_recipe_activity,
     read_variant_picture_counts,
@@ -2318,8 +2317,12 @@ class UpscalePicture(BaseModel):
     """One picture an upscale would read."""
 
     picture_id: int
-    width: int | None = None
-    height: int | None = None
+    width: int | None = Field(
+        None, description="Width as shown, with an EXIF quarter turn applied."
+    )
+    height: int | None = Field(
+        None, description="Height as shown, with an EXIF quarter turn applied."
+    )
     upscaled: bool = Field(
         False,
         description="Whether the run that made the picture upscaled it already.",
@@ -9181,7 +9184,8 @@ def create_router(server) -> APIRouter:
     )
     def preflight_upscale(request: Request, body: UpscaleRequest = Body(...)):
         server.auth.ensure_secure_when_required(request)
-        sizes = read_picture_sizes(server.vault, body.picture_ids)
+        # As shown: ComfyUI's LoadImage turns an EXIF quarter turn upright.
+        sizes = read_picture_shapes(server.vault, body.picture_ids)
         pictures = []
         for picture_id in body.picture_ids:
             width, height = sizes.get(picture_id, (None, None))
