@@ -2322,7 +2322,8 @@ owner-only. Backend: §25.29 of the backend document.
 ### 2.12 Playable video copies and the waveform (#2807)
 
 A video the browser refuses (`<video>` error `MEDIA_ERR_SRC_NOT_SUPPORTED`
-while showing the original) can be played from an H.264/AAC MP4 copy made by
+while showing the original, or a 0 x 0 picture on a clip the library knows
+the size of: sound it can decode, picture it cannot) can be played from an H.264/AAC MP4 copy made by
 an ffmpeg found at run time (backend §3). Every copy route except the `.mp4` answers one status
 object:
 
