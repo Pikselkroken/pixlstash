@@ -1465,7 +1465,7 @@ The write path has to tell the two apart. Blanking a description is how a pictur
 | `TAGGER` | GPU | `MissingTagFinder` | All enabled tag plugins (union) |
 | `TAG_PREDICTION_BACKFILL` | GPU | `MissingTagPredictionFinder` | Recover `tag_prediction` rows for pictures with tags but no predictions (runs the PixlStash tagger for raw scores only; never re-tags). Gated on the PixlStash tagger being active; depends on `FACE_EXTRACTION` + `TAGGER` so live work runs first. |
 | `DESCRIPTION` | GPU | `MissingDescriptionFinder` | Image caption generation |
-| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions |
+| `TEXT_EMBEDDING` | GPU | `MissingTextEmbeddingFinder` | SentenceTransformer on captions. Search finds a description only through this embedding, so a flush that changes a picture's description empties it (`database._before_flush_text_embedding_reset`) and the finder embeds the new text. The task stores an embedding only if the description is still the one it encoded. |
 | `IMAGE_EMBEDDING` | GPU | `MissingImageEmbeddingFinder` | CLIP image embedding |
 | `LIKENESS` | GPU | `MissingLikenessFinder` | Pairwise CLIP similarity |
 | `LIKENESS_PARAMETERS` | CPU | `MissingLikenessParametersFinder` | Per-character similarity params |

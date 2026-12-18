@@ -91,15 +91,27 @@ class TextEmbeddingTask(BaseTask):
 
         def update_pictures(session: Session, pics):
             changed = []
+            stale = []
             for pic in pics:
                 db_pic = session.get(Picture, pic.id)
-                if db_pic is not None:
-                    db_pic.text_embedding = pic.text_embedding
-                    session.add(db_pic)
-                    changed.append(
-                        (Picture, pic.id, "text_embedding", pic.text_embedding)
-                    )
+                if db_pic is None:
+                    continue
+                # A description written while this batch encoded has already
+                # emptied the embedding; storing the old text's embedding
+                # would hide the new words from search for good.
+                if db_pic.description != pic.description:
+                    stale.append(pic.id)
+                    continue
+                db_pic.text_embedding = pic.text_embedding
+                session.add(db_pic)
+                changed.append((Picture, pic.id, "text_embedding", pic.text_embedding))
             session.commit()
+            if stale:
+                logger.info(
+                    "TextEmbeddingTask: ids=%s got a new description while the "
+                    "batch ran; they are embedded again on the next pass",
+                    stale,
+                )
             logger.debug(
                 "TextEmbeddingTask: Committed %s embedding updates to DB.",
                 len(changed),
