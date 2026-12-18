@@ -3132,7 +3132,10 @@ const sameFaceNote = computed(() => {
     .map((face, index) => ({ face, index }))
     .filter(
       ({ face, index }) =>
-        index > openFace.value && face.personId === id && !faceOwn[index].lora,
+        index > openFace.value &&
+        face.personId === id &&
+        !faceOwn[index].lora &&
+        loraOfFace(index) === openLoraRow.value,
     )
     .map(({ index }) => index + 1);
   if (!severalFaces.value || !same.length) return "";

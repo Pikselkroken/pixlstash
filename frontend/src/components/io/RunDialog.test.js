@@ -7541,6 +7541,27 @@ describe("Detail face", () => {
       ]);
     });
 
+    it("says who starts with this LoRA only on the face they start from", async () => {
+      // The Pilot three times: the fourth face starts from the first, not the third.
+      const four = [...faces, { ...faces[2], faceId: 4 }];
+      const wrapper = await mountFaces({
+        ...threeFaces,
+        faceDetail: { ...threeFaces.faceDetail, faces: four },
+      });
+      const note = () => wrapper.find('[data-testid="rund-same-person"]');
+      expect(note().text()).toBe(
+        "Faces 3 and 4 are Pilot too, so they start with this LoRA and strength.",
+      );
+      await tabs(wrapper)[2].trigger("click");
+      wrapper.vm.openLoraRow.strength = 0.5;
+      await flushPromises();
+      expect(note().exists()).toBe(false);
+      await wrapper.vm.submit();
+      expect(ranWith().faces.map((face) => face.add_loras[0].strength_model)).toEqual([
+        1, 1, 0.5, 1,
+      ]);
+    });
+
     it("runs on Enter once something is set, but not from a field or a button", async () => {
       const wrapper = await mountFaces();
       const enter = async (target, more = {}) => {
