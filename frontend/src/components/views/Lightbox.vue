@@ -1451,7 +1451,7 @@
                 data-testid="lightbox-then"
               >
                 <input v-model="thenOn" type="checkbox" data-testid="lightbox-then-on" />
-                Detail face: then apply the skin detail again
+                Detail faces: then apply the skin detail again
               </label>
             </div>
           </template>

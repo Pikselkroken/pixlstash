@@ -7541,6 +7541,14 @@ describe("Detail face", () => {
       ]);
     });
 
+    it("sends the skin detail to draw again beside the faces", async () => {
+      const people = { 3: { set_id: 1 } };
+      const wrapper = await mountFaces({ ...threeFaces, skinDetail: people });
+      await wrapper.vm.submit();
+      expect(ranWith().faces).toHaveLength(3);
+      expect(ranWith().skin_detail).toBe(JSON.stringify(people));
+    });
+
     it("says who starts with this LoRA only on the face they start from", async () => {
       // The Pilot three times: the fourth face starts from the first, not the third.
       const four = [...faces, { ...faces[2], faceId: 4 }];

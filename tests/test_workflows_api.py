@@ -14876,6 +14876,35 @@ def test_several_faces_are_one_prompt_each_starting_from_the_one_before(i2i):
     assert i2i.outputs[0][3] == [saver]
 
 
+def test_several_faces_take_the_skin_detail_drawn_again(i2i, monkeypatch):
+    """Detail faces on a skin-detail result: the poller gets the spec to draw on
+    the one finished picture beside the faces' nodes, and a spec that is not
+    one is refused before any face's picture is uploaded."""
+    i2i.graph["3"]["inputs"]["noise_mask"] = ["5", 1]
+    followed = []
+    monkeypatch.setattr(
+        workflows_routes,
+        "_process_comfyui_outputs",
+        lambda *args, **kwargs: followed.append(kwargs),
+    )
+    body = {
+        "picture_ids": [_real_picture(i2i.server, i2i.tmp_path, "faces-skin.png")],
+        "target": RUN_WF,
+        "faces": [_face([0, 0, 0.5, 1]), _face([0.5, 0, 0.5, 1])],
+    }
+    bad = i2i.owner.post(f"{API}/workflows/run", json={**body, "skin_detail": "[]"})
+    assert bad.status_code == 422, bad.text
+    assert i2i.uploads == [] and i2i.submitted == []
+    spec = {"3": {"set_id": 1}}
+    r = i2i.owner.post(
+        f"{API}/workflows/run", json={**body, "skin_detail": json.dumps(spec)}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "success", r.json()
+    [kwargs] = followed
+    assert kwargs["skin_detail"] == spec and len(kwargs["face_nodes"]) == 2
+
+
 def test_one_face_that_cannot_run_stops_them_all_before_an_upload(i2i):
     """Nothing here reads MASK, so every face is refused: one group, the reason
     said once, nothing uploaded or queued."""
