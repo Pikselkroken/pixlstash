@@ -123,7 +123,6 @@ from pixlstash.hub import workflow_origin
 from pixlstash.hub import workflow_versions
 from pixlstash.hub import workflow_thumbnails
 from pixlstash.services import (
-    character_sheet,
     comfyui_connections,
     comfyui_link_service,
     comfyui_pack_service,
@@ -6458,9 +6457,9 @@ def test_declared_default_pins_match_the_clients():
 def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     workflow_env, tmp_path, monkeypatch
 ):
-    """The H3 Image text sheet hands its conditioning a 32×32 blank picture.
-    The sheet step sets every width and height default to the sheet's size, so
-    wrong if the blank's 32 is offered: it would be drawn at that size."""
+    """The H3 Image T2I hands its conditioning a 32×32 blank picture. The sheet
+    step sets every width and height default to the sheet's size, so wrong if
+    the blank's 32 is offered: it would be drawn at that size."""
     _isolate_workflow_folders(tmp_path, monkeypatch)
     builtin = comfyui_module.WORKFLOW_BUILTIN_DIR
     monkeypatch.setattr(
@@ -6470,7 +6469,7 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
     )
     owner = workflow_env.owner
     r = owner.post(
-        f"{API}/comfyui/workflows/{quote('MiniMax H3 Image Sheet (PixlStash).json')}/card"
+        f"{API}/comfyui/workflows/{quote('MiniMax H3 Image T2I (PixlStash).json')}/card"
     )
     assert r.status_code == 200, r.text
     sizes = {
@@ -6478,9 +6477,8 @@ def test_a_blank_picture_size_is_not_a_size_the_sheet_step_sets(
         for row in _detail(owner, r.json()["workflow_id"])["card"]["defaults"]
         if row["input_name"] in ("width", "height")
     }
-    # The canvas and the conditioning, both the sheet's size: 4K for H3 Image.
-    width, height = character_sheet.SIZES["4k"]
-    assert sizes == {("width", width), ("height", height)}
+    # The canvas and the conditioning, both the T2I's own 4096 square.
+    assert sizes == {("width", 4096), ("height", 4096)}
     # Listed as one PixlStash ships, so a sheet dialog can offer it first.
     assert _by_key(_cards(owner))[r.json()["workflow_id"]]["built_in"] is True
 
@@ -6796,7 +6794,7 @@ def test_a_built_in_removed_before_the_rename_stays_removed(
     wid = next(
         w
         for w in filed
-        if _by_key(_cards(owner))[w]["name"] == "Sheet-MiniMax-H3-Image"
+        if _by_key(_cards(owner))[w]["name"] == "Sheet-MiniMax-H3-Image-Reference"
     )
     assert owner.delete(f"{API}/workflows/{wid}").status_code == 200
 
@@ -6804,7 +6802,7 @@ def test_a_built_in_removed_before_the_rename_stays_removed(
     assert comfyui_module.list_builtin_workflows(hub) == []
     assert wid not in _by_key(_cards(owner))
     assert not any(
-        card["name"] == "MiniMax H3 Image Sheet (PixlStash)"
+        card["name"] == "MiniMax H3 Image Sheet from Reference (PixlStash)"
         for card in _cards(owner)["cards"]
     )
 
@@ -6868,16 +6866,18 @@ def test_a_built_in_the_owner_edited_keeps_its_graph_through_the_rename(
         "Sheet-MiniMax-H3-Image-Reference-nvfp4-TE.json",
         "Upscale-2x-RealESRGAN.json",
         "RealESRGAN Upscale 2x.json",
+        "Sheet-MiniMax-H3-Image.json",
+        "MiniMax H3 Image Sheet (PixlStash).json",
     ],
 )
 def test_a_retired_built_in_is_hidden_once_and_an_unhide_sticks(
     workflow_env, tmp_path, monkeypatch, retired
 ):
     """A retired built-in the owner never edited is hidden when a release stops
-    shipping it: the Edit, the NVFP4 text-encoder twins and the RealESRGAN
-    upscale under both its names. Wrong if a later start hides it again over
-    the owner's choice to show it, or if it is hidden before the release
-    retires it."""
+    shipping it: the Edit, the NVFP4 text-encoder twins, and the RealESRGAN
+    upscale and the MiniMax H3 Image text sheet under both their names. Wrong
+    if a later start hides it again over the owner's choice to show it, or if
+    it is hidden before the release retires it."""
     hub, owner = workflow_env.server.hub, workflow_env.owner
     builtin = _builtin_folder(
         tmp_path,

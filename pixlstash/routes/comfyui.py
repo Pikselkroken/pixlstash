@@ -183,7 +183,6 @@ BUILTIN_RENAMES: dict[str, str] = {
     "Sheet-Qwen-Image-2.1-Reference.json": "Qwen-Image 2.1 Sheet from Reference.json",
     "MiniMax-H3-Image-t2i.json": "MiniMax H3 Image T2I (PixlStash).json",
     "Inpaint-MiniMax-H3-Image.json": "MiniMax H3 Image Inpaint (PixlStash).json",
-    "Sheet-MiniMax-H3-Image.json": "MiniMax H3 Image Sheet (PixlStash).json",
     "Sheet-MiniMax-H3-Image-Reference.json": (
         "MiniMax H3 Image Sheet from Reference (PixlStash).json"
     ),
@@ -208,6 +207,11 @@ BUILTIN_RETIRED: frozenset[str] = frozenset(
         # shipped with.
         "Upscale-2x-RealESRGAN.json",
         "RealESRGAN Upscale 2x.json",
+        # The T2I with a sheet's size and prompt: the sheet step sets both on
+        # every run, and lists the T2I for MiniMax H3 Image. Under both names
+        # it shipped with.
+        "Sheet-MiniMax-H3-Image.json",
+        "MiniMax H3 Image Sheet (PixlStash).json",
     }
 )
 # Prefix on a retired built-in's origin row once it has been handled, so the

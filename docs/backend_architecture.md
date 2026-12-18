@@ -14380,8 +14380,8 @@ weakest pair within a sheet 0.36 against 0.28); and `5k`, 5280×3168, about
 17 megapixels, for MiniMax H3 and H3 Image; and `6k`, 6240×3744, about 23
 megapixels, the nearest 5:3 to 6K on the grid, for H3 Image only (one probe
 sheet took 40 s and about 30 GB, its faces no closer than at 5K); the step
-offers each model only its own, and the MiniMax H3 Image sheet built-ins
-draw at 4K); the layout is drawn on
+offers each model only its own, and the MiniMax H3 Image sheet from a
+reference draws at 4K); the layout is drawn on
 2560×1536 and scaled. Text pins down a type, not a person, so each sheet is a slightly
 different person, but the six faces within one sheet agree: the user keeps
 one or more sheets and their panels become the character's pictures. **A sheet
@@ -14391,7 +14391,7 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   Qwen-Image, FLUX.2 Klein, MiniMax H3 or MiniMax H3 Image `txt2img` workflow
   (PixlStash ships six, #2700: `data/comfyui-workflows/built-in/Qwen-Image 2.1 Sheet*.json` and
   `FLUX.2 Klein 9B Sheet*.json`, a text and a `from Reference` one of each, and
-  `MiniMax H3 Image Sheet (PixlStash).json` with its `from Reference` twin, a text and a reference one for MiniMax H3
+  `MiniMax H3 Image T2I (PixlStash).json` and `MiniMax H3 Image Sheet from Reference (PixlStash).json`, a text and a reference one for MiniMax H3
   Image, whose `MiniMaxH3ImageConditioning` takes the picture as
   `<Picture 1>`, and which draw with `SamplerLCM` (`s_noise` 1.1 easing to
   0.9) through `SamplerCustomAdvanced`, not the template's euler, which draws
@@ -14407,10 +14407,11 @@ is never the library's**: it is drawn held, into the Scrapheap, and stays there.
   `PrimitiveStringMultiline` prompt. It stays text to image with no reference
   input, and a blank picture's size is no card default unless it sizes the run
   (`workflow_parameters.BLANK_PICTURE_CLASSES`), so the sheet step does not grow
-  it. `MiniMax H3 Image T2I (PixlStash).json` has the same shape.
+  it.
   The MiniMax H3 Image built-ins all load the template's int8 text encoder; no
   NVFP4 twin ships. In every shipped sheet workflow each
-  size but that blank's is a literal 2560×1536 and the encoder and VAE loaded by digest; they
+  size but that blank's is a literal 2560×1536 (3840×2304 in the MiniMax H3 Image sheet from
+  a reference, 4096×4096 in its T2I) and the encoder and VAE loaded by digest; they
   are cards from start-up, like every built-in) through `POST /workflows/run` with the prompt, negative and canvas
   `POST /character-sheets/prompt` hands it (the width and height go in as
   `values` at the workflow's own size addresses), an optional character LoRA in
