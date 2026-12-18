@@ -1050,10 +1050,15 @@ describe("SkinDetailSection: settings and body freckles", () => {
     const wrapper = mountSection({ paint });
     await settle();
     expect(wrapper.get('[data-testid="skin-body-area-text"]').text()).toBe("1 area");
-    await wrapper.get('[data-testid="skin-body-eye"]').trigger("click");
+    // The eye draws the state, as a layer row's does: open while the freckles show.
+    const eye = wrapper.get('[data-testid="skin-body-eye"]');
+    expect(eye.text()).toBe("mdi-eye-outline");
+    await eye.trigger("click");
     await settle();
     expect(skinApi.putSkinPaint).toHaveBeenLastCalledWith(42, 3, { layer_id: 9, selection: DOC, hidden: true });
-    await wrapper.get('[data-testid="skin-body-eye"]').trigger("click");
+    expect(eye.text()).toBe("mdi-eye-off-outline");
+    expect(wrapper.get('[data-testid="skin-body-area-text"]').text()).toBe("1 area · hidden");
+    await eye.trigger("click");
     await settle();
     expect(skinApi.putSkinPaint).toHaveBeenLastCalledWith(42, 3, { layer_id: 9, selection: DOC, hidden: false });
 
