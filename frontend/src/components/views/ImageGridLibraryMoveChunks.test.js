@@ -210,6 +210,26 @@ describe("a delete spanning multiple requests", () => {
 });
 
 describe("the Random sort (#3822)", () => {
+  // Picking Random again changes only the seed, and the grid must reload.
+  it("reloads the grid with the new seed when Random shuffles again", async () => {
+    await prepareGrid();
+    const sortStore = useSortStore();
+    sortStore.selectedSort = "RANDOM";
+    await flushPromises();
+    apiGet.mockClear();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+
+    sortStore.reshuffleRandom();
+
+    await vi.waitFor(() =>
+      expect(
+        apiGet.mock.calls.some(([url]) =>
+          String(url).includes(`sort_seed=${2 ** 30}`),
+        ),
+      ).toBe(true),
+    );
+  });
+
   // The grid lists every stack member as its own tile, so deleting one tile
   // deletes that picture, not its whole stack.
   it("deletes only the selected stack member", async () => {

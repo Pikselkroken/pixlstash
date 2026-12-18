@@ -21,12 +21,16 @@ export const useSortStore = defineStore("sort", () => {
   watch(
     selectedSort,
     (next, previous) => {
-      if (next === "RANDOM" && previous !== "RANDOM") {
-        randomSeed.value = newRandomSeed();
-      }
+      if (next === "RANDOM" && previous !== "RANDOM") reshuffleRandom();
     },
     { flush: "sync" },
   );
+
+  // A new Random order. The sort menu calls it when Random is picked while it
+  // is already the sort, which changes no sort and so wakes no watcher.
+  function reshuffleRandom() {
+    randomSeed.value = newRandomSeed();
+  }
 
   function setSortOptions(options) {
     sortOptions.value = Array.isArray(options) ? options : [];
@@ -37,6 +41,7 @@ export const useSortStore = defineStore("sort", () => {
   }
 
   return {
+    reshuffleRandom,
     setSortOptions,
     setSimilarityCharacterOptions,
     selectedSort,

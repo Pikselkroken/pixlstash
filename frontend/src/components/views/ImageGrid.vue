@@ -7893,8 +7893,9 @@ function _resetGridState({ keepSelection = false } = {}) {
 }
 
 // The view watcher's sources that only reorder the same pictures: the sort,
-// its direction and the person a "Similarity to" sort compares against.
-const SORT_ONLY_WATCH_INDICES = [10, 11, 12];
+// its direction, the person a "Similarity to" sort compares against and the
+// Random sort's seed.
+const SORT_ONLY_WATCH_INDICES = [10, 11, 12, 15];
 
 /**
  * After a new sort (#3823): drop selected pictures the rebuilt grid does not
@@ -7967,6 +7968,8 @@ watch(
     // The people of a multi-person view, by value. The fetch reads them, and
     // only the fresh `selectedSetIds` above used to make their change refetch.
     () => (selectionStore.selectedCharacterIds || []).join(","),
+    // A new Random order (#3822): picking Random again changes only the seed.
+    () => sortStore.randomSeed,
   ],
   (next, prev) => {
     // Dropping the armed searches has to happen HERE, before the refetch below,

@@ -512,6 +512,16 @@ describe("Toolbar - the Random sort (#3822)", () => {
     spy.mockRestore();
     expect(sortStore.randomSeed).toBe(Math.floor(0.123 * 2 ** 31));
     expect(sortStore.randomSeed).not.toBe(firstSeed);
+
+    // Picking Random while it is already the sort shuffles too. The menu
+    // emits no sort change for the row that is already on.
+    const spyAgain = vi.spyOn(Math, "random").mockReturnValue(0.789);
+    await wrapper.find(".bar-split-menu").trigger("click");
+    await wrapper.find('[data-testid="sort-RANDOM"]').trigger("click");
+    await flushPromises();
+    spyAgain.mockRestore();
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    expect(sortStore.randomSeed).toBe(Math.floor(0.789 * 2 ** 31));
   });
 });
 
