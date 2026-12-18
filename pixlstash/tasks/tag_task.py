@@ -27,6 +27,7 @@ from pixlstash.db_models.tag_prediction import (
 from pixlstash.utils.image_processing.image_utils import ImageUtils
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.utils.image_processing.face_utils import expand_bbox_to_square
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.service.smart_score_invalidation import (
     anomaly_state_signature,
     invalidate_changed_anomaly_scores,
@@ -309,7 +310,7 @@ class TagTask(BaseTask):
                 # every rotated photo in the library.
                 return (
                     file_path,
-                    ImageOps.exif_transpose(PILImage.open(file_path)).convert("RGB"),
+                    opaque_rgb(ImageOps.exif_transpose(PILImage.open(file_path))),
                     None,
                 )
         except Exception as exc:

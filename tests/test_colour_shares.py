@@ -1,4 +1,4 @@
-"""Colour shares (#2151): the bucketing, the stored column, the colour filter and the metadata."""
+"""Colour shares (#2151): the bucketing, transparent pictures, the stored column, the colour filter and the metadata."""
 
 import io
 import json
@@ -14,6 +14,7 @@ from PIL import Image
 from sqlmodel import Session, delete, select
 
 from pixlstash.db_models import Picture, PictureStack
+from pixlstash.inference.workflows.tagging import tagger_items
 from pixlstash.server import Server
 from pixlstash.services.smart_sets import SmartFilterError, normalise_filter
 from pixlstash.tasks.colour_shares_task import ColourSharesTask
@@ -27,7 +28,9 @@ from pixlstash.utils.image_processing.colour_shares import (
     shares_from_rgb,
 )
 from pixlstash.utils.image_processing.image_utils import ImageUtils
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.query.predicate_filter import PredicateFilter, parse_colour_entry
+from pixlstash.utils.watermark import apply_watermark
 
 BLUE = "#3c66ae"
 
@@ -90,6 +93,129 @@ def test_column_reader_treats_sentinel_and_null_as_no_summary():
     assert shares_from_column("[1, 2]") is None
     assert shares_from_column(json.dumps(["a"] * len(SWATCH_NAMES))) is None
     assert shares_from_column(json.dumps([None] * len(SWATCH_NAMES))) is None
+
+
+# ── transparent pictures ─────────────────────────────────────────────────────
+# Each picture here hides pure red under its transparent half, as an editor or a
+# matte node can leave it. Every reader that turns a picture into plain RGB lays
+# it over white instead: the thumbnail, the colour summary taken from it, the
+# loaders the tagger, captioner, quality and face tasks use, and the watermarked
+# render a share link serves.
+
+BLUE_RGB = tuple(int(BLUE[i : i + 2], 16) for i in (1, 3, 5))
+HIDDEN_RED = (255, 0, 0)
+SIZE = (64, 64)
+MODES = ("RGBA", "P", "RGB")
+
+
+def _hidden_red(mode: str) -> Image.Image:
+    """Left half opaque blue, right half clear with red stored under it.
+
+    ``RGBA`` uses an alpha channel, ``P`` a transparent palette entry and
+    ``RGB`` a tRNS colour key, the three ways a PNG says "see-through".
+    """
+    w, h = SIZE
+    if mode == "RGBA":
+        img = Image.new("RGBA", SIZE, HIDDEN_RED + (0,))
+        img.paste(BLUE_RGB + (255,), (0, 0, w // 2, h))
+        return img
+    if mode == "P":
+        img = Image.new("P", SIZE, 0)
+        img.putpalette(list(HIDDEN_RED) + list(BLUE_RGB))
+        img.paste(1, (0, 0, w // 2, h))
+        img.info["transparency"] = 0
+        return img
+    img = Image.new("RGB", SIZE, HIDDEN_RED)
+    img.paste(BLUE_RGB, (0, 0, w // 2, h))
+    img.info["transparency"] = HIDDEN_RED
+    return img
+
+
+@pytest.fixture(params=MODES)
+def png_path(request, tmp_path):
+    mode = request.param
+    path = tmp_path / f"clear-{mode}.png"
+    img = _hidden_red(mode)
+    if mode == "RGBA":
+        img.save(path)
+    else:
+        img.save(path, transparency=img.info["transparency"])
+    return str(path)
+
+
+def _assert_white_not_red(rgb: np.ndarray) -> None:
+    """The clear half reads as white, and no pixel anywhere is the hidden red."""
+    rgb = np.asarray(rgb).astype(int)
+    reds = (rgb[..., 0] > 150) & (rgb[..., 1] < 100) & (rgb[..., 2] < 100)
+    assert not reds.any(), f"{int(reds.sum())} pixels show the hidden red"
+    clear_half = rgb[:, rgb.shape[1] * 3 // 4 :]
+    assert clear_half.min() > 240, "the clear half is not white"
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_opaque_rgb_lays_a_clear_pixel_over_white(mode):
+    out = opaque_rgb(_hidden_red(mode))
+    assert out.mode == "RGB"
+    _assert_white_not_red(np.asarray(out))
+    assert out.getpixel((0, 0)) == BLUE_RGB
+
+
+def test_opaque_rgb_leaves_an_opaque_picture_as_it_is():
+    img = Image.new("RGB", SIZE, HIDDEN_RED)
+    out = opaque_rgb(img)
+    assert out is not img
+    assert out.getpixel((0, 0)) == HIDDEN_RED
+
+
+def test_the_thumbnail_and_its_colours_show_white_not_the_hidden_red(png_path):
+    with Image.open(png_path) as img:
+        thumbnail_bytes, *_ = ImageUtils.render_thumbnail(img)
+    with Image.open(io.BytesIO(thumbnail_bytes)) as thumb:
+        _assert_white_not_red(np.asarray(thumb.convert("RGB")))
+    shares = shares_from_bytes(thumbnail_bytes)
+    assert shares[SWATCH_NAMES.index("red")] == 0.0
+    assert shares[SWATCH_NAMES.index("white")] >= 45.0
+
+
+def test_the_thumbnail_task_input_shows_white_not_the_hidden_red(png_path):
+    # The thumbnail task and route load the file to an array first.
+    arr = ImageUtils.load_image_or_video(png_path)
+    # An array is taken as BGR, as OpenCV hands it over.
+    thumbnail_bytes, *_ = ImageUtils.render_thumbnail(arr[..., ::-1].copy())
+    with Image.open(io.BytesIO(thumbnail_bytes)) as thumb:
+        _assert_white_not_red(np.asarray(thumb.convert("RGB")))
+
+
+# Each as RGB: the quality, plugin, face and scoring tasks read through these.
+LOADERS = {
+    "load_image_or_video": ImageUtils.load_image_or_video,
+    "load_image_reduced": lambda p: ImageUtils.load_image_reduced(p, 32),
+    "load_image_bgr_reduced": lambda p: ImageUtils.load_image_bgr_reduced(p, 32)[0][
+        ..., ::-1
+    ],
+    "load_image_or_video_bgr": lambda p: ImageUtils.load_image_or_video_bgr(p)[
+        ..., ::-1
+    ],
+}
+
+
+@pytest.mark.parametrize("loader", LOADERS)
+def test_the_ml_loaders_show_white_not_the_hidden_red(png_path, loader):
+    _assert_white_not_red(LOADERS[loader](png_path))
+
+
+def test_the_tagger_and_captioner_input_shows_white_not_the_hidden_red(png_path):
+    ((_key, image),) = tagger_items(png_path)
+    _assert_white_not_red(np.asarray(image))
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_watermarked_render_shows_white_not_the_hidden_red(mode):
+    mark = io.BytesIO()
+    Image.new("RGBA", (16, 16), (0, 0, 0, 0)).save(mark, format="PNG")
+    out = apply_watermark(_hidden_red(mode), mark.getvalue())
+    assert out.mode == "RGB"
+    _assert_white_not_red(np.asarray(out))
 
 
 # ── the query parameter ──────────────────────────────────────────────────────

@@ -5,6 +5,8 @@ from io import BytesIO
 
 from PIL import Image
 
+from pixlstash.utils.image_processing.transparency import opaque_rgb
+
 #: Why a token that must carry the watermark is refused a video: the mark is
 #: composited onto still images only, so a video would go out unmarked.
 VIDEO_WATERMARK_REFUSAL = (
@@ -68,7 +70,8 @@ def apply_watermark(pil_img: Image.Image, watermark_bytes: bytes) -> Image.Image
     """Composite a watermark onto the bottom-right corner of *pil_img*.
 
     The watermark is scaled to 25 % of the image width and blended at 80 %
-    opacity.  Returns a new RGB image.
+    opacity.  Returns a new RGB image, laid over white where *pil_img* is
+    transparent, so the colour stored under a clear pixel never shows.
     """
     wm = Image.open(BytesIO(watermark_bytes)).convert("RGBA")
 
@@ -82,9 +85,9 @@ def apply_watermark(pil_img: Image.Image, watermark_bytes: bytes) -> Image.Image
     a = a.point(lambda v: int(v * 0.80))
     wm = Image.merge("RGBA", (r, g, b, a))
 
-    base = pil_img.convert("RGBA")
+    base = opaque_rgb(pil_img)
     padding = 16
     x = max(0, base.width - target_w - padding)
     y = max(0, base.height - target_h - padding)
     base.paste(wm, (x, y), wm)
-    return base.convert("RGB")
+    return base

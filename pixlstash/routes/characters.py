@@ -87,6 +87,7 @@ from pixlstash.utils.image_processing.image_utils import (
     THUMBNAIL_WEBP_METHOD,
 )
 from pixlstash.utils.image_processing.orientation import exif_transposed
+from pixlstash.utils.image_processing.transparency import opaque_rgb
 from pixlstash.utils.image_processing.video_utils import VideoUtils
 from pixlstash.scoring import (
     select_reference_faces_for_character,
@@ -1739,7 +1740,7 @@ def create_router(server) -> APIRouter:
                     raw.load()  # force HEIF/lazy decoders to materialise before conversion
                     # Turned upright, as face boxes are on the picture as shown;
                     # the copy detaches it from any HEIF CtxImage context.
-                    image = exif_transposed(raw).convert("RGB").copy()
+                    image = opaque_rgb(exif_transposed(raw)).copy()
             except Exception:
                 raise HTTPException(
                     status_code=404, detail="Failed to crop face thumbnail"
