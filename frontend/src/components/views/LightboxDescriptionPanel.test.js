@@ -122,6 +122,36 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     w.unmount();
   });
 
+  it("focus returning from Save to the field keeps the typed text", async () => {
+    // Tab to Save, then Shift+Tab back: the edit is still open, so the field
+    // must not reload the stored description over the draft.
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    w.find('button[aria-label="Save description"]').element.focus();
+    await w.vm.$nextTick();
+    area.element.focus();
+    await w.vm.$nextTick();
+    expect(area.element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
+  it("a click in the field during an edit keeps the typed text", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    await area.trigger("click");
+    await w.vm.$nextTick();
+    expect(area.element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
   it("pressing Save or Cancel keeps the caret in the field", async () => {
     const w = mountPanel();
     w.find("textarea").element.focus();

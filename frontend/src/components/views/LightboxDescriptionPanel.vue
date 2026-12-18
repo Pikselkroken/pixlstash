@@ -594,6 +594,8 @@ const canCopyDescription = computed(() => {
 
 function startEditDescription() {
   if (!props.image || isSentinelDescription.value) return;
+  // An edit already open keeps its draft when focus or a click comes back.
+  if (isEditingDescription.value) return;
   descriptionDraft.value = props.image?.description || "";
   isEditingDescription.value = true;
   nextTick(() => {
