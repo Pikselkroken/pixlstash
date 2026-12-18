@@ -795,6 +795,17 @@ def test_unassigned_by_splits_no_character_from_no_set(server, client):
         assert counted.status_code == 200
         assert counted.json()["count"] == len(names), params
 
+    # A set filter keeps the No character view to the set.
+    params = {
+        "character_id": "UNASSIGNED",
+        "unassigned_by": "character",
+        "set_id": set_id,
+    }
+    listed = client.get("/pictures", params=params)
+    assert listed.status_code == 200
+    assert {item["id"] for item in listed.json()} & set(ids.values()) == {ids["in_set"]}
+    assert client.get("/pictures/count", params=params).json()["count"] == 1
+
     bad = client.get(
         "/pictures", params={"character_id": "UNASSIGNED", "unassigned_by": "both"}
     )
@@ -868,6 +879,14 @@ def test_unassigned_ignores_a_stack_sibling_in_the_scrapheap(server, client):
 
     assert unassigned("character") == {ids["loose"]}
     assert unassigned("set") == {ids["loose"]}
+
+    # The Scrapheap keeps to a set filter too: ``named`` is still a member.
+    assert client.delete(f"/pictures/{ids['loose']}").status_code == 200
+    params = {"only_deleted": "true", "set_id": set_id}
+    binned = client.get("/pictures", params=params)
+    assert binned.status_code == 200
+    assert {item["id"] for item in binned.json()} & set(ids.values()) == {ids["named"]}
+    assert client.get("/pictures/count", params=params).json()["count"] == 1
 
 
 def test_unassigned_lists_the_stack_member_a_picture_link_shares(server, client):

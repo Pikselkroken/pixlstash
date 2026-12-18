@@ -1269,7 +1269,7 @@ def sheet_tile(
 
 
 def sheet_tiles(
-    session: Session, people: list[Character]
+    session: Session, people: list[Character], *, stills_only: bool = False
 ) -> dict[int, tuple[list[int], list[int], int]]:
     """Each person's :func:`sheet_tile` and how many pictures they are in.
 
@@ -1296,6 +1296,7 @@ def sheet_tiles(
         .where(
             Face.character_id.in_([c.id for c in people]),
             Picture.deleted.is_(False),
+            Picture.is_video.is_(False) if stills_only else True,
         )
     ).all()
     found: dict[int, dict[int, tuple[float, TilePicture]]] = {}

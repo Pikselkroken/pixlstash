@@ -253,6 +253,55 @@ describe("the New pictures pill", () => {
     );
     wrapper.unmount();
   });
+
+  it("reloads the view when the grid already shows a picture it holds", async () => {
+    // A load running when the import arrived can show it while the pill still
+    // holds it, and the insert skips a picture the grid shows: only a reload
+    // places it after a later change, such as the smart score it is sorted by.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("id=300")
+          ? { data: [{ id: 300, created_at: "2026-01-01T00:00:00Z" }] }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([300]);
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    await wrapper.find('[data-testid="pending-imports-pill"]').trigger("click");
+
+    expect(wrapper.emitted("load-sort-changed")).toHaveLength(1);
+    expect(wrapper.emitted("load-pending-imports")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("loads the new pictures when the grid shows none of them", async () => {
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).includes("id=200")
+          ? { data: [{ id: 200, created_at: "2026-01-01T00:00:00Z" }] }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid({
+      stubs: { AppButton: { template: "<button><slot /></button>" } },
+    });
+    await settle(wrapper);
+    await wrapper.vm.insertGridImagesById([200]);
+    useWsStore().addPendingExternalImportIds([300, 301]);
+    await settle(wrapper);
+
+    await wrapper.find('[data-testid="pending-imports-pill"]').trigger("click");
+
+    expect(wrapper.emitted("load-pending-imports")).toHaveLength(1);
+    expect(wrapper.emitted("load-sort-changed")).toBeUndefined();
+    wrapper.unmount();
+  });
 });
 
 describe("the View changed externally pill", () => {
@@ -274,8 +323,8 @@ describe("the View changed externally pill", () => {
     useSearchStore().searchQuery = "beach";
     await settle(wrapper);
     rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
-    useWsStore().addPendingExternalImportIds([5]);
     useWsStore().addSortChangedExternalIds([3, 5]);
+    useWsStore().addPendingExternalImportIds([5]);
     await settle(wrapper);
 
     vi.useFakeTimers();
@@ -324,6 +373,45 @@ describe("the re-read after missed updates", () => {
     expect(
       urls.some((url) => url.startsWith("/pictures/count?stack_leaders_only")),
     ).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("a closed stack's deck edges", () => {
+  it("sit beside the picture's box and before it, never inside it", async () => {
+    // Inside the picture's box the edges are clipped by a cropped cover, so
+    // they can only paint over the cover (the reported bug) or vanish behind
+    // it. Before it, in the card's padding, DOM order puts them behind the
+    // cover and the padding gives them room to peek out.
+    apiGet.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith("/pictures/search")
+          ? {
+              data: [
+                { id: 1, stack_id: 7, stack_position: 0, stack_count: 5 },
+                { id: 2 },
+              ],
+            }
+          : { data: { pictures: [], count: 0, total: 0 } },
+      ),
+    );
+    const wrapper = mountGrid();
+    useSearchStore().searchQuery = "beach";
+    await settle(wrapper);
+
+    expect(wrapper.findAll(".thumbnail-card")).toHaveLength(2);
+    const edges = wrapper.findAll(".thumbnail-stack-edges");
+    expect(edges, "only the stack's cover draws deck edges").toHaveLength(1);
+    const holder = edges[0].element;
+    expect(holder.parentElement.classList.contains("thumbnail-card")).toBe(
+      true,
+    );
+    expect(
+      holder.nextElementSibling?.classList.contains("thumbnail-container"),
+    ).toBe(true);
+    expect(
+      wrapper.find(".thumbnail-container .thumbnail-stack-edges").exists(),
+    ).toBe(false);
     wrapper.unmount();
   });
 });

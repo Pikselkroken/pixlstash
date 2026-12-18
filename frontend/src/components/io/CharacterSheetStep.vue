@@ -109,7 +109,7 @@
           <AppTextarea
             v-model="form.description"
             label="Description"
-            :rows="2"
+            :rows="kind === 'location' ? 5 : 2"
             :placeholder="
               item
                 ? item.descriptionPlaceholder
@@ -893,6 +893,7 @@ const props = defineProps({
   pictureCount: { type: Number, default: 0 },
   /** The step as `snapshot` last stored it, or null for a fresh one. */
   saved: { type: Object, default: null },
+  locationDraft: { type: Object, default: null },
 });
 
 const emit = defineEmits(["cut", "done", "faces"]);
@@ -3148,6 +3149,12 @@ async function reloadReferences() {
 }
 
 restoreState(props.saved);
+if (props.kind === "location" && props.locationDraft) {
+  // A partial draft must not erase edits kept when the sheet was closed.
+  for (const [key, value] of Object.entries(props.locationDraft)) {
+    if (value.trim()) form[key] = value;
+  }
+}
 onMounted(() => {
   load();
   // Runs may have ended while the screen was away: read them and rank again.

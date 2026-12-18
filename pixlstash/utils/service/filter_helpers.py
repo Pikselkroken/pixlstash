@@ -20,7 +20,9 @@ from pixlstash.db_models import (
 from pixlstash.db_models.picture import AssignmentScope
 from pixlstash.pixl_logging import get_logger
 from pixlstash.utils.field_allowlist import PICTURE_CROSS_OBJECT_FIELDS
+from pixlstash.utils.query.predicate_filter import numeric_id
 from pixlstash.utils.service.scope_table import scope_id_subquery
+from pixlstash.utils.watermark import request_requires_metadata_strip
 
 logger = get_logger(__name__)
 
@@ -750,6 +752,30 @@ def attach_picture_set_ids(server, request, payloads: Iterable[dict]) -> None:
         row["set_ids"] = sorted(membership.get(int(row["id"]), []))
 
 
+#: Picture columns read out of the file's generation data (#3143): what a share
+#: link that removes that data must not hand over as JSON either.
+GENERATION_DATA_FIELDS = (
+    "comfyui_positive_prompt",
+    "comfyui_models",
+    "comfyui_loras",
+)
+
+#: Why such a link is refused one of those fields, or the picture's graph.
+GENERATION_DATA_REFUSAL = "This link does not share the picture's generation data."
+
+
+def redact_generation_fields(request, payloads: Iterable[dict]) -> None:
+    """Blank :data:`GENERATION_DATA_FIELDS` on picture rows, in place, for a
+    token that must not receive the picture's metadata. Anyone else is left
+    alone."""
+    if not request_requires_metadata_strip(request):
+        return
+    for row in payloads:
+        for field in GENERATION_DATA_FIELDS:
+            if field in row:
+                row[field] = None
+
+
 def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> None:
     """Narrow the scalar ``project_id`` on serialised picture rows, in place.
 
@@ -777,6 +803,8 @@ def narrow_picture_project_ids(server, request, payloads: Iterable[dict]) -> Non
     # Every serialised picture row passes through here, so the row's other
     # cross-object ids are narrowed with its project.
     narrow_cross_object_ids(server, request, payloads, PICTURE_CROSS_OBJECT_FIELDS)
+    # And the generation data, for a share link that removes it.
+    redact_generation_fields(request, payloads)
     visible = visible_project_ids(server, request)
     if visible is None:
         return
@@ -860,7 +888,8 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
     ``character_id`` is NULL and *no* face assigned to any character - the same
     EXISTS/NOT-EXISTS clause used by the picture-scoring queries (see
     ``pixlstash.scoring``). A numeric id matches pictures having a Face
-    with that ``character_id``.
+    with that ``character_id``. Any other value names no one and matches
+    nothing.
     """
     base = (
         select(Face.picture_id)
@@ -880,7 +909,10 @@ def _character_scope_picture_ids(session: Session, character_id: str) -> set[int
             )
         )
     else:
-        query = base.where(Face.character_id == int(character_id))
+        person_id = numeric_id(character_id)
+        if person_id is None:
+            return set()
+        query = base.where(Face.character_id == person_id)
     rows = session.exec(query).all()
     return {int(r[0]) for r in rows if r[0] is not None}
 

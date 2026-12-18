@@ -112,6 +112,12 @@ _downloads: dict[str, dict] = {}
 _lock = threading.Lock()
 
 
+def _listed_files():
+    """Every file entry the template list links."""
+    for template in load_templates().get("templates") or []:
+        yield from template.get("files") or []
+
+
 class DownloadRefused(ValueError):
     """The download was refused before a byte was fetched."""
 
@@ -133,19 +139,18 @@ def _sources() -> dict[str, dict]:
     template's variant displace the file every other workflow means.
     """
     by_name: dict[str, dict[Optional[str], list[dict]]] = {}
-    for template in load_templates().get("templates") or []:
-        for entry in template.get("files") or []:
-            name, url = entry.get("name"), entry.get("url")
-            if name and isinstance(url, str) and url.startswith("https://"):
-                by_name.setdefault(name.casefold(), {}).setdefault(
-                    entry.get("sha256"), []
-                ).append(
-                    {
-                        "url": url,
-                        "directory": entry.get("directory"),
-                        "sha256": entry.get("sha256"),
-                    }
-                )
+    for entry in _listed_files():
+        name, url = entry.get("name"), entry.get("url")
+        if name and isinstance(url, str) and url.startswith("https://"):
+            by_name.setdefault(name.casefold(), {}).setdefault(
+                entry.get("sha256"), []
+            ).append(
+                {
+                    "url": url,
+                    "directory": entry.get("directory"),
+                    "sha256": entry.get("sha256"),
+                }
+            )
     # max() keeps the first on a tie, so an unambiguous name is unchanged.
     return {name: max(files.values(), key=len)[0] for name, files in by_name.items()}
 
@@ -235,21 +240,20 @@ def digest_source(sha256: str) -> Optional[dict]:
     states for each link (``scripts/build_template_suggestions.py``).
     """
     digest = (sha256 or "").strip().lower()
-    for template in load_templates().get("templates") or []:
-        for entry in template.get("files") or []:
-            url = entry.get("url")
-            if (
-                digest
-                and entry.get("sha256") == digest
-                and entry.get("name")
-                and isinstance(url, str)
-                and url.startswith("https://")
-            ):
-                return {
-                    "name": entry["name"],
-                    "url": url,
-                    "directory": entry.get("directory"),
-                }
+    for entry in _listed_files():
+        url = entry.get("url")
+        if (
+            digest
+            and entry.get("sha256") == digest
+            and entry.get("name")
+            and isinstance(url, str)
+            and url.startswith("https://")
+        ):
+            return {
+                "name": entry["name"],
+                "url": url,
+                "directory": entry.get("directory"),
+            }
     return None
 
 
