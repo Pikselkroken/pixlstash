@@ -1175,36 +1175,10 @@ describe("a large selection's tags (#3323)", () => {
     ).toBe("true");
   });
 
-  it("asks about the whole selection for a tag the summary missed", async () => {
-    // The first 100 carry it but the summary does not list it, so its own
-    // count (100) understates a removal that reaches all 600.
-    fetchTagSummary.mockResolvedValue({
-      total: 600,
-      tags: [{ tag: "night", count: 550, locked: 0 }],
-    });
+  it("removes without a question: the undo notice says how many (#3858)", async () => {
     const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     try {
       const wrapper = await mountTags(ids);
-      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
-      await flush();
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(bulkRemoveTag).not.toHaveBeenCalled();
-    } finally {
-      ask.mockRestore();
-    }
-  });
-
-  it("asks once before removing, and removes nothing on cancel", async () => {
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
-    try {
-      const wrapper = await mountTags(ids);
-      await chip(wrapper, "output").find(".rail-chip__x").trigger("click");
-      await flush();
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(bulkRemoveTag).not.toHaveBeenCalled();
-
-      // Two selected chips: still one question, then one request per tag.
-      ask.mockClear().mockReturnValue(true);
       // Ctrl: a part-covered chip's plain click adds it to the rest.
       for (const name of ["output", "night"]) {
         await chip(wrapper, name)
@@ -1213,13 +1187,16 @@ describe("a large selection's tags (#3323)", () => {
       }
       await chip(wrapper, "night").find(".rail-chip__x").trigger("click");
       await flush();
-      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).not.toHaveBeenCalled();
       expect(bulkRemoveTag.mock.calls.map(([sent, tag]) => [sent.length, tag])).toEqual(
         [
           [600, "output"],
           [600, "night"],
         ],
       );
+      // One gesture, one undo step, so one notice for both tags.
+      const batches = bulkRemoveTag.mock.calls.map(([, , options]) => options.batchId);
+      expect(new Set(batches).size).toBe(1);
     } finally {
       ask.mockRestore();
     }

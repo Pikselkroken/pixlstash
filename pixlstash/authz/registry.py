@@ -2034,6 +2034,13 @@ ROUTE_POLICIES: dict[tuple[str, str], RoutePolicy] = {
             "targets (arbitrary vault pictures); owner-only read"
         ),
     ),
+    ("GET", "/api/v1/operations/{operation_id}/pictures"): RoutePolicy(
+        _OWNER,
+        justification=(
+            "Counts and picture ids of one undo step (arbitrary vault "
+            "pictures); owner-only read"
+        ),
+    ),
     ("POST", "/api/v1/operations/undo"): RoutePolicy(
         _OWNER, justification="Reverts metadata across the vault; owner-only write"
     ),

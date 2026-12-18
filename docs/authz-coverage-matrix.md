@@ -551,6 +551,7 @@ and the declarations themselves are pinned by
 | GET | `/api/v1/operations` | owner_only |  | Vault-wide change history; owner-only read |
 | GET | `/api/v1/operations/undo-state` | owner_only |  | Vault-wide undo/redo availability; owner-only read |
 | GET | `/api/v1/operations/{operation_id}` | owner_only |  | One operation incl. the recorded before/after metadata of its targets (arbitrary vault pictures); owner-only read |
+| GET | `/api/v1/operations/{operation_id}/pictures` | owner_only |  | Counts and up to seven picture ids of one undo step (arbitrary vault pictures); owner-only read |
 | POST | `/api/v1/operations/undo` | owner_only |  | Reverts metadata across the vault; owner-only write |
 | POST | `/api/v1/operations/redo` | owner_only |  | Re-applies metadata across the vault; owner-only write |
 | POST | `/api/v1/operations/{operation_id}/undo` | owner_only |  | Reverts metadata across the vault; owner-only write |

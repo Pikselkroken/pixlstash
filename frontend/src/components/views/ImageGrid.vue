@@ -5940,6 +5940,8 @@ async function runScrapheapSelectionPurge(idsToRemove, includeProtected) {
       includeProtected,
       confirmToken: deleteForeverConfirmToken.value,
     });
+    // Nothing to undo once its pictures may be gone, and red would wait for it.
+    operationStore.dismissReceipt();
     // Locked pictures survive a purge too, and this endpoint reports them under
     // the same `skipped_locked` name as the bulk soft-delete. Same rule as
     // there: never drop a tile the server kept.
@@ -6043,6 +6045,7 @@ async function runEmptyScrapheap(includeProtected) {
       includeProtected,
       confirmToken: deleteForeverConfirmToken.value,
     });
+    operationStore.dismissReceipt();
     // Refetch without clearing: what the purge kept (locked pictures,
     // protected originals) stays on screen, and the scroll position holds.
     selectedImageIds.value = [];
@@ -7247,7 +7250,12 @@ const isCharacterScopedView = computed(() => {
 /** Operations a history action is about to touch, before its stack moves. */
 function characterMembershipHistoryTargets(name, args) {
   if (name === "undo") {
-    return operationStore.nextUndo ? [operationStore.nextUndo] : [];
+    const id = args?.[0]?.operationId;
+    const target =
+      id == null
+        ? operationStore.nextUndo
+        : operationStore.operations?.find((op) => op?.id === id);
+    return target ? [target] : [];
   }
   if (name === "undoTo") {
     const past = operationStore.past ?? [];
