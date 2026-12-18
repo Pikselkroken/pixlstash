@@ -218,8 +218,9 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
     """What a shoot of *scene* reads, from the library.
 
     Raises:
-        NotReady: no location picture, no cast, someone with no box on the
-            stage, or someone with no reference picture.
+        NotReady: no location picture, no cast, more people than the render
+            takes, someone with no box on the stage, or someone with no
+            reference picture.
     """
     camera = scene.camera or {}
     location = studio.item(session, scene.location_set_id)
@@ -270,6 +271,12 @@ def plan_scene(session, vault, scene: Scene) -> Plan:
         )
     if not cast:
         raise NotReady("Add someone to the cast first.")
+    if len(cast) >= graphs.MAX_PICTURES:
+        # Heads are never dropped, so the location and one head each must fit.
+        raise NotReady(
+            f"A 3D figure shoot takes at most {graphs.MAX_PICTURES - 1} people: "
+            "the render reads the location and one face picture for each person."
+        )
     props: list[PropPlan] = []
     for entry in scene.props or []:
         prop = studio.item(session, entry.get("set_id"))

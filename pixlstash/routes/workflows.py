@@ -9293,8 +9293,8 @@ def create_router(server) -> APIRouter:
             "takes; nothing in between reaches the library. Poll GET "
             "/studio/figure-shoots/{job_id}. 409 when the packages are not "
             "installed, a shoot is running or ComfyUI cannot be read; 422 when "
-            "the scene is not ready (no location picture, no cast, someone "
-            "with no box or no reference picture)."
+            "the scene is not ready (no location picture, no cast, more than "
+            "nine people, someone with no box or no reference picture)."
         ),
         response_model=FigureShootStarted,
     )

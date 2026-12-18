@@ -2030,6 +2030,21 @@ def test_a_figure_shoot_says_what_the_scene_lacks(env, monkeypatch):
     assert "location" in resp.json()["detail"]
     resp = client.post(f"{API_PREFIX}/studio/scenes/987654/figure-shoot")
     assert resp.status_code == 404, resp.text
+    # The location and one head each must fit in the render's ten pictures.
+    crowded, _picture = _figure_scene(env, monkeypatch)
+    monkeypatch.setattr(
+        workflow_routes, "_read_object_info", lambda *_a, **_k: ({}, None)
+    )
+    monkeypatch.setattr(figure_shoot, "start", lambda *_a, **_k: "job-1")
+    member = client.get(f"{API_PREFIX}/studio/scenes/{crowded}").json()["cast"][0]
+    for count, status in ((9, 200), (10, 422)):
+        resp = client.patch(
+            f"{API_PREFIX}/studio/scenes/{crowded}", json={"cast": [member] * count}
+        )
+        assert resp.status_code == 200, resp.text
+        resp = client.post(f"{API_PREFIX}/studio/scenes/{crowded}/figure-shoot")
+        assert resp.status_code == status, resp.text
+    assert "at most 9 people" in resp.json()["detail"]
 
 
 def test_a_figure_shoot_starts_with_the_scene_and_both_workflows(env, monkeypatch):
