@@ -63,6 +63,14 @@ describe("forced colors", () => {
         ".image-grid:not(.image-grid--justified) .selection-overlay",
       ),
     ).toContain("outline: var(--rail-w) solid Highlight");
+    // The raised overlay covers the card's focus outline; focus gets its own
+    // ring inside the selection ring.
+    const focusRing = forcedRule(
+      "../components/views/ImageGrid.css",
+      ".image-grid:not(.image-grid--justified) .image-card:focus-visible .selection-overlay::after",
+    );
+    expect(focusRing).toContain("inset: var(--rail-w)");
+    expect(focusRing).toContain("border: var(--focus-width) solid CanvasText");
   });
 
   it("fills the chosen segment and the current workspace", () => {

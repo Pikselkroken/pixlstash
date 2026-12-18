@@ -931,7 +931,9 @@ These get skipped and that is exactly why a UI looks cheap.
   `HighlightText` and `forced-color-adjust: none`, or the browser lays a Canvas
   plate behind the label, and its focus outline turns `HighlightText` so it
   does not vanish on the fill; a row's rail rests at `Canvas` and turns `Highlight`
-  on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it.
+  on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it,
+  and a focused selected tile adds a `CanvasText` ring just inside that one,
+  because the raised selection layer covers the card's own focus outline.
 - **Disabled:** drop to `--opacity-disabled` (0.38) of the token, never a
   different grey. The fade is legal here and only here: WCAG 1.4.3 exempts an
   inactive control, so a disabled label may sit below the contrast floor.
