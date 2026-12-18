@@ -106,6 +106,22 @@ describe("a scene's Ctrl+Enter", () => {
     expect(api.runWorkflowCard).not.toHaveBeenCalled();
   });
 
+  it("does not shoot when a dialog is open and nothing in it has focus", async () => {
+    await openScene();
+    // An open v-dialog's overlay, with the scrim Vuetify draws behind it.
+    dialog = document.createElement("div");
+    dialog.className = "v-overlay v-overlay--active";
+    const scrim = document.createElement("div");
+    scrim.className = "v-overlay__scrim";
+    dialog.appendChild(scrim);
+    document.body.appendChild(dialog);
+
+    ctrlEnter(document.body);
+    await flushPromises();
+
+    expect(api.runWorkflowCard).not.toHaveBeenCalled();
+  });
+
   it("still shoots when pressed in one of the scene's own fields", async () => {
     const wrapper = await openScene();
     ctrlEnter(wrapper.find('input[placeholder="heavy rain"]').element);

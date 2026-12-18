@@ -2367,8 +2367,14 @@ function onEscape(event) {
 
 function onKey(event) {
   if (event.defaultPrevented) return;
-  // A dialog open over the scene keeps its keys, Ctrl+Enter included.
-  if (event.target?.closest?.("[role=dialog]")) return;
+  // A dialog open over the scene keeps its keys, Ctrl+Enter included, also
+  // when nothing in it has focus: Vuetify draws a scrim for every open dialog.
+  if (
+    event.target?.closest?.("[role=dialog]") ||
+    document.querySelector(".v-overlay--active .v-overlay__scrim")
+  ) {
+    return;
+  }
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     shoot("still");
