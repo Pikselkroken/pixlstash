@@ -4512,7 +4512,10 @@ function pressSortingKey(key) {
 /** G: add to the set last added to, or open the Set menu when there is none. */
 function addToLastSet() {
   const control = addToSetControlRef.value;
-  if (control?.lastUsedSet) {
+  if (stackGroupingLockReason.value) {
+    // The Set control is greyed for the same reason, with this as its tooltip.
+    noticeStore.info(stackGroupingLockReason.value, { key: "g-stacked" });
+  } else if (control?.lastUsedSet) {
     void control.addToLastSet();
   } else if (!fullscreen.value || fullscreenBarShown.value) {
     control?.toggleMenu();

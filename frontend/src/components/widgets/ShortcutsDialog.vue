@@ -234,7 +234,7 @@ const open = computed(() => props.modelValue);
             ><template v-else
               >Add or remove a tag you choose: press {{ key }} to choose
               it</template
-            ><template v-if="key === 'R'"> (on the Edit tab: Rectangle)</template>
+            ><template v-if="key === 'R'"> (on the Edit tab, with ComfyUI: Rectangle)</template>
           </td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
@@ -243,7 +243,7 @@ const open = computed(() => props.modelValue);
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>Delete</kbd> / <kbd class="kbd-or">X</kbd></td>
-          <td>Delete the picture (on the Edit tab, X is Extend)</td>
+          <td>Delete the picture (on the Edit tab, with ComfyUI, X is Extend)</td>
         </tr>
         <tr :class="{ 'shortcut-disabled': isReadOnly }">
           <td><kbd>E</kbd></td>

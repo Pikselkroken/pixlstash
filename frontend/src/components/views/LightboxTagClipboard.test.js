@@ -11,6 +11,7 @@ import Lightbox from "./Lightbox.vue";
 import { isReadOnly } from "../../utils/apiClient";
 import { useEntityListsStore } from "../../stores/useEntityListsStore";
 import { useLockedSetsStore } from "../../stores/useLockedSetsStore";
+import { useNoticeStore } from "../../stores/useNoticeStore";
 import { useSidebarStore } from "../../stores/useSidebarStore";
 import { useUserPrefsStore } from "../../stores/useUserPrefsStore";
 
@@ -88,12 +89,12 @@ const STUBS = {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function openLightbox() {
+async function openLightbox(picture = {}) {
   const wrapper = mount(Lightbox, {
     props: {
       open: false,
       initialImageId: 7,
-      allImages: [{ id: 7, format: "jpg", tags: [], score: 0 }],
+      allImages: [{ id: 7, format: "jpg", tags: [], score: 0, ...picture }],
       backendUrl: "http://test",
       tagUpdate: { key: 0, pictureIds: [] },
       descriptionUpdate: { key: 0, pictureIds: [] },
@@ -252,6 +253,17 @@ describe("Lightbox - the left-hand keys (#3898)", () => {
     press("g");
     expect(toggleMenu).toHaveBeenCalledTimes(1);
     expect(addToLastSet).not.toHaveBeenCalled();
+  });
+
+  it("G on a stacked picture says to unstack it, as the greyed control does", async () => {
+    await openLightbox({ stack_id: 5, stack_count: 3, stack_position: 0 });
+    useEntityListsStore().lastUsedSet = { id: 3, name: "Calendar 2027" };
+    press("g");
+    expect(addToLastSet).not.toHaveBeenCalled();
+    expect(toggleMenu).not.toHaveBeenCalled();
+    expect(useNoticeStore().notices.map((n) => n.text)).toEqual([
+      expect.stringContaining("Unstack first"),
+    ]);
   });
 
   it("refreshes the pictures a tag change names, not the one on screen", async () => {
