@@ -54,8 +54,6 @@ def test_prepare_creates_db_row_and_config(tmp_path):
 
     # Config rendered + written, placeholders gone, overrides applied.
     assert os.path.exists(handle.config_path)
-    import json
-
     with open(handle.config_path, encoding="utf-8") as fh:
         config = json.load(fh)
     assert config["config"]["name"] == "testjob"

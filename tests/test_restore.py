@@ -1622,8 +1622,6 @@ def test_upgrade_snapshot_schema_runs_alembic_on_old_snapshot(server):
     a current snapshot, dropping the ``metadata_hash`` column and the
     ``alembic_version`` row that records its migration, then asserting that
     the upgraded temp copy has the column back."""
-    import sqlite3
-
     from sqlalchemy import inspect as sa_inspect
     from sqlmodel import create_engine
 
@@ -3836,8 +3834,6 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
     read path is forced through the full-entity hash computation - the exact
     combination that produced ``no such column: picture.tags_file``.
     """
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
         assert "metadata_hash" in cols, "Pre-test invariant: snapshot has metadata_hash"
@@ -3852,15 +3848,11 @@ def _downgrade_snapshot_to_intermediate_schema(abs_snapshot: str):
 
 
 def _snapshot_columns(abs_snapshot: str) -> set:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return {r[1] for r in conn.execute("PRAGMA table_info(picture)").fetchall()}
 
 
 def _snapshot_revision(abs_snapshot: str) -> str:
-    import sqlite3
-
     with closing(sqlite3.connect(abs_snapshot)) as conn:
         return conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
 
