@@ -42,8 +42,15 @@ from .utils.image_processing.image_utils import ImageUtils
 from .tasks.face_extraction_task import FaceExtractionTask
 from .tasks.face_model_refresh_task import _bbox_iou
 from .tasks.image_embedding_task import ImageEmbeddingTask
+from .tasks.layout_move_task import LayoutMoveTask
 from .tasks.likeness_task import LikenessTask
+from .tasks.missing_face_model_refresh_finder import MissingFaceModelRefreshFinder
+from .tasks.missing_prompt_match_finder import MissingPromptMatchFinder
+from .tasks.missing_source_face_likeness_finder import (
+    MissingSourceFaceLikenessCharacterFinder,
+)
 from .tasks.ocr_task import OcrTask
+from .tasks.pixel_sha_task import PixelShaTask
 from .tasks.quality_task import QualityTask
 from .tasks.smart_score_task import SmartScoreTask
 from .utils.likeness.likeness_parameter_utils import LikenessParameterUtils
@@ -58,6 +65,7 @@ from .resources.ledger import ledger
 from .work_planner import WorkPlanner
 from .tasks import TaskType
 from .utils.reference_folder_watcher import ReferenceFolderWatcher
+from .utils.accelerator import CPU, normalise_device
 from .utils.vram_utils import empty_device_cache
 from . import worker_config
 
@@ -80,6 +88,7 @@ from pixlstash.utils.service.export_utils import ExportUtils
 from pixlstash.services.training_service import ADOPT_QUIET_S, TrainingService
 from pixlstash.services.comfyui_service import RUN_CLIENT_ID
 from pixlstash.services.stack_detector import set_cover
+from pixlstash.services import mixed_stack_service
 from pixlstash.hub import training_runs
 from pixlstash.services.run_importer import STATUS_IMPORTED, RunImporter
 from pixlstash.services.model_mover import SHELF_IO_LOCK, publish_no_clobber
@@ -274,6 +283,35 @@ def _settle_trained_cover(vault, info: dict, stack_id: int) -> Optional[str]:
     return cover_row["sha256"]
 
 
+def _load_search_models(engine: InferenceEngine) -> None:
+    """Load the engine's CLIP and SBERT on a CPU host, where searches encode.
+
+    Left to the first search after start-up, the load ran on that request's
+    thread, behind any model the worker was building, and could pass the
+    app's 60 s request limit. Called before the engine is published, so no other
+    model load runs beside it.
+
+    Not on CUDA, where the load would take VRAM the GPU arbiter has not granted,
+    nor on Metal, whose searches use CPU copies that load anyway. A model that
+    fails here is logged and stays unloaded; the first search that needs it
+    tries the load again, as it did before.
+    """
+    if normalise_device(engine.device) != CPU or engine.query_encoders is not None:
+        return
+    for label, service in (
+        ("CLIP", engine.clip_service),
+        ("SBERT", engine.sbert_service),
+    ):
+        try:
+            service.ensure_ready()
+        except Exception:
+            logger.exception(
+                "Could not load %s for search at start-up; the first search "
+                "that needs it will try again",
+                label,
+            )
+
+
 class Vault:
     AGGRESSIVE_UNLOAD_INTERVAL = 180
 
@@ -408,6 +446,8 @@ class Vault:
         self._last_aggressive_unload_at = 0.0
         # Two progress polls can reach the sweep at once; one queues it.
         self._aggressive_unload_lock = threading.Lock()
+        self._idle_release_stop = threading.Event()
+        self._idle_release_thread: threading.Thread | None = None
         self._keep_models_in_memory = True
         self._max_vram_gb = None
         self._wd14_tagger_enabled = False
@@ -696,7 +736,7 @@ class Vault:
         self._closed = False
         self._started = False
 
-    def ensure_ready(self):
+    def ensure_ready(self, load_search_models: bool = False):
         """Initialise the picture tagger so the planner can process work immediately.
 
         The server boots it on a background thread (:meth:`start_engine_build`).
@@ -706,6 +746,11 @@ class Vault:
 
         On Metal this blocks for a few seconds while the CPU query encoders
         load; see :meth:`_create_engine`.
+
+        Args:
+            load_search_models: Also load CLIP and SBERT before the engine is
+                published, on a CPU host. The start-up build asks for it; see
+                :func:`_load_search_models`.
         """
         if self._disable_background_workers or self._planner_finders is not None:
             return
@@ -715,7 +760,10 @@ class Vault:
             # starts. One that would start after the close must not run.
             if self._closed or self._engine:
                 return
-            self._engine = self._create_engine()
+            engine = self._create_engine()
+            if load_search_models:
+                _load_search_models(engine)
+            self._engine = engine
             self._bind_engine_services()
             self._reapply_engine_settings()
 
@@ -772,6 +820,10 @@ class Vault:
         # card for either.
         self.training_service.reconcile_on_startup()
         self.training_service.start()
+        self._idle_release_thread = threading.Thread(
+            target=self._idle_release_loop, name="idle-model-release", daemon=True
+        )
+        self._idle_release_thread.start()
         self._started = True
 
     def _create_engine(self) -> InferenceEngine:
@@ -810,7 +862,7 @@ class Vault:
         """Run :meth:`ensure_ready` for :meth:`start_engine_build`, then wake the planner."""
         started = time.perf_counter()
         try:
-            self.ensure_ready()
+            self.ensure_ready(load_search_models=True)
         except Exception:
             logger.exception(
                 "Could not build the inference engine after %.1fs; the library "
@@ -1326,6 +1378,9 @@ class Vault:
         if timer is not None:
             timer.cancel()
         if self._started:
+            # Before the task runner: the sweep queues its unload there.
+            self._idle_release_stop.set()
+            self._idle_release_thread.join(timeout=10)
             # Stop the training poll thread first.  This does NOT kill a running
             # external trainer (by policy): it survives the restart and is
             # re-attached by reconcile_on_startup on the next start().
@@ -1811,7 +1866,7 @@ class Vault:
             stack = hub.fetchone(
                 "SELECT stack_id, MAX(stack_position) AS last FROM model "
                 "WHERE training_run_id = ? AND stack_id IS NOT NULL "
-                "GROUP BY stack_id ORDER BY COUNT(*) DESC LIMIT 1",
+                "GROUP BY stack_id ORDER BY COUNT(*) DESC, stack_id DESC LIMIT 1",
                 (info["id"],),
             )
             steps = [
@@ -2859,6 +2914,15 @@ class Vault:
                     or 0
                 )
                 label = "faces_extracted"
+            elif worker_type == TaskType.FACE_MODEL_REFRESH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingFaceModelRefreshFinder.stale_pack_filter(
+                        self._insightface_model_pack
+                    ),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.DRAWN_FACES:
                 # A whole-library backfill; `planner_managed` would read finished.
                 missing = int(
@@ -2908,6 +2972,13 @@ class Vault:
                     or 0
                 )
                 label = "likeness_pairs"
+            elif worker_type == TaskType.SOURCE_FACE_LIKENESS:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingSourceFaceLikenessCharacterFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.WATCH_FOLDERS:
                 label = "watch_folder_import"
                 active_wf_tasks = (
@@ -3012,6 +3083,13 @@ class Vault:
                     or 0
                 )
                 label = "text_score"
+            elif worker_type == TaskType.PROMPT_MATCH:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    MissingPromptMatchFinder.candidate_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.OCR:
                 # Counted over the pictures that qualify for reading, not the
                 # library: most pictures are never read at all.
@@ -3069,6 +3147,11 @@ class Vault:
                     total = 0
                     missing = 0
                     worker_active_override = False
+            elif worker_type == TaskType.STACK_COHESION:
+                total, missing = self.db.run_immediate_read_task(
+                    self._count_stack_cohesion
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.CHECKPOINT_HASH:
                 # The one worker here whose denominator is the model shelf and
                 # not the picture library. Left in the `planner_managed` default
@@ -3106,6 +3189,13 @@ class Vault:
                     or 0
                 )
                 label = "orientations_read"
+            elif worker_type == TaskType.PIXEL_SHA:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    PixelShaTask.missing_pixel_sha_filter(),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.COLOUR_SHARES:
                 # The colour backfill (#2151) walks the whole library once; in
                 # `planner_managed` it would read finished all the way through.
@@ -3124,6 +3214,13 @@ class Vault:
                     or 0
                 )
                 label = "smart_scored"
+            elif worker_type == TaskType.LAYOUT_MOVE:
+                missing = self.db.run_immediate_read_task(
+                    self._count_pictures_where,
+                    suppressed_ids,
+                    LayoutMoveTask.due_filter(time.time()),
+                )
+                label = "planner_managed"
             elif worker_type == TaskType.THUMBNAIL_GENERATION:
                 # Whole-frame bitmap regeneration (MissingThumbnailFinder). After
                 # the v1.8.0 upgrade this counted the entire library; a fresh
@@ -3161,6 +3258,26 @@ class Vault:
         if isinstance(result, (tuple, list)):
             return result[0]
         return result or 0
+
+    @staticmethod
+    def _count_stack_cohesion(session: Session) -> tuple[int, int]:
+        """Live stacks, and those the cohesion finder still owes a cached row;
+        its unit is a stack, not a picture."""
+        total = len(mixed_stack_service.live_stack_ids_in_session(session))
+        missing = len(
+            mixed_stack_service.stale_cohesion_stack_ids_in_session(session, total)
+        )
+        return total, missing
+
+    @staticmethod
+    def _count_pictures_where(
+        session: Session, suppressed_ids: set[int], conditions: tuple
+    ) -> int:
+        """Pictures matching a finder's own WHERE terms, leaving out the held
+        ones as the finder does, so its row can reach 0."""
+        stmt = select(func.count()).select_from(Picture).where(*conditions)
+        stmt = without_ids(stmt, session, suppressed_ids, Picture.id)
+        return session.exec(stmt).one()
 
     @staticmethod
     def _count_total_snapshots(session: Session) -> int:
@@ -3441,10 +3558,29 @@ class Vault:
         self._maybe_aggressive_unload(progress)
         return progress
 
+    def _idle_release_loop(self) -> None:
+        """Run the idle sweep every ``AGGRESSIVE_UNLOAD_INTERVAL`` seconds.
+
+        The worker-progress poll runs it only while PixlStash is open in a
+        browser; this runs it on a server nobody is watching.
+        """
+        while not self._idle_release_stop.wait(self.AGGRESSIVE_UNLOAD_INTERVAL):
+            # The sweep would return here too, after the snapshot's reads.
+            if self._keep_models_in_memory:
+                continue
+            try:
+                self._maybe_aggressive_unload(self._build_worker_progress_snapshot())
+            except Exception:
+                logger.exception(
+                    "The idle sweep failed; trying again in %ss.",
+                    self.AGGRESSIVE_UNLOAD_INTERVAL,
+                )
+
     def _maybe_aggressive_unload(self, progress: dict):
         """Queue an unload of every model when all the workers are idle.
 
-        Reached from the worker-progress poll (a request thread) and from
+        Reached from the worker-progress poll (a request thread), from the
+        idle timer (:meth:`_idle_release_loop`, its own thread) and from
         switching "keep models in memory" off (the event loop), so it only
         queues the unload on the GPU worker (:meth:`_unload_models_on_worker`)
         and never waits for it.

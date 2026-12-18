@@ -210,7 +210,7 @@ describe("ReviewsInspector Open tab", () => {
 });
 
 describe("ReviewsInspector Archived tab", () => {
-  it("groups receipts by week and says what each kept", async () => {
+  it("groups receipts by week and says how many cards each decided", async () => {
     seedStore({
       archived: [
         archivedRow(1, "shirt", { daysAgo: 1, done: 8 }),
@@ -223,8 +223,10 @@ describe("ReviewsInspector Archived tab", () => {
     expect(w.findAll(".rvi-sec").map((s) => s.text())).toEqual(["This week", "Earlier"]);
     const rows = w.findAll(".rvi-archived");
     expect(rows[0].text()).toContain("shirt");
-    expect(rows[0].text()).toContain("8 kept");
-    expect(rows[1].text()).toContain("0 kept");
+    expect(rows[0].text()).toContain("8 decided");
+    expect(rows[1].text()).toContain("0 decided");
+    // "kept" on a receipt means cards left as they were; the row never says it.
+    expect(rows[0].text()).not.toContain("kept");
     expect(w.text()).not.toContain("reviewed ·");
     w.unmount();
   });

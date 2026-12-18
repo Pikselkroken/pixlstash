@@ -20,6 +20,7 @@ import { useDedupStore } from "../stores/useDedupStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useNoticeStore } from "../stores/useNoticeStore";
 import { useTasksStore } from "../stores/useTasksStore";
 import { useWorkflowsStore } from "../stores/useWorkflowsStore";
@@ -189,6 +190,7 @@ export function useUpdatesSocket({
   const movesStore = useMovesStore();
   const importFoldersStore = useImportFoldersStore();
   const inboxStore = useInboxStore();
+  const reviewSessionsStore = useReviewSessionsStore();
   const noticeStore = useNoticeStore();
   const workflowsStore = useWorkflowsStore();
   const modelShelfStore = useModelShelfStore();
@@ -449,6 +451,11 @@ export function useUpdatesSocket({
         (isPictureChange || payload?.type === "characters_changed")
       ) {
         inboxStore.refreshSoon();
+      }
+      // An arrival outdates every open review's scan: its "Vault changed
+      // since scan" hint follows.
+      if (payload?.type === "picture_imported" && !isReadOnly.value) {
+        reviewSessionsStore.refreshSoon();
       }
       if (isPictureChange) {
         // An arrival from an import folder: the Settings table's counts and
@@ -856,6 +863,7 @@ export function useUpdatesSocket({
     dedupStore.resync();
     inboxStore.refreshSoon();
     importFoldersStore.refreshSoon();
+    reviewSessionsStore.refreshSoon();
     tasksStore.nudge();
     movesStore.fetchPending();
     workflowsStore.onWorkflowsChanged({ reason: "recipes" });

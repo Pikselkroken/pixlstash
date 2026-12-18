@@ -116,7 +116,7 @@ from typing import Callable, Optional
 from pixlstash.hub.db import HubDatabase
 from pixlstash.pixl_logging import get_logger
 from pixlstash.services.model_folder_scanner import STATE_PRESENT, TAKEN_FROM_KINDS
-from pixlstash.utils.path_utils import real_path, resolve_path_within
+from pixlstash.utils.path_utils import is_junction, real_path, resolve_path_within
 
 logger = get_logger(__name__)
 
@@ -794,6 +794,27 @@ def require_as_planned(path: str) -> None:
         raise OSError(f"{path} leads elsewhere than when the move was planned.")
 
 
+def refuse_junctions(path: str) -> None:
+    """Raise if the tree at *path* holds a Windows junction, naming the first.
+
+    For a copy to another drive: ``copytree`` copies a junction as a folder
+    holding what it points at, even with ``symlinks=True``. A rename keeps a
+    junction as it is, so a same-drive move needs no check.
+
+    Raises:
+        OSError: Naming the junction. A folder the walk cannot list is passed
+            over; the copy that follows fails on it.
+    """
+    for root, dirs, _names in os.walk(path):
+        for here in [root, *(os.path.join(root, name) for name in dirs)]:
+            if is_junction(here):
+                raise OSError(
+                    f"{here} is a Windows junction, which a copy to another "
+                    "drive would turn into a folder holding what it points at. "
+                    "Remove or replace it, then move again."
+                )
+
+
 def move_directory(source_path: str, destination_path: str) -> None:
     """Move a whole directory so that a *complete* copy survives any interruption.
 
@@ -819,9 +840,10 @@ def move_directory(source_path: str, destination_path: str) -> None:
         destination_path: Where it goes. Must not exist; its parent must.
 
     Raises:
-        OSError: The copy or the removal failed, or *source_path* led elsewhere
-            once copied. Nothing is left under *destination_path* itself when
-            it does.
+        OSError: The copy or the removal failed, *source_path* led elsewhere
+            once copied, or a copy would meet a junction in it
+            (:func:`refuse_junctions`). Nothing is left under
+            *destination_path* itself when it does.
     """
     if same_device(source_path, os.path.dirname(destination_path)):
         # A rename, exactly as the file path does it: atomic, nothing copied,
@@ -829,6 +851,7 @@ def move_directory(source_path: str, destination_path: str) -> None:
         os.rename(source_path, destination_path)
         return
 
+    refuse_junctions(source_path)
     partial = destination_path + PARTIAL_SUFFIX
     resolved = real_path(source_path)
     try:

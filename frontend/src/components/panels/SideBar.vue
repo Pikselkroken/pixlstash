@@ -5894,7 +5894,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="0"
+                              ><template v-for="(part, i) in [findParts(char.name.charAt(0).toUpperCase() + char.name.slice(1))]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6068,7 +6068,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6357,7 +6357,7 @@ defineExpose({
                                 )
                               "
                               class="sidebar-list-label-text"
-                              ><template v-for="part in [findParts(row.set.name)]" :key="0"
+                              ><template v-for="(part, i) in [findParts(row.set.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match
@@ -6566,7 +6566,7 @@ defineExpose({
               </span>
               <span class="sidebar-list-label">
                 <span class="sidebar-list-label-text"
-                  ><template v-for="part in [findParts(row.name)]" :key="0"
+                  ><template v-for="(part, i) in [findParts(row.name)]" :key="i"
                             >{{ part.before
                             }}<mark v-if="part.match" class="sidebar-find-mark">{{
                               part.match

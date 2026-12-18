@@ -2842,7 +2842,7 @@ polling and lands the run. Once the task has ended (polled or not) the DELETE an
 tiles; the pictures still arrive through the `CHANGED_PICTURES` broadcast, not this list. While the commit request
 itself is still checking the session, the status reads `committing` and the DELETE also answers 409, so a client whose
 commit got no answer keeps polling instead of discarding the files being handed off; a refused commit puts the session
-back to `staging`.
+back to `staging`, with the refusal's `detail` in the status's `error`.
 
 **Both status endpoints are `OWNER_ONLY`** (corrected 2026-08-01; they were
 `ANY_TOKEN`). The table above is the reason: `results[].picture_id`,
@@ -2997,7 +2997,7 @@ PixlStash's own tasks appear as `light` leases (one per running GPU task, `worke
 
 **Workflow cards** carry `vram: {need_mb, measured_runs, exclusive, exclusive_source, exclusive_at, trend, peaks}` (peaks on the detail read only, each with the `pixels` it was measured at); `PATCH /workflows/{id}` takes `exclusive`, and `forget_vram_peaks: true`, the GPU memory section's Reset. The owner's `auto_exclusive_after_oom` rides `GET`/`PATCH /users/me/config`.
 
-**PixlStash's GPU.** `GET /compute/gpus` (local owner) lists each GPU with `used_by`, the one `selected` (`auto` or a UUID), the one `resolved` (in use now) and `auto_reason`; `PATCH /compute/gpu {gpu}` stores the choice and answers `restart_required: true`. The desktop restarts through the runtime-switch path; a headless install is restarted by its operator.
+**PixlStash's GPU.** `GET /compute/gpus` (local owner) lists each GPU with `used_by`, the one `selected` (`auto` or a UUID), the one `resolved` (in use now) and `auto_reason` (which says no GPU is used when the loaded torch has no CUDA); `PATCH /compute/gpu {gpu}` stores the choice and answers `restart_required: true`. The desktop restarts through the runtime-switch path; a headless install is restarted by its operator.
 
 ## 12. Configuration Sync
 

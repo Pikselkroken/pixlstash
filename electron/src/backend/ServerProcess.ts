@@ -13,6 +13,7 @@ import {
   PermissionRepairRequiredError,
 } from './StartupPermissions';
 import { parseUnusableVaultReport, VaultUnusableError } from './VaultRecovery';
+import { SAFE_PATH } from './pythonFlags';
 import { LibraryUnavailableError, parseLibraryUnavailableReport } from './LibraryRecovery';
 
 /**
@@ -522,7 +523,7 @@ export class ServerProcess {
     // server's config. A standalone pip/Docker server (launched without
     // --server-config) keeps using the plain `pixlstash` config, so the two
     // installs stay fully separate and never read or clobber each other.
-    const args = ['-m', 'pixlstash.app', '--server-config', serverConfigPath()];
+    const args = [SAFE_PATH, '-m', 'pixlstash.app', '--server-config', serverConfigPath()];
 
     // Normally we detach the backend into its own process group so we can take
     // down the whole tree with one signal. But under the dev supervisor
