@@ -46,6 +46,7 @@ import {
   devPythonPath,
   devRepoRoot,
 } from './backend/ServerProcess';
+import { SAFE_PATH } from './backend/pythonFlags';
 import {
   isPermissionRepairRequired,
   mkdirPrivateIfMissing,
@@ -2005,7 +2006,7 @@ function registerIpc(): void {
             execFileP(file, args, { ...options, env: backendEnv() }),
           ),
         recordInstallIdentity: () =>
-          execFileP(backendInterpreter(), ['-m', 'pixlstash.telemetry', serverConfigPath()], {
+          execFileP(backendInterpreter(), [SAFE_PATH, '-m', 'pixlstash.telemetry', serverConfigPath()], {
             env: backendEnv(),
             timeout: 30_000,
           }),
@@ -2509,7 +2510,7 @@ function runPython(
   app.dock?.hide();
   // Same interpreter and import path the backend gets, so a dev run drives this
   // checkout's code and either branch is exercisable without the bundled env.
-  const child = spawn(backendInterpreter(), argv, {
+  const child = spawn(backendInterpreter(), [SAFE_PATH, ...argv], {
     stdio: 'inherit',
     env: { ...backendEnv(), ...extraEnv },
   });
