@@ -1002,8 +1002,10 @@ def test_a_reference_to_the_detailed_picture_reads_the_crop():
 
 def test_a_workflow_that_finds_no_face_itself_is_converted_to_inpaint_first():
     out = convert_to_face_detailer(_sdxl_img2img())
-    assert out.pop("pixlstash_workflow_type") == "detailer"
-    assert out == convert_to_inpaint(_sdxl_img2img())
+    assert out == {
+        **convert_to_inpaint(_sdxl_img2img()),
+        "pixlstash_workflow_type": "detailer",
+    }
 
 
 def _impact_with(**inputs):
