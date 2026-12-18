@@ -3136,10 +3136,11 @@ def apply_migrations(conn: sqlite3.Connection) -> int:
                     # H3, the video model, so a sheet offered it video LoRAs.
                     _reidentify_filename_guesses(conn)
                 if data_version < 27:
-                    # The upscale stage counts only nodes that work on the
-                    # sampled result, so a cached stage may be a resize of the
-                    # input or one fitting the result to a picture. The
-                    # variant finder re-reads a NULL `specials`, as for step 20.
+                    # The upscale stage leaves out a resize of the input and
+                    # one fitting the result to a picture, so a cached stage
+                    # may be one of those. The stage only lost nodes, so only
+                    # a row naming it can change. The variant finder re-reads
+                    # a NULL `specials`, as for step 20.
                     conn.execute(
                         "UPDATE workflow_topology_core SET specials = NULL "
                         "WHERE specials LIKE '%upscale%'"

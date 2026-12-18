@@ -931,14 +931,16 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
     off, and what switching it off takes out.
 
     Narrower for :data:`UPSCALE`, whose classes also size pictures that are
-    not the result. A stage runs on the picture the graph made, so in a graph
-    that samples, a node of the group with no sampler upstream prepares an
-    input instead (img2img's resize to the model's size). An ``ImageScale*``
-    whose width or height is read off a picture fits the result to that
-    picture, for a paste or a batch. Neither enlarges the result, so neither
-    is the stage. A loader has nothing upstream to place it by and keeps its
-    class's group. A latent upscale sized off a picture is still a hires fix:
-    its second sampler is in the group by its latent.
+    not the result. A node of the group that samples or feeds a sampler, with
+    no sampler upstream, prepares an input (img2img's resize to the model's
+    size). An ``ImageScale*`` whose width or height is read off a picture,
+    with no sampler after it, fits the result to that picture for a paste or
+    a batch. Neither enlarges the result, so neither is the stage. An upscale
+    with no sampler on either side (a branch upscaling a loaded picture) and
+    a resize to a picture's size that is sampled again (a hires fix) are. A
+    loader has nothing upstream to place it by and keeps its class's group. A
+    latent upscale sized off a picture is still a hires fix: its second
+    sampler is in the group by its latent.
 
     The core strip keeps :func:`node_groups`: also dropping these there costs
     nothing, and narrowing it would move every such graph's identity.
@@ -950,9 +952,19 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
         if _SAMPLER_CLASS_RE.search(node.class_type)
     }
 
-    def after_a_sampler(node_id: str) -> bool:
+    upstream = {
+        node_id: [source for _, source, _ in node.inputs]
+        for node_id, node in nodes.items()
+    }
+    downstream: dict[str, list[str]] = {node_id: [] for node_id in nodes}
+    for node_id, sources in upstream.items():
+        for source in sources:
+            if source in downstream:
+                downstream[source].append(node_id)
+
+    def meets_a_sampler(node_id: str, edges: dict[str, list[str]]) -> bool:
         seen: set[str] = set()
-        stack = [source for _, source, _ in nodes[node_id].inputs]
+        stack = list(edges[node_id])
         while stack:
             current = stack.pop()
             if current in seen or current not in nodes:
@@ -960,7 +972,7 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
             if current in samplers:
                 return True
             seen.add(current)
-            stack.extend(source for _, source, _ in nodes[current].inputs)
+            stack.extend(edges[current])
         return False
 
     def sized_off_a_picture(node: ReducedNode) -> bool:
@@ -972,10 +984,14 @@ def stage_groups(nodes: dict[str, ReducedNode]) -> dict[str, Optional[str]]:
         )
 
     for node_id, group in groups.items():
+        if group != UPSCALE:
+            continue
         node = nodes[node_id]
-        if group == UPSCALE and (
-            (samplers and node.inputs and not after_a_sampler(node_id))
-            or sized_off_a_picture(node)
+        # A sampler joins the group through a latent upscale; with no sampler
+        # before it, it is the graph's first pass, not a hires fix.
+        sampled = node_id in samplers or meets_a_sampler(node_id, downstream)
+        if (sampled and node.inputs and not meets_a_sampler(node_id, upstream)) or (
+            not sampled and sized_off_a_picture(node)
         ):
             groups[node_id] = None
     return groups

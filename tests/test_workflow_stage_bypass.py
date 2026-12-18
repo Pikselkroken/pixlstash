@@ -365,6 +365,70 @@ def test_a_resize_to_another_pictures_size_is_not_the_upscale_stage():
     assert graph == before
 
 
+def test_a_latent_upscale_of_the_input_is_not_the_upscale_stage():
+    """The sampler reading it joins the group by its latent, and is the only pass."""
+    graph = _img2img(_base())
+    graph["63"] = {
+        "class_type": "LatentUpscaleBy",
+        "inputs": {"samples": ["62", 0], "scale_by": 1.5},
+    }
+    graph["3"]["inputs"]["latent_image"] = ["63", 0]
+    before = copy.deepcopy(graph)
+
+    assert not has_upscale(graph)
+    assert bypass_stage(graph, UPSCALE, OBJECT_INFO) == []
+    assert graph == before
+
+
+def test_an_upscale_branch_beside_the_sampled_one_is_the_stage():
+    """A loaded picture upscaled and saved on its own, beside a sampled one."""
+    graph = _base()
+    graph["60"] = {"class_type": "LoadImage", "inputs": {"image": "in.png"}}
+    graph["20"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "x"}}
+    graph["21"] = {
+        "class_type": "ImageUpscaleWithModel",
+        "inputs": {"upscale_model": ["20", 0], "image": ["60", 0]},
+    }
+    graph["25"] = {
+        "class_type": "SaveImage",
+        "inputs": {"filename_prefix": "up", "images": ["21", 0]},
+    }
+
+    assert has_upscale(graph)
+    changes = bypass_stage(graph, UPSCALE, OBJECT_INFO)
+
+    assert _actions(changes)["21"] == "bypassed"
+    assert graph["25"]["inputs"]["images"] == ["60", 0]
+
+
+def test_a_resize_to_the_input_size_sampled_again_is_a_hires_fix():
+    """Sized off a picture, but sampled again: the second pass refines it."""
+    graph = _base()
+    graph["60"] = {"class_type": "LoadImage", "inputs": {"image": "in.png"}}
+    graph["70"] = {"class_type": "GetImageSize", "inputs": {"image": ["60", 0]}}
+    graph["71"] = {
+        "class_type": "ImageScale",
+        "inputs": {"image": ["8", 0], "width": ["70", 0], "height": ["70", 1]},
+    }
+    graph["22"] = {
+        "class_type": "VAEEncode",
+        "inputs": {"pixels": ["71", 0], "vae": ["4", 2]},
+    }
+    graph["23"] = copy.deepcopy(graph["3"])
+    graph["23"]["inputs"]["latent_image"] = ["22", 0]
+    graph["24"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["23", 0], "vae": ["4", 2]},
+    }
+    graph["9"]["inputs"]["images"] = ["24", 0]
+    before = copy.deepcopy(graph)
+
+    assert has_upscale(graph)
+    with pytest.raises(LookupError, match=r"node 71 .*node 23"):
+        bypass_stage(graph, UPSCALE, OBJECT_INFO)
+    assert graph == before
+
+
 def test_a_hires_fix_in_pixel_space_refuses():
     """Its re-encode and second sampler are not the group's; half off is refused."""
     graph = _base()
