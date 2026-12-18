@@ -632,7 +632,10 @@ function onFieldBlur() {
 
 // Leaving the editor cancels the edit. Focus that moves from the field to
 // its own Save or Cancel button stays inside, so the click still lands.
+// A save in flight disables Save, and the browser then moves focus off it;
+// that is not the person leaving, and a failed save must keep the text.
 function onEditorFocusOut(event) {
+  if (isSavingDescription.value) return;
   if (event.currentTarget.contains(event.relatedTarget)) return;
   cancelEditDescription();
 }

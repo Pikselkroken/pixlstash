@@ -152,6 +152,38 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     w.unmount();
   });
 
+  it("a failed save keeps the text when the busy Save button loses focus", async () => {
+    // Chromium moves focus off a button that becomes disabled. A keyboard
+    // Save disables its own button, and that focus loss must not cancel the
+    // edit while the request runs, or a failed save loses the text.
+    let rejectSave;
+    patchPicture.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectSave = reject;
+      }),
+    );
+    const w = mountPanel();
+    const area = w.find("textarea");
+    area.element.focus();
+    await w.vm.$nextTick();
+    await area.setValue("a louder harbour");
+
+    const save = w.find('button[aria-label="Save description"]');
+    save.element.focus();
+    await save.trigger("click");
+    await w.vm.$nextTick();
+    save.element.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+    );
+    rejectSave(new Error("offline"));
+    await Promise.resolve();
+    await w.vm.$nextTick();
+
+    expect(w.vm.isEditingDescription).toBe(true);
+    expect(area.element.value).toBe("a louder harbour");
+    w.unmount();
+  });
+
   it("pressing Save or Cancel keeps the caret in the field", async () => {
     const w = mountPanel();
     w.find("textarea").element.focus();
