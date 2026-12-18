@@ -475,6 +475,65 @@ describe("full screen", () => {
     expect(exit.text()).toContain("Esc");
   });
 
+  it("brings the toolbar down for keyboard focus and keeps it while focus stays", async () => {
+    const wrapper = await openMeasured();
+    press("f");
+    await flush();
+    vi.useFakeTimers();
+    const shell = wrapper.find(".lightbox-shell");
+    const barButton = wrapper.find(".lightbox-topbar button").element;
+    // Tab reaches a bar control while the bar waits above the edge.
+    barButton.focus();
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).toContain("lightbox-shell--bar-down");
+    // The pointer moving away does not take the focused bar off screen.
+    shell.element.dispatchEvent(
+      new MouseEvent("mousemove", { bubbles: true, clientX: 300, clientY: 500 }),
+    );
+    vi.advanceTimersByTime(5000);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).toContain("lightbox-shell--bar-down");
+    // Focus leaving the bar lets it go up after the linger.
+    wrapper.find(".lightbox-canvas").element.focus();
+    vi.advanceTimersByTime(5000);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).not.toContain("lightbox-shell--bar-down");
+  });
+
+  it("keeps a bar the pointer brought down while the keyboard focuses it", async () => {
+    const wrapper = await openMeasured();
+    press("f");
+    await flush();
+    vi.useFakeTimers();
+    const shell = wrapper.find(".lightbox-shell");
+    const buttons = wrapper.findAll(".lightbox-topbar button");
+    const moveTo = (clientY) =>
+      shell.element.dispatchEvent(
+        new MouseEvent("mousemove", { bubbles: true, clientX: 300, clientY }),
+      );
+    moveTo(10);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).toContain("lightbox-shell--bar-down");
+    // A click leaves focus on a button, but the bar still follows the pointer.
+    buttons[0].element.focus();
+    moveTo(500);
+    vi.advanceTimersByTime(5000);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).not.toContain("lightbox-shell--bar-down");
+    // Tab onto the next button while the pointer has the bar down: jsdom
+    // never reports :focus-visible, so the button says it is keyboard focus.
+    moveTo(10);
+    const tabbed = buttons[1].element;
+    tabbed.matches = (selector) =>
+      selector === ":focus-visible" ||
+      Element.prototype.matches.call(tabbed, selector);
+    tabbed.focus();
+    moveTo(500);
+    vi.advanceTimersByTime(5000);
+    await wrapper.vm.$nextTick();
+    expect(shell.classes()).toContain("lightbox-shell--bar-down");
+  });
+
   it("brings the edge tab out at the right edge", async () => {
     const wrapper = await openMeasured();
     press("f");
