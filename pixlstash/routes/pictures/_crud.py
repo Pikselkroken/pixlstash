@@ -1436,6 +1436,20 @@ def register_routes(router, server):
                     )
                     updated = True
                     edited_tags = set(old_tags) ^ set(tag_values)
+                    # The tag panel beside the grid, the tag counts and an open
+                    # lightbox re-read a picture's tags on this event, not on
+                    # pictures_changed. The tags are saved by now, even if a
+                    # later field in this request fails.
+                    server.vault.notify(
+                        EventType.CHANGED_TAGS,
+                        {
+                            "picture_ids": [pic_id],
+                            "origin_client_id": getattr(
+                                request.state, "origin_client_id", None
+                            ),
+                            "change_kind": "updated",
+                        },
+                    )
                 continue
             if key == "score":
                 try:
