@@ -89,6 +89,7 @@ import { useWorkflowTemplatesStore } from "../stores/useWorkflowTemplatesStore";
 import { useModelFoldersStore } from "../stores/useModelFoldersStore";
 import { useOperationStore } from "../stores/useOperationStore";
 import { useInboxStore } from "../stores/useInboxStore";
+import { useReviewSessionsStore } from "../stores/useReviewSessionsStore";
 import { useImportFoldersStore } from "../stores/useImportFoldersStore";
 import { useMovesStore } from "../stores/useMovesStore";
 import { useSnapshotsStore } from "../stores/useSnapshotsStore";
@@ -175,6 +176,7 @@ function stubResyncReads() {
   return {
     operations: vi.spyOn(useOperationStore(), "refresh").mockResolvedValue(),
     inbox: vi.spyOn(useInboxStore(), "refreshSoon").mockReturnValue(),
+    reviews: vi.spyOn(useReviewSessionsStore(), "refreshSoon").mockReturnValue(),
     importFolders: vi
       .spyOn(useImportFoldersStore(), "refreshSoon")
       .mockReturnValue(),
@@ -325,6 +327,30 @@ describe("useUpdatesSocket: the Inbox counts follow arrivals and filings", () =>
   it("stays out of a read-only session", async () => {
     const { useInboxStore } = await import("../stores/useInboxStore");
     const refreshSoon = vi.spyOn(useInboxStore(), "refreshSoon");
+    isReadOnly.value = true;
+    connect();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+  });
+});
+
+describe("useUpdatesSocket: an open review's staleness follows imports", () => {
+  it("re-reads the open reviews on an import, and not on an edit", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
+    connect();
+    receive({ type: "pictures_changed", change_kind: "updated", picture_ids: [7] });
+    receive({ type: "tags_changed", picture_ids: [7] });
+    expect(refreshSoon).not.toHaveBeenCalled();
+    receive({ type: "picture_imported", picture_ids: [7] });
+    expect(refreshSoon).toHaveBeenCalledOnce();
+  });
+
+  it("stays out of a read-only session", () => {
+    const refreshSoon = vi
+      .spyOn(useReviewSessionsStore(), "refreshSoon")
+      .mockReturnValue();
     isReadOnly.value = true;
     connect();
     receive({ type: "picture_imported", picture_ids: [7] });
@@ -488,6 +514,7 @@ describe("useUpdatesSocket: connection lifecycle", () => {
     expect(reads.operations).toHaveBeenCalledWith({ narrate: false });
     expect(reads.inbox).toHaveBeenCalledOnce();
     expect(reads.importFolders).toHaveBeenCalledOnce();
+    expect(reads.reviews).toHaveBeenCalledOnce();
     expect(reads.workflows).toHaveBeenCalledWith({ reason: "recipes" });
     expect(reads.snapshots).toHaveBeenCalledOnce();
     expect(reads.snapshotStatus).toHaveBeenCalledOnce();
