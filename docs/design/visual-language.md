@@ -921,6 +921,16 @@ These get skipped and that is exactly why a UI looks cheap.
   `--active-text` is a foreground on the *wash*, not on a solid fill, which is the
   "`on-<x>` on a tint" trap (§4); check it every time an `on-*` token appears next to
   an `rgba(...)` fill.
+- **Windows High Contrast (`forced-colors: active`)** drops every `box-shadow`,
+  replaces every background with Canvas and forces every border, transparent
+  ones included, to the text colour. So a wash, an inset ring or a
+  `--focus-ring-inset` shows nothing there. A state carried by one of those gets
+  a `@media (forced-colors: active)` rule in **system colours only**: focus is
+  the outline in `Highlight` (one global rule in `style.css`); a filled
+  selection (a segment, the current workspace) takes `Highlight` with
+  `HighlightText` and `forced-color-adjust: none`, or the browser lays a Canvas
+  plate behind the label; a row's rail rests at `Canvas` and turns `Highlight`
+  on `.active`; a selected tile gets a `--rail-w` `Highlight` ring inside it.
 - **Disabled:** drop to `--opacity-disabled` (0.38) of the token, never a
   different grey. The fade is legal here and only here: WCAG 1.4.3 exempts an
   inactive control, so a disabled label may sit below the contrast floor.

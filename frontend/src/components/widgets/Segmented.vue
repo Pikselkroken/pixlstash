@@ -201,6 +201,17 @@ function onKeydown(event) {
   background-image: var(--hover-shade);
 }
 
+/* High Contrast drops the olive fill and the elevation, which left the chosen
+   option looking like the others. The system's selected pair instead, unforced
+   so the browser does not lay a Canvas plate behind the label. */
+@media (forced-colors: active) {
+  .seg__opt--on {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
 .seg--icon .seg__opt {
   min-width: var(--control-h-bar);
   padding: 0;

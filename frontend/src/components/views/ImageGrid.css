@@ -529,6 +529,16 @@
   border-radius: var(--radius-md);
   transition: none;
 }
+/* High Contrast drops the wash and the inset edge, so a selected tile looked
+   like any other. A Highlight ring inside the tile instead, a rail's width so
+   it stays apart from the 2px focus ring. The justified grid already outlines
+   its selection (forced to the text colour there) and is left alone. */
+@media (forced-colors: active) {
+  .image-grid:not(.image-grid--justified) .selection-overlay {
+    outline: var(--rail-w) solid Highlight;
+    outline-offset: calc(-1 * var(--rail-w));
+  }
+}
 /* Touch select mode: show a checkmark badge on each selected image */
 .touch-select-mode .image-card {
   user-select: none;
