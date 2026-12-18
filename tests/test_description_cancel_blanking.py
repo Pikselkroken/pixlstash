@@ -27,7 +27,9 @@ import types
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
+from pixlstash.database import VaultDatabase
 from pixlstash.db_models import Picture, make_description_sentinel
+from pixlstash.db_models.picture_move import PictureMove
 from pixlstash.inference.workflows.description import DescriptionWorkflow
 from pixlstash.tasks.base_task import BaseTask, TaskStatus
 from pixlstash.tasks.description_task import DescriptionTask
@@ -192,6 +194,72 @@ def test_a_genuine_failure_still_clears_the_description(tmp_path, per_picture):
     (got,) = _descriptions(db, [failed])
     assert got == ""
     assert failed not in _selectable(db)
+
+
+def test_a_picture_that_moved_while_it_was_captioned_is_tried_again(tmp_path):
+    """The layout engine files a new picture a few seconds after it is imported,
+    which can be while its caption task still holds the old path.
+
+    The file is missing there because it moved, so nothing is known about the
+    picture: wrong if its description is blanked, which excludes it for good.
+    The move is seen once the row is repointed and also before, when only the
+    journal (committed ahead of the rename) says so. A file that is gone, or is
+    there and cannot be read, still blanks, or it would be retried for ever.
+    The real database, because it is what tells the task about a move."""
+    db = VaultDatabase(str(tmp_path / "vault.db"))
+    names = ["filed", "moving", "deleted", "unreadable"]
+    (tmp_path / "Unassigned").mkdir()
+    (tmp_path / "Somebody").mkdir()
+    (tmp_path / "Unassigned" / "unreadable.png").write_bytes(b"not a picture")
+    for name in ("filed", "moving"):
+        (tmp_path / "Somebody" / f"{name}.png").write_bytes(b"fake-picture-bytes")
+
+    def seed(session):
+        ids = []
+        for name in names:
+            folder = "Somebody" if name == "filed" else "Unassigned"
+            pic = Picture(file_path=f"{folder}/{name}.png", pixel_sha=name)
+            session.add(pic)
+            session.flush()
+            ids.append(int(pic.id))
+        session.add(
+            PictureMove(
+                picture_id=ids[1],
+                old_path="Unassigned/moving.png",
+                new_path="Somebody/moving.png",
+            )
+        )
+        session.commit()
+        return ids
+
+    class _NothingOpens:
+        def generate_batch(self, pictures, engine_override=None, stop_event=None):
+            return {pic.id: None for pic in pictures}
+
+        def estimate_vram_mb(self, image_count, plugin_name=None):
+            return 0
+
+    try:
+        ids = db.run_task(seed)
+        # As the finder read them, before any of it happened.
+        handed = [
+            types.SimpleNamespace(
+                id=pid, description=None, file_path=f"Unassigned/{name}.png"
+            )
+            for pid, name in zip(ids, names)
+        ]
+        DescriptionTask(db, _NothingOpens(), handed)._run_task()
+        assert dict(zip(names, _descriptions(db, ids))) == {
+            "filed": None,
+            "moving": None,
+            "deleted": "",
+            "unreadable": "",
+        }
+        assert _selectable(db) == set(ids[:2])
+        # Skipped, not held: the next sweep reads them at the new path.
+        assert not db.unprocessable_images.active_suppressed_ids()
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize(

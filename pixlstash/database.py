@@ -27,7 +27,7 @@ from sqlalchemy import (
     select as sa_select,
 )
 from sqlalchemy.orm.util import identity_key
-from sqlmodel import create_engine, Session
+from sqlmodel import create_engine, select, Session
 from fastapi import HTTPException
 from rapidfuzz import process
 from rapidfuzz.distance import Levenshtein
@@ -1152,6 +1152,7 @@ class VaultDatabase:
         # decoded (issue #585). Shared by task threads (marking) and finder
         # threads (suppression); reachable from both via their ``self._db``.
         self.unprocessable_images = UnprocessableImageRegistry()
+        self.unprocessable_images.use_moves(self._picture_moved_from)
         # When each picture's tags were last reset, so a tag task that read the
         # picture before a retag does not write over it (#1361).
         self.tag_resets = TagResetRegistry()
@@ -1376,6 +1377,32 @@ class VaultDatabase:
     def run_control_task(self, func, *args, **kwargs):
         """Submit a control task and wait for it to complete. See ``submit_control_task``."""
         return self.result_or_throw(self.submit_control_task(func, *args, **kwargs))
+
+    def _picture_moved_from(self, picture_id: int, file_path: str) -> bool:
+        """Whether PixlStash moved the picture from *file_path*, or is doing so.
+
+        The files move before their rows are repointed, so for a moment only the
+        journal, committed ahead of the first rename, says where one went.
+        """
+
+        def read(session: Session) -> bool:
+            stored = session.exec(
+                select(Picture.file_path).where(Picture.id == picture_id)
+            ).first()
+            if stored is None:
+                return False
+            if ImageUtils.resolve_picture_path(self.image_root, stored) != file_path:
+                return True
+            return (
+                session.exec(
+                    select(PictureMove.id)
+                    .where(PictureMove.picture_id == picture_id)
+                    .where(PictureMove.old_path == stored)
+                ).first()
+                is not None
+            )
+
+        return self.run_immediate_read_task(read)
 
     def run_immediate_read_task(self, func, *args, **kwargs):
         """
