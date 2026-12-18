@@ -82,8 +82,17 @@ const CARD_CONTENT_FIELDS = new Set([
 // `stack_id` rides with it when the membership itself moved: pictures were
 // stacked, merged or unstacked by the stacks routes. A badge patch cannot show
 // that, because cards have to fold away or appear. The acting tab refetches
-// its own grid after the write, so only the other tabs re-read theirs.
-const STACK_FACET_FIELDS = new Set(["stack_count", "stack_id"]);
+// its own grid after the write, so only the other tabs re-read theirs. An undo
+// or redo sends it with no origin: no tab's grid holds what it put back, the
+// one that pressed it included (#4015).
+//
+// `stack_position` is a reorder: the same re-read for the other tabs, since the
+// cover may have changed, and nothing at all for the tab that made the move.
+const STACK_FACET_FIELDS = new Set([
+  "stack_count",
+  "stack_id",
+  "stack_position",
+]);
 
 // `set_ids` is the other listing-only card value: the sets a card draws as
 // tabs. It changes nothing the grid sorts or filters on in its own event, so
@@ -145,7 +154,7 @@ function createSyncScheduler() {
 /**
  * @param {Object} deps
  * @param {() => string|null} deps.getMyClientId   Active tab's client id.
- * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
+ * @param {Object} deps.grid                        Imperative grid API (the ImageGrid template-ref's exposed methods, or spies in tests). Expected: insertGridImagesById, refreshGridImage, refreshSmartScoreForImage, refreshStackFacets, refreshSetIds, applyRotatedCards, refetchInPlace, removeImagesById, isImagesLoading, isSearchResultsActive, hasPendingGridImages, isLightboxOpen, markLightboxDeferredRefresh.
  * @param {Object} deps.wsStore                     useWsStore instance (pill ids + setters).
  * @param {(fields: string[]) => boolean} deps.pictureChangeAffectsView
  * @param {() => string} deps.getSelectedSort       Active sort key (e.g. "SMART_SCORE", "DATE_TAKEN").
@@ -737,7 +746,23 @@ export function useGridRealtimeSync(deps) {
     ) {
       const ownOrigin =
         originClientId && myClientId && originClientId === myClientId;
-      const membershipMoved = fields.includes("stack_id");
+      const membershipMoved =
+        fields.includes("stack_id") || fields.includes("stack_position");
+      if (ownOrigin && !fields.some((field) => field !== "stack_position")) {
+        return { action: SUPPRESSED, reason: "own-origin-stack-order" };
+      }
+      // In place, never `reload()`: that one empties the grid, and skips a
+      // second change that follows within its throttle (#4015).
+      if (membershipMoved && !ownOrigin && source === "ui") {
+        if (deferWhileLightboxOpen()) {
+          return {
+            action: DEFERRED,
+            reason: "foreign-ui-stack-membership-lightbox-deferred",
+          };
+        }
+        grid.refetchInPlace?.();
+        return { action: RELOAD, reason: "foreign-ui-stack-membership" };
+      }
       // Membership edits advance PictureStack.updated_at. Under the special
       // stack-time sort that changes the order of the whole deck list, so a
       // badge-only refresh would leave the rows in the old order. Re-read the
@@ -751,7 +776,6 @@ export function useGridRealtimeSync(deps) {
         return reloadOrDefer("stack-time-sort-changed");
       }
       if (membershipMoved && !ownOrigin) {
-        if (source === "ui") return reloadOrDefer("foreign-ui-stack-membership");
         // From outside the UI: never reshuffle under the user, as for any
         // other external change that moves cards.
         if (deferWhileLightboxOpen()) {

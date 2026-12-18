@@ -1513,7 +1513,7 @@ import {
   createStack,
   getStack,
   listStackPictures,
-  setStackOrder,
+  setStackMemberPosition,
 } from "../../api/stacks";
 import { getPictureRecipe } from "../../api/comfyui";
 import { getSkinDetailOriginal } from "../../api/skinDetail";
@@ -1572,6 +1572,7 @@ import Tooltip from "../widgets/Tooltip.vue";
 import ViewBackButton from "../widgets/ViewBackButton.vue";
 import {
   applyStackBadgeTint,
+  arraysEqualByString,
   faceBoxColor,
   getStackColor,
   getStackColorIndexFromId,
@@ -3193,16 +3194,30 @@ async function moveStackMember(pictureId, where) {
   const nextIds = moveStackMemberInOrder(currentIds, pictureId, where);
   if (!nextIds) return;
   applyLightboxStackOrder(stackId, nextIds);
-  // Only the latest save may roll back; see useStackOrdering's persistStackOrder.
+  // Only the latest save may roll back; see useStackOrdering's persistStackMove,
+  // also for why one picture's place is sent and not the whole order.
   const token = (lightboxOrderSaves.get(stackId) || 0) + 1;
   lightboxOrderSaves.set(stackId, token);
   try {
-    await setStackOrder(stackId, nextIds.map(Number));
+    const saved = await setStackMemberPosition(
+      stackId,
+      Number(pictureId),
+      nextIds.indexOf(String(pictureId)),
+    );
     emit("lightbox-change", {
       imageId: pictureId,
       fields: { stack: true },
       stackId,
     });
+    const savedIds = saved?.picture_ids;
+    if (
+      lightboxOrderSaves.get(stackId) === token &&
+      Array.isArray(savedIds) &&
+      !arraysEqualByString(savedIds.slice(0, nextIds.length), nextIds)
+    ) {
+      // The strip showed an old order: place every member again.
+      void placeStackChangeFromElsewhere([pictureId]);
+    }
   } catch (err) {
     console.error(`Failed to save the order of stack ${stackId}`, err);
     if (lightboxOrderSaves.get(stackId) === token) {

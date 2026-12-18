@@ -796,6 +796,21 @@ def create_router(server) -> APIRouter:
         """
         normalize_stack_positions(session, stack_id)
 
+    def _announce(context: dict, picture_ids, fields: list[str]) -> None:
+        """Send one ``CHANGED_PICTURES`` event naming the *fields* that changed."""
+        if not picture_ids:
+            return
+        server.vault.notify(
+            EventType.CHANGED_PICTURES,
+            {
+                "picture_ids": sorted({int(pid) for pid in picture_ids}),
+                "origin_client_id": context["origin_client_id"],
+                "change_kind": "updated",
+                "fields": fields,
+                "source": context["source"],
+            },
+        )
+
     def _announce_membership_change(context: dict, picture_ids) -> None:
         """Tell every open tab that these pictures' stacks changed.
 
@@ -806,18 +821,7 @@ def create_router(server) -> APIRouter:
         not make the change re-reads its grid. The acting tab re-reads it
         itself.
         """
-        if not picture_ids:
-            return
-        server.vault.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": sorted({int(pid) for pid in picture_ids}),
-                "origin_client_id": context["origin_client_id"],
-                "change_kind": "updated",
-                "fields": ["stack_count", "stack_id"],
-                "source": context["source"],
-            },
-        )
+        _announce(context, picture_ids, ["stack_count", "stack_id"])
 
     def _announce_set_ids(context: dict, picture_ids) -> None:
         """Name the pictures whose sets a stacking may have changed.
@@ -826,18 +830,44 @@ def create_router(server) -> APIRouter:
         set tabs read ``set_ids``, which only the listing carries. The grid
         re-reads those for the named cards (#3701).
         """
-        if not picture_ids:
-            return
-        server.vault.notify(
-            EventType.CHANGED_PICTURES,
-            {
-                "picture_ids": sorted({int(pid) for pid in picture_ids}),
-                "origin_client_id": context["origin_client_id"],
-                "change_kind": "updated",
-                "fields": ["set_ids"],
-                "source": context["source"],
-            },
+        _announce(context, picture_ids, ["set_ids"])
+
+    def _record_reorder(
+        request: Request, work, stack_id: int, *args
+    ) -> list[int] | None:
+        """Run a reorder as one undoable operation and tell the other tabs.
+
+        *work* returns the stack's ids in order, or ``None`` for a stack that is
+        gone. Every member is captured, Scrapheap ones included, because
+        normalizing renumbers those too. ``stack_position`` is the field of a
+        change that moved nothing in or out: the acting tab already shows it.
+        """
+
+        def summary(_before, after):
+            new_cover = any(
+                facets.get(operation_log_service.FACET_STACK, {}).get("position") == 0
+                for facets in after.values()
+            )
+            return "Changed the cover of a stack" if new_cover else "Reordered a stack"
+
+        context = operation_log_service.request_context(request)
+        ordered_ids, operation = operation_log_service.run_recorded_metadata_task(
+            server.vault,
+            work,
+            stack_id,
+            *args,
+            op_type="stacks.reorder",
+            picture_ids=[],
+            resolve_picture_ids=lambda session: session.exec(
+                select(Picture.id).where(Picture.stack_id == stack_id)
+            ).all(),
+            summary=summary,
+            **context,
         )
+        server.vault.likeness_rankings.clear()
+        if operation is not None:
+            _announce(context, ordered_ids, ["stack_position"])
+        return ordered_ids
 
     @router.get(
         "/stacks/{stack_id}",
@@ -1219,6 +1249,8 @@ def create_router(server) -> APIRouter:
             op_type="stacks.create",
             picture_ids=picture_ids,
             expand_stacks=True,
+            # A merge moves the Scrapheap members of every stack it takes in.
+            expand_stacks_include_deleted=True,
             summary=f"Stacked {len(picture_ids)} picture(s)",
             **context,
         )
@@ -1277,11 +1309,10 @@ def create_router(server) -> APIRouter:
 
             stack.updated_at = datetime.now(timezone.utc)
             session.add(stack)
-            session.commit()
+            session.flush()
             return ordered_ids
 
-        result = server.vault.db.run_task(update_stack_order, stack_id, unique_ids)
-        server.vault.likeness_rankings.clear()
+        result = _record_reorder(request, update_stack_order, stack_id, unique_ids)
         if result is None:
             raise HTTPException(status_code=404, detail="Stack not found")
         return {"stack_id": stack_id, "picture_ids": result}
@@ -1549,11 +1580,13 @@ def create_router(server) -> APIRouter:
                     status_code=404, detail="Picture not found in stack"
                 )
 
-            # Fetch all members in current stack order.
+            # Fetch all members in current stack order, Scrapheap ones last:
+            # the caller counts the position among the members it can see.
             all_pics = session.exec(
                 select(Picture)
                 .where(Picture.stack_id == stack_id_value)
                 .order_by(
+                    Picture.deleted,
                     case(
                         (Picture.stack_position.is_(None), 1),
                         else_=0,
@@ -1581,7 +1614,7 @@ def create_router(server) -> APIRouter:
 
             stack.updated_at = datetime.now(timezone.utc)
             session.add(stack)
-            session.commit()
+            session.flush()
             return [
                 p.id
                 for p in sorted(
@@ -1589,10 +1622,9 @@ def create_router(server) -> APIRouter:
                 )
             ]
 
-        ordered_ids = server.vault.db.run_task(
-            update_member_position, stack_id, picture_id, position
+        ordered_ids = _record_reorder(
+            request, update_member_position, stack_id, picture_id, position
         )
-        server.vault.likeness_rankings.clear()
         return {"stack_id": stack_id, "picture_ids": ordered_ids}
 
     # ── Keep cover only (docs/design/keep-cover-only.md) ─────────────────────

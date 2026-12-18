@@ -266,6 +266,9 @@ export function useUpdatesSocket({
     // A text search reads it, but the results are fetched once per query, so
     // a re-read must not reload the grid or raise the "view changed" pill.
     if (field === "ocr_text") return false;
+    // A stack's own order. No sort reads it and no filter selects on it; which
+    // member a closed stack shows is the stack branch's to repair (#4015).
+    if (field === "stack_position") return false;
     // Where the file lives. Only a folder view selects on it; anywhere else a
     // moved file is the same card in the same place. A layout move of a fresh
     // workflow output arrives with no origin, so treating this as "unknown"
@@ -527,13 +530,15 @@ export function useUpdatesSocket({
             const nextKey = (wsStore.wsPixelsUpdate?.key || 0) + 1;
             wsStore.wsPixelsUpdate = { key: nextKey, pictureIds };
           }
-          // Stacked, merged or unstacked in another tab or window: an open
+          // Stacked, merged, unstacked or reordered in another tab or window,
+          // or by an undo in any (which names no tab): an open
           // lightbox folds its filmstrip, which the grid's deferred re-read
           // never reaches while it is up. Not for this tab's own change, which
           // was folded where it was made, and not for background work, which
           // the grid too keeps from moving cards under the reader.
           if (
-            changedFields.includes("stack_id") &&
+            (changedFields.includes("stack_id") ||
+              changedFields.includes("stack_position")) &&
             payload.source === "ui" &&
             payload.origin_client_id !== wsStore.clientId
           ) {

@@ -5,7 +5,7 @@
 // why "dissolve" is a members-DELETE rather than a stack-DELETE: the pictures
 // survive, only the grouping goes.
 
-import { apiClient} from "../utils/apiClient";
+import { apiClient, operationBatchHeaders } from "../utils/apiClient";
 import { unwrap } from "../utils/unwrap";
 
 /**
@@ -68,28 +68,32 @@ export async function createStack(pictureIds) {
 }
 
 /**
- * Persist a stack's member order.
- * @param {number|string} id
- * @param {Array<number>} pictureIds - the members in their new order.
- * @returns {Promise<Object>} the response body.
- */
-export async function setStackOrder(id, pictureIds) {
-  return unwrap(apiClient.patch(stacksUrl(`/${id}/order`), {
-    picture_ids: pictureIds,
-  }));
-}
-
-/**
  * Move one stack member to a 0-based position; 0 makes it the cover.
+ *
+ * Every reorder goes through this rather than sending the whole order: a tab
+ * showing an old order would write that old order back over a newer one (#4015).
+ *
  * @param {number|string} id - the stack.
  * @param {number|string} pictureId
  * @param {number} position
- * @returns {Promise<Object>} `{stack_id, picture_ids}` in the new order.
+ * @param {Object} [options]
+ * @param {string} [options.batchId] - groups several moves into one undo.
+ * @returns {Promise<Object>} `{stack_id, picture_ids}` in the new order, any
+ *   Scrapheap members last.
  */
-export async function setStackMemberPosition(id, pictureId, position) {
-  return unwrap(apiClient.patch(stacksUrl(`/${id}/members/${pictureId}`), {
-    position,
-  }));
+export async function setStackMemberPosition(
+  id,
+  pictureId,
+  position,
+  { batchId } = {},
+) {
+  return unwrap(
+    apiClient.patch(
+      stacksUrl(`/${id}/members/${pictureId}`),
+      { position },
+      operationBatchHeaders(batchId),
+    ),
+  );
 }
 
 /**

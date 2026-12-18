@@ -131,6 +131,7 @@ function makeGrid({ primarySelectedSetId = null } = {}) {
     collapseStackImages: (x) => x,
     mapGridImages: (x) => x,
     syncExpandAllStacksFromFetchedImages: vi.fn(),
+    reloadStackMembers: vi.fn(),
     refreshExpandedStacksAfterFetch: vi.fn(),
     resetThumbnailState: vi.fn(),
     triggerNewImageHighlight: vi.fn(),

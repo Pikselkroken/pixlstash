@@ -944,6 +944,188 @@ def test_undo_keeps_a_stack_an_outside_picture_still_points_at(client, server):
     assert row_exists, "cleanup deleted a stack that still had a member"
 
 
+def _stack_order(server, stack_id):
+    """The stack's ``(picture_id, position, deleted)`` rows in stack order."""
+
+    def _read(session):
+        return [
+            (int(pic.id), pic.stack_position, bool(pic.deleted))
+            for pic in session.exec(
+                select(Picture)
+                .where(Picture.stack_id == stack_id)
+                .order_by(Picture.stack_position, Picture.id)
+            ).all()
+        ]
+
+    return server.vault.db.run_task(_read)
+
+
+def _stack_of(client, ids):
+    resp = client.post(f"{API}/stacks", json={"picture_ids": ids})
+    assert resp.status_code == 200, resp.text
+    return int(resp.json()["id"]), resp.json()["picture_ids"]
+
+
+def test_undo_and_redo_leave_every_stack_with_a_cover(client, server):
+    """#4015: a cover change the log does not know of must not hide the stack.
+
+    An older build recorded no reorder, so its history still holds this: undo
+    takes the picture that became the cover out, and nothing is at position 0.
+    """
+    stack_id, pair = _stack_of(client, [_upload(client) for _ in range(2)])
+    added = _upload(client)
+    _stack_of(client, [pair[0], added])
+
+    def _lead_unrecorded(session):
+        for position, pid in enumerate([added, *pair]):
+            picture = session.get(Picture, pid)
+            picture.stack_position = position
+            session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_lead_unrecorded)
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _stack_order(server, stack_id) == [(pair[0], 0, False), (pair[1], 1, False)]
+    assert _visible(client, pair[0])
+
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    rows = _stack_order(server, stack_id)
+    assert {row[0] for row in rows} == {added, *pair}
+    assert [row[1] for row in rows] == [0, 1, 2]
+
+
+def test_undo_over_a_changed_order_leaves_no_duplicates(client, server):
+    """#4015: recorded positions are only right for the order they came from."""
+    stack_id, order = _stack_of(client, [_upload(client) for _ in range(4)])
+    resp = client.request(
+        "DELETE",
+        f"{API}/stacks/{stack_id}/members",
+        json={"picture_ids": [order[3]]},
+    )
+    assert resp.status_code == 200, resp.text
+
+    # A cover at 0, and a member on the position the undo is about to restore.
+    def _move_unrecorded(session):
+        for position, pid in zip([0, 1, 3], order[:3]):
+            picture = session.get(Picture, pid)
+            picture.stack_position = position
+            session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_move_unrecorded)
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    rows = _stack_order(server, stack_id)
+    assert {row[0] for row in rows} == set(order)
+    assert [row[1] for row in rows] == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("route", ["order", "member"])
+def test_a_reorder_is_one_undoable_step(client, server, route):
+    """#4015: both reorder routes are recorded, and say so to other tabs only."""
+    stack_id, order = _stack_of(client, [_upload(client) for _ in range(3)])
+    moved = [order[2], order[0], order[1]]
+    if route == "order":
+        resp = client.patch(
+            f"{API}/stacks/{stack_id}/order", json={"picture_ids": moved}
+        )
+    else:
+        resp = client.patch(
+            f"{API}/stacks/{stack_id}/members/{order[2]}", json={"position": 0}
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["picture_ids"] == moved
+    recorded = _operations(server, op_type="stacks.reorder")
+    assert [row["summary"] for row in recorded] == ["Changed the cover of a stack"]
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert [row[0] for row in _stack_order(server, stack_id)] == order
+    assert client.post(f"{API}/operations/redo").status_code == 200
+    assert [row[0] for row in _stack_order(server, stack_id)] == moved
+
+
+def test_a_move_counts_only_the_members_on_screen(client, server):
+    """#4015: the position a tab sends is a place among the live members.
+
+    Older rows can hold a Scrapheap member between two live ones.
+    """
+    stack_id, (a, b, c) = _stack_of(client, [_upload(client) for _ in range(3)])
+
+    def _delete_in_place(session):
+        picture = session.get(Picture, b)
+        picture.deleted = True
+        session.add(picture)
+        session.commit()
+
+    server.vault.db.run_task(_delete_in_place)
+    resp = client.patch(f"{API}/stacks/{stack_id}/members/{a}", json={"position": 1})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["picture_ids"] == [c, a, b]
+
+
+def test_undoing_a_merge_returns_a_deleted_member_to_its_own_stack(client, server):
+    """#4015: the merge moves Scrapheap members too, so undo has to as well."""
+    stack_a, _ = _stack_of(client, [_upload(client) for _ in range(2)])
+    stack_b, members_b = _stack_of(client, [_upload(client) for _ in range(3)])
+    gone = members_b[2]
+    assert client.delete(f"{API}/pictures/{gone}").status_code == 200
+    merged, _ = _stack_of(client, [_stack_order(server, stack_a)[0][0], members_b[0]])
+    assert merged == stack_a
+    assert gone in {row[0] for row in _stack_order(server, stack_a)}
+
+    assert client.post(f"{API}/operations/undo").status_code == 200
+    assert _stack_order(server, stack_b) == [
+        (members_b[0], 0, False),
+        (members_b[1], 1, False),
+        (gone, 2, True),
+    ]
+    assert gone not in {row[0] for row in _stack_order(server, stack_a)}
+
+
+def test_stack_order_changes_are_announced(client, server, monkeypatch):
+    """#4015: the events that let a grid follow a reorder, a heart and an undo.
+
+    A reorder and a heart carry the acting tab's id, so that tab skips its own
+    echo. Undo carries none: that tab has not applied the change either.
+    """
+    emitted = []
+    original = server.vault.notify
+
+    def _record(event_type, data=None):
+        if isinstance(data, dict) and data.get("fields"):
+            emitted.append(
+                (data["fields"], data["picture_ids"], data["origin_client_id"])
+            )
+            assert data["source"] == "ui"
+        return original(event_type, data)
+
+    stack_id, order = _stack_of(client, [_upload(client) for _ in range(3)])
+    monkeypatch.setattr(server.vault, "notify", _record)
+    tab = {"X-Client-Id": "tab-1"}
+
+    member = f"{API}/stacks/{stack_id}/members/{order[0]}"
+    assert client.patch(member, json={"position": 0}, headers=tab).status_code == 200
+    assert emitted == [], "nothing moved, so there is nothing to tell"
+    assert _operations(server, op_type="stacks.reorder") == []
+
+    assert client.patch(member, json={"position": 2}, headers=tab).status_code == 200
+    assert emitted == [(["stack_position"], sorted(order), "tab-1")]
+    emitted.clear()
+
+    resp = client.post(f"{API}/operations/undo", headers=tab)
+    assert resp.status_code == 200, resp.text
+    assert emitted == [(["stack_count", "stack_id"], sorted(order), None)]
+    emitted.clear()
+
+    resp = client.post(
+        f"{API}/pictures/favourite",
+        json={"picture_ids": [order[1]], "favourite": True},
+        headers=tab,
+    )
+    assert resp.status_code == 200, resp.text
+    assert emitted == [(["stack_position"], sorted(order[:2]), "tab-1")]
+
+
 def test_undo_of_a_dissolve_recreates_the_row_and_redo_deletes_it_again(client, server):
     """The pre-existing dissolve-undo behaviour (row recreation) still holds,
     and its redo now removes the recreated row again - matching the forward

@@ -114,6 +114,7 @@ export function useGridFetch(
     collapseStackImages,
     mapGridImages,
     syncExpandAllStacksFromFetchedImages,
+    reloadStackMembers,
     refreshExpandedStacksAfterFetch,
     resetThumbnailState,
     triggerNewImageHighlight,
@@ -1676,6 +1677,7 @@ export function useGridFetch(
         return { success: true, fetchMode, error: null };
       }
 
+      await reloadStackMembers(images);
       if (fetchAllGridImages.lastRequestId !== requestId) {
         if (isSortedFetch && options?.showProgress === true)
           completeSmartScoreProgress(loadId, 0, false);

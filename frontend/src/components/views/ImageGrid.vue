@@ -6253,7 +6253,7 @@ function runDeferredGridRefreshAfterImport() {
   }
   pendingGridRefreshAfterImport.value = false;
   preserveScrollOnNextFetch.value = true;
-  debouncedFetchAllGridImages({ force: true });
+  debouncedFetchAllGridImages({ force: true, preserveScroll: true });
   fetchAllPicturesCount();
 }
 
@@ -6287,6 +6287,7 @@ const _stackOps = {
   collapseStackImages: null,
   mapGridImages: null,
   syncExpandAllStacksFromFetchedImages: null,
+  reloadStackMembers: null,
   refreshExpandedStacksAfterFetch: null,
 };
 const lastGridVersionRefreshAt = ref(Date.now());
@@ -7186,6 +7187,7 @@ const {
     mapGridImages: (images) => _stackOps.mapGridImages(images),
     syncExpandAllStacksFromFetchedImages: () =>
       _stackOps.syncExpandAllStacksFromFetchedImages(),
+    reloadStackMembers: (rows) => _stackOps.reloadStackMembers(rows),
     refreshExpandedStacksAfterFetch: () =>
       _stackOps.refreshExpandedStacksAfterFetch(),
     resetThumbnailState,
@@ -7307,6 +7309,7 @@ const {
   getStackCardColor,
   isStackExpandedForImage,
   rebuildGridImagesFromLastFetch,
+  reloadStackMembers,
   refreshExpandedStacksAfterFetch,
   loadExpandedStacksInView,
   expandAllStacks,
@@ -7394,6 +7397,7 @@ _stackOps.collapseStackImages = collapseStackImages;
 _stackOps.mapGridImages = mapGridImages;
 _stackOps.syncExpandAllStacksFromFetchedImages =
   syncExpandAllStacksFromFetchedImages;
+_stackOps.reloadStackMembers = reloadStackMembers;
 _stackOps.refreshExpandedStacksAfterFetch = refreshExpandedStacksAfterFetch;
 
 const selectedGroupName = ref("");

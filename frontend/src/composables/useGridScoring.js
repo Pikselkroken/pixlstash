@@ -1,5 +1,5 @@
 import { computed, nextTick } from "vue";
-import { isReadOnly } from "../utils/apiClient";
+import { isReadOnly, newOperationBatchId } from "../utils/apiClient";
 import {
   applyScores,
   getGuestScores,
@@ -868,9 +868,11 @@ export function useGridScoring({
   }
 
   async function restoreCovers(changes) {
+    // One press, one undo, however many stacks it covers.
+    const batchId = newOperationBatchId();
     const results = await Promise.allSettled(
       changes.map((c) =>
-        setStackMemberPosition(c.stack_id, c.previous_cover_id, 0),
+        setStackMemberPosition(c.stack_id, c.previous_cover_id, 0, { batchId }),
       ),
     );
     const failed = results.filter((r) => r.status === "rejected");

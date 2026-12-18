@@ -120,6 +120,7 @@ const OP_ICONS = {
   "picture_sets.members.replace": "mdi-playlist-edit-outline",
   "stacks.create": "mdi-layers-outline",
   "stacks.dissolve": "mdi-layers-off-outline",
+  "stacks.reorder": "mdi-swap-horizontal",
   // The inverse of the mdi-layers-plus the user pressed to build the stack, and
   // the same glyph the menu item and the confirm button carry, so the operation
   // is named identically at all three moments.

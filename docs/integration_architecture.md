@@ -451,6 +451,15 @@ number as its stack badge.
   Scrapheap members included: for a create, the resulting stack; for a removal,
   the stack as it was before the change. `stack_id` tells the SPA that cards must
   fold or appear, which a badge patch cannot do (§8.2).
+- **The reorder routes announce `fields: ["stack_position"]`** (#4015):
+  `PATCH /stacks/{id}/order`, `PATCH /stacks/{id}/members/{picture_id}` and a
+  heart that changes a cover (`POST /pictures/favourite`), with the request's
+  origin. A move that changes nothing sends nothing. An undo or redo that
+  restores a stack sends `["stack_count", "stack_id"]` with
+  `origin_client_id: null`, so the tab that pressed it re-reads its grid too.
+- **The SPA reorders with `PATCH /stacks/{id}/members/{picture_id}` only**, one
+  picture at a time. Sending the whole order from the screen wrote an old order
+  back over a newer one (#4015). `/order` stays for API clients.
 
 **The frontend consumer (shipped).** `api/stacks.js` owns both URLs
 (`previewKeepCoverOnly` / `keepCoverOnly`); the copy and the two selection
@@ -2685,8 +2694,10 @@ all of them the origin makes no difference to what has to happen:
   and an undo (Ctrl+Z, the toolbar, the lightbox) has no local grid op at all.
   With `stack_id` in the list the membership moved: the acting tab still takes
   the badge patch (it refetches after its own write), even under the
-  stack-time sort, another UI tab reloads (deferred under the lightbox), and an
-  external change raises the "View changed externally" pill.
+  stack-time sort, another UI tab re-reads its grid in place (deferred under the
+  lightbox), and an external change raises the "View changed externally" pill.
+  `stack_position` is a reorder: the same for every other tab, and nothing at
+  all for the acting one, which already shows it.
 
   There is no `MAX_TARGETED_UPDATE` escalation here, deliberately: one read is
   not a fetch storm, and the reload it would escalate to is precisely what must
