@@ -354,7 +354,7 @@ def _angle(pose: str, view: int) -> int:
         return 1
     # Whole words: "inside" or "beside" is no side view, and neither is
     # people standing side by side.
-    words = re.sub(r"\bside[- ]by[- ]side\b", "", words)
+    words = re.sub(r"\bside[\s-]+by[\s-]+side\b", "", words)
     if re.search(r"\b(side|sideways|profile)\b", words):
         return 2
     return 0

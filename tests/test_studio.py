@@ -161,14 +161,15 @@ def test_a_word_that_holds_side_is_not_the_side_angle():
 
 def test_people_standing_side_by_side_are_seen_from_the_front():
     people, outfits, cast = _three_people()
+    mira = {**cast[0], "pose": "standing side  by\nside with them"}
     juno = {**cast[1], "pose": "standing side by side with Theo"}
     theo = {**cast[2], "pose": "side-by-side with Juno"}
-    scene = _scene(cast=[juno, theo])
+    scene = _scene(cast=[mira, juno, theo])
     shot = compose_shot(
         scene, location=STREET, people=people, outfits=outfits, props={}
     )
-    # Both outfits' Front angles.
-    assert shot["references"] == [10, 51, 61]
+    # All three outfits' Front angles.
+    assert shot["references"] == [10, 100, 41, 51, 61]
 
 
 def test_a_minimax_shot_names_each_picture_as_its_conditioning_reads_it():
