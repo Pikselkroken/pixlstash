@@ -791,9 +791,19 @@ class _FakeServer:
 
 class TestOutputProcessing:
     def _run(
-        self, monkeypatch, images, pixlstash_ids, imported=(), duplicates=(), **kwargs
+        self,
+        monkeypatch,
+        images,
+        pixlstash_ids,
+        imported=(),
+        duplicates=(),
+        source=None,
+        **kwargs,
     ):
         server = _FakeServer()
+        if source is not None:
+            # The source's row is read for its reference folder; none here.
+            server.vault.db = SimpleNamespace(run_immediate_read_task=lambda fn: None)
         calls = {
             "downloads": 0,
             "stacked": None,
@@ -828,7 +838,7 @@ class TestOutputProcessing:
         )
         monkeypatch.setattr(
             comfyui_service,
-            "_assign_outputs_to_stack_end",
+            "_assign_outputs_to_stack_front",
             lambda srv, stack_id, ids: calls.__setitem__("stacked", (stack_id, ids)),
         )
         monkeypatch.setattr(
@@ -848,9 +858,28 @@ class TestOutputProcessing:
         )
 
         comfyui_service._process_comfyui_outputs(
-            server, "http://comfy", "prompt-1", ["9"], 7, None, **kwargs
+            server, "http://comfy", "prompt-1", ["9"], 7, source, **kwargs
         )
         return server, calls
+
+    def test_detail_face_then_draws_the_skin_detail_on_what_the_run_made(
+        self, monkeypatch
+    ):
+        """Only with a spec, a source and pictures kept (not held)."""
+        seen = []
+        monkeypatch.setattr(
+            comfyui_service.skin_detail_service,
+            "then_on_outputs",
+            lambda srv, pinned, src, ids, spec: seen.append((src, ids, spec)),
+        )
+        out = [{"filename": "out_00001.png", "subfolder": "", "type": "output"}]
+        spec = {"1": {"set_id": 2}}
+        self._run(monkeypatch, out, None, imported=[40], source=5, skin_detail=spec)
+        assert seen == [(5, [40], spec)]
+        seen.clear()
+        self._run(monkeypatch, out, None, imported=[40], source=5)
+        self._run(monkeypatch, out, None, imported=[40], skin_detail=spec)
+        assert seen == []
 
     @staticmethod
     def _ending(event):
