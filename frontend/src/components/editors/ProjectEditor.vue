@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from "vue";
+import { nextTick, ref, watch } from "vue";
 import {
   createProject,
   updateProject,
@@ -34,6 +34,7 @@ const description = ref("");
 const saving = ref(false);
 const deleting = ref(false);
 const error = ref(null);
+const nameInputRef = ref(null);
 
 watch(
   () => props.open,
@@ -45,6 +46,19 @@ watch(
     }
   },
   { immediate: true },
+);
+
+// Focus and select the name field when the dialog opens, as the person
+// editor does, so a keyboard user can type the name straight away.
+watch(
+  () => props.open,
+  async (isOpen) => {
+    if (isOpen) {
+      await nextTick();
+      nameInputRef.value?.focus?.();
+      nameInputRef.value?.select?.();
+    }
+  },
 );
 
 async function save() {
@@ -111,6 +125,7 @@ async function deleteProject() {
   >
     <div class="project-editor-body">
       <AppInput
+        ref="nameInputRef"
         v-model="name"
         label="Name *"
         icon="briefcase-outline"

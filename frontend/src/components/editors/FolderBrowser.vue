@@ -81,6 +81,7 @@
           </template>
           <AppButton
             v-else
+            ref="newFolderButtonRef"
             size="sm"
             icon-left="folder-plus-outline"
             :disabled="!browsePath"
@@ -196,6 +197,7 @@ const creatingFolder = ref(false);
 const newFolderName = ref("");
 const createFolderError = ref("");
 const createFolderInputRef = ref(null);
+const newFolderButtonRef = ref(null);
 
 const selectedName = computed(() => {
   const path = props.pickModelFile ? pickedFile.value : browsePath.value;
@@ -378,6 +380,20 @@ function startCreateFolder() {
     createFolderInputRef.value?.$el?.querySelector("input")?.focus();
   });
 }
+
+// Create, Esc and Cancel all close the name field, and the field and its
+// buttons leave the page with it, so whichever had focus drops it to the page
+// body. Hand it to the button that opened the field instead.
+watch(
+  creatingFolder,
+  (isCreating) => {
+    if (isCreating) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    newFolderButtonRef.value?.focus?.();
+  },
+  { flush: "post" },
+);
 
 function cancelCreateFolder() {
   creatingFolder.value = false;
