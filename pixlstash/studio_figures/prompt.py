@@ -59,8 +59,8 @@ def glue(name: str, n: int) -> str:
 
 def _lower_first(text: str) -> str:
     """*text* with its first letter lower case, unless its first word is an
-    acronym ("LED strip top" stays as it is)."""
-    first = text.split(" ", 1)[0]
+    acronym ("LED strip top" and "LED-lit vest" stay as they are)."""
+    first = re.split(r"[\s-]", text, maxsplit=1)[0]
     if len(first) > 1 and first.isupper():
         return text
     return text[0].lower() + text[1:]

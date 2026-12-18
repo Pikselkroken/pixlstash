@@ -289,6 +289,7 @@ def test_the_face_comes_from_the_first_reference_that_has_one(monkeypatch, tmp_p
 
 def test_an_acronym_keeps_its_capitals_in_the_words():
     assert prompt.clause("Ann", "LED strip top") == "Ann wears LED strip top."
+    assert prompt.clause("Ann", "LED-lit vest") == "Ann wears LED-lit vest."
     assert prompt.clause("Ann", "Denim jacket") == "Ann wears denim jacket."
     assert prompt.scene_words(["Ann"], "", [""], {"time": "LED-lit evening"}) == (
         "Ann. LED-lit evening."
