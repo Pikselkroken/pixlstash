@@ -137,3 +137,36 @@ describe("a scene's Shoot", () => {
     expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a scene's saves", () => {
+  it("go out one at a time, so the server stores them in the order made", async () => {
+    const answers = [];
+    api.patchScene.mockImplementation(
+      (id, body) =>
+        new Promise((resolve) =>
+          answers.push(() => resolve({ ...SCENE, ...body })),
+        ),
+    );
+    mounted = mount(StudioScene, {
+      props: { sceneId: 1 },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const weather = mounted.find('input[placeholder="heavy rain"]');
+    await weather.setValue("snow");
+    await weather.trigger("blur");
+    await weather.setValue("snowy");
+    await weather.trigger("blur");
+    await flushPromises();
+
+    // The second save waits for the first to answer.
+    expect(api.patchScene).toHaveBeenCalledTimes(1);
+
+    answers[0]();
+    await flushPromises();
+
+    expect(api.patchScene).toHaveBeenCalledTimes(2);
+    expect(api.patchScene.mock.calls[1][1].setting.weather).toBe("snowy");
+  });
+});

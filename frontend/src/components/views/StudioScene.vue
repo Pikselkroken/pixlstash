@@ -896,7 +896,7 @@ let alive = true;
 let pollTimer = null;
 let saveTimer = null;
 let pendingFields = new Set();
-// Settles once every save sent so far has answered.
+// Settles once every save sent so far has answered; the next save waits for it.
 let saved = Promise.resolve();
 // The drag in progress lets go of the window when the lightbox closes under it.
 let stopDrag = null;
@@ -983,10 +983,15 @@ async function save(fields) {
   }
   if (!Object.keys(body).length) return saved;
   try {
-    const sent = patchScene(props.sceneId, body);
+    // One save at a time: two out together can reach the server out of
+    // order, and the older one would then be the one stored.
+    const sent = saved.then(() => patchScene(props.sceneId, body));
     // Settled to nothing: the barrier must not keep each answer (a whole
     // scene) reachable from the next one.
-    saved = Promise.allSettled([saved, sent]).then(() => {});
+    saved = sent.then(
+      () => {},
+      () => {},
+    );
     const answer = await sent;
     if (!alive) return;
     scene.value = { ...scene.value, ...answer };
