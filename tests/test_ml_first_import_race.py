@@ -266,7 +266,7 @@ _DRIVER = """
 
 
     def search():
-        model_utils.load_sentence_transformer("example-model")
+        model_utils.load_sentence_transformer("example-model", local_files_only=True)
 
 
     def florence2():

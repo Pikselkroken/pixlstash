@@ -235,9 +235,100 @@ def test_a_sentence_transformer_load_holds_the_construction_lock(monkeypatch):
         sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
     )
 
-    load_sentence_transformer("some/model", device="cpu")
+    load_sentence_transformer("some/model", device="cpu", local_files_only=True)
 
     assert seen == [True]
+
+
+def _fake_hub(monkeypatch, seen: list) -> list:
+    """Stand in for the Hub; record whether the lock was held at each fetch.
+
+    Returns the list of repo ids the fake ``snapshot_download`` has cached.
+    """
+    cached = []
+
+    def _list_repo_files(repo_id, revision=None, **kwargs):
+        seen.append(("list", _lock_held_by_another_thread()))
+        return ["config.json", "model.safetensors", "pytorch_model.bin"]
+
+    def _snapshot_download(repo_id, revision=None, **kwargs):
+        seen.append(("download", _lock_held_by_another_thread()))
+        cached.append(repo_id)
+        return "example-snapshot"
+
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", _list_repo_files)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _snapshot_download)
+    return cached
+
+
+def test_a_first_huggingface_download_does_not_hold_the_construction_lock(
+    monkeypatch,
+):
+    """Wrong if it does: every other model load waits for the whole download."""
+    from pixlstash.utils.model_utils import from_pretrained_local_first
+
+    seen = []
+    cached = _fake_hub(monkeypatch, seen)
+
+    class _Model:
+        @classmethod
+        def from_pretrained(cls, name, local_files_only=False, **kwargs):
+            if not local_files_only:
+                # An online load fetches whatever is missing first.
+                seen.append(("download", _lock_held_by_another_thread()))
+            elif not cached:
+                raise OSError("not cached")
+            else:
+                seen.append(("build", _lock_held_by_another_thread()))
+            return cls()
+
+    from_pretrained_local_first(_Model, "example/model", revision="example-rev")
+
+    assert seen == [("list", False), ("download", False), ("build", True)]
+    assert cached == ["example/model"]
+
+
+def test_a_first_sentence_transformer_download_does_not_hold_the_construction_lock(
+    monkeypatch,
+):
+    """Wrong if it does: a search's first query waits for the whole download."""
+    from pixlstash.utils.model_utils import load_sentence_transformer
+
+    seen = []
+    cached = _fake_hub(monkeypatch, seen)
+
+    def _fake(model_name, local_files_only=False, **kwargs):
+        stage = "build" if local_files_only else "download"
+        seen.append((stage, _lock_held_by_another_thread()))
+        return object()
+
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=_fake)
+    )
+
+    load_sentence_transformer("all-MiniLM-L6-v2", device="cpu")
+
+    assert seen == [("list", False), ("download", False), ("build", True)]
+    assert cached == ["sentence-transformers/all-MiniLM-L6-v2"]
+
+
+def test_a_studio_segformer_load_is_not_inside_the_import_lock(monkeypatch):
+    """The lock is reentrant: a load nested in ``locked_ml_import`` would keep
+    it held through the helper's download."""
+    from pixlstash.studio_figures import room
+
+    seen = []
+
+    def _load(cls, name, **kwargs):
+        seen.append(_lock_held_by_another_thread())
+        return SimpleNamespace(eval=lambda: None)
+
+    monkeypatch.setattr(room, "from_pretrained_local_first", _load)
+    monkeypatch.setattr(room, "_models", {})
+
+    room._segformer("example/segformer")
+
+    assert seen == [False, False]
 
 
 def test_a_clip_load_holds_the_construction_lock(monkeypatch):
