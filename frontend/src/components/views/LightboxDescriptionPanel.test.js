@@ -87,6 +87,37 @@ describe("LightboxDescriptionPanel - ending an edit", () => {
     w.unmount();
   });
 
+  it("Shift+Enter leaves the line break to the field, and Enter saves it", async () => {
+    const w = mountPanel();
+    const area = w.find("textarea");
+    await area.trigger("focus");
+    await area.setValue("line one");
+    const shiftEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      shiftKey: true,
+      cancelable: true,
+    });
+    area.element.dispatchEvent(shiftEnter);
+    expect(shiftEnter.defaultPrevented).toBe(false);
+    expect(patchPicture).not.toHaveBeenCalled();
+    expect(w.vm.isEditingDescription).toBe(true);
+
+    // jsdom does not type the break itself, so put it in as the browser would.
+    await area.setValue("line one\nline two");
+    const enter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      cancelable: true,
+    });
+    area.element.dispatchEvent(enter);
+    await Promise.resolve();
+    await w.vm.$nextTick();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(patchPicture).toHaveBeenCalledWith(7, {
+      description: "line one\nline two",
+    });
+    w.unmount();
+  });
+
   it("cancel blurs the field and signals editing-finished too", async () => {
     const w = mountPanel();
     const area = w.find("textarea");

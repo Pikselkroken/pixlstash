@@ -278,9 +278,7 @@
             :readonly="!isEditingDescription || readOnly"
             @focus="onFieldFocus"
             @click="!readOnly && startEditDescription()"
-            @keydown.enter.prevent="
-              !isImeKey($event) && isEditingDescription && !$event.shiftKey && saveDescription()
-            "
+            @keydown.enter="onFieldEnter"
             @keydown="handleDescriptionEditorKey"
             @blur="onFieldBlur"
             @scroll="syncMarkScroll"
@@ -742,6 +740,18 @@ async function refreshDescription(model = null) {
   } finally {
     isDescriptionRefreshing.value = false;
   }
+}
+
+/**
+ * Enter saves the edit. Shift+Enter is left to the field, which adds a line
+ * break: a description can hold several lines, as one read in from a caption
+ * file does. Not while an input method is composing, where Enter picks a
+ * candidate.
+ */
+function onFieldEnter(event) {
+  if (isImeKey(event) || event.shiftKey) return;
+  event.preventDefault();
+  if (isEditingDescription.value) saveDescription();
 }
 
 function handleDescriptionEditorKey(event) {
