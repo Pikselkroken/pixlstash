@@ -1776,10 +1776,15 @@ def extract_generation_columns(metadata: dict) -> dict | None:
     widgets = {
         node_id: dict(node.instance_widgets) for node_id, node in recipe.nodes.items()
     }
-    checkpoint = widgets.get("checkpoint", {}).get("ckpt_name")
+    # Every checkpoint the run loaded, as a ComfyUI graph lists each loader's.
+    models: list[str] = []
+    for node_id in ("checkpoint", "refiner", "hires"):
+        name = widgets.get(node_id, {}).get("ckpt_name")
+        if name and name not in models:
+            models.append(name)
     return {
         "positive_prompt": readable_prompt(widgets.get("positive", {}).get("text")),
-        "models": [checkpoint] if checkpoint else [],
+        "models": models,
         # The reduction adds its LoRA nodes in name order.
         "loras": [
             w["lora_name"]

@@ -2895,13 +2895,18 @@ A1111_WITH_A_LORA = (
     "portrait, <lora:example-detail:0.75>, sharp focus\n"
     "Negative prompt: blurry\n"
     "Steps: 20, Sampler: Euler a, Seed: 42, Model: example-checkpoint, "
-    "Version: v1.10.1"
+    "Refiner: example-refiner [0123456789], Hires upscale: 2, "
+    "Hires checkpoint: example-checkpoint, Version: v1.10.1"
 )
 
 
 def assert_a1111_columns(picture):
     """What Info, the model and LoRA filters and the text search read."""
-    assert json.loads(picture.comfyui_models) == ["example-checkpoint.safetensors"]
+    # Each checkpoint the run loaded, once: the hires pass reused the base one.
+    assert json.loads(picture.comfyui_models) == [
+        "example-checkpoint.safetensors",
+        "example-refiner.safetensors",
+    ]
     assert json.loads(picture.comfyui_loras) == ["example-detail.safetensors"]
     assert picture.comfyui_positive_prompt == "portrait, sharp focus"
 

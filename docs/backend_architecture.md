@@ -5076,15 +5076,20 @@ existing A1111 pictures are read once.
 of `comfyui_positive_prompt`, `comfyui_models` and `comfyui_loras` (the import
 path and `ComfyUIExtractionTask`) call `comfyui_utilities.extract_generation_columns`:
 a ComfyUI graph answers first, as before, and with none the A1111 reduction gives
-the checkpoint, the LoRA names and the prompt with its `<lora:…>` tags taken out
-(`a1111_recipe.readable_prompt`). Before this, both read ComfyUI only, so an A1111
-picture had no Model row in Info, was in no model or LoRA filter, and its prompt
-never reached the text embedding search reads. Migration `0171` hands back the
-pictures filed with a workflow and all three columns empty, clearing
-`workflow_hash_version` and `comfyui_models` as `0129` and `0130` did, so the
-finder re-reads them with or without a hub. That condition also takes a ComfyUI
-picture whose graph has no prompt, model or LoRA; its re-read writes the same
-empty values and keeps its workflow keys, so it costs one read and nothing else.
+every checkpoint the run loaded (the base, the refiner and the hires one, each
+once, as a ComfyUI graph lists each loader's), the LoRA names and the prompt
+with its `<lora:…>` tags taken out (`a1111_recipe.readable_prompt`). Before
+this, both read ComfyUI only, so an A1111 picture had no Model row in Info, was
+in no model or LoRA filter, and its prompt never reached the text embedding
+search reads. Migration `0171` hands back the pictures filed on a recipe with all
+three columns empty, clearing `workflow_hash_version` and `comfyui_models` as
+`0129` and `0130` did, so the finder re-reads them with or without a hub. With a
+hub every A1111 picture is filed (`0119` handed back the ones scanned before the
+reduction, and a reduction is well formed by construction, so the hash layer
+does not refuse one), so photos, which carry no keys, are left alone. The
+condition also takes a ComfyUI picture whose graph has no prompt, model or LoRA;
+its re-read writes the same empty values, keeps its workflow keys and leaves the
+text embedding alone, so it costs one file read.
 
 **The rule the marker turns on: a property of the picture marks it scanned, a
 failure of our own machinery does not.** No graph, an unreadable file, a video
