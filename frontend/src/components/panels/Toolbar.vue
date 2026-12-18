@@ -35,8 +35,12 @@
               <AppBarButton
                 class="bar-split-toggle"
                 :icon="gbSortButtonIcon"
-                :tooltip="gbDescendingModel ? 'Descending' : 'Ascending'"
-                :disabled="gbSortModel === LIKENESS_GROUPS_SORT_KEY_GB"
+                :tooltip="gbSortDirectionLabel"
+                :disabled="
+                  gbSortModel === LIKENESS_GROUPS_SORT_KEY_GB ||
+                  (gbIsRandomSort && gbSearchActive)
+                "
+                data-testid="sort-direction"
                 @click.stop="gbToggleSortDirection"
               />
               <AppBarButton
@@ -70,14 +74,8 @@
                 "
                 @click="gbToggleSortDirection"
               >
-                <v-icon size="16">{{
-                  gbDescendingModel
-                    ? "mdi-sort-descending"
-                    : "mdi-sort-ascending"
-                }}</v-icon>
-                <span>{{
-                  gbDescendingModel ? "Descending" : "Ascending"
-                }}</span>
+                <v-icon size="16">{{ gbSortButtonIcon }}</v-icon>
+                <span>{{ gbSortDirectionLabel }}</span>
               </button>
             </div>
 
@@ -514,6 +512,7 @@ function openDuplicatesFromNotice() {
 
 const LIKENESS_GROUPS_SORT_KEY = "LIKENESS_GROUPS";
 const STACK_UPDATED_AT_SORT_KEY = "STACK_UPDATED_AT";
+const RANDOM_SORT_KEY = "RANDOM";
 
 // The Likeness Groups sort order is gone from the menu in 1.9. It was a lens,
 // not a task: it never told you how many duplicates you had, offered no verdict,
@@ -710,8 +709,12 @@ function gbHandleSortModelUpdate(sortValue, closeMenu = true) {
 }
 
 // A click closes the menu; an arrow applies the sort and leaves it open, so the
-// list can be browsed from the keyboard.
+// list can be browsed from the keyboard. A click on Random always shuffles
+// again (#3822), even when Random is already the sort and nothing else changes.
 function gbCloseSortMenuOnPick(sortValue) {
+  if (String(sortValue ?? "").toUpperCase() === RANDOM_SORT_KEY) {
+    sortStore.reshuffleRandom();
+  }
   if (!gbSortRequiresParameter(String(sortValue ?? ""))) {
     gbSortMenuOpen.value = false;
   }
@@ -739,7 +742,17 @@ function gbHandleStackThresholdOptionClick() {
   }
 }
 
+// A shuffled order has no direction to reverse, so under Random the direction
+// button shuffles instead (#3822).
+const gbIsRandomSort = computed(
+  () => gbCommittedSortKey.value === RANDOM_SORT_KEY,
+);
+
 function gbToggleSortDirection() {
+  if (gbIsRandomSort.value) {
+    sortStore.reshuffleRandom();
+    return;
+  }
   gbDescendingModel.value = !gbDescendingModel.value;
 }
 
@@ -787,9 +800,14 @@ const gbSortSecondaryLabel = computed(() => {
   return null;
 });
 
-const gbSortButtonIcon = computed(() =>
-  gbDescendingModel.value ? "mdi-sort-descending" : "mdi-sort-ascending",
-);
+const gbSortButtonIcon = computed(() => {
+  if (gbIsRandomSort.value) return "mdi-shuffle";
+  return gbDescendingModel.value ? "mdi-sort-descending" : "mdi-sort-ascending";
+});
+const gbSortDirectionLabel = computed(() => {
+  if (gbIsRandomSort.value) return "Shuffle";
+  return gbDescendingModel.value ? "Descending" : "Ascending";
+});
 
 const gbSortTypeIcon = computed(() => {
   if (searchStore.searchQuery && searchStore.searchQuery.trim())

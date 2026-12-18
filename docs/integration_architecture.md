@@ -65,6 +65,8 @@ PixlStash is designed to be served from **one origin**: the FastAPI server hosts
 
 **Date filter.** `created_from` (inclusive) and `created_before` (exclusive) on the same routes as `colour`, each an ISO 8601 date or instant matched against `created_at`; a malformed one is HTTP 422. The grid sends instants: the user's local midnight of the From day and of the day after To (`dateFilterParams` in `useFilterStore.js`), so both picked days are included in the user's own time zone.
 
+**Random sort (#3822).** `sort=RANDOM` with an optional integer `sort_seed` on `GET /pictures`, `/pictures/stream` and `/pictures/count`; a non-integer seed is HTTP 422, an omitted one is seed 0. The same seed gives the same order on every page, and Random lists every stack member as its own row even under `fields=grid` or `stack_leaders_only=true`. The grid draws the seed in `useSortStore.randomSeed` each time Random is picked or Shuffle is pressed (the sort bar's direction button, which shuffles under Random), sends it on the stream, the count and the id list, and turns off stack folding in the grid (`loadFoldsStacks`) and in the lightbox filmstrip (`foldsStacks` prop). A client that sends no seed, such as the ComfyUI picker, gets the stable seed-0 order.
+
 ### 2.1 The `/dedup` contract
 
 The contract is written in two places: this section holds the full route table
@@ -3006,6 +3008,7 @@ PixlStash's own tasks appear as `light` leases (one per running GPU task, `worke
 - Updates use `PATCH` against the user-config endpoint with **partial** payloads (only changed fields).
 - The SPA applies updates **optimistically** to local refs and reconciles on response. Failed updates revert and surface a toast.
 - Hidden tags, sort, columns, theme, watermark settings, smart-score penalised tags, etc. are all part of this object — keep the field names identical on both sides.
+- **The Random sort is saved as its seed** (#3822), so the order is the same after a restart. `random_sort_seed` is an integer while the sort is Random and null otherwise; PATCH null to clear it, and a bad value is HTTP 400. `sort` keeps the last other sort, because an older build rejects a stored `RANDOM`. It is on the server because the desktop window gets a new port, and so an empty `localStorage`, on every launch.
 
 ---
 

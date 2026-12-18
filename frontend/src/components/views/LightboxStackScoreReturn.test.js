@@ -309,3 +309,30 @@ describe("rapid filmstrip deletes", () => {
     expect(strip(wrapper).props("items").map((item) => item.id)).toEqual([3, 4, 9]);
   });
 });
+
+// Under the Random sort the grid lists every stack member on its own, so the
+// filmstrip must too (#3822). The default folds them to the cover.
+describe("Lightbox filmstrip and stack folding", () => {
+  const members = [
+    { id: 1, tags: [] },
+    { ...MEMBERS[1] },
+    { id: 9, tags: [] },
+    { ...MEMBERS[0] },
+    { ...MEMBERS[2] },
+  ];
+  const order = (wrapper) =>
+    strip(wrapper)
+      .props("items")
+      .map((item) => item.id);
+
+  it("shows every member, in the grid's order, when the grid does not fold", async () => {
+    const wrapper = await openOn(3, members, { foldsStacks: false });
+    expect(order(wrapper)).toEqual([1, 3, 9, 2, 4]);
+  });
+
+  it("folds a stack to one thumb by default", async () => {
+    const wrapper = await openOn(1, members);
+    expect(order(wrapper)).toHaveLength(3);
+    expect(order(wrapper)).toEqual(expect.arrayContaining([1, 9]));
+  });
+});
