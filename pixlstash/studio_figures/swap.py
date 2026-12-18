@@ -66,21 +66,32 @@ def face_app():
 
 
 def own_face(faces: list, near: list[float] | None):
-    """Of InsightFace's *faces*, the person's: the one whose centre is nearest
-    the centre of *near*, their stored face box ``[x0, y0, x1, y1]`` in the
-    picture as shown, else the biggest. None when there are no faces.
+    """Of InsightFace's *faces*, the person's: of those whose centre lies in
+    *near*, their stored face box ``[x0, y0, x1, y1]`` in the picture as
+    shown, the one whose centre is nearest its centre; with no *near*, the
+    biggest. None when there is no such face.
 
-    In a group picture the biggest face can be someone else's.
+    In a group picture the biggest face can be someone else's. A stored box
+    this detector finds nothing in (drawn by hand, or found at a lower
+    detector threshold) gives None: the faces around it are other people's.
     """
-    if not faces:
-        return None
     if near is None:
+        if not faces:
+            return None
         return max(
             faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])
         )
+    inside = [
+        f
+        for f in faces
+        if near[0] <= (f.bbox[0] + f.bbox[2]) / 2 <= near[2]
+        and near[1] <= (f.bbox[1] + f.bbox[3]) / 2 <= near[3]
+    ]
+    if not inside:
+        return None
     cx, cy = (near[0] + near[2]) / 2, (near[1] + near[3]) / 2
     return min(
-        faces,
+        inside,
         key=lambda f: (
             ((f.bbox[0] + f.bbox[2]) / 2 - cx) ** 2
             + ((f.bbox[1] + f.bbox[3]) / 2 - cy) ** 2

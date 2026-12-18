@@ -305,6 +305,9 @@ def test_the_head_is_the_person_s_own_face_in_a_group_picture(monkeypatch, tmp_p
     # With no stored box (a thumbnail standing in), the biggest face.
     head = swap.head_picture(path, near=None)
     assert head.getpixel((head.width // 2, head.height // 2)) == (255, 0, 0)
+    # Their face was not detected (a box drawn by hand): no face, not a neighbour's.
+    with pytest.raises(ValueError):
+        swap.head_picture(path, near=[384.0, 384.0, 512.0, 512.0])
 
 
 def test_an_acronym_keeps_its_capitals_in_the_words():
