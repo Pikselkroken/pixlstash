@@ -12,7 +12,7 @@
 // The flyouts are REAL here, not stubbed: the point of these cases is the seam
 // between the two components.
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { nextTick } from "vue";
 import { setActivePinia, createPinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
@@ -55,7 +55,15 @@ vi.mock("../../api/projects", () => ({
   }),
 }));
 
+const { listOpenWithApps } = vi.hoisted(() => ({ listOpenWithApps: vi.fn() }));
+vi.mock("../../api/pictures", async (importOriginal) => ({
+  ...(await importOriginal()),
+  listOpenWithApps,
+}));
+
 import ImageGridContextMenu from "./ImageGridContextMenu.vue";
+import { clearOpenWithCache } from "./OpenWithMenu.vue";
+import { useLibrariesStore } from "../../stores/useLibrariesStore";
 
 const REQUIRED = {
   allPicturesId: "ALL",
@@ -66,6 +74,12 @@ const REQUIRED = {
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  clearOpenWithCache();
+  listOpenWithApps.mockReset();
+  listOpenWithApps.mockResolvedValue({
+    apps: [{ id: "paint", name: "Paint", editor: true, default: true }],
+    other: true,
+  });
 });
 
 // The tooltip is stubbed to carry its text on the element it wraps or sits in:
@@ -279,5 +293,213 @@ describe("grid context menu keyboard reach into the tool groups", () => {
       menuEl().querySelector('[data-group="restore"] > .ctx-item'),
     );
     wrapper.unmount();
+  });
+});
+
+// Every submenu of this menu answers the keyboard one way (the WAI-ARIA menu
+// pattern): ArrowRight or Enter on its row opens it and focuses its first row,
+// ArrowLeft or Escape closes only it and puts focus back on its row, and only
+// then does Escape close the menu. Escape once went straight to the menu's
+// capture-phase handler, which closed the whole menu from inside any submenu;
+// the lightbox's own submenus and Edit stack also opened on focus alone.
+describe("every submenu answers the keyboard the same way", () => {
+  const TWO_FACES = [
+    { id: 7, frame_index: 0, bbox: [0, 0, 1, 1] },
+    { id: 9, frame_index: 0, bbox: [1, 1, 2, 2] },
+  ];
+  const PICTURE = { id: 42, format: "png", mediaKind: "picture", faces: TWO_FACES };
+
+  // Unmounted after each case, passed or failed, so a failed case cannot leave
+  // its teleported menu in <body> for the next one to find first.
+  let mounted = null;
+
+  async function mountEveryRow({ lightboxMode }) {
+    // Open with shows only where the server runs on this machine.
+    window.pixlstashDesktop = {};
+    useLibrariesStore().canManage = true;
+    useLibrariesStore().libraries = [
+      { uuid: "a", name: "Main", is_active: true, is_reachable: true },
+      { uuid: "b", name: "Archive", is_active: false, is_reachable: true },
+    ];
+    const wrapper = mount(ImageGridContextMenu, {
+      props: {
+        ...REQUIRED,
+        visible: true,
+        lightboxMode,
+        comfyuiConfigured: true,
+        selectedImageIds: ["42"],
+        selectedCharacter: "ALL",
+        contextImage: PICTURE,
+        stackEdit: { kind: "member", count: 4, position: 1 },
+      },
+      attachTo: document.body,
+      global: {
+        stubs: { "v-icon": true, "v-progress-circular": true, Tooltip: TooltipStub },
+      },
+    });
+    mounted = wrapper;
+    await flushPromises();
+    return wrapper;
+  }
+
+  /** The submenu row whose label starts with `label`, and its wrap. */
+  function submenuRow(label) {
+    const trigger = Array.from(
+      menuEl().querySelectorAll(".ctx-submenu-wrap > .ctx-item"),
+    ).find((el) => el.textContent.trim().startsWith(label));
+    return { trigger, wrap: trigger?.parentElement };
+  }
+
+  const settle = async () => {
+    await flushPromises();
+    await nextTick();
+  };
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+    delete window.pixlstashDesktop;
+  });
+
+  const LIGHTBOX = ["Open with", "Find similar faces", "Restore from snapshot", "Edit stack"];
+  const GRID = [
+    "Edit stack",
+    "Analyse",
+    "Generate",
+    "Adjust",
+    "Restore from snapshot",
+    "Find & compare",
+    "Open with",
+    "Move to library",
+  ];
+  const CASES = [
+    ...LIGHTBOX.map((label) => [true, label]),
+    ...GRID.map((label) => [false, label]),
+  ];
+
+  it.each(CASES)("lightbox %s, %s: opens on Enter or ArrowRight, closes alone on ArrowLeft or Escape", async (lightboxMode, label) => {
+    const wrapper = await mountEveryRow({ lightboxMode });
+    const leaked = vi.fn();
+    window.addEventListener("keydown", leaked);
+    try {
+      const { trigger, wrap } = submenuRow(label);
+      expect(trigger).toBeTruthy();
+      trigger.focus();
+
+      await press(trigger, "Enter");
+      await settle();
+      const firstRow = () => wrap.querySelector(".ctx-submenu .ctx-item:not([disabled])");
+      expect(wrap.querySelector(".ctx-submenu")).not.toBeNull();
+      expect(document.activeElement).toBe(firstRow());
+
+      await press(document.activeElement, "ArrowLeft");
+      await settle();
+      expect(wrap.querySelector(".ctx-submenu")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      await press(trigger, "ArrowRight");
+      await settle();
+      expect(document.activeElement).toBe(firstRow());
+
+      await press(document.activeElement, "Escape");
+      await settle();
+      expect(wrap.querySelector(".ctx-submenu")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(wrapper.emitted("close")).toBeUndefined();
+      // The lightbox, the grid and the global shortcuts listen on window; the
+      // Escape the submenu took must not reach them and close the lightbox.
+      expect(leaked).not.toHaveBeenCalled();
+
+      await press(trigger, "Escape");
+      expect(wrapper.emitted("close")).toBeTruthy();
+      expect(leaked).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", leaked);
+    }
+  });
+
+  it("keeps a lightbox submenu shut while ArrowDown walks past its row", async () => {
+    await mountEveryRow({ lightboxMode: true });
+    const faces = submenuRow("Find similar faces");
+    faces.trigger.focus();
+    await press(faces.trigger, "ArrowDown");
+    await settle();
+    // Focus alone opens nothing, so the next stop is the next row of the menu,
+    // not the first face of a submenu that opened behind the cursor.
+    expect(faces.wrap.querySelector(".ctx-submenu")).toBeNull();
+    expect(document.activeElement.closest(".ctx-submenu")).toBeNull();
+    // On a row of the menu, not dropped to <body>, whose text holds every row.
+    expect(document.activeElement.matches(".ctx-item")).toBe(true);
+    expect(document.activeElement.textContent).toContain("Reverse image search");
+  });
+
+  it("Open with: puts focus on 'Looking for apps…' at once, then on the first app when the list arrives", async () => {
+    let answer;
+    listOpenWithApps.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await mountEveryRow({ lightboxMode: true });
+    const { trigger, wrap } = submenuRow("Open with");
+    trigger.focus();
+
+    await press(trigger, "ArrowRight");
+    await nextTick();
+    expect(document.activeElement.closest(".ctx-submenu")).toBe(
+      wrap.querySelector(".ctx-submenu"),
+    );
+    expect(document.activeElement.textContent).toContain("Looking for apps");
+
+    answer({
+      apps: [
+        { id: "paint", name: "Paint", editor: true, default: true },
+        { id: "photos", name: "Photos", editor: false },
+      ],
+      other: true,
+    });
+    await settle();
+    // On the app's row, not dropped to <body>, whose text holds every row.
+    expect(document.activeElement.closest(".ctx-submenu")).toBe(
+      wrap.querySelector(".ctx-submenu"),
+    );
+    expect(document.activeElement.textContent).toContain("Paint");
+  });
+
+  it("Open with: puts focus on the empty answer's row when the system names no app", async () => {
+    listOpenWithApps.mockResolvedValue({ apps: [], other: false });
+    await mountEveryRow({ lightboxMode: true });
+    const { trigger, wrap } = submenuRow("Open with");
+    trigger.focus();
+
+    await press(trigger, "ArrowRight");
+    await settle();
+    expect(document.activeElement.closest(".ctx-submenu")).toBe(
+      wrap.querySelector(".ctx-submenu"),
+    );
+    expect(document.activeElement.textContent).toContain("No apps found");
+  });
+
+  // Positive controls: what the fix must leave alone.
+  it("still closes the whole menu on Escape from a top-level row", async () => {
+    const wrapper = await mountEveryRow({ lightboxMode: true });
+    const leaked = vi.fn();
+    window.addEventListener("keydown", leaked);
+    try {
+      const first = menuEl().querySelector(".ctx-item");
+      first.focus();
+      await press(first, "Escape");
+      expect(wrapper.emitted("close")).toBeTruthy();
+      expect(leaked).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", leaked);
+    }
+  });
+
+  it.each(CASES)("lightbox %s, %s: still opens on hover and shuts when the pointer leaves", async (lightboxMode, label) => {
+    await mountEveryRow({ lightboxMode });
+    const { wrap } = submenuRow(label);
+    wrap.dispatchEvent(new MouseEvent("mouseenter"));
+    await settle();
+    expect(wrap.querySelector(".ctx-submenu")).not.toBeNull();
+    wrap.dispatchEvent(new MouseEvent("mouseleave"));
+    await settle();
+    expect(wrap.querySelector(".ctx-submenu")).toBeNull();
   });
 });

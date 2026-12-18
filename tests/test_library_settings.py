@@ -44,6 +44,7 @@ def clean(server):
     library_settings_service.set_similarity_character(server.vault.db, None)
     with server.hub.transaction() as conn:
         conn.execute("DELETE FROM user_display_preference")
+        conn.execute("DELETE FROM user_random_sort")
     yield
 
 
@@ -439,3 +440,37 @@ class TestFontSize:
         assert response.status_code == 400, response.text
         body = client.get(f"{API}/users/me/config").json()
         assert body["font_size"] == "medium"
+
+
+class TestRandomSortSeed:
+    """The Random sort's seed outlives a restart, in its own hub table (#3822)."""
+
+    def test_a_seed_round_trips_and_null_clears_it(self, server):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        assert client.get(url).json()["random_sort_seed"] is None
+
+        sort = client.get(url).json()["sort"]
+        response = client.patch(url, json={"random_sort_seed": 4242})
+        assert response.status_code == 200, response.text
+        assert response.json()["updated"] is True
+        body = client.get(url).json()
+        assert body["random_sort_seed"] == 4242
+        # The stored sort never reads RANDOM, which an older build refuses.
+        assert body["sort"] == sort
+
+        # A patch about something else leaves the seed alone.
+        client.patch(url, json={"descending": False})
+        assert client.get(url).json()["random_sort_seed"] == 4242
+
+        client.patch(url, json={"random_sort_seed": None})
+        assert client.get(url).json()["random_sort_seed"] is None
+
+    @pytest.mark.parametrize("seed", [-1, 2**31, True, 1.5, "7"])
+    def test_a_bad_seed_is_refused(self, server, seed):
+        client = _owner(server)
+        url = f"{API}/users/me/config"
+        client.patch(url, json={"random_sort_seed": 7})
+        response = client.patch(url, json={"random_sort_seed": seed})
+        assert response.status_code == 400, response.text
+        assert client.get(url).json()["random_sort_seed"] == 7

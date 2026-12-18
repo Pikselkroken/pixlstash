@@ -106,6 +106,9 @@ def create_router(server) -> APIRouter:
         payload["font_size"] = display_preferences.read(
             server.hub, getattr(user, "id", None)
         )
+        payload["random_sort_seed"] = display_preferences.read_random_sort_seed(
+            server.hub, getattr(user, "id", None)
+        )
         return payload
 
     def _host_local(request: Request) -> bool:
@@ -132,6 +135,11 @@ def create_router(server) -> APIRouter:
         expires_at: Optional[datetime] = None
         include_attachments: bool = False
         watermark: bool = True
+        # A new share link sends pictures without their metadata unless the
+        # owner unticks it (#3143). Left out, it is on for a READ token tied
+        # to a resource (a share link) and off for any other, such as an AI
+        # agent's read-only key. Kept only on a READ token.
+        strip_metadata: Optional[bool] = None
 
     # ── Response models ───────────────────────────────────────────────────────
     # All response models use extra="allow" so that no field is ever silently
@@ -144,6 +152,13 @@ def create_router(server) -> APIRouter:
         sort: Optional[str] = None
         sort_order: Optional[str] = None
         descending: Optional[bool] = None
+        random_sort_seed: Optional[int] = Field(
+            default=None,
+            description=(
+                "The Random sort's seed. Set while the grid is sorted by Random, "
+                "null otherwise; `sort` then holds the last other sort."
+            ),
+        )
         columns: Optional[int] = None
         thumbnail_size_level: Optional[int] = Field(
             default=None,
@@ -358,6 +373,7 @@ def create_router(server) -> APIRouter:
         expires_at: Optional[datetime] = None
         include_attachments: bool
         watermark: bool
+        strip_metadata: bool = False
 
     class TokenListItemResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -373,6 +389,7 @@ def create_router(server) -> APIRouter:
         last_used_at: Optional[datetime] = None
         include_attachments: bool
         watermark: bool
+        strip_metadata: bool = False
         all_libraries: bool = False
         # Bound to one client address (the ComfyUI link key).
         source_bound: bool = False
@@ -389,6 +406,7 @@ def create_router(server) -> APIRouter:
         status: str
         id: int
         watermark: bool
+        strip_metadata: bool = False
 
     class WatermarkUploadResponse(BaseModel):
         model_config = ConfigDict(extra="allow")
@@ -663,6 +681,18 @@ def create_router(server) -> APIRouter:
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # The Random sort's seed, kept the same way. Null is a value here: it
+        # says the sort is no longer Random.
+        patches_random_seed = display_preferences.RANDOM_SORT_KEY in patch_data
+        random_seed = None
+        if patches_random_seed:
+            require_hub(server, "No hub is attached to keep the Random sort in.")
+            try:
+                random_seed = display_preferences.validate_random_sort_seed(
+                    patch_data.pop(display_preferences.RANDOM_SORT_KEY)
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         def _refuse_orphaning_a_link(user, value) -> None:
             """A linked current connection keeps its address (#2194).
@@ -823,6 +853,11 @@ def create_router(server) -> APIRouter:
         )
         if font_size_changed:
             display_preferences.write(server.hub, user_id, font_size)
+        random_seed_changed = patches_random_seed and random_seed != (
+            display_preferences.read_random_sort_seed(server.hub, user_id)
+        )
+        if random_seed_changed:
+            display_preferences.write_random_sort_seed(server.hub, user_id, random_seed)
         # Keep the process-local owner cache coherent with its new hub home.
         # Background work (notably smart scoring) has no request from which to
         # reload these settings.
@@ -915,7 +950,7 @@ def create_router(server) -> APIRouter:
                     server.hub, user_id, auto_exclusive
                 )
                 updated = True
-        updated = updated or font_size_changed
+        updated = updated or font_size_changed or random_seed_changed
         elapsed = time.time() - start_time
         logger.debug(
             f"[TIMING] PATCH /users/me/config completed in {elapsed:.3f} seconds"
@@ -962,6 +997,7 @@ def create_router(server) -> APIRouter:
             expires_at=payload.expires_at,
             include_attachments=payload.include_attachments,
             watermark=payload.watermark,
+            strip_metadata=payload.strip_metadata,
         )
 
     @router.get(
@@ -983,16 +1019,25 @@ def create_router(server) -> APIRouter:
         return server.auth.delete_token(request, token_id)
 
     class UpdateTokenRequest(BaseModel):
-        watermark: bool
+        watermark: Optional[bool] = None
+        strip_metadata: Optional[bool] = None
 
     @router.patch(
         "/users/me/token/{token_id}",
         summary="Update API token",
         response_model=PatchTokenResponse,
-        description="Updates mutable fields on a personal access token (currently: watermark).",
+        description=(
+            "Updates mutable fields on a personal access token: `watermark` and "
+            "`strip_metadata`. A field left out keeps its value."
+        ),
     )
     def patch_me_token(token_id: int, payload: UpdateTokenRequest, request: Request):
-        return server.auth.update_token(request, token_id, watermark=payload.watermark)
+        return server.auth.update_token(
+            request,
+            token_id,
+            watermark=payload.watermark,
+            strip_metadata=payload.strip_metadata,
+        )
 
     class TokenLibrariesRequest(BaseModel):
         all_libraries: bool
