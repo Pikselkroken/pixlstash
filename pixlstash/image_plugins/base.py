@@ -80,6 +80,10 @@ class ImagePlugin(ABC):
             service: it carries whatever the picture's database rows say the
             plugin needs, so the plugin itself never opens the database.
             False (the default) leaves the call exactly as it was.
+        keeps_faces: Whether every output has its input's faces where they
+            were, at the same size (it draws on them, never moves them). The
+            service then gives a new output a copy of the input's face rows,
+            people included, at once, instead of detecting them again.
     """
 
     name: str = ""
@@ -93,6 +97,7 @@ class ImagePlugin(ABC):
     supports_images: bool = True
     supports_videos: bool = False
     needs_picture_context: bool = False
+    keeps_faces: bool = False
 
     def plugin_schema(self) -> dict[str, Any]:
         """Return the JSON-serialisable metadata dict for this plugin.

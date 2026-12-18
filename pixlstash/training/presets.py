@@ -532,6 +532,10 @@ def to_patch(values: dict) -> dict:
 def validate_pins(preset: dict, pins: dict | None) -> dict:
     """Check the owner's Advanced values and return a copy.
 
+    A learning rate beside the Prodigy optimizer (pinned, or the recipe's) is
+    dropped unchecked: the run renders with
+    :data:`~pixlstash.training.config_render.PRODIGY_LR`.
+
     Raises:
         TunableOverrideError: A locked key (named as the preset's), a key that
             is not tunable, or a value outside its rule.
@@ -540,6 +544,9 @@ def validate_pins(preset: dict, pins: dict | None) -> dict:
         return {}
     if not isinstance(pins, dict):
         raise TunableOverrideError("pins must be an object of setting: value.")
+    optimizer = pins.get("train.optimizer", preset["defaults"].get("train.optimizer"))
+    if optimizer == "prodigy":
+        pins = {key: value for key, value in pins.items() if key != "train.lr"}
     for key, value in pins.items():
         if key in preset["locked"]:
             raise TunableOverrideError(
@@ -614,7 +621,8 @@ def resolve(
         not fit, which the probe keeps to fall back on; ``estimate`` is ``{seconds,
         basis}``, basis ``measured`` or ``none``; ``values`` maps each key to
         ``{"value", "source"}``, the source being ``model``, ``subject``,
-        ``effort``, ``pictures``, ``captions``, ``gpu`` or ``pinned``.
+        ``effort``, ``pictures``, ``captions``, ``gpu`` or ``pinned``. A
+        Prodigy run has no ``train.lr``: Prodigy sets its own.
 
     Raises:
         TunableOverrideError: Preservation pinned on beside a text encoder
@@ -682,6 +690,8 @@ def resolve(
         values[PRESERVATION_KEY] = {"value": False, "source": kept["source"]}
     if "network.linear_alpha" not in pins and "network.linear" in values:
         values["network.linear_alpha"] = dict(values["network.linear"])
+    if values.get("train.optimizer", {}).get("value") == "prodigy":
+        values.pop("train.lr", None)
 
     sizes = values.get("datasets[*].resolution", {}).get("value") or []
     bucket = max(sizes, default=0)

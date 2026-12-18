@@ -840,7 +840,10 @@ const VerbMenu = () => {
    * An enabled row stops its own click: a `v-menu` closes on any click in its
    * content, and this one opens something rather than doing it. A refused
    * row's click closes the menu, as every other refused row's does. Right arrow,
-   * Enter and Space open the submenu on its first row; Left goes back.
+   * Enter and Space open the submenu on its first row; Left or Escape goes
+   * back. Escape is stopped there, so the `v-menu` (which closes on an Escape
+   * that reaches the window) never sees it; the next Escape, from the row,
+   * closes the menu.
    */
   const comfyuiRow = () => {
     if (!canOpenComfyui.value) return null;
@@ -848,14 +851,18 @@ const VerbMenu = () => {
     const open = comfyuiSubOpen.value && !disabled;
     const subKeydown = (event) => {
       const wrap = event.currentTarget.parentElement;
-      if (event.key === "ArrowLeft") {
+      if (event.key === "ArrowLeft" || event.key === "Escape") {
         event.preventDefault();
         closeComfyuiSub(wrap);
       } else {
         onMenuKeydown(event);
       }
       // The parent menu's own roving cursor must not move as well.
-      if (["ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      if (
+        ["ArrowLeft", "Escape", "ArrowDown", "ArrowUp", "Home", "End"].includes(
+          event.key,
+        )
+      ) {
         event.stopPropagation();
       }
     };

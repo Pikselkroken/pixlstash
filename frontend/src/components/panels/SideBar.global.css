@@ -41,6 +41,18 @@
   border-left: 3px solid transparent;
 }
 
+/* High Contrast forces every border to the text colour, transparent ones
+   included, so the resting rail turned into a bar on every row and the
+   selected row's rail no longer stood out. Canvas keeps the resting rail
+   invisible; each `.active` rule paints its rail Highlight. */
+@media (forced-colors: active) {
+  .sidebar-list-item,
+  .sidebar-section-header,
+  .ps-row {
+    border-left-color: Canvas;
+  }
+}
+
 /* A leading glyph slot: a disclosure chevron, a folder icon, anything optional
    in front of the label. It keeps its width whether or not it holds a glyph, so
    a folder with no children shares an edge with one that has them. Hide the
