@@ -151,23 +151,12 @@
                     activator="parent"
                     :describe="false"
                   />
-                  <template v-if="isNarrow(item)">
-                    <template v-if="item.rating">
-                      <b>{{ item.rating }}</b>
-                      <svg width="12" height="12" viewBox="0 0 24 24">
-                        <path class="filmstrip-star--on" :d="STAR_PATH" />
-                      </svg>
-                    </template>
-                    <span v-else class="filmstrip-unrated">–</span>
-                  </template>
-                  <svg v-else width="50" height="10" viewBox="0 0 120 24">
+                  <b v-if="item.rating">{{ item.rating }}</b>
+                  <svg width="12" height="12" viewBox="0 0 24 24">
                     <path
-                      v-for="n in 5"
-                      :key="n"
                       class="filmstrip-star"
-                      :class="{ 'filmstrip-star--on': n <= item.rating }"
+                      :class="{ 'filmstrip-star--on': item.rating }"
                       :d="STAR_PATH"
-                      :transform="`translate(${(n - 1) * 24})`"
                     />
                   </svg>
                 </span>
@@ -228,7 +217,7 @@
             </div>
           </button>
         </transition-group>
-        <!-- The full-size stars a press on a thumb's small ones opens. Beside
+        <!-- The full-size stars a press on a thumb's rating opens. Beside
              the thumbs and not in one: a thumb is itself a button. -->
         <div
           v-if="ratingItem"
@@ -330,14 +319,6 @@ function onThumbClick(item, event) {
   if (event.shiftKey) emit("pick-range", item);
   else if (event.ctrlKey || event.metaKey) emit("pick", item);
   else emit("select", item.index);
-}
-
-// Five stars and a heart do not fit under a thumb narrower than this: the lane
-// says "4★" there, or a dash for no rating, as the grid shortens its strip.
-const LANE_FULL_MIN_W = 72;
-
-function isNarrow(item) {
-  return (props.widths[item.index] ?? LANE_FULL_MIN_W) < LANE_FULL_MIN_W;
 }
 
 function rateLabel(item) {
@@ -794,13 +775,6 @@ function reveal(index, { centre = false } = {}) {
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-}
-
-.filmstrip-unrated {
-  padding: 0 var(--space-2);
-  font-size: var(--text-xs);
-  line-height: 1;
-  opacity: var(--opacity-text-secondary);
 }
 
 .filmstrip-star {

@@ -83,24 +83,30 @@ describe("the lane under a thumb", () => {
   const thumb = (strip, at) => strip.findAll(".filmstrip-thumb")[at];
   const row = (strip) => strip.find(".filmstrip-rate-row");
 
-  it("fills as many stars as the picture has, and a heart where it has one", () => {
-    const strip = mountStrip([{ id: 7, rating: 3, favourite: true }, { id: 5 }]);
-    expect(thumb(strip, 0).findAll(".filmstrip-star")).toHaveLength(5);
-    expect(thumb(strip, 0).findAll(".filmstrip-star--on")).toHaveLength(3);
-    expect(thumb(strip, 1).findAll(".filmstrip-star--on")).toHaveLength(0);
-    expect(thumb(strip, 0).find(".filmstrip-fav--on").exists()).toBe(true);
-    expect(thumb(strip, 1).find(".filmstrip-fav--on").exists()).toBe(false);
+  it("shows a number and one star at every width, dim with no number when unrated", () => {
+    const strip = mountStrip(
+      [{ id: 7, rating: 4 }, { id: 5, rating: 4 }, { id: 3 }],
+      { widths: [40, 240, 240] },
+    );
+    const shown = [0, 1, 2].map((at) => {
+      const rate = thumb(strip, at).find(".filmstrip-rate");
+      return [
+        rate.text(),
+        rate.findAll(".filmstrip-star").length,
+        rate.findAll(".filmstrip-star--on").length,
+      ];
+    });
+    expect(shown).toEqual([
+      ["4", 1, 1],
+      ["4", 1, 1],
+      ["", 1, 0],
+    ]);
   });
 
-  it("shortens to a number, or a dash, under 72px", () => {
-    const strip = mountStrip(
-      [{ id: 7, rating: 4 }, { id: 5 }, { id: 3, rating: 4 }],
-      { widths: [71, 71, 72] },
-    );
-    expect(thumb(strip, 0).find(".filmstrip-rate").text()).toBe("4");
-    expect(thumb(strip, 1).find(".filmstrip-rate").text()).toBe("–");
-    expect(thumb(strip, 2).find(".filmstrip-rate").text()).toBe("");
-    expect(thumb(strip, 2).findAll(".filmstrip-star")).toHaveLength(5);
+  it("shows a heart where the picture has one", () => {
+    const strip = mountStrip([{ id: 7, favourite: true }, { id: 5 }]);
+    expect(thumb(strip, 0).find(".filmstrip-fav--on").exists()).toBe(true);
+    expect(thumb(strip, 1).find(".filmstrip-fav--on").exists()).toBe(false);
   });
 
   it("opens a row of stars that rates that picture, not the one on screen", async () => {
