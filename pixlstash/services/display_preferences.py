@@ -1,10 +1,14 @@
-"""The app's font size, per user.
+"""The app's font size and the Random sort's seed, per user.
 
-Stored in the hub beside the user row (hub rule: new tables, no new ``user``
-columns) and served in ``/users/me/config`` as ``font_size``. It is the
-owner's own display preference, so it is the same in every library.
+Both are stored in the hub beside the user row (hub rule: new tables, no new ``user``
+columns) and served in ``/users/me/config``, as ``font_size`` and
+``random_sort_seed``. They are the owner's own display preferences, so they are
+the same in every library.
 
-It replaced the tag chip size of #2139. An older hub still holds that size in
+A stored seed means the grid is sorted by Random (#3822). ``user.sort`` keeps
+the last other sort, because an older build would refuse a stored ``RANDOM``.
+
+The font size replaced the tag chip size of #2139. An older hub still holds that size in
 ``user_tag_preference``. Nothing reads that table now, and the chip size is not
 carried over: it sized only the tag chips, and this sizes all text.
 """
@@ -19,6 +23,10 @@ DEFAULT_FONT_SIZE = "medium"
 #: The config key this module owns. The PATCH handler pops it before the
 #: ``user`` row patch, which refuses keys it does not know.
 CONFIG_KEY = "font_size"
+
+#: The same for the Random sort's seed.
+RANDOM_SORT_KEY = "random_sort_seed"
+MAX_RANDOM_SORT_SEED = 2**31 - 1
 
 
 def read(hub, user_id: Optional[int]) -> str:
@@ -57,4 +65,48 @@ def write(hub, user_id: int, font_size) -> None:
             "INSERT INTO user_display_preference (user_id, font_size) VALUES (?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET font_size = excluded.font_size",
             (user_id, font_size),
+        )
+
+
+def read_random_sort_seed(hub, user_id: Optional[int]) -> Optional[int]:
+    """The Random sort's seed, or None when the sort is not Random."""
+    if hub is None or user_id is None:
+        return None
+    row = hub.fetchone(
+        "SELECT seed FROM user_random_sort WHERE user_id = ?", (user_id,)
+    )
+    return row["seed"] if row is not None else None
+
+
+def validate_random_sort_seed(seed) -> Optional[int]:
+    """Return *seed* when it is None or an integer in range.
+
+    Raises:
+        ValueError: It is neither.
+    """
+    if seed is None:
+        return None
+    if type(seed) is not int or not 0 <= seed <= MAX_RANDOM_SORT_SEED:
+        raise ValueError(
+            f"{RANDOM_SORT_KEY} must be null or an integer from 0 to "
+            f"{MAX_RANDOM_SORT_SEED}"
+        )
+    return seed
+
+
+def write_random_sort_seed(hub, user_id: int, seed: Optional[int]) -> None:
+    """Store the Random sort's seed. None removes it: the sort is not Random.
+
+    Raises:
+        ValueError: It is neither None nor an integer in range.
+    """
+    seed = validate_random_sort_seed(seed)
+    with hub.transaction() as conn:
+        if seed is None:
+            conn.execute("DELETE FROM user_random_sort WHERE user_id = ?", (user_id,))
+            return
+        conn.execute(
+            "INSERT INTO user_random_sort (user_id, seed) VALUES (?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET seed = excluded.seed",
+            (user_id, seed),
         )

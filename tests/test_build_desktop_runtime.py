@@ -110,3 +110,29 @@ def test_poisoned_cache_is_dropped_and_redownloaded(tmp_path, monkeypatch):
     assert result == dest_dir / "python"
     # The cache now holds the good, verified body.
     assert cached.read_bytes() == good_body
+
+
+def test_wheel_install_takes_dependencies_from_pypi_and_keeps_torch(
+    tmp_path, monkeypatch
+):
+    """The PyTorch index lags PyPI on torch's dependencies, so the wheel install
+    re-resolves them all (eager) while holding torch to the build just installed."""
+    calls = []
+    monkeypatch.setattr(
+        build_desktop_runtime,
+        "pip_install",
+        lambda py, args, cache_dir: calls.append(args),
+    )
+    versions = {"torch": "2.15.0+cpu", "torchvision": "0.29.2+cpu"}
+    monkeypatch.setattr(
+        build_desktop_runtime, "installed_version", lambda py, d: versions[d]
+    )
+    wheel = tmp_path / "pixlstash-0-py3-none-any.whl"
+
+    build_desktop_runtime.populate_env(Path("python"), wheel, "cpu", tmp_path)
+
+    last = calls[-1]
+    assert last[-1] == str(wheel)
+    assert last[last.index("--upgrade-strategy") + 1] == "eager"
+    pins = Path(last[last.index("-c") + 1]).read_text().split()
+    assert pins == ["torch==2.15.0+cpu", "torchvision==0.29.2+cpu"]
