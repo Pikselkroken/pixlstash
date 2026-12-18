@@ -8540,9 +8540,11 @@ Three rules from the design are load-bearing and are easy to break by accident:
       **Promotion lives in Compare**, where the two-step confirmation carries
       the consequence ("it also becomes the picture this stack shows everywhere
       in your library") in its own text.
-    - `StackBadge` publishes `aria-expanded` + `actionTitle` only where the
-      press really is a disclosure; on the grid, where it jumps or expands the
-      tile itself, it publishes neither.
+    - `StackBadge` publishes `aria-expanded` only where the press really is a
+      disclosure, and `actionTitle` only where the name has to say what opens.
+      The picture grid's stack tab opens and closes its stack, so it publishes
+      `aria-expanded` and keeps its tab paint either way; its name stays the
+      count or the place.
 - **A stack needs two UNITS.** `useDedupStore.toggleExcluded` refuses an `X`
   that would leave a single included unit and returns `false`, so a two-unit
   group accepts no exclusion at all and the Stack button the row is still

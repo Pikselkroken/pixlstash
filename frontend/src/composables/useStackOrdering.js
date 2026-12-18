@@ -69,6 +69,7 @@ export function useStackOrdering(
     loadFoldsStacks,
     imagesLoading = ref(false),
     dragSourceImageIds = ref(new Set()),
+    cursorIdx = ref(null),
   },
   props,
   emit,
@@ -428,7 +429,9 @@ export function useStackOrdering(
     const after = filtered.slice(filteredHeaderIndex + 1);
     const result = [...before, ...stackItems, ...after];
     setGridIndices(result);
+    const cursorOn = cursorCard();
     allGridImages.value = result;
+    keepCursorOn(cursorOn);
     const insertCount = stackItems.length - 1;
     const removedExistingCount = items.length - filtered.length;
     const netDelta = insertCount - removedExistingCount;
@@ -489,7 +492,9 @@ export function useStackOrdering(
     });
     if (filtered.length === items.length) return;
     setGridIndices(filtered);
+    const cursorOn = cursorCard();
     allGridImages.value = filtered;
+    keepCursorOn(cursorOn);
     if (removedCount > 0) {
       const removeStart = headerIndex + 1;
       const removeEnd = headerIndex + 1 + removedCount;
@@ -608,12 +613,53 @@ export function useStackOrdering(
     return source;
   }
 
+  /**
+   * The picture under the keyboard cursor, read before the grid changes.
+   *
+   * The cursor is a grid index, so a change that moves tiles would leave it on
+   * another picture. Read it here, then hand it to `keepCursorOn` once the new
+   * grid is in place.
+   *
+   * @returns {Object|null} The card the cursor is on, or null.
+   */
+  function cursorCard() {
+    if (cursorIdx.value == null) return null;
+    const card = allGridImages.value?.[cursorIdx.value];
+    return card?.id == null ? null : card;
+  }
+
+  /**
+   * Puts the keyboard cursor back on the picture it was on. A picture that
+   * folded into a stack is shown by its stack's card, so the cursor goes
+   * there. A picture that left the grid leaves the cursor where it was.
+   *
+   * @param {Object|null} card - The card `cursorCard` returned.
+   */
+  function keepCursorOn(card) {
+    if (!card) return;
+    const grid = allGridImages.value || [];
+    const id = getPictureId(card.id);
+    let idx = grid.findIndex((img) => getPictureId(img?.id) === id);
+    if (idx < 0) {
+      const row = (lastFetchedGridImages.value || []).find(
+        (img) => getPictureId(img?.id) === id,
+      );
+      const stackId = getPictureStackId(row ?? card);
+      if (stackId) {
+        idx = grid.findIndex((img) => getPictureStackId(img) === stackId);
+      }
+    }
+    if (idx >= 0) cursorIdx.value = idx;
+  }
+
   function rebuildGridImagesFromLastFetch() {
     const source = rebuildSource();
     syncExpandAllStacksFromFetchedImages();
     const collapsed = collapseStackImages(source);
     const newImages = mapGridImages(collapsed);
+    const cursorOn = cursorCard();
     allGridImages.value = newImages;
+    keepCursorOn(cursorOn);
     if (visibleStart.value >= newImages.length) {
       const cols = Math.max(1, gridStore.columns || 1);
       const windowCount = Math.max(cols, divisibleViewWindow.value || cols);

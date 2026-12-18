@@ -735,6 +735,7 @@
                   :count="stackTabOf(img).count"
                   :position="stackTabOf(img).position"
                   :hue="getStackMatHue(img)"
+                  :expanded="isStackExpandedForImage(img)"
                   @activate="toggleStackExpand(img)"
                   @mouseenter.stop="prefetchStackMembers(img)"
                 />
@@ -7347,6 +7348,7 @@ const {
     loadFoldsStacks,
     imagesLoading,
     dragSourceImageIds,
+    cursorIdx,
   },
   props,
   emit,

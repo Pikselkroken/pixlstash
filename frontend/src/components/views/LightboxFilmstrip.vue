@@ -50,6 +50,7 @@
               },
             ]"
             :style="slotStyle(item.index)"
+            :aria-label="pictureGridLabel(item, { video: item.isVideo })"
             :aria-current="item.isActive ? 'true' : undefined"
             :aria-pressed="
               pickedIds.length ? String(isPicked(item)) : undefined
@@ -69,7 +70,7 @@
                 v-if="item.thumbSrc && !isThumbBroken(item)"
                 class="filmstrip-thumb-image"
                 :src="item.thumbSrc"
-                :alt="item.description || 'Thumbnail'"
+                alt=""
                 decoding="async"
                 draggable="false"
                 @error="onThumbError(item)"
@@ -149,6 +150,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import Tooltip from "../widgets/Tooltip.vue";
+import { pictureGridLabel } from "../../utils/gridAccessibility.js";
 
 const props = defineProps({
   // The thumbs to draw: a window of the strip, each carrying its `index`.

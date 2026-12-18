@@ -320,6 +320,31 @@ describe("useStackOrdering: folds a rebuild as the load did", () => {
 // computed reading the selection walked the whole grid to find a few cards.
 // The selection computeds now look cards up in an index that only rebuilds
 // with the grid, so a click reads no other card.
+describe("useStackOrdering: the keyboard cursor when a stack closes", () => {
+  it("stays on its picture when an open stack before it closes", async () => {
+    const cursorIdx = ref(3);
+    const stack = makeStack(
+      [member(1, 0, { stackCount: 3 }), member(2, 1), member(3, 2), { id: 4 }],
+      undefined,
+      { cursorIdx },
+    );
+    await stack.toggleStackExpand({ id: 1, stack_id: 7 });
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 4]);
+    expect(cursorIdx.value).toBe(1);
+  });
+
+  it("moves to the stack's card from a member that closes away", async () => {
+    const cursorIdx = ref(2);
+    const stack = makeStack(
+      [member(1, 0, { stackCount: 3 }), member(2, 1), member(3, 2), { id: 4 }],
+      undefined,
+      { cursorIdx },
+    );
+    await stack.toggleStackExpand({ id: 1, stack_id: 7 });
+    expect(cursorIdx.value).toBe(0);
+  });
+});
+
 describe("useStackOrdering: a selection change does not walk the grid", () => {
   function countingGrid(n) {
     const reads = { id: 0 };
@@ -363,7 +388,11 @@ describe("useStackOrdering: a selection change does not walk the grid", () => {
 });
 
 describe("useStackOrdering: making a stack while the grid streams in (#3417)", () => {
-  async function stackOf(grid, pictureIds = [1, 2], { loading = false } = {}) {
+  async function stackOf(
+    grid,
+    pictureIds = [1, 2],
+    { loading = false, cursorIdx = ref(null) } = {},
+  ) {
     const { createStack } = await import("../api/stacks");
     createStack.mockResolvedValue({ id: 9, picture_ids: pictureIds });
     const fetched = grid.filter((img) => img.id != null);
@@ -384,6 +413,7 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
       preserveScrollOnNextFetch: ref(false),
       loadFoldsStacks: ref(true),
       imagesLoading: ref(loading),
+      cursorIdx,
     };
     const refetch = vi.fn();
     const stack = useStackOrdering(deps, {}, vi.fn(), {
@@ -434,6 +464,30 @@ describe("useStackOrdering: making a stack while the grid streams in (#3417)", (
     expect(grid.value.map((img) => img.id)).toEqual([1, 3]);
     expect(grid.value[0].stack_id).toBe(9);
     expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the keyboard cursor on its picture as the stack folds", async () => {
+    // The cursor is a grid index: left alone it sat on whatever picture took
+    // the old place, so the arrow keys started from the wrong tile.
+    const cursorIdx = ref(3);
+    const { grid } = await stackOf(
+      [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }],
+      [1, 3],
+      { cursorIdx },
+    );
+    expect(grid.value.map((img) => img.id)).toEqual([1, 2, 4]);
+    expect(cursorIdx.value).toBe(2);
+  });
+
+  it("moves the keyboard cursor to the new stack's card from a folded picture", async () => {
+    const cursorIdx = ref(2);
+    const { grid } = await stackOf(
+      [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }],
+      [1, 3],
+      { cursorIdx },
+    );
+    expect(grid.value[0].stack_id).toBe(9);
+    expect(cursorIdx.value).toBe(0);
   });
 
   it("shows the server's cover when the grid sort puts it second (#3709)", async () => {
