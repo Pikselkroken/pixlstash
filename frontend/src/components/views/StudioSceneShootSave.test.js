@@ -136,9 +136,72 @@ describe("a scene's Shoot", () => {
 
     expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
   });
+
+  it("sends a change whose save failed again before writing the shot", async () => {
+    api.patchScene
+      .mockRejectedValueOnce(new Error("Network Error"))
+      .mockImplementation((id, body) => Promise.resolve({ ...SCENE, ...body }));
+    mounted = mount(StudioScene, {
+      props: { sceneId: 1 },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const weather = mounted.find('input[placeholder="heavy rain"]');
+    await weather.setValue("snow");
+    await weather.trigger("blur");
+    await flushPromises();
+    await mounted.find('[data-testid="scene-shoot"]').trigger("click");
+    await flushPromises();
+
+    expect(api.patchScene).toHaveBeenCalledTimes(2);
+    expect(api.patchScene.mock.calls[1][1].setting.weather).toBe("snow");
+    expect(api.runWorkflowCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops when a change still can't be saved", async () => {
+    api.patchScene.mockRejectedValue(new Error("Network Error"));
+    mounted = mount(StudioScene, {
+      props: { sceneId: 1 },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const weather = mounted.find('input[placeholder="heavy rain"]');
+    await weather.setValue("snow");
+    await weather.trigger("blur");
+    await flushPromises();
+    await mounted.find('[data-testid="scene-shoot"]').trigger("click");
+    await flushPromises();
+
+    expect(api.runWorkflowCard).not.toHaveBeenCalled();
+    expect(mounted.find(".scene-error").text()).toContain("isn't saved");
+  });
 });
 
 describe("a scene's saves", () => {
+  it("send a change whose save failed again when the scene closes", async () => {
+    api.patchScene
+      .mockRejectedValueOnce(new Error("Network Error"))
+      .mockImplementation((id, body) => Promise.resolve({ ...SCENE, ...body }));
+    mounted = mount(StudioScene, {
+      props: { sceneId: 1 },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const weather = mounted.find('input[placeholder="heavy rain"]');
+    await weather.setValue("snow");
+    await weather.trigger("blur");
+    await flushPromises();
+    mounted.unmount();
+    mounted = null;
+    await flushPromises();
+
+    expect(api.patchScene).toHaveBeenCalledTimes(2);
+    expect(api.patchScene.mock.calls[1][1].setting.weather).toBe("snow");
+  });
+
   it("go out one at a time, so the server stores them in the order made", async () => {
     const answers = [];
     api.patchScene.mockImplementation(

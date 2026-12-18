@@ -987,10 +987,13 @@ async function save(fields) {
     // order, and the older one would then be the one stored.
     const sent = saved.then(() => patchScene(props.sceneId, body));
     // Settled to nothing: the barrier must not keep each answer (a whole
-    // scene) reachable from the next one.
+    // scene) reachable from the next one. A field whose save failed waits
+    // for the next save, which sends what the draft holds by then.
     saved = sent.then(
       () => {},
-      () => {},
+      () => {
+        for (const f of Object.keys(body)) pendingFields.add(f);
+      },
     );
     const answer = await sent;
     if (!alive) return;
@@ -1011,6 +1014,13 @@ function saveSoon(fields) {
   for (const f of fields) pendingFields.add(f);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => save([]), 600);
+}
+
+/** Send what is waiting and wait for every save; a change still not saved
+ * stops the shot, which would be written without it. */
+async function saveForShot() {
+  await save([]);
+  if (pendingFields.size) throw new Error("The scene's last change isn't saved.");
 }
 
 // ── who and what ──────────────────────────────────────────────────────────
@@ -1911,7 +1921,7 @@ async function shoot(kind, fromPictureId = null) {
   shootError.value = "";
   try {
     // Whatever is being typed goes in first.
-    await save([]);
+    await saveForShot();
     const inputs = await pictureInputs(workflowId);
     if (fromPictureId != null && !inputs.length) {
       throw new Error("That video workflow takes no picture, so it can't start from a still. Pick an image-to-video workflow.");
@@ -2040,7 +2050,7 @@ async function figureShoot() {
   shooting.value = true;
   shootError.value = "";
   try {
-    await save([]);
+    await saveForShot();
     const { job_id: jobId } = await startFigureShoot(props.sceneId);
     figureJob.value = { job_id: jobId, state: "running", step: "Starting", notes: [] };
     figureReadFailures = 0;
@@ -2422,10 +2432,9 @@ onBeforeUnmount(() => {
   clearTimeout(installTimer);
   stopDrag?.();
   clearTimeout(pollTimer);
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    save([]);
-  }
+  // Typing not sent yet, or a change whose save failed.
+  clearTimeout(saveTimer);
+  save([]);
   window.removeEventListener("keydown", onEscape, true);
   window.removeEventListener("keydown", onKey);
   document.removeEventListener("mousedown", onOutside);
