@@ -1850,6 +1850,7 @@ async function loadCards() {
     }
   } catch (e) {
     console.warn("Couldn't list the workflows for the Studio", e);
+    shootError.value = `Couldn't list the workflows, so Shoot is off. ${errorMessage(e, "Please open the scene again.")}`;
   }
 }
 

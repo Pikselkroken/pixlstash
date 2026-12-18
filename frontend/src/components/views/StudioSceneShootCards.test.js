@@ -97,4 +97,13 @@ describe("a scene's Shoot before the workflow cards answer", () => {
     // The kept choice holds once the cards say it is offered.
     expect(mounted.find('[data-testid="scene-shoot"]').text()).toContain("Shoot 1");
   });
+
+  it("says why Shoot is off when the cards cannot be read", async () => {
+    localStorage.setItem("pixlstash:studioWorkflow:still", FIGURES.id);
+    api.listWorkflowCards.mockRejectedValue(new Error("offline"));
+    mounted = mount(StudioScene, { props: { sceneId: 1 }, attachTo: document.body });
+    await flushPromises();
+
+    expect(mounted.find('[role="alert"]').text()).toContain("Couldn't list the workflows");
+  });
 });
