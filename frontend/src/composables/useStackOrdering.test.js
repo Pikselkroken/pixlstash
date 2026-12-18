@@ -343,6 +343,22 @@ describe("useStackOrdering: the keyboard cursor when a stack closes", () => {
     await stack.toggleStackExpand({ id: 1, stack_id: 7 });
     expect(cursorIdx.value).toBe(0);
   });
+
+  it("stays on a member while an open stack is refreshed", async () => {
+    // Opening every stack takes each open stack's members out and puts them
+    // back. The cursor must not end on the cover in between.
+    const cursorIdx = ref(2);
+    const open = [
+      member(1, 0, { stackCount: 3, stack_count: 3 }),
+      member(2, 1, { stack_count: 3 }),
+      member(3, 2, { stack_count: 3 }),
+      { id: 4 },
+    ];
+    const stack = makeStack(open, undefined, { cursorIdx });
+    await stack.expandAllStacks();
+    expect(stack.grid.value.map((img) => img.id)).toEqual([1, 2, 3, 4]);
+    expect(cursorIdx.value).toBe(2);
+  });
 });
 
 describe("useStackOrdering: a selection change does not walk the grid", () => {
