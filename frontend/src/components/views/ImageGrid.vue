@@ -8439,36 +8439,6 @@ watch(
   },
 );
 
-// One person or one set, with nothing narrowing the view: an empty grid here
-// means it holds no pictures, not that a filter matched none. Null otherwise.
-const emptyEntityView = computed(() => {
-  if (filterChips(filterStore).length || searchStore.isSearchActive) {
-    return null;
-  }
-  if (selectionStore.selectedFolderFilter) return null;
-  let kind = null;
-  if (hasSetSelection.value) {
-    if (!isSetOverlapView.value) kind = "set";
-  } else if (
-    !isMultiCharacterView.value &&
-    Number(selectionStore.selectedCharacter) > 0
-  ) {
-    kind = "person";
-  }
-  if (!kind) return null;
-  const name = props.activeCategoryLabel;
-  const where = isProjectScopedView.value ? " in this project" : " yet";
-  return kind === "person"
-    ? {
-        title: `No pictures of ${name}${where}`,
-        subtitle: "Drag pictures onto them in the sidebar to add them.",
-      }
-    : {
-        title: `No pictures in ${name}${where}`,
-        subtitle: "Drag pictures onto the set in the sidebar to add them.",
-      };
-});
-
 const emptyStateTitle = computed(() => {
   if (gridFetchPending.value) return "Loading…";
   if (imagesError.value) return "Couldn't load pictures";
@@ -8479,7 +8449,6 @@ const emptyStateTitle = computed(() => {
     return "No pictures in the scrap heap";
   }
   if (inboxEmpty.value) return inboxEmpty.value.title;
-  if (emptyEntityView.value) return emptyEntityView.value.title;
   // The `totalAllPicturesCount === 0` arm is what `LibraryEmptyState` now
   // answers; this branch is only reached for a view that has its own empty
   // question (scrap heap, set overlap) or a filter that matched nothing.
@@ -8496,7 +8465,6 @@ const emptyStateSubtitle = computed(() => {
     return "Are all your pictures that good?";
   }
   if (inboxEmpty.value) return inboxEmpty.value.subtitle;
-  if (emptyEntityView.value) return emptyEntityView.value.subtitle;
   return "Try clearing filters, adjusting your search, or switching sets.";
 });
 

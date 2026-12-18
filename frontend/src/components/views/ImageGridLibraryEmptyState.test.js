@@ -16,7 +16,6 @@ import { setActivePinia, createPinia } from "pinia";
 import { useSelectionStore } from "../../stores/useSelectionStore.js";
 import { useProjectStore } from "../../stores/useProjectStore.js";
 import { useSortStore } from "../../stores/useSortStore.js";
-import { useFilterStore } from "../../stores/useFilterStore.js";
 import { ref, nextTick } from "vue";
 
 const apiGet = vi.fn();
@@ -287,53 +286,5 @@ describe("the library count", () => {
     await settleEmpty(wrapper);
 
     expect(summaryReads().slice(before)).toContain("/characters/7/summary");
-  });
-});
-
-describe("a person or set with no pictures", () => {
-  // The library holds pictures; the one person or set in view holds none.
-  // The card used to say a filter matched nothing when no filter was on.
-  beforeEach(() => {
-    apiGet.mockImplementation((url) => {
-      if (String(url).includes(SUMMARY_URL)) {
-        return Promise.resolve({ data: { image_count: 5 } });
-      }
-      if (String(url).includes("/summary")) {
-        return Promise.resolve({ data: { image_count: 0 } });
-      }
-      return Promise.resolve({ data: { images: [], total: 0 } });
-    });
-  });
-  function mountView(selection, label) {
-    const wrapper = mountGrid();
-    Object.assign(useSelectionStore(), selection);
-    wrapper.setProps({ activeCategoryLabel: label });
-    return settleEmpty(wrapper);
-  }
-  const card = (wrapper) => wrapper.find(".empty-state-card").text();
-
-  it("says the person has no pictures yet", async () => {
-    const wrapper = await mountView({ selectedCharacter: "7" }, "Wren");
-
-    expect(card(wrapper)).toContain("No pictures of Wren yet");
-    expect(card(wrapper)).not.toContain("filters");
-  });
-
-  it("says the set has no pictures yet", async () => {
-    const wrapper = await mountView(
-      { selectedSet: 9, selectedSetIds: [9] },
-      "Rainy neon streets",
-    );
-
-    expect(card(wrapper)).toContain("No pictures in Rainy neon streets yet");
-  });
-
-  it("keeps the filter wording when a filter is on", async () => {
-    const wrapper = mountGrid();
-    useSelectionStore().selectedCharacter = "7";
-    useFilterStore().minScoreFilter = 4;
-    await settleEmpty(wrapper);
-
-    expect(card(wrapper)).toContain("No pictures match the current filters");
   });
 });
