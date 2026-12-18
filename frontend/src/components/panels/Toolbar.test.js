@@ -146,47 +146,69 @@ describe("Toolbar - the search field", () => {
       "src/components/panels/Toolbar.vue",
       ".selection-bar-right",
     );
-    expect(right).toMatch(/flex: [1-9] 0 auto;/);
+    expect(right).toMatch(/flex: [1-9] [01] auto;/);
     expect(right).toContain("justify-content: flex-end;");
     // The fixed margin is what keeps a gap once the field takes the room.
     expect(right).toContain("margin-left: var(--space-5);");
   });
 
   // jsdom applies no scoped CSS, so the rules themselves are what can be
-  // pinned: the open field hides View, and touches Sort's value only inside
-  // the 700px container step, where the field would otherwise be squeezed.
+  // pinned: the open field hides View, and hides Sort's menu only inside the
+  // 700px container step, where the field would otherwise be squeezed. The
+  // left group does not shrink while the field is open, so outside that step
+  // Sort's value keeps its full width; the one other open-field rule for Sort
+  // only drops the split button's floor, which a group that does not shrink
+  // does not need.
   it("keeps Sort's value visible while the search is open, wide bars only", async () => {
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(
       `${process.cwd()}/src/components/panels/Toolbar.vue`,
       "utf8",
     ).replace(/\/\*[\s\S]*?\*\//g, "");
-    // Selectors of the --searching rules, each with the at-rule it sits in.
+    // The open-field rules: selector, declarations, and the at-rule each sits
+    // in. A `:not(...--searching)` rule is a closed-field rule.
+    const searching = (selector) =>
+      selector.replace(/:not\([^)]*\)/g, "").includes("--searching");
     const rules = [];
     const stack = [];
     let text = "";
     for (const ch of source) {
       if (ch === "{") {
-        if (text.includes("--searching")) rules.push([text, stack.at(-1)]);
         stack.push(text.trim());
         text = "";
       } else if (ch === "}") {
-        stack.pop();
-        text = "";
-      } else if (ch === ";") {
+        const selector = stack.pop();
+        if (!selector.startsWith("@") && searching(selector)) {
+          rules.push({ selector, body: text.trim(), parent: stack.at(-1) });
+        }
         text = "";
       } else {
         text += ch;
       }
     }
     const sortRule = /bar-split|bar-btn-sort/;
-    const unconditional = rules.filter(([, parent]) => !parent?.startsWith("@"));
-    expect(unconditional.map(([sel]) => sel).join()).toContain(".tb-view");
-    for (const [selectors] of unconditional) {
-      expect(selectors).not.toMatch(sortRule);
+    const hides = (rule) => /display:\s*none/.test(rule.body);
+    const unconditional = rules.filter(
+      (rule) => !rule.parent?.startsWith("@"),
+    );
+    expect(
+      unconditional
+        .filter(hides)
+        .map((rule) => rule.selector)
+        .join(),
+    ).toContain(".tb-view");
+    for (const rule of unconditional.filter((r) => sortRule.test(r.selector))) {
+      expect(rule.body).toMatch(/^min-width: 0;?$/);
     }
-    const sortRules = rules.filter(([sel]) => sortRule.test(sel));
-    expect(sortRules.map(([, parent]) => parent)).toEqual([
+    const left = unconditional.find((rule) =>
+      rule.selector.endsWith(".selection-bar-left"),
+    );
+    expect(left, "an open-field rule for .selection-bar-left").toBeDefined();
+    expect(left.body).toMatch(/flex-shrink: 0/);
+    const sortHides = rules.filter(
+      (rule) => sortRule.test(rule.selector) && hides(rule),
+    );
+    expect(sortHides.map((rule) => rule.parent)).toEqual([
       "@container selbar (max-width: 700px)",
     ]);
   });
@@ -425,6 +447,37 @@ describe("Toolbar - the shell band's one box recipe", () => {
     );
     expect(wfSearch).toMatch(/flex: 0 [1-9] 260px/);
     expect(wfTail).toContain("flex: 0 0 auto");
+
+    // The Media bar gives in its left group: Sort's value shrinks to an
+    // ellipsis, above a floor that keeps the split button's toggle and
+    // chevron. The search field shrinks with it. The tail is fixed-width icon
+    // buttons, so it keeps its room (#1415 again: the rail toggle was the
+    // first thing clipped).
+    const gridLeft = blockOf(
+      "src/components/panels/Toolbar.vue",
+      ".selection-bar-left",
+    );
+    expect(gridLeft).toContain("min-width: 0");
+    expect(gridLeft).toMatch(/flex-shrink: [1-9]/);
+    const gridSplit = blockOf(
+      "src/components/panels/Toolbar.vue",
+      ".selection-bar-left .bar-split-button",
+    );
+    expect(decl(gridSplit, "min-width")).not.toBe("0");
+    const gridSortMenu = blockOf(
+      "src/components/panels/Toolbar.vue",
+      ".selection-bar-left .bar-split-menu",
+    );
+    expect(gridSortMenu).toContain("min-width: 0");
+    const gridRight = blockOf(
+      "src/components/panels/Toolbar.vue",
+      ".selection-bar-right",
+    );
+    expect(gridRight).toContain("min-width: 0");
+    expect(gridRight).toMatch(/flex: [1-9] [1-9] auto/);
+    const iconButton = blockOf("src/App.css", ".bar-btn.bar-btn--icon");
+    expect(decl(iconButton, "flex-shrink")).toBe("0");
+    expect(decl(iconButton, "width")).toBe("var(--control-h-bar)");
   });
 });
 
@@ -477,6 +530,79 @@ describe("Toolbar - Recently changed stacks", () => {
   });
 });
 
+describe("Toolbar - the Random sort (#3822)", () => {
+  const options = [
+    { label: "Date Created", value: "DATE" },
+    { label: "Random", value: "RANDOM" },
+  ];
+
+  it("offers Random, and picking it again draws a new order", async () => {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions(options);
+    const wrapper = mountToolbar();
+    await wrapper.find(".bar-split-menu").trigger("click");
+
+    const row = wrapper.find('[data-testid="sort-RANDOM"]');
+    expect(row.exists()).toBe(true);
+    expect(row.text()).toContain("Random");
+
+    await row.trigger("click");
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    await flushPromises();
+    const firstSeed = sortStore.randomSeed;
+
+    // Paging and reloads reuse the seed: nothing here changes it.
+    await flushPromises();
+    expect(sortStore.randomSeed).toBe(firstSeed);
+
+    // Off and on again: a new seed, so a new order. Math.random is pinned so
+    // the two draws cannot collide by chance.
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.123);
+    sortStore.selectedSort = "DATE";
+    await flushPromises();
+    sortStore.selectedSort = "RANDOM";
+    await flushPromises();
+    spy.mockRestore();
+    expect(sortStore.randomSeed).toBe(Math.floor(0.123 * 2 ** 31));
+    expect(sortStore.randomSeed).not.toBe(firstSeed);
+
+    // Picking Random while it is already the sort shuffles too. The menu
+    // emits no sort change for the row that is already on.
+    const spyAgain = vi.spyOn(Math, "random").mockReturnValue(0.789);
+    await wrapper.find(".bar-split-menu").trigger("click");
+    await wrapper.find('[data-testid="sort-RANDOM"]').trigger("click");
+    await flushPromises();
+    spyAgain.mockRestore();
+    expect(sortStore.selectedSort).toBe("RANDOM");
+    expect(sortStore.randomSeed).toBe(Math.floor(0.789 * 2 ** 31));
+  });
+
+  it("turns the direction button into Shuffle, which keeps the direction", async () => {
+    const sortStore = useSortStore();
+    sortStore.setSortOptions(options);
+    sortStore.selectedSort = "RANDOM";
+    const wrapper = mountToolbar();
+    const button = wrapper.find('[data-testid="sort-direction"]');
+    expect(button.attributes("aria-label")).toBe("Shuffle");
+
+    const direction = sortStore.selectedDescending;
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0.321);
+    await button.trigger("click");
+    spy.mockRestore();
+    expect(sortStore.randomSeed).toBe(Math.floor(0.321 * 2 ** 31));
+    expect(sortStore.selectedDescending).toBe(direction);
+
+    // Every other order still reverses, and keeps the seed.
+    sortStore.selectedSort = "DATE";
+    await flushPromises();
+    const seed = sortStore.randomSeed;
+    expect(button.attributes("aria-label")).toBe("Descending");
+    await button.trigger("click");
+    expect(sortStore.selectedDescending).toBe(!direction);
+    expect(sortStore.randomSeed).toBe(seed);
+  });
+});
+
 describe("Toolbar - browse only (#2160)", () => {
   // With nothing selected, the bar holds no verb that acts on pictures: Export
   // and Train LoRA live on the selection pill, Import and Review tags in the
@@ -507,6 +633,30 @@ describe("Toolbar - browse only (#2160)", () => {
     expect(
       precedes(wrapper.find(".stf").element, globalActions),
     ).toBe(true);
+  });
+
+  // The 420px step hides Redo. App.css's `.bar-btn.bar-btn--icon` sets
+  // `display: flex` with two classes and loads after the scoped styles, so a
+  // fold selector of equal weight loses and Redo stays (it did, at 272px).
+  // Vue adds one attribute to a scoped selector; the rest must outweigh it.
+  it("folds Redo at 420px over the icon button's display", async () => {
+    const { readFileSync } = await import("node:fs");
+    const read = (path) =>
+      readFileSync(`${process.cwd()}/${path}`, "utf8").replace(
+        /\/\*[\s\S]*?\*\//g,
+        "",
+      );
+    const weight = (selector) =>
+      (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length;
+    const appCss = read("src/App.css");
+    const iconRule = appCss.match(/\n(\.bar-btn\.bar-btn--icon) \{([^}]*)\}/);
+    expect(iconRule[2]).toMatch(/display: flex;/);
+    const undo = read("src/components/panels/UndoControl.vue");
+    const step = undo.indexOf("@container toolbar (max-width: 420px) {");
+    expect(step).toBeGreaterThan(-1);
+    const fold = undo.slice(step).match(/\{\s*([^{}]*?) \{\s*display: none;/);
+    expect(fold[1]).toContain(".uc-btn--redo");
+    expect(weight(fold[1]) + 1).toBeGreaterThan(weight(iconRule[1]));
   });
 
   // The ⋯ held View alone, so it was View's glyph behind an extra click. The

@@ -7,7 +7,9 @@ import tempfile
 import types
 
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
+from pixlstash.db_models import Picture
 from pixlstash.server import Server
 from pixlstash.resources.ledger import Ledger
 from pixlstash.services import config_service
@@ -136,6 +138,56 @@ def test_checkpoint_hash_does_not_report_the_picture_library_as_its_progress(
         # the honest answer is zero - never the picture library's total.
         assert snapshot["total"] == 0
         assert snapshot["current"] == 0
+    finally:
+        server.close()
+        temp_dir.cleanup()
+        gc.collect()
+
+
+def test_smart_score_progress_counts_the_pictures_left_to_score():
+    temp_dir, _client, server = _setup()
+    try:
+        # Nothing may score these between the insert and the read.
+        server.vault._work_planner.stop()
+        embedding = b"\x00" * 16
+        undecodable = os.path.join(temp_dir.name, "undecodable.png")
+        with open(undecodable, "wb") as f:
+            f.write(b"not a picture")
+
+        def _insert(session: Session) -> int:
+            session.add_all(
+                [
+                    Picture(file_path="/tmp/s1.png", image_embedding=embedding),
+                    Picture(file_path="/tmp/s2.png", image_embedding=embedding),
+                    Picture(
+                        file_path="/tmp/s3.png",
+                        image_embedding=embedding,
+                        smart_score=0.4,
+                    ),
+                    # None of the three below is the scorer's to work on.
+                    Picture(file_path="/tmp/s4.png"),
+                    Picture(
+                        file_path="/tmp/s5.png",
+                        image_embedding=embedding,
+                        deleted=True,
+                    ),
+                ]
+            )
+            suppressed = Picture(file_path=undecodable, image_embedding=embedding)
+            session.add(suppressed)
+            session.commit()
+            return suppressed.id
+
+        suppressed_id = server.vault.db.run_task(_insert)
+        assert server.vault.db.unprocessable_images.mark_unprocessable(
+            suppressed_id, undecodable, reason="test fixture"
+        )
+
+        snapshot = server.vault.get_worker_progress()[TaskType.SMART_SCORE.value]
+
+        assert snapshot["remaining"] == 2
+        assert snapshot["current"] == snapshot["total"] - 2
+        assert snapshot["label"] == "smart_scored"
     finally:
         server.close()
         temp_dir.cleanup()

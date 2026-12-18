@@ -56,9 +56,11 @@ def _database_is_at_script_head() -> bool:
     can be broken: skip them.
 
     A ``downgrade`` also starts from head and so skips the scans. That is
-    deliberate - downgrades only ever run through the standalone Alembic CLI
-    (``tests/test_migrations.py``), never against a live vault. The
-    suspension itself is not skipped, so the rebuild still works.
+    deliberate - downgrades only ever run on a standalone engine against a
+    closed vault (the Alembic CLI in ``tests/test_migrations.py``, and a dev
+    build's downgrade, ``services/library_downgrade.py``), never against a
+    live vault. The suspension itself is not skipped, so the rebuild still
+    works.
 
     Must be called after ``context.configure()``.
     """

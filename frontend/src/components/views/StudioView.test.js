@@ -39,6 +39,10 @@ const api = vi.hoisted(() => ({
   listPicturePlugins: vi.fn(),
   runPicturePlugin: vi.fn(),
   getReferencePictures: vi.fn(),
+  getFiguresStatus: vi.fn(),
+  installFigures: vi.fn(),
+  startFigureShoot: vi.fn(),
+  getFigureShoot: vi.fn(),
 }));
 vi.mock("../../composables/useConfirm", () => ({
   useConfirm: () => ({ confirm: api.confirm }),
@@ -56,6 +60,10 @@ vi.mock("../../api/studio", () => ({
   fileFinishedTakes: api.fileFinishedTakes,
   listSetInStudio: api.listSetInStudio,
   stopUsingSetInStudio: vi.fn(),
+  getFiguresStatus: api.getFiguresStatus,
+  installFigures: api.installFigures,
+  startFigureShoot: api.startFigureShoot,
+  getFigureShoot: api.getFigureShoot,
 }));
 vi.mock("../../api/workflows", () => ({
   listWorkflowCards: api.listWorkflowCards,
@@ -1322,6 +1330,90 @@ describe("a scene", () => {
     expect(useStudioStore().sceneTakes.runs).toHaveLength(2);
   });
 
+  it("shoots one take through the 3D figure route, installing its packages first", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const figures = {
+      id: "manual:figures",
+      name: "Qwen-Image 2.1 3D Figures Scene (PixlStash)",
+      built_in: true,
+      type: null,
+      reference_inputs: 0,
+    };
+    api.listWorkflowCards.mockResolvedValue({ cards: [figures] });
+    const idle = { installed: false, installing: false, error: null, size_mb: 500, running: false };
+    api.getFiguresStatus.mockResolvedValue(idle);
+    api.installFigures.mockResolvedValue({ ...idle, installing: true });
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    const shootButton = () => wrapper.find('[data-testid="scene-shoot"]');
+    expect(shootButton().attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="scene-figures-install-hint"]').text()).toContain("500 MB");
+
+    api.getFiguresStatus.mockResolvedValue({ ...idle, installed: true });
+    await wrapper.find('[data-testid="scene-figures-install"]').trigger("click");
+    await vi.advanceTimersByTimeAsync(3100);
+    await flushPromises();
+    expect(api.installFigures).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-testid="scene-figures-install"]').exists()).toBe(false);
+
+    api.startFigureShoot.mockResolvedValue({ job_id: "job-1" });
+    const job = { job_id: "job-1", scene_id: 1, state: "running", step: "Building the 3D figures", notes: [] };
+    api.getFigureShoot.mockResolvedValue(job);
+    expect(shootButton().text()).toContain("Shoot 1");
+    await shootButton().trigger("click");
+    await flushPromises();
+    expect(api.startFigureShoot).toHaveBeenCalledWith(1);
+    // Not run as a workflow: the server does the whole chain.
+    expect(api.runWorkflowCard).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="scene-figures-step"]').text()).toContain("Building the 3D figures");
+
+    const reads = api.getScene.mock.calls.length;
+    api.getFigureShoot.mockResolvedValue({
+      ...job,
+      state: "done",
+      step: "Done",
+      picture_id: 900,
+      notes: ["Ben was moved 1.9 m to stand on free floor."],
+    });
+    await vi.advanceTimersByTimeAsync(3100);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="scene-figures-step"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="scene-figures-note"]').text()).toContain("Ben was moved");
+    expect(api.getScene.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it("waits out a 3D figure shoot started elsewhere, then shows its take", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [
+        {
+          id: "manual:figures",
+          name: "Qwen-Image 2.1 3D Figures Scene (PixlStash)",
+          built_in: true,
+          type: null,
+          reference_inputs: 0,
+        },
+      ],
+    });
+    const busy = { installed: true, installing: false, error: null, size_mb: 500, running: true };
+    api.getFiguresStatus.mockResolvedValue(busy);
+    const wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(wrapper.find('[data-testid="scene-shoot"]').attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="scene-figures-busy"]').exists()).toBe(true);
+    // Ctrl+Enter gets past a disabled button, but not past a running shoot.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }));
+    await flushPromises();
+    expect(api.startFigureShoot).not.toHaveBeenCalled();
+
+    const reads = api.getScene.mock.calls.length;
+    api.getFiguresStatus.mockResolvedValue({ ...busy, running: false });
+    await vi.advanceTimersByTimeAsync(3100);
+    await flushPromises();
+    expect(api.getScene.mock.calls.length).toBeGreaterThan(reads);
+    expect(wrapper.find('[data-testid="scene-shoot"]').attributes("disabled")).toBeUndefined();
+  });
+
   it("offers a scene workflow first and fans every picture into its one input", async () => {
     api.listWorkflowCards.mockResolvedValue({
       cards: [
@@ -1471,7 +1563,9 @@ describe("a scene", () => {
     const overview = structuredClone(OVERVIEW);
     overview.locations[0].picture_ids = [31, 32, 33, 34, 35, 36, 37, 38];
     api.getStudioOverview.mockResolvedValue(overview);
-    api.getScene.mockResolvedValue({ ...SCENE, camera: { shot: "medium", view: 6 } });
+    // Nobody in a box, so the shot size is said.
+    const unboxed = SCENE.cast.map((m) => ({ ...m, box: null }));
+    api.getScene.mockResolvedValue({ ...SCENE, cast: unboxed, camera: { shot: "medium", view: 6 } });
     api.patchScene.mockImplementation(async (_id, body) => ({ ...SCENE, ...body }));
     const wrapper = await mountAt("/studio?open=scene:1");
     await flushPromises();
@@ -1498,6 +1592,38 @@ describe("a scene", () => {
     await radios("scene-hold")[1].trigger("click");
     await flushPromises();
     expect(api.patchScene.mock.calls.at(-1)[1].camera).toMatchObject({ shot: "medium", view: 7, hold: "near" });
+  });
+
+  it("offers only the camera choices the shot will say", async () => {
+    const radios = (wrapper, id) => wrapper.findAll(`[data-testid="${id}"] [role="radio"]`);
+    // Laid out (the location pictured, people in boxes): the boxes frame it.
+    let wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(radios(wrapper, "scene-shot")).toHaveLength(0);
+    expect(radios(wrapper, "scene-view").length).toBeGreaterThan(0);
+    expect(radios(wrapper, "scene-hold")).toHaveLength(3);
+    wrapper.unmount();
+
+    // A model that reads box lines still says the shot size.
+    api.preflightWorkflowRun.mockResolvedValue({
+      groups: [{ picture_inputs: [{ slot_label: "Picture 1", input_name: "image", mode: "fill", box_lines: true }] }],
+    });
+    wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(radios(wrapper, "scene-shot")).toHaveLength(3);
+    wrapper.unmount();
+
+    // The 3D-figure route says neither, boxed or not.
+    api.listWorkflowCards.mockResolvedValue({
+      cards: [{ id: "manual:figures", name: "Qwen-Image 2.1 3D Figures Scene (PixlStash)", built_in: true, type: null, reference_inputs: 0 }],
+    });
+    api.getFiguresStatus.mockResolvedValue({ installed: true, installing: false, error: null, size_mb: 500, running: false });
+    api.getScene.mockResolvedValue({ ...SCENE, cast: SCENE.cast.map((m) => ({ ...m, box: null })) });
+    wrapper = await mountAt("/studio?open=scene:1");
+    await flushPromises();
+    expect(radios(wrapper, "scene-shot")).toHaveLength(0);
+    expect(radios(wrapper, "scene-hold")).toHaveLength(0);
+    expect(radios(wrapper, "scene-view").length).toBeGreaterThan(0);
   });
 
   it("keeps handing a shoot's runs to the scene when the first hand-over fails", async () => {
@@ -2045,8 +2171,7 @@ describe("the sheet tiles", () => {
 });
 
 describe("the shelf under a scene's stage", () => {
-  // Ivo is in no project and no favourite: Any project keeps him off the
-  // shelf until Find asks for him.
+  // Ivo is in no project and no favourite: the shelf lists him all the same.
   const IVO = { id: 7, name: "Ivo", outfit_ids: [25], favourite: false, thumbnail_picture_id: 70, project_ids: [] };
   const withIvo = (ivo = IVO) => {
     const overview = structuredClone(OVERVIEW);
@@ -2074,8 +2199,8 @@ describe("the shelf under a scene's stage", () => {
     withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     const shelf = wrapper.find('[data-testid="scene-shelf"]');
-    // Any project: favourites and whoever is in the scene, until Find.
-    expect(shelf.find('[data-testid="scene-shelf-cast-7"]').exists()).toBe(false);
+    // Any project: everyone, favourite or not, until Find narrows it.
+    expect(shelf.find('[data-testid="scene-shelf-cast-7"]').exists()).toBe(true);
     expect(shelf.find('[data-testid="scene-shelf-cast-5"]').attributes("aria-label")).toContain("in the scene");
     expect(shelf.find('[data-testid="scene-shelf-prop-40"]').attributes("aria-label")).toContain("placed 1×");
     expect(shelf.find('[data-testid="scene-shelf-prop-45"]').attributes("aria-label")).not.toContain("placed");
@@ -2109,7 +2234,7 @@ describe("the shelf under a scene's stage", () => {
   });
 
   it("adds a box where a thumbnail is dropped, bigger the lower it lands", async () => {
-    withIvo({ ...IVO, favourite: true });
+    withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     sizeStage(wrapper);
     await drag(wrapper, "scene-shelf-cast-7", "scene-stage", { clientX: 400, clientY: 240 });
@@ -2143,7 +2268,7 @@ describe("the shelf under a scene's stage", () => {
   });
 
   it("recasts a box a thumbnail is dropped on, keeping its place, pose and what it holds", async () => {
-    withIvo({ ...IVO, favourite: true });
+    withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     sizeStage(wrapper);
     await drag(wrapper, "scene-shelf-cast-7", "scene-mark-person-1", { clientX: 300, clientY: 150 });
@@ -2255,7 +2380,7 @@ describe("the shelf under a scene's stage", () => {
   });
 
   it("recasts the selected box with Shift+Enter on a thumbnail, and adds with Enter", async () => {
-    withIvo({ ...IVO, favourite: true });
+    withIvo();
     const wrapper = await mountAt("/studio?open=scene:1");
     await wrapper.find('[data-testid="scene-mark-person-0"]').trigger("pointerdown");
     await wrapper.find('[data-testid="scene-shelf-cast-7"]').trigger("keydown", { key: "Enter", shiftKey: true });
