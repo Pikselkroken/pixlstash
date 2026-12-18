@@ -349,7 +349,8 @@ def _angle(pose: str, view: int) -> int:
     """Which of an outfit's or prop's angles the camera sees."""
     if view == 1:
         return 3  # the Reverse view sees the Back
-    words = (pose or "").lower()
+    # "_" parts words as a space does, as in tags like "from_side".
+    words = (pose or "").lower().replace("_", " ")
     if "¾" in words or "three-quarter" in words or "3/4" in words:
         return 1
     # Whole words: "inside" or "beside" is no side view, and neither is
