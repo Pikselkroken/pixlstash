@@ -3028,6 +3028,8 @@ onMounted(() => {
   // asks for none of them: the whole body is the explanatory state, and the
   // fetches would only be a row of 403s behind it.
   if (!readOnly.value) syncQueueToRoute();
+  // An import rescans the queue only while it is on screen.
+  store.setQueueOnScreen(true);
   // The queue is a keyboard surface. Taking focus on mount is what makes the
   // first Enter work without the user hunting for a click target first.
   rootEl.value?.focus?.();
@@ -3043,6 +3045,7 @@ onBeforeUnmount(() => {
   // Leaving the destination mid-jump must stop the paging, not let it keep
   // fetching a queue nobody is looking at.
   store.cancelEndChase();
+  store.setQueueOnScreen(false);
   if (flashTimer) {
     clearTimeout(flashTimer);
     flashTimer = null;

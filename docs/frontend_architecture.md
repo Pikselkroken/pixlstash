@@ -4755,7 +4755,7 @@ A close with code 1012 (Service Restart) reloads the tab only when its reason sa
 |--------|--------|
 | `connected` | The socket's first frame, with `epoch`. Kept from the tab's first socket; on a later one, a different epoch reloads the tab and the same one runs `resyncStores()` (see above). |
 | `pictures_changed` | Routed to `useGridRealtimeSync` (see below). If LIKENESS_GROUPS sort is active, emits `wsTagUpdate` instead. Also emits four lightbox-only signals off `fields`: `wsSmartScoreUpdate` (field `smart_score`, or an absent/empty `fields` list), `wsDetectionUpdate` (field `detections`), `wsTextUpdate` (field `ocr_text`), `wsOrientationUpdate` (field `orientation`) and `wsStackUpdate` (field `stack_id`, only for a `source: "ui"` change from another tab or window). |
-| `picture_imported` | Routed to `useGridRealtimeSync` → slick insert, foreign-tab insert, or the "New pictures" pill. On an owner socket it also calls `useReviewSessionsStore.refreshSoon()` (1.5 s trailing, nothing while the reviews overlay is shut): an arrival outdates every open review's scan, and the session view's "Vault changed since scan" reads `stale` off the open list. |
+| `picture_imported` | Routed to `useGridRealtimeSync` → slick insert, foreign-tab insert, or the "New pictures" pill. On an owner socket it also calls `useReviewSessionsStore.refreshSoon()` (1.5 s trailing, nothing while the reviews overlay is shut): an arrival outdates every open review's scan, and the session view's "Vault changed since scan" reads `stale` off the open list. It also calls `useDedupStore.onPicturesImported()`: while the Duplicates queue is on screen, a burst of imports runs one rescan (1.5 s trailing), because exact-copy groups exist only after a scan. |
 | `characters_changed` | `refreshSidebarDebounced()` (150 ms trailing). The server sends `CHANGED_CHARACTERS` and `CHANGED_FACES` both as this type, back to back for a face auto-assignment, so the pair costs one sidebar pass. While the Studio is shown, `onCharactersChanged` also calls `useStudioStore.refreshSoon()` (300 ms trailing): a sheet's panels join their person only once face extraction reads them, after the Studio's own re-read at the cut. |
 | `tags_changed` | Emits `wsTagUpdate` with the affected picture IDs **and an `external` flag** (`origin_client_id !== this tab`) so `Lightbox` can refresh tags for any origin, while `ImageGrid` only refreshes a tag-filtered grid in place for this tab's **own** edits; an external tag change (background tagging, another tab) raises the "View changed externally" pill instead of reshuffling the filtered view. |
 | `plugin_progress` | Sets `wsPluginProgress`. For a ComfyUI run (`completed` or `failed`) `App.vue` asks the tasks store for a poll at once (`nudge`), so the run's row goes then and not at the next tick; it records every `failed` event on the workflow it names (`runDialogStore.runEvent`) and raises it as a notice keyed by its message, an error unless the run was `stopped`, whatever view is up. |
@@ -8409,6 +8409,11 @@ Three rules from the design are load-bearing and are easy to break by accident:
 - **Never block on a full pass.** `listQueue` returns whatever has been found
   plus the scan's progress, so the view renders a partial queue with a streaming
   banner. There is no state in which a user waits on a complete scan.
+- **An open queue picks up imports.** The queue scans when it opens, and
+  again after a `picture_imported` burst while `DuplicateQueue` is mounted
+  (`setQueueOnScreen`, `onPicturesImported`). A rescan that finishes while
+  rows are held reloads the window around the focused group
+  (`reloadWindowAround`), so a triage in progress keeps its place.
 - **Never render the queue whole.** Groups are paged by confidence descending,
   the row list is windowed around the focus, and only the focused row and the
   one after it decode real thumbnails (the next group is prefetched into the
@@ -8550,7 +8555,8 @@ Three rules from the design are load-bearing and are easy to break by accident:
   pictures** lane (a `--radius-md` well on the page ground, outlined
   `--active-bar` on the focused row and `border` elsewhere; N counts pictures,
   a deck its whole depth) and a **Stays separate · K** lane beside it, which
-  exists only when it holds something, or as a dashed "Press X to move a
+  keeps its own width up to half the lanes (only the stack lane shrinks and
+  scrolls on a short row) and exists only when it holds something, or as a dashed "Press X to move a
   picture here" placeholder on the focused row above the stack floor. A
   left-out unit keeps full brightness (no `.gthumb--out` fade, no centre
   icon); a locked unit sits in Stays separate and keeps its dim and lock chip.

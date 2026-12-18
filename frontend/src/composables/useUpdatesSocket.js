@@ -456,6 +456,9 @@ export function useUpdatesSocket({
       // since scan" hint follows.
       if (payload?.type === "picture_imported" && !isReadOnly.value) {
         reviewSessionsStore.refreshSoon();
+        // An open Duplicates queue rescans, so an exact copy just imported
+        // joins it without the queue being closed and opened again.
+        dedupStore.onPicturesImported();
       }
       if (isPictureChange) {
         // An arrival from an import folder: the Settings table's counts and

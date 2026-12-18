@@ -2806,6 +2806,151 @@ describe("useDedupStore - scans and bulk auto-stack", () => {
   });
 });
 
+describe("useDedupStore - an import while the queue is open", () => {
+  const running = {
+    status: "running",
+    tiers: ["exact"],
+    threshold: 0.9,
+    scanned_pictures: 0,
+    total_pictures: 10,
+  };
+  const complete = {
+    status: "complete",
+    scanned_pictures: 10,
+    total_pictures: 10,
+  };
+
+  /** Open the queue on a finished scan, with the view on screen. */
+  async function openOnScreen(groups) {
+    servePage(groups);
+    startScan.mockResolvedValue(complete);
+    getCounts.mockResolvedValue({
+      unresolved_groups: groups.length,
+      by_tier: {},
+      scopes: [],
+      scan: complete,
+    });
+    const store = useDedupStore();
+    await store.openQueue({});
+    store.setQueueOnScreen(true);
+    startScan.mockClear();
+    listGroups.mockClear();
+    return store;
+  }
+
+  // Exact groups exist only after a scan, and the queue scanned only when it
+  // opened: an exact copy imported while it was open never showed up.
+  it("rescans once for a burst of imports", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await openOnScreen([group("g1")]);
+      store.onPicturesImported();
+      store.onPicturesImported();
+      store.onPicturesImported();
+      expect(startScan).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(startScan).toHaveBeenCalledTimes(1);
+      expect(startScan).toHaveBeenCalledWith(
+        expect.objectContaining({ scopeType: "global", scopeId: null }),
+      );
+    } finally {
+      useDedupStore().stopScanPoll();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not rescan once the view has left", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await openOnScreen([group("g1")]);
+      store.onPicturesImported();
+      store.setQueueOnScreen(false);
+      store.onPicturesImported();
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(startScan).not.toHaveBeenCalled();
+    } finally {
+      useDedupStore().stopScanPoll();
+      vi.useRealTimers();
+    }
+  });
+
+  // A scan already running may have read the library before the new picture
+  // arrived, so one more scan follows it.
+  it("scans again after a scan that was already running", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await openOnScreen([group("g1")]);
+      startScan.mockResolvedValueOnce(running);
+      getCounts.mockResolvedValue({
+        unresolved_groups: 1,
+        by_tier: {},
+        scopes: [],
+        scan: running,
+      });
+      await store.triggerScan();
+      expect(store.isScanning).toBe(true);
+      startScan.mockClear();
+
+      store.onPicturesImported();
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(startScan).not.toHaveBeenCalled();
+
+      getCounts.mockResolvedValue({
+        unresolved_groups: 1,
+        by_tier: {},
+        scopes: [],
+        scan: complete,
+      });
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(startScan).toHaveBeenCalledTimes(1);
+    } finally {
+      useDedupStore().stopScanPoll();
+      vi.useRealTimers();
+    }
+  });
+
+  // The rescan can finish in the middle of a triage. The reviewer stays on
+  // their group, even when the new copy is listed above it.
+  it("keeps the focused group when the rescan finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await openOnScreen([group("g1"), group("g2"), group("g3")]);
+      store.setFocus(1);
+      expect(store.focusedGroup.signature).toBe("g2");
+      startScan.mockResolvedValue(running);
+      getCounts.mockResolvedValue({
+        unresolved_groups: 3,
+        by_tier: {},
+        scopes: [],
+        scan: running,
+      });
+      store.onPicturesImported();
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(store.isScanning).toBe(true);
+
+      getCounts.mockResolvedValue({
+        unresolved_groups: 4,
+        by_tier: {},
+        scopes: [],
+        scan: complete,
+      });
+      servePage([group("g0"), group("g1"), group("g2"), group("g3")]);
+      await vi.advanceTimersByTimeAsync(2100);
+
+      expect(store.groups.map((g) => g.signature)).toEqual([
+        "g0",
+        "g1",
+        "g2",
+        "g3",
+      ]);
+      expect(store.focusedGroup.signature).toBe("g2");
+    } finally {
+      useDedupStore().stopScanPoll();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("useDedupStore - the thumbnail size", () => {
   // The size is remembered in localStorage, so each case starts from a browser
   // that has never been told one.

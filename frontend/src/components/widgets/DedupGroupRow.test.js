@@ -1370,4 +1370,20 @@ describe("DedupGroupRow: two lanes, into one stack and stays separate", () => {
     expect(wrapper.find('[data-testid="dedup-move"]').exists()).toBe(false);
     expect(wrapper.findAll(".gthumb")).toHaveLength(3);
   });
+
+  // jsdom computes no layout, so the rule is pinned at the source. When a
+  // narrow row shrank both lanes, Stays separate lost its width too: its label
+  // ran under the verdict column and its tiles' Put back button was cut off.
+  it("keeps Stays separate at its own width when the row is short of room", () => {
+    const source = readFileSync(
+      `${process.cwd()}/src/components/widgets/DedupGroupRow.vue`,
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const style = source.slice(source.indexOf("<style"));
+    const start = style.indexOf(".glane--out {");
+    expect(start).toBeGreaterThan(-1);
+    const block = style.slice(start, style.indexOf("}", start));
+    expect(block).toMatch(/flex-shrink:\s*0;/);
+    expect(block).toMatch(/max-width:\s*50%;/);
+  });
 });
