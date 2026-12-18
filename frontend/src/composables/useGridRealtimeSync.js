@@ -178,6 +178,11 @@ export function useGridRealtimeSync(deps) {
   let updatedFields = new Map(); // id -> Set<field>
   let removedIds = new Set();
   let arrivedIds = new Set(); // Scrapheap view only - re-read after the removal
+  // Ids whose removal or pill comes from reading a `restored` (or a pending
+  // arrival) from the Scrapheap view's side. They apply only if the grid still
+  // shows that view at flush: after a switch to the library, a restored
+  // picture belongs on screen. A plain removal stays right in any view.
+  let scrapheapScopedIds = new Set();
   let sawRemove = false; // a removal event arrived this window (even empty-id)
   let addPillIds = new Set(); // → "New pictures" pill
   let sortPillIds = new Set(); // → "View changed externally" pill
@@ -189,6 +194,7 @@ export function useGridRealtimeSync(deps) {
     updatedFields = new Map();
     removedIds = new Set();
     arrivedIds = new Set();
+    scrapheapScopedIds = new Set();
     sawRemove = false;
     addPillIds = new Set();
     sortPillIds = new Set();
@@ -237,7 +243,7 @@ export function useGridRealtimeSync(deps) {
     ensureFlushScheduled();
   }
 
-  function enqueueRemoved(ids) {
+  function enqueueRemoved(ids, { scrapheapView = false } = {}) {
     sawRemove = true;
     for (const id of ids) {
       addedIds.delete(id);
@@ -245,6 +251,8 @@ export function useGridRealtimeSync(deps) {
       updatedFields.delete(id);
       arrivedIds.delete(id);
       removedIds.add(id);
+      if (scrapheapView) scrapheapScopedIds.add(id);
+      else scrapheapScopedIds.delete(id);
     }
     ensureFlushScheduled();
   }
@@ -270,8 +278,11 @@ export function useGridRealtimeSync(deps) {
     ensureFlushScheduled();
   }
 
-  function enqueueSortPill(ids) {
-    for (const id of ids) sortPillIds.add(id);
+  function enqueueSortPill(ids, { scrapheapView = false } = {}) {
+    for (const id of ids) {
+      sortPillIds.add(id);
+      if (scrapheapView) scrapheapScopedIds.add(id);
+    }
     ensureFlushScheduled();
   }
 
@@ -281,14 +292,21 @@ export function useGridRealtimeSync(deps) {
   // buffers disjoint, this is just defensive ordering.
   function flushCoalesced() {
     flushScheduled = false;
-    const removed = [...removedIds];
-    const arrived = [...arrivedIds];
+    // A Scrapheap-view decision queued before the user left that view no
+    // longer describes the grid on screen; the new view's own fetch already
+    // shows the right state. A re-read would insert a Scrapheap picture there.
+    const leftScrapheap =
+      (scrapheapScopedIds.size > 0 || arrivedIds.size > 0) &&
+      grid.isScrapheapView?.() !== true;
+    const keep = (id) => !leftScrapheap || !scrapheapScopedIds.has(id);
+    const removed = [...removedIds].filter(keep);
+    const arrived = leftScrapheap ? [] : [...arrivedIds];
     const hadRemove = sawRemove;
     const added = [...addedIds];
     const restored = [...restoredIds];
     const updated = [...updatedFields.entries()];
     const addPill = [...addPillIds];
-    const sortPill = [...sortPillIds];
+    const sortPill = [...sortPillIds].filter(keep);
     resetBuffers();
 
     // Apply removals whenever a removal event arrived, even with no ids: an
@@ -525,7 +543,13 @@ export function useGridRealtimeSync(deps) {
         // A restore-all names no ids.
         return reloadOrDefer("scrapheap-view-restored-untargetable-empty-ids");
       }
-      enqueueRemoved(pictureIds);
+      enqueueRemoved(pictureIds, { scrapheapView: true });
+      if (grid.isImagesLoading?.()) {
+        // A streaming fetch owns `allGridImages` and may still hand back the
+        // card the removal above took out, so raise the pill as well.
+        enqueueSortPill(pictureIds, { scrapheapView: true });
+        return { action: PILL, reason: "scrapheap-view-restored-during-load" };
+      }
       return { action: TARGETED, reason: "scrapheap-view-restored" };
     }
     if (!fromUi || !pictureIds.length) {
@@ -543,7 +567,7 @@ export function useGridRealtimeSync(deps) {
     if (grid.isImagesLoading?.()) {
       // A streaming fetch owns `allGridImages`, as for a restore elsewhere.
       enqueueRemoved(pictureIds);
-      enqueueSortPill(pictureIds);
+      enqueueSortPill(pictureIds, { scrapheapView: true });
       return { action: PILL, reason: "scrapheap-view-arrived-during-load" };
     }
     enqueueScrapheapArrival(pictureIds);

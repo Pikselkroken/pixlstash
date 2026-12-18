@@ -910,7 +910,10 @@ function makeCoalescingHarness(overrides = {}) {
     isLightboxOpen: vi.fn(() => overrides.lightboxOpen === true),
     markLightboxDeferredRefresh: vi.fn(),
     hasPendingGridImages: vi.fn(() => overrides.pendingGridImages === true),
+    isScrapheapView: vi.fn(() => view.scrapheap),
   };
+  // Mutable so a test can switch views between an event and its flush.
+  const view = { scrapheap: overrides.scrapheapView === true };
   const wsStore = {
     isUploadInProgress: false,
     addPendingExternalImportIds: vi.fn(),
@@ -950,7 +953,16 @@ function makeCoalescingHarness(overrides = {}) {
     scheduler,
   });
 
-  return { sync, grid, wsStore, reload, refreshSidebar, selectedSort, tick };
+  return {
+    sync,
+    grid,
+    wsStore,
+    reload,
+    refreshSidebar,
+    selectedSort,
+    tick,
+    view,
+  };
 }
 
 describe("useGridRealtimeSync - coalescing window", () => {
@@ -1217,6 +1229,34 @@ describe("useGridRealtimeSync - restored (scrapheap comeback)", () => {
     expect(h.grid.insertGridImagesById).toHaveBeenCalledWith([3, 4], {
       highlight: false,
     });
+  });
+
+  it("raises the pill for a restore that lands while the Scrapheap view loads", () => {
+    // The streaming fetch can hand back the card the removal takes out.
+    const h = makeHarness({ scrapheapView: true });
+    h.grid.isImagesLoading.mockReturnValue(true);
+    const res = h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    expect(res.action).toBe("pill");
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([3, 4]);
+    expect(h.wsStore.addSortChangedExternalIds).toHaveBeenCalledWith([3, 4]);
+  });
+
+  it("drops a Scrapheap-view restore when the user leaves that view before the flush", () => {
+    const h = makeCoalescingHarness({ scrapheapView: true });
+    h.sync.handleMessage(restored({ origin_client_id: MY_ID }));
+    h.sync.handleMessage({
+      type: "pictures_changed",
+      source: "ui",
+      origin_client_id: MY_ID,
+      change_kind: "removed",
+      picture_ids: [5],
+    });
+    h.view.scrapheap = false;
+    h.tick();
+    // In the library the restored pictures belong on screen, and a picture
+    // that went into the Scrapheap is not read back in there.
+    expect(h.grid.removeImagesById).toHaveBeenCalledWith([5]);
+    expect(h.grid.insertGridImagesById).not.toHaveBeenCalled();
   });
 
   it("keeps the plain removal for an external removal in the Scrapheap view", () => {
