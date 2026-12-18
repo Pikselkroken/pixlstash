@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy import bindparam as sa_bindparam, update as sa_update
 from sqlmodel import select
 
 from pixlstash.database import DBPriority, _compute_picture_metadata_hashes
@@ -780,7 +781,8 @@ class SnapshotService:
         """Build the manifest dict and the per-picture hash map.
 
         Args:
-            session: An active read session.
+            session: The writer task's session. The hashes computed for NULL
+                rows are stored through it; the caller's commit saves them.
 
         Returns:
             ``(manifest, picture_hashes)``. The manifest holds resource counts
@@ -805,6 +807,16 @@ class SnapshotService:
                 _compute_picture_metadata_hashes(
                     session, null_ids[start : start + _NULL_HASH_BATCH]
                 )
+            )
+        if computed:
+            # Stored so later snapshots and restore previews read them instead
+            # of hashing these pictures again.
+            table = Picture.__table__
+            session.execute(
+                sa_update(table)
+                .where(table.c.id == sa_bindparam("_pid"))
+                .values(metadata_hash=sa_bindparam("_hash")),
+                [{"_pid": pid, "_hash": h} for pid, h in computed.items()],
             )
         picture_hashes: dict[str, str] = {}
         for pid, h in hash_rows:

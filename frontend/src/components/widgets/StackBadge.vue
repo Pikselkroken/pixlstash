@@ -7,7 +7,9 @@
       'sbadge--unresolved': unresolved,
       'sbadge--tinted': variant === 'tinted',
       'sbadge--flagged': variant === 'flagged',
+      'sbadge--tab': variant === 'tab',
     }"
+    :style="variant === 'tab' ? { '--stack-hue': hue } : null"
     :aria-label="title"
     :aria-expanded="expanded === null ? undefined : String(expanded)"
     :data-flagged="variant === 'flagged' ? 'true' : undefined"
@@ -77,6 +79,17 @@ const props = defineProps({
    */
   tint: { type: String, default: null },
   /**
+   * This stack's hue (0-360). Set, the badge is the picture grid's stack tab:
+   * a solid chip in the stack's mat colour, flush in the tile's corner, so a
+   * stack wears the same label closed and open. It outranks `tint`.
+   */
+  hue: { type: Number, default: null },
+  /**
+   * This picture's place in an open stack, counted from 1. Set, the count
+   * reads as a place: "2 / 5". Every member of an open stack wears one.
+   */
+  position: { type: Number, default: null },
+  /**
    * When the press opens a DISCLOSURE, whether that disclosure is currently
    * open. Null (the default) publishes no `aria-expanded` at all, which is
    * the honest answer on the surfaces where the press navigates or selects
@@ -121,7 +134,7 @@ const visible = computed(() => props.count >= 2);
 
 /**
  * Which of the badge's paints applies, as one closed ladder:
- * expanded > flagged > per-stack tint > plain.
+ * expanded > flagged > stack tab > per-stack tint > plain.
  *
  * A ladder rather than three independent classes, because two of them set the
  * same backing and the glyph's colour, and "whichever rule came last in the
@@ -134,6 +147,7 @@ const variant = computed(() => {
   if (props.flagged) return "flagged";
   // An unresolved group has no stack, so it has no stack colour, and tinting it
   // would hand a suggestion the one signal that says "this stack exists".
+  if (props.hue != null && !props.unresolved) return "tab";
   if (props.tint && !props.unresolved) return "tinted";
   return "plain";
 });
@@ -159,9 +173,12 @@ const showsCount = computed(() => !props.dense || variant.value !== "flagged");
 
 // The question mark is the point: it is what stops an unresolved group reading
 // as a stack that already exists.
-const label = computed(() =>
-  props.unresolved ? `${props.count}?` : `${props.count}`,
-);
+const label = computed(() => {
+  if (props.unresolved) return `${props.count}?`;
+  // Thin spaces round the slash, as the design sets it.
+  if (props.position != null) return `${props.position}\u2009/\u2009${props.count}`;
+  return `${props.count}`;
+});
 
 const title = computed(() => {
   // The caller's sentence wins whenever it has one: a badge that expands must
@@ -172,7 +189,9 @@ const title = computed(() => {
     props.actionTitle ||
     (props.unresolved
       ? `${props.count} possible duplicates, not stacked yet. Open Duplicates to decide.`
-      : `Stack of ${props.count} pictures`);
+      : props.position != null
+        ? `Picture ${props.position} of ${props.count} in this stack`
+        : `Stack of ${props.count} pictures`);
   if (variant.value !== "flagged") return base;
   const suffix = `These ${props.count} pictures don't all match. Review it under Mixed stacks.`;
   return /[.!?]$/.test(base) ? `${base} ${suffix}` : `${base}. ${suffix}`;
@@ -252,6 +271,26 @@ const title = computed(() => {
 
 .sbadge--flagged .sbico {
   color: rgb(var(--v-theme-dark-surface-warning));
+}
+
+/* The picture grid's stack tab: cut from the open stack's mat, in the same
+   colour, so it reads as part of the stack rather than as a chip on the photo.
+   The mat is dark in both themes, so the label is `on-dark-surface`: 4.75:1
+   on the lightest stack hue (70), 9.2:1 on the darkest (258). The host places
+   it in the tile's corner and sets its corner radii. */
+.sbadge--tab {
+  gap: var(--space-2);
+  min-height: calc(var(--badge-size) + var(--space-2));
+  padding: 0 var(--space-3);
+  border-radius: 0;
+  background-color: hsl(
+    var(--stack-hue) var(--stack-mat-saturation) var(--stack-mat-lightness)
+  );
+  font-size: var(--text-xs);
+}
+
+.sbadge--tab:hover {
+  background-image: var(--hover-shade);
 }
 
 /* Quieter than a real stack, deliberately. Same scrim so it stays legible over
